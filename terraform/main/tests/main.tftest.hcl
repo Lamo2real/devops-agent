@@ -164,6 +164,27 @@ run "github_app_mode" {
     condition     = length(awscc_devopsagent_service.github_token) == 0
     error_message = "App mode must not register a token."
   }
+  assert {
+    condition     = awscc_devopsagent_association.github["orders-service"].capabilities.code_change_risk_analysis.enabled == true
+    error_message = "App mode reviews pull requests by default."
+  }
+}
+
+run "github_app_mode_without_review" {
+  command = plan
+  variables {
+    github_mode         = "app"
+    github_owner        = "acme-ab"
+    github_service_id   = "svc-existing"
+    github_code_review  = false
+    github_repositories = [{ name = "orders-service", id = "101" }]
+  }
+  # With review off the capabilities are left to the service (computed), so the
+  # plan cannot show them; the repository is still connected.
+  assert {
+    condition     = awscc_devopsagent_association.github["orders-service"].configuration.git_hub.repo_name == "orders-service"
+    error_message = "The repository must still be connected when code review is off."
+  }
 }
 
 run "github_token_mode" {

@@ -102,6 +102,12 @@ variable "github_repositories" {
   default     = []
 }
 
+variable "github_code_review" {
+  type        = bool
+  description = "Agent reviews every pull request of the connected repositories (code change risk analysis). App mode only."
+  default     = true
+}
+
 variable "github_service_id" {
   type        = string
   description = "Existing GitHub registration (github_mode = app)."

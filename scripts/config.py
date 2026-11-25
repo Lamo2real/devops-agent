@@ -145,6 +145,7 @@ SCHEMA: list[Var] = [
     Var("GITHUB_OWNER_TYPE", default="organization", choices=("organization", "user")),
     Var("GITHUB_REPOS", kind="list", default="", pattern=r"[A-Za-z0-9_.-]{1,100}(:\d{1,20})?", help="name or name:repo_id"),
     Var("GITHUB_SERVICE_ID", default="", pattern=r"[A-Za-z0-9_-]{1,255}"),
+    Var("GITHUB_CODE_REVIEW", kind="bool", default="true"),
     Var("ALARM_NAME_PREFIXES", kind="list", default="symptom-", pattern=r"[^,\s][^,]{0,254}"),
     Var("DEDUP_WINDOW_MINUTES", kind="int", default="60"),
     Var("INVESTIGATION_PRIORITY", default="HIGH", choices=PRIORITIES),
@@ -256,6 +257,8 @@ def load(env: dict[str, str]) -> Config:
         names = [repo_name(r) for r in values["GITHUB_REPOS"]]
         if len(set(names)) != len(names):
             errors.append("GITHUB_REPOS: contains duplicates")
+    if values["GITHUB_MODE"] == "token" and values["GITHUB_CODE_REVIEW"] and "GITHUB_CODE_REVIEW" in env:
+        warnings.append("GITHUB_CODE_REVIEW needs the GitHub App (GITHUB_MODE=app); it is ignored in token mode")
     if values["GITHUB_MODE"] != "app" and values["GITHUB_SERVICE_ID"]:
         warnings.append("GITHUB_SERVICE_ID is ignored unless GITHUB_MODE=app")
     if not 1 <= values["DEDUP_WINDOW_MINUTES"] <= 10080:
@@ -457,6 +460,7 @@ def render_tfvars(
         "github_owner_type": cfg["GITHUB_OWNER_TYPE"],
         "github_repositories": repos,
         "github_service_id": service_id,
+        "github_code_review": cfg["GITHUB_CODE_REVIEW"],
         "alarm_name_prefixes": cfg["ALARM_NAME_PREFIXES"],
         "dedup_window_minutes": cfg["DEDUP_WINDOW_MINUTES"],
         "investigation_priority": cfg["INVESTIGATION_PRIORITY"],

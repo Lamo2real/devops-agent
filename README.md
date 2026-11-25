@@ -98,6 +98,7 @@ The most important settings:
 | `DIRECTED_ACTIONS_ENABLED` | `false` | Keep off in the pilot. When on, each change still needs operator approval. |
 | `AGENT_LOCALE` | service default | Language of answers, e.g. `sv-SE`. |
 | `GITHUB_MODE` | `off` | `app` or `token`, see the next section. |
+| `GITHUB_CODE_REVIEW` | `true` | App mode: the agent reviews every pull request of the connected repositories. |
 | `ALARM_NAME_PREFIXES` | `symptom-` | Only alarms with these name prefixes start investigations. |
 | `DEDUP_WINDOW_MINUTES` | `60` | Flapping protection per alarm. |
 | `MONTHLY_INVESTIGATION_HOURS_ALERT` | `20` | About USD 600 at USD 30 per agent hour. |

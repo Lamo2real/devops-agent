@@ -12,7 +12,9 @@
 # -----------------------------------------------------------------------------
 
 locals {
-  github_enabled    = var.github_mode != "off"
+  github_enabled = var.github_mode != "off"
+  # Pull request reviews need the GitHub App's webhooks, so only app mode.
+  code_review       = var.github_code_review && var.github_mode == "app"
   github_service_id = var.github_mode == "token" ? one(awscc_devopsagent_service.github_token[*].service_id) : var.github_service_id
 }
 
@@ -58,5 +60,11 @@ resource "awscc_devopsagent_association" "github" {
       repo_id    = each.value.id
     }
   }
+  # Code change risk analysis on every pull request (inline comments by the agent).
+  capabilities = local.code_review ? {
+    code_change_risk_analysis = {
+      enabled = true
+    }
+  } : null
   depends_on = [awscc_devopsagent_association.monitor]
 }
