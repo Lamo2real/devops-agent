@@ -389,6 +389,19 @@ function focusKey(el) {
   return [el.tagName, at, el.getAttribute("aria-label") || el.textContent.trim().slice(0, 40)].join("|");
 }
 
+// The sticky columns sit S1 below the HUD, whose height depends on wrapping and fonts.
+let hudObserver = null;
+function watchHud() {
+  const hud = document.querySelector(".hud");
+  if (!hud || !("ResizeObserver" in window)) return;
+  hudObserver?.disconnect();
+  hudObserver = new ResizeObserver(([entry]) => {
+    const height = Math.ceil(entry.borderBoxSize?.[0]?.blockSize ?? hud.getBoundingClientRect().height);
+    document.documentElement.style.setProperty("--hud-h", `${height}px`);
+  });
+  hudObserver.observe(hud);
+}
+
 function renderRoom() {
   if (!state.board || !session.access) return;
   const typed = {};
@@ -409,6 +422,7 @@ function renderRoom() {
     ),
     state.importOpen ? renderImport() : null,
   ));
+  watchHud();
   if (keepScroll !== undefined) { const body = document.querySelector(".sheet-body"); if (body) body.scrollTop = keepScroll; }
   for (const [key, value] of Object.entries(typed)) {
     const el = $app.querySelector(`[data-keep="${key}"]`);
