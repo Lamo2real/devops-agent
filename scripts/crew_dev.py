@@ -87,6 +87,24 @@ class FakeStore:
         if (pk, sk) in self.items:
             self.items[(pk, sk)][flag] = 0
 
+    def create(self, pk: str, sk: str, item: dict[str, Any]) -> bool:
+        if (pk, sk) in self.items:
+            return False
+        self.put(pk, sk, item)
+        return True
+
+    def take(self, pk: str, sk: str, field: str, owner: str) -> bool:
+        item = self.items.get((pk, sk))
+        if item is None or item.get(field) not in (None, "", owner):
+            return False
+        item[field] = owner
+        return True
+
+    def give_back(self, pk: str, sk: str, field: str, owner: str) -> None:
+        item = self.items.get((pk, sk))
+        if item is not None and item.get(field) == owner:
+            item[field] = ""
+
 
 class FakeDevOpsAgent:
     """Records calls and answers like the AWS DevOps Agent API."""

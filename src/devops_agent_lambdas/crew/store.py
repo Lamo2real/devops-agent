@@ -1,6 +1,7 @@
 """Board storage in one DynamoDB table (pk, sk).
 
-    pk = "REPO"            sk = repository name   imported repositories
+    pk = "REPO"            sk = repository name   imported repositories; field
+                                                  "agent" = id of the one agent on it
     pk = "AGENT"           sk = agent id          agents, desired and applied state
     pk = "CHAT#<agent id>" sk = "<ms>-<n>"        chat lines (expire after 30 days)
 """
@@ -109,6 +110,47 @@ class Store:
                 ConditionExpression=Attr("pk").exists(),
                 ExpressionAttributeNames={"#f": flag},
                 ExpressionAttributeValues={":zero": 0},
+            )
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+
+    def create(self, pk: str, sk: str, item: dict[str, Any]) -> bool:
+        """Put the item only if it does not exist yet."""
+        try:
+            self.table.put_item(Item={**item, "pk": pk, "sk": sk}, ConditionExpression=Attr("pk").not_exists())
+            return True
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+
+    def take(self, pk: str, sk: str, field: str, owner: str) -> bool:
+        """Set item[field] = owner if the item exists and nobody else holds it.
+        Atomic, so two requests can never both take the same item."""
+        try:
+            self.table.update_item(
+                Key={"pk": pk, "sk": sk},
+                UpdateExpression="SET #f = :me",
+                ConditionExpression=Attr("pk").exists() & (Attr(field).not_exists() | Attr(field).eq("") | Attr(field).eq(owner)),
+                ExpressionAttributeNames={"#f": field},
+                ExpressionAttributeValues={":me": owner},
+            )
+            return True
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+
+    def give_back(self, pk: str, sk: str, field: str, owner: str) -> None:
+        """Clear item[field] if owner still holds it."""
+        try:
+            self.table.update_item(
+                Key={"pk": pk, "sk": sk},
+                UpdateExpression="SET #f = :none",
+                ConditionExpression=Attr("pk").exists() & Attr(field).eq(owner),
+                ExpressionAttributeNames={"#f": field},
+                ExpressionAttributeValues={":none": ""},
             )
         except ClientError as exc:
             if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
