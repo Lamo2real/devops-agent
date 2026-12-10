@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Package a product release: one versioned bundle plus its checksum.
+
+    python3 scripts/package_release.py check-version v1.2.3
+    python3 scripts/package_release.py build --version v1.2.3 --out dist
+
+`build` expects the Lambda package in build/lambda (scripts/build_lambda.sh)
+and writes to --out:
+
+    devops-agent-v1.2.3.tar.gz          Terraform, scripts, skills, lambda.zip,
+                                        release.json (the bundle customers run)
+    devops-agent-v1.2.3.tar.gz.sha256   its checksum (sha256sum format)
+    devops-agent-starter-v1.2.3.tar.gz  the customer starter, VERSION pinned to
+                                        this release (see starter/README.md)
+    release.json                        version and bootstrap digest, for the
+                                        upgrade workflow in customer repos
+    NOTES.md                            the top of the release notes
+
+The bootstrap digest fingerprints the bootstrap stack. When it differs between
+two releases, the AWS administrator must run `make bootstrap` again before
+the upgrade is deployed (docs/ONBOARDING.md); customers' upgrade pull requests
+are told so and never auto-merge.
+
+Only the Python standard library is used. Archives are reproducible: sorted
+entries, fixed timestamps and owners.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import re
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+VERSION_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+FIXED_MTIME = 946684800  # 2000-01-01, inside the zip format's range
+
+# Files of the repository that go into the bundle (git-tracked only).
+BUNDLE_PREFIXES = ("terraform/", "scripts/", "knowledge/")
+BUNDLE_FILES = (
+    "Makefile",
+    "LICENSE",
+    "README.md",
+    "project.env.example",
+    "requirements-dev.txt",
+    "src/requirements.txt",
+    "docs/ONBOARDING.md",
+)
+# The bootstrap stack: what the AWS administrator applies with `make bootstrap`.
+BOOTSTRAP_PREFIXES = ("terraform/bootstrap/",)
+BOOTSTRAP_FILES = ("scripts/bootstrap.sh",)
+STARTER_DIR = "starter/"
+
+
+class ReleaseError(Exception):
+    pass
+
+
+def check_version(version: str) -> str:
+    if not VERSION_RE.match(version):
+        raise ReleaseError(f"{version!r} is not a release version like v1.2.3")
+    return version
+
+
+def bundle_paths(tracked: list[str]) -> list[str]:
+    """Tracked files that belong in the bundle, sorted."""
+    keep = []
+    for path in tracked:
+        if "/tests/" in path or path.endswith(".tftest.hcl"):
+            continue  # Terraform mock tests stay in the product repository
+        if path in BUNDLE_FILES or path.startswith(BUNDLE_PREFIXES):
+            keep.append(path)
+    return sorted(set(keep))
+
+
+def bootstrap_digest(files: dict[str, bytes]) -> str:
+    """sha256 over the bootstrap stack's files (path and content)."""
+    h = hashlib.sha256()
+    for path in sorted(files):
+        if path in BOOTSTRAP_FILES or (path.startswith(BOOTSTRAP_PREFIXES) and "/tests/" not in path):
+            h.update(path.encode() + b"\0" + hashlib.sha256(files[path]).digest())
+    return h.hexdigest()
+
+
+def zip_dir(src: Path) -> bytes:
+    """Reproducible zip of a directory (the Lambda package)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(p for p in src.rglob("*") if p.is_file()):
+            info = zipfile.ZipInfo(path.relative_to(src).as_posix(), date_time=(2000, 1, 1, 0, 0, 0))
+            info.external_attr = (0o755 if path.stat().st_mode & 0o111 else 0o644) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, path.read_bytes())
+    return buf.getvalue()
+
+
+def tar_gz(files: dict[str, bytes], prefix: str, executable: set[str]) -> bytes:
+    """Reproducible .tar.gz with every file under prefix/."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for path in sorted(files):
+            data = files[path]
+            info = tarfile.TarInfo(f"{prefix}/{path}")
+            info.size = len(data)
+            info.mtime = FIXED_MTIME
+            info.mode = 0o755 if path in executable else 0o644
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            tar.addfile(info, io.BytesIO(data))
+    out = io.BytesIO()
+    with gzip.GzipFile(fileobj=out, mode="wb", mtime=0) as gz:
+        gz.write(raw.getvalue())
+    return out.getvalue()
+
+
+def sha256_line(data: bytes, name: str) -> str:
+    return f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+
+
+def build(
+    version: str,
+    root: Path,
+    tracked: list[str],
+    lambda_dir: Path,
+    out: Path,
+    previous_bootstrap_digest: str | None = None,
+) -> dict:
+    """Write the release files to out and return the manifest."""
+    check_version(version)
+    if not (lambda_dir / "devops_agent_lambdas").is_dir():
+        raise ReleaseError(f"no Lambda package in {lambda_dir} (run scripts/build_lambda.sh)")
+
+    paths = bundle_paths(tracked)
+    files = {p: (root / p).read_bytes() for p in paths}
+    executable = {p for p in paths if (root / p).stat().st_mode & 0o111}
+    digest = bootstrap_digest(files)
+    bootstrap_changed = previous_bootstrap_digest is not None and previous_bootstrap_digest != digest
+    manifest = {
+        "version": version,
+        "bootstrap_digest": digest,
+        # Relative to the release before this one; customers that skip releases
+        # compare digests (starter/scripts/release.py).
+        "bootstrap_changed": bootstrap_changed,
+    }
+    files["lambda.zip"] = zip_dir(lambda_dir)
+    files["release.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
+
+    out.mkdir(parents=True, exist_ok=True)
+    name = f"devops-agent-{version}"
+    bundle = tar_gz(files, name, executable)
+    (out / f"{name}.tar.gz").write_bytes(bundle)
+    (out / f"{name}.tar.gz.sha256").write_text(sha256_line(bundle, f"{name}.tar.gz"))
+    (out / "release.json").write_bytes(files["release.json"])
+
+    starter = {}
+    starter_exec = set()
+    for p in sorted(t for t in tracked if t.startswith(STARTER_DIR)):
+        rel = p[len(STARTER_DIR):]
+        data = (root / p).read_bytes()
+        if rel == "VERSION":
+            data = pin_version_file(data.decode(), version, hashlib.sha256(bundle).hexdigest()).encode()
+        starter[rel] = data
+        if (root / p).stat().st_mode & 0o111:
+            starter_exec.add(rel)
+    if starter:
+        (out / f"devops-agent-starter-{version}.tar.gz").write_bytes(
+            tar_gz(starter, f"devops-agent-starter-{version}", starter_exec)
+        )
+
+    notes = [f"## {version}", ""]
+    if bootstrap_changed:
+        notes += [
+            "**Needs the bootstrap re-run.** This release changes the bootstrap stack. The AWS",
+            "administrator runs `make bootstrap` (docs/ONBOARDING.md) before the upgrade is",
+            "merged. Upgrade pull requests for this release never auto-merge.",
+            "",
+        ]
+    notes += [
+        f"Customers pin `version={version}` in `VERSION`; the deploy workflow downloads",
+        f"`{name}.tar.gz` and checks it against `sha256` in `VERSION` and the `.sha256` asset.",
+        "",
+    ]
+    (out / "NOTES.md").write_text("\n".join(notes))
+    return manifest
+
+
+def pin_version_file(text: str, version: str, sha256: str) -> str:
+    """The starter's VERSION with version= and sha256= set (same code as its upgrades)."""
+    sys.path.insert(0, str(ROOT / "starter" / "scripts"))
+    try:
+        import release  # starter/scripts/release.py
+    finally:
+        sys.path.pop(0)
+    return release.pin(text, version, sha256)
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True, text=True).stdout
+
+
+def previous_digest(version: str) -> str | None:
+    """Bootstrap digest of the newest release tag before version, if any."""
+    tags = [t for t in git("tag", "--list", "v*").split() if VERSION_RE.match(t)]
+    older = sorted((t for t in tags if parse(t) < parse(version)), key=parse)
+    if not older:
+        return None
+    prev = older[-1]
+    tracked = git("ls-tree", "-r", "--name-only", prev).split("\n")
+    files = {}
+    for p in tracked:
+        if p in BOOTSTRAP_FILES or p.startswith(BOOTSTRAP_PREFIXES):
+            files[p] = subprocess.run(
+                ["git", "-C", str(ROOT), "show", f"{prev}:{p}"], check=True, capture_output=True
+            ).stdout
+    return bootstrap_digest(files)
+
+
+def parse(version: str) -> tuple[int, int, int]:
+    m = VERSION_RE.match(version)
+    if not m:
+        raise ReleaseError(f"{version!r} is not a release version like v1.2.3")
+    return tuple(int(x) for x in m.groups())  # type: ignore[return-value]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    cv = sub.add_parser("check-version")
+    cv.add_argument("version")
+    b = sub.add_parser("build")
+    b.add_argument("--version", required=True)
+    b.add_argument("--out", default="dist")
+    b.add_argument("--lambda-dir", default=str(ROOT / "build" / "lambda"))
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "check-version":
+            check_version(args.version)
+            print(args.version)
+            return 0
+        tracked = [p for p in git("ls-files").split("\n") if p]
+        manifest = build(
+            args.version,
+            ROOT,
+            tracked,
+            Path(args.lambda_dir),
+            Path(args.out),
+            previous_bootstrap_digest=previous_digest(args.version),
+        )
+        print(json.dumps(manifest))
+        return 0
+    except ReleaseError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

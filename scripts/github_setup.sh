@@ -6,6 +6,9 @@
 #     PROJECT_ENV (the contents of project.env; rerun after editing it)
 #   * a ruleset on DEPLOY_GITHUB_BRANCH: changes only through pull requests
 #     that pass the tests (feature branch -> PR -> merge = production deploy)
+#   * auto-merge allowed (patch upgrades in a starter repository use it)
+# REQUIRED_CHECK names the status check the ruleset requires (default: the
+# product repository's "Tests (no AWS)"; the starter passes "Verify release").
 # Needs: gh auth login with admin rights on the repository.
 source "$(dirname "$0")/lib.sh"
 need gh
@@ -44,6 +47,10 @@ if [[ -n "${RUN_SMOKE_TEST:-}" ]]; then
   gh variable set RUN_SMOKE_TEST --repo "$repo" --body "$RUN_SMOKE_TEST"
 fi
 
+log "auto-merge allowed (merges only after the required checks pass)"
+gh api -X PATCH "repos/$repo" -F allow_auto_merge=true >/dev/null
+
+required_check="${REQUIRED_CHECK:-Tests (no AWS)}"
 log "ruleset on '$branch': pull requests with passing tests only"
 ruleset_name="production-branch"
 ruleset_id="$(gh api "repos/$repo/rulesets" --jq ".[] | select(.name == \"$ruleset_name\") | .id")"
@@ -65,7 +72,7 @@ ruleset_body="$(cat <<JSON
     }},
     {"type": "required_status_checks", "parameters": {
       "strict_required_status_checks_policy": false,
-      "required_status_checks": [{"context": "Tests (no AWS)"}]
+      "required_status_checks": [{"context": "$required_check"}]
     }}
   ]
 }

@@ -1,0 +1,80 @@
+name: ci
+
+# Pull requests: download and verify the pinned release, validate project.env
+# and plan with the read-only role. "Verify release" is the check that
+# `make github-setup` makes required on the production branch, so upgrade pull
+# requests merge only when it passes.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bootstrap first
+        # Upgrade pull requests that need the bootstrap re-run carry this label.
+        # The AWS administrator removes it after running `make bootstrap`.
+        if: ${{ contains(github.event.pull_request.labels.*.name, 'needs-bootstrap') }}
+        run: |
+          echo "::error::This release needs the bootstrap re-run. The AWS administrator runs 'make bootstrap' (see the pull request), then removes the needs-bootstrap label."
+          exit 1
+      - name: project.env from repository variable
+        if: ${{ hashFiles('project.env') == '' && vars.PROJECT_ENV != '' }}
+        env:
+          PROJECT_ENV: ${{ vars.PROJECT_ENV }}
+        run: printf '%s\n' "$PROJECT_ENV" > project.env
+      - uses: astral-sh/setup-uv@v6
+      - name: Download the pinned release and check its sha256
+        env:
+          DEVOPS_AGENT_RELEASE_TOKEN: ${{ secrets.DEVOPS_AGENT_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: make fetch
+      - name: Validate project.env (when present)
+        run: |
+          if [ -f project.env ]; then make config; else echo "project.env not created yet (make project.env, then make github-setup)"; fi
+
+  plan:
+    name: Terraform plan (read-only role)
+    needs: verify
+    if: ${{ vars.AWS_PLAN_ROLE_ARN != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEVOPS_AGENT_RELEASE_TOKEN: ${{ secrets.DEVOPS_AGENT_RELEASE_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: project.env from repository variable
+        if: ${{ hashFiles('project.env') == '' && vars.PROJECT_ENV != '' }}
+        env:
+          PROJECT_ENV: ${{ vars.PROJECT_ENV }}
+        run: printf '%s\n' "$PROJECT_ENV" > project.env
+      - uses: astral-sh/setup-uv@v6
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.15"
+          terraform_wrapper: false
+      - name: Download the pinned release
+        run: make fetch
+      - name: Region from project.env
+        id: cfg
+        run: echo "region=$(python3 .release/scripts/config.py get AWS_REGION)" >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ steps.cfg.outputs.region }}
+      - name: Plan
+        env:
+          PLAN_ONLY: "1"
+          DEVOPS_AGENT_GITHUB_TOKEN: ${{ secrets.DEVOPS_AGENT_GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make plan

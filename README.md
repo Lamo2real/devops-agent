@@ -36,8 +36,13 @@ Failures ──► SQS dead-letter queue ──► alarm ──► SNS e-mail
 
 ## Quick start
 
-Onboarding a customer (who does what, admin steps, the checklist):
-[docs/ONBOARDING.md](docs/ONBOARDING.md).
+**Licensed customers do not fork this repository.** They run a thin starter repository
+that pins a published release and upgrades itself through pull requests
+([Releases and the customer starter](#releases-and-the-customer-starter)). Onboarding a
+customer (who does what, admin steps, the checklist): [docs/ONBOARDING.md](docs/ONBOARDING.md).
+
+The steps below run the product straight from a clone of this repository (development,
+the vendor's own demo environment).
 
 Prerequisites: Terraform 1.10 or later, Python 3.10 or later (3.13 recommended), AWS CLI v2,
 `make`, and administrator credentials for the customer account the first time.
@@ -193,6 +198,36 @@ the deploy role, so the role is built so that it cannot hand out more than the s
 
 If the account already has a GitHub OIDC provider, set `CREATE_GITHUB_OIDC_PROVIDER=false`.
 
+## Releases and the customer starter
+
+Customers deploy a **release**, not this repository. Pushing a tag `vX.Y.Z` on `main` runs
+`.github/workflows/release.yml`: `make test`, the Lambda build, then a GitHub Release with
+
+| Asset | Contents |
+| --- | --- |
+| `devops-agent-vX.Y.Z.tar.gz` | Terraform, scripts, skills, `Makefile`, the prebuilt `lambda.zip` and `release.json` |
+| `devops-agent-vX.Y.Z.tar.gz.sha256` | Its checksum |
+| `devops-agent-starter-vX.Y.Z.tar.gz` | The customer starter ([`starter/`](starter)) with `VERSION` pinned to this release and its checksum |
+| `release.json` | Version and the bootstrap digest (fingerprint of `terraform/bootstrap` and `scripts/bootstrap.sh`) |
+
+Archives are reproducible. `scripts/build_lambda.sh` unpacks `lambda.zip` when it runs
+inside a release, so customers deploy exactly the code that was tested. Run the workflow by
+hand (*Run workflow*) for a dry run: same files, kept as a workflow artifact, nothing published.
+
+The starter repository holds `project.env`, `VERSION` (`repository`, `version`, `sha256`)
+and three workflows: `ci.yml` (verify the release, validate, plan), `deploy.yml` (deploy
+the pinned release on merge to `main`) and `upgrade.yml`. Every `make` target in the
+starter downloads the pinned release into `.release/`, checks its sha256 and runs the
+same target there with the customer's `project.env`.
+
+`upgrade.yml` runs on weekday mornings and opens a pull request that bumps `VERSION`, with
+the release notes. Patch releases are labelled `auto-merge` and merge themselves when the
+required `Verify release` check passes; minor and major releases wait for review. When the
+bootstrap digest differs between the pinned and the new release, the pull request is
+labelled `needs-bootstrap`, says at the top that the AWS administrator must run
+`make bootstrap` first, never auto-merges, and its check fails until the label is removed.
+Release notes of such releases say so too. Details: [docs/ONBOARDING.md](docs/ONBOARDING.md#upgrades).
+
 ## Full disks: fixed or escalated
 
 With `DISK_REMEDIATION_ENABLED=true`, a disk alarm is handled end to end. Create the
@@ -314,8 +349,11 @@ terraform/bootstrap/       state bucket + GitHub OIDC roles
 terraform/main/            the agent stack (+ tests/ with mocked providers)
 terraform/modules/         secondary-account-role
 knowledge/                 AGENTS.md, skills, custom agents
+scripts/package_release.py release bundle, checksum and starter archive
+starter/                   the customer repository: VERSION, Makefile, workflows
 tests/                     pytest (API calls validated against the real API model)
-.github/workflows/         ci.yml (test + plan), deploy.yml (deploy via OIDC)
+.github/workflows/         ci.yml (test + plan), deploy.yml (deploy via OIDC),
+                           release.yml (tag vX.Y.Z -> GitHub Release)
 ```
 
 ## Limits and open points

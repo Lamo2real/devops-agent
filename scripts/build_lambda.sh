@@ -8,6 +8,14 @@ log "building Lambda package in ${OUT#$ROOT/}"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
+# A release bundle (starter/) ships the package prebuilt: unpack it instead.
+if [[ -f "$ROOT/lambda.zip" && ! -d "$ROOT/src/devops_agent_lambdas" ]]; then
+  "$PY" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$ROOT/lambda.zip" "$OUT"
+  find "$OUT" -exec touch -t 202001010000 {} +
+  log "Lambda package unpacked from the release ($(du -sh "$OUT" | cut -f1))"
+  exit 0
+fi
+
 if command -v uv >/dev/null 2>&1; then
   uv pip install --quiet --target "$OUT" --python-platform aarch64-manylinux2014 \
     --python-version 3.13 --only-binary :all: -r "$ROOT/src/requirements.txt"

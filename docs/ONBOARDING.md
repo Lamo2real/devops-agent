@@ -9,34 +9,63 @@ and GitHub organization owner on the call.
 | Role | Needed for | How often |
 | --- | --- | --- |
 | **AWS administrator** of the customer account | Bootstrap (step 3), and again when a release says so ([below](#when-the-admin-must-run-the-bootstrap-again)) | Once, then rarely |
-| **GitHub organization owner** | Installing the AWS DevOps Agent GitHub App, approving the fork's environment | Once |
-| **Team lead / product owner** | Choosing repositories, owners and contacts | Once, then as the team changes |
+| **GitHub organization owner** | Installing the AWS DevOps Agent GitHub App, creating the customer repository and its environment | Once |
+| **Team lead / product owner** | Choosing repositories, owners and contacts; reviewing minor and major upgrades | Once, then as the team changes |
 
 After onboarding, every change ships through pull requests to `main`; GitHub Actions
 deploys with keyless OIDC roles. Nobody needs AWS credentials for day-to-day work.
 
+## What the customer gets
+
+Customers do not fork the product. They get a **starter repository**: `project.env`, a
+`VERSION` file that pins a published release, and three workflows. The release (Terraform,
+scripts, skills and the prebuilt Lambda package, one archive with a sha256) is downloaded
+by every workflow run and checked against the checksum pinned in `VERSION`:
+
+| Workflow | When | What |
+| --- | --- | --- |
+| `ci.yml` | Pull requests | Downloads and verifies the pinned release (`Verify release`, the required check), validates `project.env`, read-only plan |
+| `deploy.yml` | Merge to `main` | Deploys the pinned release |
+| `upgrade.yml` | Weekday mornings | Opens a pull request that bumps `VERSION` when a newer release exists ([upgrades](#upgrades)) |
+
+The starter archive is attached to every release as `devops-agent-starter-vX.Y.Z.tar.gz`
+with `VERSION` already pinned to that release; its source is [`starter/`](../starter).
+
 ## Steps
 
-1. **Fork** the product repository into the customer's GitHub organization.
-2. **Fill in `project.env`** (copy `project.env.example`) with the customer:
-   account, region, `DEPLOY_GITHUB_REPOSITORY` (the fork) and the alert e-mails. Check it
-   with `make config`. Optional features stay off for now (step 6).
-3. **Bootstrap, as the AWS administrator.** From a clone of the fork, with admin
-   credentials for the customer account (SSO profiles work):
+1. **Create the customer repository**, private, in the customer's GitHub organization,
+   from the starter archive of the latest release
+   ([releases](https://github.com/Lamo2real/devops-agent/releases)):
+   ```bash
+   gh release download --repo Lamo2real/devops-agent --pattern 'devops-agent-starter-*.tar.gz'
+   ```
+   Unpack it, `git init`, commit, and push it to the new repository.
+2. **Fill in `project.env`** with the customer: `make project.env` creates it from the
+   release's documented example. Set account, region, `DEPLOY_GITHUB_REPOSITORY` (the new
+   repository) and the alert e-mails. Check it with `make config`. Optional features stay
+   off for now (step 7).
+3. **Bootstrap, as the AWS administrator.** From a clone of the customer repository, with
+   admin credentials for the customer account (SSO profiles work):
    ```bash
    AWS_PROFILE=customer-admin make bootstrap
    ```
    This creates the Terraform state bucket, the permissions boundaries and the two
    GitHub Actions roles (deploy and plan). It is the **only** step that needs admin rights,
    because CI must not be able to widen its own permissions.
-4. **Connect GitHub Actions** (needs `gh auth login` as an owner of the fork):
+4. **Connect GitHub Actions** (needs `gh auth login` as an owner of the repository):
    ```bash
    make github-setup
    ```
-5. **First deploy:** commit `project.env` and merge it to `main`. Check the run in the
-   fork's Actions tab, then run `make smoke-test` once to prove an alarm starts an
-   investigation.
-6. **Turn on the features the customer bought**, one pull request each:
+   This creates the deploy environment, makes `Verify release` a required check on
+   `main` and allows auto-merge.
+5. **Let upgrades open pull requests:** add the repository secret `UPGRADE_PR_TOKEN`, a
+   fine-grained token on the customer repository with *Contents* and *Pull requests*
+   read/write. Without it the upgrade pull requests are opened with the default token,
+   their checks do not start, and nothing auto-merges.
+6. **First deploy:** merge `project.env` (or rely on the `PROJECT_ENV` variable that
+   `make github-setup` uploaded) to `main`. Check the run in the Actions tab, then run
+   `make smoke-test` once to prove an alarm starts an investigation.
+7. **Turn on the features the customer bought**, one pull request each:
 
    | Feature | Settings in `project.env` | Also needed |
    | --- | --- | --- |
@@ -44,10 +73,26 @@ deploys with keyless OIDC roles. Nobody needs AWS credentials for day-to-day wor
    | Crew room (web app) | `CREW_ENABLED=true`, `CREW_ADMIN_EMAILS` | Operators accept the invitation e-mail and set up an authenticator app |
    | Full-disk fix | `DISK_REMEDIATION_ENABLED=true`, `FIRST_CONTACT_EMAILS`, optional `OWNER_CONTACTS` | CloudWatch agent `disk_used_percent` alarms named `symptom-…`; tag volumes that may grow `devops-agent-disk-auto-grow=true` and servers `devops-agent-owner=<owner>`; contacts confirm the SNS e-mail |
 
-   If the customer was bootstrapped with an older release, check the next section before
-   merging these.
-7. **Hand over:** show the team the crew room (or the operator web app), where alarms
-   and owner messages arrive, and how to add a repository (`GITHUB_REPOS` or the crew room).
+   If the customer was bootstrapped with an older release, check
+   [the bootstrap section](#when-the-admin-must-run-the-bootstrap-again) before merging these.
+8. **Hand over:** show the team the crew room (or the operator web app), where alarms
+   and owner messages arrive, how to add a repository (`GITHUB_REPOS` or the crew room),
+   and the upgrade pull requests.
+
+## Upgrades
+
+Nobody edits `VERSION` by hand. `upgrade.yml` opens one pull request for the newest
+release, with the notes of every release it skips:
+
+| Release | Label | What happens |
+| --- | --- | --- |
+| Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes; the merge deploys it |
+| Minor or major | `needs-review` | The team lead reviews the notes and merges |
+| Changes the bootstrap stack (any level) | `needs-bootstrap` | **Never auto-merges.** The pull request says so at the top, and `Verify release` fails until the AWS administrator has run the bootstrap and removed the label |
+
+A newer release closes the older upgrade pull request. Closing one unmerged skips that
+release; the next release opens a new one. To roll back, revert the merged upgrade
+pull request: the deploy goes back to the previous release.
 
 ## When the admin must run the bootstrap again
 
@@ -59,8 +104,11 @@ again (same command, safe to repeat; it brings the roles up to date):
 AWS_PROFILE=customer-admin make bootstrap
 ```
 
-Run it **before** merging the pull request that turns the feature on. Releases that need it
-say so in their notes. So far:
+Run it **before** merging the pull request that turns the feature on, or the upgrade pull
+request labelled `needs-bootstrap`: check out that pull request's branch, so the bootstrap
+of the new release is applied, then remove the label. Releases that need it say so in their
+notes; the release workflow detects any change to the bootstrap stack
+(`terraform/bootstrap`, `scripts/bootstrap.sh`) and the upgrade pull request carries it. So far:
 
 | Release | Needs a new bootstrap for |
 | --- | --- |
@@ -74,12 +122,13 @@ deploy job in GitHub Actions; it finishes the rest.
 
 ## Checklist
 
-- [ ] Fork created in the customer's organization
+- [ ] Private repository created from the latest starter archive
 - [ ] `project.env` filled in, `make config` passes
 - [ ] `make bootstrap` run by the AWS administrator
 - [ ] `make github-setup` run, deploy environment approved
+- [ ] `UPGRADE_PR_TOKEN` secret added
 - [ ] First deploy green, `make smoke-test` passed
 - [ ] GitHub App installed with Read and write on the chosen repositories
 - [ ] Optional features turned on (bootstrap re-run first if the release needs it)
 - [ ] Contacts confirmed their SNS subscription e-mails
-- [ ] Team shown where alarms, reviews and owner messages appear
+- [ ] Team shown where alarms, reviews, owner messages and upgrade pull requests appear

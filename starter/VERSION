@@ -1,0 +1,6 @@
+# The AWS DevOps Agent release this repository deploys.
+# The upgrade workflow proposes newer releases as pull requests that change
+# this file. Merging such a pull request deploys the new release.
+repository=Lamo2real/devops-agent
+version=v1.0.0
+sha256=

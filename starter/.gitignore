@@ -1,0 +1,9 @@
+# The pinned release, downloaded by `make fetch` and by the workflows
+.release/
+.release.tmp/
+.upgrade/
+# project.env is uploaded to the repository variable PROJECT_ENV by
+# `make github-setup`. In a private repository you may commit it instead:
+# remove this line.
+project.env
+__pycache__/
