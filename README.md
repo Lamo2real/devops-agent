@@ -36,6 +36,9 @@ Failures ──► SQS dead-letter queue ──► alarm ──► SNS e-mail
 
 ## Quick start
 
+Onboarding a customer (who does what, admin steps, the checklist):
+[docs/ONBOARDING.md](docs/ONBOARDING.md).
+
 Prerequisites: Terraform 1.10 or later, Python 3.10 or later (3.13 recommended), AWS CLI v2,
 `make`, and administrator credentials for the customer account the first time.
 [uv](https://docs.astral.sh/uv/) is used when installed.
@@ -217,8 +220,8 @@ what filled the disk (skill `disk-space`). Nothing is ever deleted or shrunk.
   is never retried, so a volume is resized at most once per alarm.
 - Snapshots are tagged `devops-agent-remediation` and kept; delete them when no
   longer needed.
-- An environment bootstrapped before this feature must apply the bootstrap stack
-  once more.
+- An environment bootstrapped before this feature needs the bootstrap run again by
+  its AWS administrator first ([onboarding](docs/ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again)).
 
 ## Crew room (web app)
 
@@ -249,7 +252,8 @@ the operators in `CREW_ADMIN_EMAILS`; the deploy output `crew_url` is the addres
   http://localhost:8787 against a simulated AWS DevOps Agent.
 - The bootstrap stack grants the deploy role DynamoDB and Cognito rights, and the
   Lambda boundary the rights the app needs. An environment bootstrapped before the
-  crew room must apply the bootstrap stack once more.
+  crew room needs the bootstrap run again by its AWS administrator first
+  ([onboarding](docs/ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again)).
 - `scripts/destroy.sh` deletes the crew's Agent Spaces before the stack.
 
 ## Knowledge as code
