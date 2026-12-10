@@ -221,3 +221,16 @@ def test_crew_needs_operators_and_renders():
     assert out["github_repositories"] == []
     off = c.load(env(CREW_ENABLED="true", CREW_ADMIN_EMAILS="ops@acme.se"))
     assert any("GITHUB_MODE=app" in w for w in off.warnings)
+
+
+def test_disk_remediation_needs_a_contact_and_renders():
+    assert "FIRST_CONTACT_EMAILS" in errors_of(env(DISK_REMEDIATION_ENABLED="true"))
+    assert "OWNER_CONTACTS" in errors_of(env(DISK_REMEDIATION_ENABLED="true", OWNER_CONTACTS="payments"))
+    assert "DISK_GROW_PERCENT" in errors_of(env(DISK_GROW_PERCENT="500"))
+    assert "FIRST_CONTACT_EMAILS" in errors_of(env(DISK_REMEDIATION_ENABLED="true", OWNER_CONTACTS="payments=pay@acme.se"))
+    assert "once" in errors_of(env(FIRST_CONTACT_EMAILS="ops@acme.se", OWNER_CONTACTS="payments=OPS@acme.se"))
+    cfg = c.load(env(DISK_REMEDIATION_ENABLED="true", FIRST_CONTACT_EMAILS="ops@acme.se",
+                     OWNER_CONTACTS="payments=pay@acme.se", DISK_MAX_GIB="500"))
+    out = c.render_tfvars(cfg, resolve_github=False)
+    assert out["disk_remediation_enabled"] is True and out["owner_contacts"] == ["payments=pay@acme.se"]
+    assert out["disk_max_gib"] == 500 and out["disk_grow_percent"] == 50 and out["first_contact_emails"] == ["ops@acme.se"]

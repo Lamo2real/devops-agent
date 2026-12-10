@@ -72,7 +72,7 @@ data "aws_iam_policy_document" "dlq" {
     condition {
       test     = "ArnEquals"
       variable = "aws:SourceArn"
-      values   = [aws_cloudwatch_event_rule.alarm_state.arn, aws_cloudwatch_event_rule.usage_schedule.arn]
+      values   = concat([aws_cloudwatch_event_rule.alarm_state.arn, aws_cloudwatch_event_rule.usage_schedule.arn], aws_cloudwatch_event_rule.disk[*].arn)
     }
   }
 }

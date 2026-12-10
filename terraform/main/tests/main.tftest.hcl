@@ -328,3 +328,40 @@ run "crew_room_off_by_default" {
     error_message = "Nothing of the crew room is created unless CREW_ENABLED=true."
   }
 }
+
+run "disk_remediation" {
+  command = plan
+  variables {
+    disk_remediation_enabled = true
+    first_contact_emails     = ["oncall@acme.se"]
+    owner_contacts           = ["payments=pay-lead@acme.se", "web=web@acme.se"]
+  }
+  assert {
+    condition     = aws_lambda_function.disk[0].handler == "devops_agent_lambdas.disk_remediation.handler" && aws_lambda_function_event_invoke_config.disk[0].maximum_retry_attempts == 0
+    error_message = "The disk remediation runs in its own Lambda and is never retried (a retry could resize twice)."
+  }
+  assert {
+    condition     = length(aws_sns_topic_subscription.first_contacts) == 1 && length(aws_sns_topic_subscription.owners) == 2
+    error_message = "First contacts get every message, owners their own."
+  }
+  assert {
+    condition     = jsondecode(aws_sns_topic_subscription.owners["payments=pay-lead@acme.se"].filter_policy).owner[0] == "payments"
+    error_message = "Owners only get messages about their own servers."
+  }
+  assert {
+    condition     = alltrue([for st in data.aws_iam_policy_document.disk[0].statement : anytrue([for c in st.condition : c.variable == "aws:ResourceTag/devops-agent-disk-auto-grow" && contains(c.values, "true")]) if contains(st.actions, "ec2:ModifyVolume")])
+    error_message = "Only volumes tagged devops-agent-disk-auto-grow=true can be resized."
+  }
+  assert {
+    condition     = strcontains(aws_cloudwatch_event_rule.disk[0].event_pattern, "disk_used_percent")
+    error_message = "Only disk usage alarms start the remediation."
+  }
+}
+
+run "disk_remediation_off_by_default" {
+  command = plan
+  assert {
+    condition     = length(aws_lambda_function.disk) == 0 && length(aws_ssm_document.disk_grow) == 0 && length(aws_sns_topic.owners) == 0
+    error_message = "Nothing of the disk remediation is created unless DISK_REMEDIATION_ENABLED=true."
+  }
+}
