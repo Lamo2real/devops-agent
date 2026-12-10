@@ -239,3 +239,51 @@ variable "crew_admin_emails" {
     error_message = "crew_admin_emails: every entry must be an e-mail address."
   }
 }
+
+# --- Disk remediation -----------------------------------------------------------------
+
+variable "disk_remediation_enabled" {
+  type        = bool
+  description = "Grow EBS volumes tagged devops-agent-disk-auto-grow=true when their disk_used_percent alarm fires, else tell the owner."
+  default     = false
+}
+
+variable "disk_grow_percent" {
+  type        = number
+  description = "How much a volume grows per remediation, in percent of its size."
+  default     = 50
+  validation {
+    condition     = var.disk_grow_percent >= 10 && var.disk_grow_percent <= 200
+    error_message = "disk_grow_percent: between 10 and 200."
+  }
+}
+
+variable "disk_max_gib" {
+  type        = number
+  description = "Never grow a volume beyond this size (GiB); a volume tag devops-agent-disk-max-gib can lower it."
+  default     = 2048
+  validation {
+    condition     = var.disk_max_gib >= 1 && var.disk_max_gib <= 65536
+    error_message = "disk_max_gib: between 1 and 65536."
+  }
+}
+
+variable "first_contact_emails" {
+  type        = list(string)
+  description = "Get every disk remediation message (what was done, or what needs doing)."
+  default     = []
+  validation {
+    condition     = alltrue([for e in var.first_contact_emails : can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", e))])
+    error_message = "first_contact_emails: every entry must be an e-mail address."
+  }
+}
+
+variable "owner_contacts" {
+  type        = list(string)
+  description = "owner=email entries: messages about servers tagged devops-agent-owner=<owner> go to that address."
+  default     = []
+  validation {
+    condition     = alltrue([for e in var.owner_contacts : can(regex("^[A-Za-z0-9_.-]{1,64}=[^@\\s=]+@[^@\\s]+\\.[^@\\s]+$", e))])
+    error_message = "owner_contacts: every entry must look like team-a=lead@example.com."
+  }
+}

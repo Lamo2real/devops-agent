@@ -190,6 +190,34 @@ the deploy role, so the role is built so that it cannot hand out more than the s
 
 If the account already has a GitHub OIDC provider, set `CREATE_GITHUB_OIDC_PROVIDER=false`.
 
+## Full disks: fixed or escalated
+
+With `DISK_REMEDIATION_ENABLED=true`, a disk alarm is handled end to end. Create the
+alarm on the CloudWatch agent metric `disk_used_percent` (dimensions `InstanceId` and
+`path`, for example threshold 90) and name it with one of `ALARM_NAME_PREFIXES`.
+
+| The disk | What happens |
+| --- | --- |
+| EBS volume tagged `devops-agent-disk-auto-grow=true` | Snapshot first (point-in-time copy), then the volume grows in place by `DISK_GROW_PERCENT` (EBS Elastic Volumes: no data is moved, the server keeps running), then the partition and file system grow. The owner gets what was done, before and after. |
+| Not tagged, at its cap (`DISK_MAX_GIB` or tag `devops-agent-disk-max-gib`), resized in the last 6 hours, LVM, not EBS, Windows | Nothing is changed. The owner gets a summary: how full, the largest folders, why it was not grown and what to do. |
+
+In both cases the alarm also starts an AWS DevOps Agent investigation, which looks for
+what filled the disk (skill `disk-space`). Nothing is ever deleted or shrunk.
+
+- **Who is told:** `FIRST_CONTACT_EMAILS` get every message. `OWNER_CONTACTS`
+  (`owner=email`) get messages about servers or volumes tagged
+  `devops-agent-owner=<owner>`. Each address confirms an SNS subscription e-mail once.
+- **Needs on the servers:** the SSM agent online (Linux), and `growpart`
+  (cloud-utils) for partitioned disks; ext4 and XFS are supported.
+- **Guardrails:** volumes can only be resized and snapshotted when they carry the
+  tag (enforced by IAM, not only by the code); the function can run only the
+  project's two SSM documents (one read-only, one that only grows file systems); it
+  is never retried, so a volume is resized at most once per alarm.
+- Snapshots are tagged `devops-agent-remediation` and kept; delete them when no
+  longer needed.
+- An environment bootstrapped before this feature must apply the bootstrap stack
+  once more.
+
 ## Crew room (web app)
 
 An optional app, hosted in the same AWS account, where operators manage a crew of

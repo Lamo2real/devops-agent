@@ -182,6 +182,45 @@ data "aws_iam_policy_document" "lambda_boundary" {
     ]
     resources = ["*"]
   }
+  # Disk remediation (terraform/main/disk.tf): grows only EBS volumes their
+  # owners tagged devops-agent-disk-auto-grow=true, after a snapshot, and runs
+  # only the project's own SSM documents.
+  statement {
+    sid = "DiskLook"
+    actions = [
+      "ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeVolumesModifications", "ec2:DescribeSnapshots",
+      "ssm:GetCommandInvocation",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "DiskTaggedVolumes"
+    actions   = ["ec2:CreateSnapshot", "ec2:ModifyVolume"]
+    resources = ["arn:${local.partition}:ec2:${var.aws_region}:${local.account}:volume/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/devops-agent-disk-auto-grow"
+      values   = ["true"]
+    }
+  }
+  statement {
+    sid       = "DiskSnapshots"
+    actions   = ["ec2:CreateSnapshot", "ec2:CreateTags"]
+    resources = ["arn:${local.partition}:ec2:${var.aws_region}::snapshot/*"]
+  }
+  statement {
+    sid     = "DiskDocuments"
+    actions = ["ssm:SendCommand"]
+    resources = [
+      "arn:${local.partition}:ssm:${var.aws_region}:${local.account}:document/${local.name_prefix}-*",
+      "arn:${local.partition}:ec2:${var.aws_region}:${local.account}:instance/*",
+    ]
+  }
+  statement {
+    sid       = "DiskOwners"
+    actions   = ["sns:Publish"]
+    resources = ["arn:${local.partition}:sns:${var.aws_region}:${local.account}:${local.name_prefix}-*"]
+  }
   # Crew app (terraform/main/crew.tf): creates and manages Agent Spaces for the
   # agents a signed-in operator recruits, keeps its board in one DynamoDB
   # table and runs chats asynchronously by invoking itself.
@@ -427,6 +466,13 @@ data "aws_iam_policy_document" "deploy" {
     ]
   }
   statement {
+    sid = "ProjectSsmDocuments"
+    actions = ["ssm:CreateDocument", "ssm:UpdateDocument", "ssm:UpdateDocumentDefaultVersion", "ssm:DeleteDocument",
+      "ssm:DescribeDocument", "ssm:GetDocument", "ssm:DescribeDocumentPermission", "ssm:AddTagsToResource",
+    "ssm:RemoveTagsFromResource", "ssm:ListTagsForResource"]
+    resources = ["arn:${local.partition}:ssm:${var.aws_region}:${local.account}:document/${local.name_prefix}-*"]
+  }
+  statement {
     sid       = "ProjectTables"
     actions   = ["dynamodb:*"]
     resources = [local.table_glob]
@@ -564,6 +610,7 @@ data "aws_iam_policy_document" "plan" {
       "dynamodb:ListTagsOfResource",
       "cognito-idp:DescribeUserPool", "cognito-idp:DescribeUserPoolClient", "cognito-idp:GetUserPoolMfaConfig",
       "cognito-idp:AdminGetUser", "cognito-idp:ListTagsForResource",
+      "ssm:DescribeDocument", "ssm:GetDocument", "ssm:DescribeDocumentPermission", "ssm:ListTagsForResource",
       "events:DescribeRule", "events:ListTargetsByRule", "events:ListTagsForResource",
       "logs:DescribeLogGroups", "logs:ListTagsForResource", "logs:ListTagsLogGroup",
       "sqs:GetQueueAttributes", "sqs:GetQueueUrl", "sqs:ListQueueTags",

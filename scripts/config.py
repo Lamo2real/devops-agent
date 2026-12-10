@@ -159,6 +159,12 @@ SCHEMA: list[Var] = [
     Var("WEEKLY_REPORT_ENABLED", kind="bool", default="false"),
     Var("CREW_ENABLED", kind="bool", default="false"),
     Var("CREW_ADMIN_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+"),
+    Var("DISK_REMEDIATION_ENABLED", kind="bool", default="false"),
+    Var("DISK_GROW_PERCENT", kind="int", default="50"),
+    Var("DISK_MAX_GIB", kind="int", default="2048"),
+    Var("FIRST_CONTACT_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+"),
+    Var("OWNER_CONTACTS", kind="list", default="", pattern=r"[A-Za-z0-9_.-]{1,64}=[^@\s,=]+@[^@\s,]+\.[^@\s,]+",
+        help="owner=email, e.g. team-a=lead@example.com"),
 ]
 SCHEMA_BY_KEY = {v.key: v for v in SCHEMA}
 
@@ -265,6 +271,12 @@ def load(env: dict[str, str]) -> Config:
         warnings.append("GITHUB_SERVICE_ID is ignored unless GITHUB_MODE=app")
     if values["CREW_ENABLED"] and not values["CREW_ADMIN_EMAILS"]:
         errors.append("CREW_ADMIN_EMAILS: list at least one operator when CREW_ENABLED=true (nobody could sign in)")
+    if not 10 <= values["DISK_GROW_PERCENT"] <= 200:
+        errors.append("DISK_GROW_PERCENT: between 10 and 200")
+    if not 1 <= values["DISK_MAX_GIB"] <= 65536:
+        errors.append("DISK_MAX_GIB: between 1 and 65536")
+    if values["DISK_REMEDIATION_ENABLED"] and not (values["FIRST_CONTACT_EMAILS"] or values["OWNER_CONTACTS"]):
+        errors.append("FIRST_CONTACT_EMAILS: list at least one contact when DISK_REMEDIATION_ENABLED=true (nobody would hear about full disks)")
     if values["CREW_ENABLED"] and values["GITHUB_MODE"] != "app":
         warnings.append("CREW_ENABLED without GITHUB_MODE=app: agents can be deployed and chat about AWS, but not work on repositories")
     if not 1 <= values["DEDUP_WINDOW_MINUTES"] <= 10080:
@@ -480,6 +492,11 @@ def render_tfvars(
         "weekly_report_enabled": cfg["WEEKLY_REPORT_ENABLED"],
         "crew_enabled": cfg["CREW_ENABLED"],
         "crew_admin_emails": cfg["CREW_ADMIN_EMAILS"],
+        "disk_remediation_enabled": cfg["DISK_REMEDIATION_ENABLED"],
+        "disk_grow_percent": cfg["DISK_GROW_PERCENT"],
+        "disk_max_gib": cfg["DISK_MAX_GIB"],
+        "first_contact_emails": cfg["FIRST_CONTACT_EMAILS"],
+        "owner_contacts": cfg["OWNER_CONTACTS"],
         "tags": common_tags(cfg),
     }
 
