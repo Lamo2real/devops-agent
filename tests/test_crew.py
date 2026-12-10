@@ -260,5 +260,136 @@ def test_failed_chat_turn_is_shown_and_frees_the_agent(d):
 
 
 def test_agent_ids_are_validated(d):
-    assert call("GET", "/api/agents/../../x/messages")[0] == 404
-    assert call("PUT", "/api/agents/notanid", {})[0] == 404
+    # Ids that match the routes but are not agent ids (32 hex characters).
+    for path in ("/api/agents/..%2F..%2Fx/messages", "/api/agents/NOTHEX0000000000000000000000000000/messages"):
+        status, body, _ = call("GET", path)
+        assert (status, body["error"]) == (404, "no such agent")
+    assert call("PUT", "/api/agents/notanid", {})[1]["error"] == "no such agent"
+
+
+def test_chat_poll_returns_lines_from_the_given_key(d):
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    call("POST", f"/api/agents/{agent['id']}/messages", {"text": "one"})
+    first = call("GET", f"/api/agents/{agent['id']}/messages")[1]["messages"]
+    since = call("GET", f"/api/agents/{agent['id']}/messages", query={"after": first[1]["key"]})[1]["messages"]
+    assert [m["key"] for m in since] == [first[1]["key"]]
+
+
+# --- apply edge cases ---------------------------------------------------------------------------
+
+def test_failed_removal_keeps_the_id_and_retries(d):
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"skills": ["repo-maintenance"], "repos": ["devops-agent-demo-app"]})
+    d["devops"].fail_on = "delete_asset"
+    assert call("PUT", f"/api/agents/{agent['id']}", {"skills": []})[0] == 502
+    stale = d["store"].get("AGENT", agent["id"])["applied"]["staleAssets"]
+    assert len(stale) == 1
+    d["devops"].fail_on = None
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
+    deleted = [c["assetId"] for n, c in d["devops"].calls if n == "delete_asset"]
+    assert deleted[-1] == stale[0]
+    assert d["store"].get("AGENT", agent["id"])["applied"]["staleAssets"] == []
+
+
+def test_changed_skill_text_is_uploaded_again(d):
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"skills": ["repo-maintenance"], "repos": ["devops-agent-demo-app"]})
+    skills = app.available_skills()
+    skills["repo-maintenance"]["content"] += "\nNew rule."
+    d["skills"] = lambda: skills
+    before = d["devops"].names().count("create_asset")
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
+    assert d["devops"].names().count("create_asset") == before + 1
+    assert d["devops"].names()[-1] == "delete_asset"
+
+
+def test_association_made_before_a_crash_is_reused(d):
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    record = d["store"].get("AGENT", agent["id"])
+    record["applied"]["repos"] = {}  # as if the save after associate_service never happened
+    d["store"].set_fields("AGENT", agent["id"], {"applied": record["applied"]})
+    associations = d["devops"].names().count("associate_service")
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
+    assert d["devops"].names().count("associate_service") == associations
+    assert "update_association" in d["devops"].names()
+
+
+def test_unexpected_error_marks_the_agent_failed_and_frees_it(d):
+    agent = recruit()
+    def boom(*args, **kwargs):
+        raise KeyError("surprise")
+    d["devops"].create_agent_space = boom
+    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 500
+    record = d["store"].get("AGENT", agent["id"])
+    assert record["status"] == "error" and not record["applying"]
+
+
+def test_operator_app_validation_error_is_retried_later(d):
+    agent = recruit()
+    d["devops"].fail_on = "enable_operator_app"
+    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 200
+    assert not d["store"].get("AGENT", agent["id"])["applied"].get("operatorApp")
+    d["devops"].fail_on = None
+    call("PUT", f"/api/agents/{agent['id']}", {})
+    assert d["store"].get("AGENT", agent["id"])["applied"]["operatorApp"] is True
+
+
+# --- token signatures ---------------------------------------------------------------------------
+
+def _prime(bits, rng):
+    while True:
+        n = rng.getrandbits(bits) | (1 << bits - 1) | 1
+        if all(pow(a, n - 1, n) == 1 for a in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)):
+            return n
+
+
+def _rsa_key():
+    import random
+    rng = random.Random(7)
+    e = 65537
+    while True:
+        p, q = _prime(1024, rng), _prime(1024, rng)
+        phi = (p - 1) * (q - 1)
+        if p != q and phi % e:
+            return p * q, e, pow(e, -1, phi)
+
+
+def _sign(n, dkey, header, claims):
+    import hashlib
+    enc = lambda obj: base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+    signed = f"{enc(header)}.{enc(claims)}"
+    size = (n.bit_length() + 7) // 8
+    digest = auth.SHA256_PREFIX + hashlib.sha256(signed.encode()).digest()
+    block = b"\x00\x01" + b"\xff" * (size - 3 - len(digest)) + b"\x00" + digest
+    sig = pow(int.from_bytes(block, "big"), dkey, n).to_bytes(size, "big")
+    return signed + "." + base64.urlsafe_b64encode(sig).decode().rstrip("=")
+
+
+def test_only_tokens_signed_by_the_pool_pass(d):
+    n, e, dkey = _rsa_key()
+    b64 = lambda i: base64.urlsafe_b64encode(i.to_bytes((i.bit_length() + 7) // 8, "big")).decode().rstrip("=")
+    fetched = []
+    jwks = {"keys": [{"kid": "k1", "kty": "RSA", "alg": "RS256", "n": b64(n), "e": b64(e)}]}
+    auth._JWKS.update(keys={}, at=0.0)
+    d["check_signature"] = auth.jwks_signature_check(lambda issuer: fetched.append(issuer) or jwks)
+    claims = {"iss": "https://cognito-idp.eu-north-1.amazonaws.com/eu-north-1_dev", "client_id": "devclient",
+              "token_use": "access", "exp": time.time() + 600}
+    good = _sign(n, dkey, {"alg": "RS256", "kid": "k1"}, claims)
+    assert call("GET", "/api/board", token=good)[0] == 200
+    head, body, sig = good.split(".")
+    tampered = _sign(n, dkey, {"alg": "RS256", "kid": "k1"}, {**claims, "exp": claims["exp"] + 1}).split(".")[1]
+    assert call("GET", "/api/board", token=f"{head}.{tampered}.{sig}")[0] == 401
+    assert call("GET", "/api/board", token=f"{head}.{body}.{sig[:-4]}AAAA")[0] == 401
+    none_alg = base64.urlsafe_b64encode(json.dumps({"alg": "none", "kid": "k1"}).encode()).decode().rstrip("=")
+    assert call("GET", "/api/board", token=f"{none_alg}.{body}.")[0] == 401
+    assert fetched == [claims["iss"]]  # keys fetched once
+    auth._JWKS.update(keys={}, at=0.0)
+
+
+def test_unverified_email_is_not_an_identity(d):
+    d["get_user"] = lambda token: {"Username": "sub-123", "UserAttributes": [
+        {"Name": "email", "Value": "boss@example.com"}, {"Name": "email_verified", "Value": "false"}]}
+    agent = recruit()
+    assert d["store"].get("AGENT", agent["id"])["createdBy"] == "sub-123"

@@ -129,7 +129,9 @@ async function cognito(action, body) {
       TooManyRequestsException: "Too many tries. Wait a minute and try again.",
       LimitExceededException: "Too many tries. Wait a minute and try again.",
     };
-    throw new Error(known[type] || data.message || "Sign-in failed.");
+    const error = new Error(known[type] || data.message || "Sign-in failed.");
+    error.type = type;
+    throw error;
   }
   return data;
 }
@@ -156,7 +158,12 @@ function renderStart() {
     event.preventDefault();
     if (s.busy) return;
     s.busy = true; s.error = ""; renderStart();
-    try { await fn(new FormData(event.target)); } catch (e) { s.error = e.message; }
+    try { await fn(new FormData(event.target)); } catch (e) {
+      // Cognito's sign-in session lasts 3 minutes; after that only a fresh start works.
+      if (s.step !== "signin" && e.type === "NotAuthorizedException") {
+        s.step = "signin"; s.session = ""; s.error = "Your sign-in timed out. Enter your e-mail and password again.";
+      } else s.error = e.message;
+    }
     s.busy = false;
     if (!session.access) renderStart();
   };
@@ -256,6 +263,7 @@ async function onVerifyTotp(form) {
   const verified = await cognito("VerifySoftwareToken", {
     Session: signin.session, UserCode: String(form.get("code")).trim(), FriendlyDeviceName: "Crew Room",
   });
+  signin.session = verified.Session || signin.session;
   await handleChallenge(await cognito("RespondToAuthChallenge", {
     ClientId: config.clientId, ChallengeName: "MFA_SETUP", Session: verified.Session,
     ChallengeResponses: { USERNAME: signin.email },
@@ -269,10 +277,16 @@ async function onMfa(form) {
   }));
 }
 
-async function signOut() {
-  const token = session.refresh;
+function leaveRoom() {
   session.clear();
   stopPolling();
+  cancelDrag();
+  Object.assign(state, { board: null, selected: null, draft: null, deploying: null, recruiting: false, recruitBusy: false, importOpen: false, chat: {} });
+}
+
+async function signOut() {
+  const token = session.refresh;
+  leaveRoom();
   if (token) cognito("RevokeToken", { ClientId: config.clientId, Token: token }).catch(() => {});
   signin.step = "start";
   renderStart();
@@ -291,7 +305,7 @@ async function api(method, path, body) {
     });
     if (res.status === 401 && attempt === 0 && (await refreshTokens())) continue;
     if (res.status === 401) {
-      session.clear(); stopPolling(); signin.step = "signin"; signin.error = "Your session ended. Sign in again."; renderStart();
+      leaveRoom(); signin.step = "signin"; signin.error = "Your session ended. Sign in again."; renderStart();
       throw new ApiError("signed out");
     }
     const data = await res.json().catch(() => ({}));
@@ -309,6 +323,7 @@ const state = {
   draft: null,      // loadout being edited for the selected agent
   deploying: null,  // agent id
   recruiting: false,
+  recruitBusy: false,
   dismissArm: false,
   chat: {},         // agent id -> {lines: Map(key -> line), busy}
   importOpen: false,
@@ -363,14 +378,28 @@ async function startRoom() {
 }
 
 let lastSheetKey = "";
+// Fields whose text lives only in the page (not in state.draft): kept across re-renders.
+const FREE_TEXT = ["recruit", "talk", "import-name", "import-id"];
+
+// Identifies an element across re-renders: its data-keep, else what it is and where.
+function focusKey(el) {
+  if (!el || el === document.body || !$app.contains(el)) return null;
+  if (el.dataset.keep) return `keep:${el.dataset.keep}`;
+  const at = el.closest("[data-agent]")?.dataset.agent || el.closest("[data-repo]")?.dataset.repo || el.closest("[role=dialog], .sheet, .hud")?.className || "";
+  return [el.tagName, at, el.getAttribute("aria-label") || el.textContent.trim().slice(0, 40)].join("|");
+}
 
 function renderRoom() {
-  if (!state.board) return;
+  if (!state.board || !session.access) return;
+  const typed = {};
+  for (const el of $app.querySelectorAll("[data-keep]")) if (FREE_TEXT.includes(el.dataset.keep) && el.value) typed[el.dataset.keep] = el.value;
+  const focused = document.activeElement;
+  const focus = focusKey(focused);
+  const selection = focused && "selectionStart" in focused ? [focused.selectionStart, focused.selectionEnd] : null;
   // Keep the sheet's scroll position only while the same agent and tab stay open.
   const sheetKey = `${state.selected}:${state.tab}`;
   const keepScroll = sheetKey === lastSheetKey ? document.querySelector(".sheet-body")?.scrollTop : undefined;
   lastSheetKey = sheetKey;
-  const active = document.activeElement?.dataset?.keep;
   $app.replaceChildren(h("div", { class: "room" },
     renderHud(),
     h("div", { class: `stage ${state.selected ? "with-sheet" : ""}` },
@@ -381,7 +410,17 @@ function renderRoom() {
     state.importOpen ? renderImport() : null,
   ));
   if (keepScroll !== undefined) { const body = document.querySelector(".sheet-body"); if (body) body.scrollTop = keepScroll; }
-  if (active) document.querySelector(`[data-keep="${active}"]`)?.focus();
+  for (const [key, value] of Object.entries(typed)) {
+    const el = $app.querySelector(`[data-keep="${key}"]`);
+    if (el && !el.value) el.value = value;
+  }
+  if (focus) {
+    const again = [...$app.querySelectorAll("button, input, textarea, a, [tabindex]")].find((el) => focusKey(el) === focus);
+    if (again) {
+      again.focus({ preventScroll: true });
+      if (selection && "setSelectionRange" in again) { try { again.setSelectionRange(...selection); } catch { /* not a text field */ } }
+    }
+  }
 }
 
 function renderHud() {
@@ -425,7 +464,7 @@ function renderBarracks() {
         h("label", { class: "sr", for: "recruit-name" }, "Agent name"),
         h("input", { id: "recruit-name", class: "input", name: "name", placeholder: "Name", maxlength: 24, required: true, autofocus: true, "data-keep": "recruit" }),
         h("div", { class: "foot-row" },
-          h("button", { class: "btn go small", type: "submit" }, "Recruit"),
+          h("button", { class: "btn go small", type: "submit", disabled: state.recruitBusy }, state.recruitBusy ? "Recruiting…" : "Recruit"),
           h("button", { class: "btn ghost small", type: "button", onclick: () => { state.recruiting = false; renderRoom(); } }, "Cancel")))
     : agents.length < 12 && h("button", { class: "recruit-slot", onclick: () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); } },
         agentSprite({ size: 56, ghost: true }), "Recruit agent");
@@ -479,7 +518,7 @@ function renderMap() {
     h("div", { class: "map-head" },
       h("div", null, h("h2", null, "Repositories"),
         h("p", null, github.owner ? `Repos from ${github.owner} your crew can work on. Drag an agent onto one, pick its skills, then deploy.` : "Set GITHUB_OWNER in project.env to import repositories.")),
-      github.owner ? h("button", { class: "btn", onclick: () => { state.importOpen = true; renderRoom(); } }, svg(ICON.plus), "Import repo") : null),
+      github.owner ? h("button", { class: "btn", onclick: openImport }, svg(ICON.plus), "Import repo") : null),
     github.connected ? null : h("div", { class: "banner", role: "note" },
       h("p", null, "GitHub is not connected to AWS DevOps Agent yet. Agents can still be deployed and answer questions about your AWS account, but they can only work on repositories once GITHUB_MODE=app is deployed with the GitHub App installed (Read and write).")),
     h("div", { class: "islands" },
@@ -487,7 +526,7 @@ function renderMap() {
       repos.length === 0 && github.owner
         ? h("div", { class: "import-island" },
             h("p", null, "No repositories on the map yet."),
-            h("button", { class: "btn go", onclick: () => { state.importOpen = true; renderRoom(); } }, "Import your first repo"))
+            h("button", { class: "btn go", onclick: openImport }, "Import your first repo"))
         : null),
   );
 }
@@ -691,14 +730,22 @@ function unassign(agentId, repo) {
 
 async function onRecruit(event) {
   event.preventDefault();
+  if (state.recruitBusy) return;
   const name = String(new FormData(event.target).get("name")).trim();
+  state.recruitBusy = true;
+  renderRoom();
   try {
     const agent = await api("POST", "/api/agents", { name });
     state.recruiting = false;
+    state.recruitBusy = false;
     state.board.agents.push(agent);
     select(agent.id, "loadout");
     toast(`${agent.name} joined the crew. Drag them onto a repository.`, "good");
-  } catch (e) { toast(e.message, "bad"); }
+  } catch (e) {
+    state.recruitBusy = false;
+    renderRoom();
+    if (e.message !== "signed out") toast(e.message, "bad");
+  }
 }
 
 async function deploy(agentId) {
@@ -711,7 +758,9 @@ async function deploy(agentId) {
     const updated = await api("PUT", `/api/agents/${agentId}`, {
       name: draft.name.trim(), skills: draft.skills, orders: draft.orders, codeReview: draft.codeReview, repos: draft.repos,
     });
-    Object.assign(agent, updated);
+    // The board may have been replaced by a poll while deploying.
+    const i = state.board.agents.findIndex((a) => a.id === agentId);
+    if (i >= 0) state.board.agents[i] = updated;
     toast(`${updated.name} is live${updated.deployedRepos.length ? ` on ${updated.deployedRepos.join(", ")}` : ""}.`, "good");
     state.deploying = null;
     renderRoom();
@@ -743,6 +792,8 @@ async function removeRepo(name, button) {
   try {
     await api("DELETE", `/api/repos/${encodeURIComponent(name)}`);
     state.board.repos = state.board.repos.filter((r) => r.name !== name);
+    const row = importState.repos?.find((r) => r.name === name);
+    if (row) row.imported = false;
     renderRoom();
   } catch (e) { toast(e.message, "bad"); }
 }
@@ -751,16 +802,31 @@ async function removeRepo(name, button) {
 
 const importState = { loading: false, repos: null, error: "" };
 
+function openImport() {
+  // Ask GitHub again each time: the list may have changed, or the last try failed.
+  Object.assign(importState, { loading: false, repos: null, error: "" });
+  state.importOpen = true;
+  renderRoom();
+  document.querySelector(".drawer button")?.focus();
+}
+
+function closeImport() {
+  state.importOpen = false;
+  renderRoom();
+  document.querySelector(".map-head .btn")?.focus();
+}
+
+window.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.importOpen) closeImport(); });
+
 function renderImport() {
   if (!importState.repos && !importState.loading && !importState.error) loadImportable();
-  const close = () => { state.importOpen = false; renderRoom(); };
+  const close = closeImport;
   const rows = (importState.repos || []).map((r) => h("div", { class: "repo-row" },
     h("div", null, h("strong", null, r.name), h("span", null, r.description || r.language || "No description")),
     r.imported ? h("span", { class: "label" }, "On the map")
       : h("button", { class: "btn small", onclick: (e) => importRepo({ name: r.name }, e.currentTarget) }, "Import")));
 
-  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) close(); },
-    onkeydown: (e) => { if (e.key === "Escape") close(); } },
+  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) close(); } },
     h("div", { class: "drawer frame", role: "dialog", "aria-modal": "true", "aria-label": "Import repositories" },
       h("header", null, h("h2", null, `Import from ${state.board.github.owner}`), h("button", { class: "btn ghost small", onclick: close }, "Done")),
       h("div", { class: "drawer-body" },
@@ -772,10 +838,10 @@ function renderImport() {
         h("form", { class: "manual", style: "width:100%", onsubmit: (e) => {
           e.preventDefault();
           const f = new FormData(e.target);
-          importRepo({ name: String(f.get("name")).trim(), id: String(f.get("id")).trim() || undefined }, e.target.querySelector("button"));
+          importRepo({ name: String(f.get("name")).trim(), id: String(f.get("id")).trim() || undefined }, e.target.querySelector("button"), e.target);
         } },
-          h("input", { class: "input", name: "name", placeholder: "Private repo name", required: true, "aria-label": "Private repository name" }),
-          h("input", { class: "input num", name: "id", placeholder: "Repo id", inputmode: "numeric", "aria-label": "Repository id", pattern: "[0-9]+" }),
+          h("input", { class: "input", name: "name", placeholder: "Private repo name", required: true, "aria-label": "Private repository name", "data-keep": "import-name" }),
+          h("input", { class: "input num", name: "id", placeholder: "Repo id", inputmode: "numeric", "aria-label": "Repository id", pattern: "[0-9]+", "data-keep": "import-id" }),
           h("button", { class: "btn", type: "submit" }, "Add")))));
 }
 
@@ -787,15 +853,16 @@ async function loadImportable() {
   if (state.importOpen) renderRoom();
 }
 
-async function importRepo(body, button) {
+async function importRepo(body, button, form) {
   if (button) { button.disabled = true; button.textContent = "Importing…"; }
   try {
     const repo = await api("POST", "/api/repos", body);
     state.board.repos.push(repo);
     const row = importState.repos?.find((r) => r.name === repo.name);
     if (row) row.imported = true;
+    form?.reset();
     toast(`${repo.name} is on the map.`, "good");
-  } catch (e) { toast(e.message, "bad"); }
+  } catch (e) { if (e.message !== "signed out") toast(e.message, "bad"); }
   renderRoom();
 }
 
@@ -900,7 +967,8 @@ let boardTimer = null;
 async function refreshBoard() {
   try {
     const board = await api("GET", "/api/board");
-    const typing = ["orders", "name", "talk", "recruit"].includes(document.activeElement?.dataset?.keep);
+    if (!session.access) return;
+    const typing = ["orders", "name"].includes(document.activeElement?.dataset?.keep);
     state.board = board;
     if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
     if (!drag && !typing && !state.deploying) renderRoom();

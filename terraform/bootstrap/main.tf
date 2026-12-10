@@ -432,16 +432,35 @@ data "aws_iam_policy_document" "deploy" {
     resources = [local.table_glob]
   }
   # Cognito user pool ARNs carry a random id, not the project name, so the
-  # crew app's sign-in pool can only be scoped to this account and region.
+  # crew app's sign-in pool is scoped by its tag devops-agent-crew=<prefix>:
+  # created only with the tag, managed only while it has it.
   statement {
     sid       = "CrewSignInCreate"
     actions   = ["cognito-idp:CreateUserPool"]
     resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
   }
   statement {
-    sid       = "CrewSignInManage"
-    actions   = ["cognito-idp:*"]
+    sid = "CrewSignInManage"
+    actions = [
+      "cognito-idp:DescribeUserPool", "cognito-idp:UpdateUserPool", "cognito-idp:DeleteUserPool",
+      "cognito-idp:GetUserPoolMfaConfig", "cognito-idp:SetUserPoolMfaConfig",
+      "cognito-idp:CreateUserPoolClient", "cognito-idp:DescribeUserPoolClient",
+      "cognito-idp:UpdateUserPoolClient", "cognito-idp:DeleteUserPoolClient",
+      "cognito-idp:AdminCreateUser", "cognito-idp:AdminGetUser", "cognito-idp:AdminUpdateUserAttributes",
+      "cognito-idp:AdminDeleteUser", "cognito-idp:AdminEnableUser", "cognito-idp:AdminDisableUser",
+      "cognito-idp:TagResource", "cognito-idp:UntagResource", "cognito-idp:ListTagsForResource",
+    ]
     resources = ["arn:${local.partition}:cognito-idp:${var.aws_region}:${local.account}:userpool/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
   }
   statement {
     sid = "DescribeOnly"

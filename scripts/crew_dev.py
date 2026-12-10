@@ -49,8 +49,10 @@ class FakeStore:
     def __init__(self) -> None:
         self.items: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def list(self, pk: str, after: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
-        out = [dict(v) for (p, s), v in sorted(self.items.items()) if p == pk and (after is None or s > after)]
+    def list(self, pk: str, after: str | None = None, limit: int | None = None,
+             since: str | None = None, newest_first: bool = False) -> list[dict[str, Any]]:
+        out = [dict(v) for (p, s), v in sorted(self.items.items(), reverse=newest_first)
+               if p == pk and (after is None or s > after) and (since is None or s >= since)]
         return out[:limit] if limit else out
 
     def get(self, pk: str, sk: str) -> dict[str, Any] | None:
@@ -95,6 +97,8 @@ class FakeDevOpsAgent:
         self.delay = delay
         self.fail_on = fail_on
         self.spaces: dict[str, dict[str, Any]] = {}
+        self.associations: list[dict[str, Any]] = []
+        self.tokens: dict[Any, str] = {}
 
     def _call(self, name: str, kwargs: dict[str, Any]) -> None:
         self.calls.append((name, kwargs))
@@ -119,7 +123,14 @@ class FakeDevOpsAgent:
 
     def associate_service(self, **kw: Any) -> dict[str, Any]:
         self._call("associate_service", kw)
-        return {"association": {"associationId": f"assoc-{next(self.ids)}"}}
+        assoc = {"associationId": f"assoc-{next(self.ids)}", "serviceId": kw["serviceId"],
+                 "configuration": kw["configuration"], "agentSpaceId": kw["agentSpaceId"]}
+        self.associations.append(assoc)
+        return {"association": assoc}
+
+    def list_associations(self, **kw: Any) -> dict[str, Any]:
+        self._call("list_associations", kw)
+        return {"associations": [a for a in self.associations if a["agentSpaceId"] == kw["agentSpaceId"]]}
 
     def update_association(self, **kw: Any) -> dict[str, Any]:
         self._call("update_association", kw)
@@ -127,11 +138,15 @@ class FakeDevOpsAgent:
 
     def disassociate_service(self, **kw: Any) -> dict[str, Any]:
         self._call("disassociate_service", kw)
+        self.associations = [a for a in self.associations if a["associationId"] != kw["associationId"]]
         return {}
 
     def create_asset(self, **kw: Any) -> dict[str, Any]:
         self._call("create_asset", kw)
-        return {"asset": {"assetId": f"asset-{next(self.ids)}"}}
+        token = kw.get("clientToken")
+        if token not in self.tokens:  # same token, same asset (idempotent like the API)
+            self.tokens[token] = f"asset-{next(self.ids)}"
+        return {"asset": {"assetId": self.tokens[token]}}
 
     def delete_asset(self, **kw: Any) -> dict[str, Any]:
         self._call("delete_asset", kw)
@@ -209,7 +224,9 @@ def wire(delay: float = 0.0) -> dict[str, Any]:
         "store": store,
         "devops": devops,
         "crew": Crew(devops, store, dict(os.environ)),
-        "get_user": lambda token: {"Username": "dev", "UserAttributes": [{"Name": "email", "Value": "operator@example.com"}]},
+        "get_user": lambda token: {"Username": "dev", "UserAttributes": [
+            {"Name": "email", "Value": "operator@example.com"}, {"Name": "email_verified", "Value": "true"}]},
+        "check_signature": lambda *args: True,  # the dev token is unsigned
         "invoke": lambda payload: app.chat_task(payload),
         "github_get": fake_github_get,
         "skills": available_skills,

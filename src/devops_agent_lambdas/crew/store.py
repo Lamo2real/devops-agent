@@ -33,9 +33,18 @@ class Store:
     def __init__(self, table: Any = None):
         self.table = table or boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
 
-    def list(self, pk: str, after: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
-        condition = Key("pk").eq(pk) & Key("sk").gt(after) if after else Key("pk").eq(pk)
-        kwargs: dict[str, Any] = {"KeyConditionExpression": condition}
+    def list(self, pk: str, after: str | None = None, limit: int | None = None,
+             since: str | None = None, newest_first: bool = False) -> list[dict[str, Any]]:
+        """Items of one partition by sort key: after = strictly greater, since =
+        greater or equal, newest_first = descending (with limit: the last ones)."""
+        condition = Key("pk").eq(pk)
+        if after:
+            condition = condition & Key("sk").gt(after)
+        elif since:
+            condition = condition & Key("sk").gte(since)
+        kwargs: dict[str, Any] = {"KeyConditionExpression": condition, "ScanIndexForward": not newest_first}
+        if limit:
+            kwargs["Limit"] = limit
         items: list[dict[str, Any]] = []
         while True:
             page = self.table.query(**kwargs)

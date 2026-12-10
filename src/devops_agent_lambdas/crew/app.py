@@ -41,7 +41,7 @@ LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 WEB = Path(__file__).resolve().parent / "web"
 MAX_AGENTS = 12
 MAX_REPOS = 60
-APPLY_STALE_MS = 10 * 60 * 1000
+APPLY_STALE_MS = 16 * 60 * 1000  # longer than the 15 min Lambda timeout
 CHAT_STALE_MS = 15 * 60 * 1000
 AGENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,23}$")
 USAGE_TTL = 300
@@ -71,13 +71,16 @@ def deps() -> dict[str, Any]:
     if not _DEPS:
         cfg = Config(retries={"mode": "standard", "max_attempts": 4}, connect_timeout=5, read_timeout=60)
         devops = boto3.client("devops-agent", config=cfg)
+        # A chat message must never be sent twice, so the chat client does not retry.
+        chat = boto3.client("devops-agent", config=Config(retries={"max_attempts": 1}, connect_timeout=5, read_timeout=300))
         store = Store()
         cognito = boto3.client("cognito-idp", config=cfg)
         _DEPS.update({
             "store": store,
-            "crew": Crew(devops, store),
+            "crew": Crew(devops, store, chat_client=chat),
             "devops": devops,
             "get_user": lambda token: cognito.get_user(AccessToken=token),
+            "check_signature": auth.jwks_signature_check(),
             "invoke": lambda payload: boto3.client("lambda", config=cfg).invoke(
                 FunctionName=os.environ["AWS_LAMBDA_FUNCTION_NAME"], InvocationType="Event",
                 Payload=json.dumps(payload).encode()),
@@ -321,12 +324,16 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         if not store.claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
             raise HttpError(409, f"{agent['name']} is already being deployed")
         try:
+            # Read again under the lock: another deploy may have just finished.
+            agent = {**get_agent(agent["id"]), **loadout}
             store.set_fields("AGENT", agent["id"], {**loadout, "status": "deploying", "error": "", "updatedBy": user})
-            agent = {**agent, **loadout}
             try:
                 agent = d["crew"].apply(agent, repo_items, skills)
             except ApplyError as exc:
                 raise HttpError(502, f"{agent['name']} could not be deployed: {exc}") from exc
+            except Exception:
+                store.set_fields("AGENT", agent["id"], {"status": "error", "error": "deploy failed; see the logs"})
+                raise
         finally:
             store.release("AGENT", agent["id"], "applying")
         return respond(200, public_agent(get_agent(agent["id"])))
@@ -340,6 +347,9 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         except ApplyError as exc:
             store.release("AGENT", agent["id"], "applying")
             raise HttpError(502, f"{agent['name']} could not be dismissed: {exc}") from exc
+        except Exception:
+            store.release("AGENT", agent["id"], "applying")
+            raise
         store.delete("AGENT", agent["id"])
         store.delete_all(f"CHAT#{agent['id']}")
         return respond(200, {"dismissed": agent["id"]})
@@ -350,12 +360,15 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         after = (event.get("queryStringParameters") or {}).get("after") or None
         if after and not re.fullmatch(r"\d{13}-\d{1,6}", after):
             after = None
-        lines = [_clean(m) | {"key": m["sk"]} for m in store.list(f"CHAT#{agent['id']}")]
-        # Lines can grow while the agent streams, so always return the last few
-        # and let the browser merge by key.
+        pk = f"CHAT#{agent['id']}"
         if after:
-            lines = [m for m in lines if m["key"] >= after] or lines[-1:]
-        return respond(200, {"messages": lines[-200:], "busy": public_agent(agent)["busy"]})
+            # The line at `after` may still be growing while the agent streams, so it is
+            # sent again; the browser merges by key.
+            lines = store.list(pk, since=after, limit=200)
+        else:
+            lines = list(reversed(store.list(pk, limit=200, newest_first=True)))
+        lines = [_clean(m) | {"key": m["sk"]} for m in lines]
+        return respond(200, {"messages": lines, "busy": public_agent(agent)["busy"]})
 
     if match and method == "POST":
         agent = get_agent(match.group(1))
@@ -434,7 +447,7 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any] | None
 
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     try:
-        user = auth.verify(headers.get("authorization"), deps()["get_user"])
+        user = auth.verify(headers.get("authorization"), deps()["get_user"], deps()["check_signature"])
     except auth.Unauthorized as exc:
         return respond(401, {"error": "sign in again", "reason": str(exc)})
 

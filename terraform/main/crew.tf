@@ -60,6 +60,18 @@ resource "aws_cognito_user_pool" "crew" {
   username_attributes = ["email"]
   mfa_configuration   = "ON"
   deletion_protection = "INACTIVE"
+  # The deploy role may only manage pools carrying this tag (bootstrap stack).
+  tags = { "devops-agent-crew" = local.name_prefix }
+
+  # E-mail addresses are not case sensitive; changing this later replaces the pool.
+  username_configuration {
+    case_sensitive = false
+  }
+
+  # A changed e-mail stays unverified until confirmed; the app only trusts verified ones.
+  user_attribute_update_settings {
+    attributes_require_verification_before_update = ["email"]
+  }
 
   software_token_mfa_configuration {
     enabled = true
@@ -140,17 +152,42 @@ resource "aws_iam_role" "crew" {
 
 data "aws_iam_policy_document" "crew" {
   count = local.crew_count
+  # New agents must carry the crew tag...
+  statement {
+    sid       = "RecruitCrewAgents"
+    actions   = ["aidevops:CreateAgentSpace", "aidevops:TagResource"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
+  # ...and only agents with that tag can be changed, deleted or talked to,
+  # so the app cannot touch Agent Spaces of other projects in the account.
   statement {
     sid = "ManageCrewAgents"
     actions = [
-      "aidevops:CreateAgentSpace", "aidevops:GetAgentSpace", "aidevops:ListAgentSpaces", "aidevops:DeleteAgentSpace",
-      "aidevops:EnableOperatorApp", "aidevops:GetOperatorApp",
+      "aidevops:DeleteAgentSpace", "aidevops:EnableOperatorApp",
       "aidevops:AssociateService", "aidevops:DisassociateService", "aidevops:UpdateAssociation",
+      "aidevops:CreateAsset", "aidevops:DeleteAsset",
+      "aidevops:CreateChat", "aidevops:SendMessage",
+    ]
+    resources = ["arn:${local.partition}:aidevops:${var.aws_region}:${local.account_id}:agentspace/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
+  statement {
+    sid = "ReadAgents"
+    actions = [
+      "aidevops:GetAgentSpace", "aidevops:ListAgentSpaces", "aidevops:GetOperatorApp",
       "aidevops:GetAssociation", "aidevops:ListAssociations", "aidevops:ListServices", "aidevops:GetService",
-      "aidevops:CreateAsset", "aidevops:DeleteAsset", "aidevops:ListAssets", "aidevops:GetAsset",
-      "aidevops:CreateChat", "aidevops:GetChat", "aidevops:ListChats", "aidevops:SendMessage",
+      "aidevops:ListAssets", "aidevops:GetAsset", "aidevops:GetChat", "aidevops:ListChats",
       "aidevops:ListJournalRecords", "aidevops:ListPendingMessages",
-      "aidevops:TagResource", "aidevops:ListTagsForResource", "aidevops:GetAccountUsage",
+      "aidevops:ListTagsForResource", "aidevops:GetAccountUsage",
     ]
     resources = ["*"]
   }
@@ -232,11 +269,12 @@ resource "aws_lambda_function" "crew" {
       MAIN_AGENT_SPACE_ID = local.agentspace_id
       AGENTSPACE_ROLE_ARN = aws_iam_role.agentspace.arn
       OPERATOR_ROLE_ARN   = aws_iam_role.operator.arn
-      GITHUB_SERVICE_ID   = local.github_enabled && local.github_service_id != null ? local.github_service_id : ""
-      GITHUB_OWNER        = var.github_owner
-      GITHUB_OWNER_TYPE   = var.github_owner_type
-      AGENT_LOCALE        = var.agent_locale
-      LOG_LEVEL           = "INFO"
+      # Repositories in the app need the GitHub App (reviews do not run in token mode).
+      GITHUB_SERVICE_ID = var.github_mode == "app" ? local.github_service_id : ""
+      GITHUB_OWNER      = var.github_owner
+      GITHUB_OWNER_TYPE = var.github_owner_type
+      AGENT_LOCALE      = var.agent_locale
+      LOG_LEVEL         = "INFO"
     }
   }
 

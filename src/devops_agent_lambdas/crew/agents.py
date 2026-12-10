@@ -71,8 +71,9 @@ def _error(exc: Exception) -> str:
 class Crew:
     """Talks to the AWS DevOps Agent API for the agents on the board."""
 
-    def __init__(self, client: Any, store: Any, env: dict[str, str] | None = None):
+    def __init__(self, client: Any, store: Any, env: dict[str, str] | None = None, chat_client: Any = None):
         self.client = client
+        self.chat_client = chat_client or client
         self.store = store
         self.env = env if env is not None else dict(os.environ)
 
@@ -80,71 +81,124 @@ class Crew:
 
     def apply(self, agent: dict[str, Any], repos: dict[str, dict[str, Any]], skills: dict[str, dict[str, str]]) -> dict[str, Any]:
         """Bring the agent's Agent Space in line with its loadout. Returns the
-        updated record; raises ApplyError (after saving progress) on failure."""
+        updated record; raises ApplyError (after saving progress) on failure.
+
+        Every step is recorded as soon as it succeeds. Creates are idempotent
+        (client tokens for assets, a lookup for associations), so an apply cut
+        off between a create and its save does not create twice. Ids are
+        forgotten only after their delete succeeded."""
         applied: dict[str, Any] = dict(agent.get("applied") or {})
         applied.setdefault("repos", {})
         applied.setdefault("skills", {})
+        applied.setdefault("staleAssets", [])
+        # Older records kept a bare asset id per skill.
+        applied["skills"] = {k: (v if isinstance(v, dict) else {"assetId": v, "hash": ""}) for k, v in applied["skills"].items()}
+        found: dict[str, list[dict[str, Any]]] = {}
 
         def save(**extra: Any) -> None:
             self.store.set_fields("AGENT", agent["id"], {"applied": applied, **extra})
+
+        def token(kind: str, name: str, digest: str) -> str:
+            # Stable while an apply is retried, new after a delete or a finished apply.
+            return f"crew-{agent['id']}-{applied.get('gen', 0)}-{kind}-{name}-{digest[:12]}"[:128]
+
+        def retire(asset: str) -> None:
+            applied["staleAssets"].append(asset)
+            save()
 
         try:
             space = applied.get("agentSpaceId")
             if not space:
                 space = self._create_space(agent)
                 applied["agentSpaceId"] = space
+                found["all"] = []  # a new space has no associations to look up
                 save()
             if not applied.get("operatorApp"):
-                applied["operatorApp"] = self._enable_operator_app(space)
-                save()
+                if self._enable_operator_app(space):
+                    applied["operatorApp"] = True
+                    save()
+
+            def existing(service: str, match: Callable[[dict[str, Any]], bool]) -> str | None:
+                if "all" not in found:
+                    found["all"] = self._list_associations(space)
+                for assoc in found["all"]:
+                    if assoc.get("serviceId") == service and match(assoc.get("configuration") or {}):
+                        return assoc["associationId"]
+                return None
+
             if not applied.get("monitorAssociationId"):
-                applied["monitorAssociationId"] = self._associate(space, "aws", {
-                    "aws": {
-                        "assumableRoleArn": self.env["AGENTSPACE_ROLE_ARN"],
-                        "accountId": self.env["ACCOUNT_ID"],
-                        "accountType": "monitor",
-                    }
-                })
+                config = {"aws": {
+                    "assumableRoleArn": self.env["AGENTSPACE_ROLE_ARN"],
+                    "accountId": self.env["ACCOUNT_ID"],
+                    "accountType": "monitor",
+                }}
+                applied["monitorAssociationId"] = existing(
+                    "aws", lambda c: (c.get("aws") or {}).get("accountId") == self.env["ACCOUNT_ID"]
+                ) or self._associate(space, "aws", config)
                 save()
 
-            orders_hash = hashlib.sha256(standing_orders(agent.get("orders", "")).encode()).hexdigest()
+            orders = standing_orders(agent.get("orders", ""))
+            orders_hash = hashlib.sha256(orders.encode()).hexdigest()
             if applied.get("ordersHash") != orders_hash:
                 old = applied.get("ordersAssetId")
                 applied["ordersAssetId"] = self._create_file_asset(
-                    space, "agents_md", {"agent_type": "GENERIC"}, "AGENTS.md", standing_orders(agent.get("orders", "")))
+                    space, "agents_md", {"agent_type": "GENERIC"}, "AGENTS.md", orders,
+                    token("orders", "agents", orders_hash))
                 applied["ordersHash"] = orders_hash
                 save()
                 if old:
-                    self._delete_asset(space, old)
+                    retire(old)
 
             wanted_skills = [s for s in agent.get("skills", []) if s in skills]
             for name in wanted_skills:
-                if name not in applied["skills"]:
-                    skill = skills[name]
-                    applied["skills"][name] = self._create_file_asset(
+                skill = skills[name]
+                digest = hashlib.sha256(f"{skill['description']}\n{skill['content']}".encode()).hexdigest()
+                have = applied["skills"].get(name)
+                if have and have.get("hash") == digest:
+                    continue
+                applied["skills"][name] = {
+                    "assetId": self._create_file_asset(
                         space, "skill",
                         {"name": name, "description": skill["description"], "agent_types": ["GENERIC"]},
-                        "SKILL.md", skill["content"])
-                    save()
+                        "SKILL.md", skill["content"], token("skill", name, digest)),
+                    "hash": digest,
+                }
+                save()
+                if have:  # the skill's text changed: the new version replaced the old
+                    retire(have["assetId"])
             for name in [s for s in applied["skills"] if s not in wanted_skills]:
-                self._delete_asset(space, applied["skills"].pop(name))
+                retire(applied["skills"].pop(name)["assetId"])
+
+            # Old assets go last, and an id is dropped only once its delete succeeded.
+            for asset in list(applied["staleAssets"]):
+                self._delete_asset(space, asset)
+                applied["staleAssets"].remove(asset)
+                applied["gen"] = applied.get("gen", 0) + 1
                 save()
 
             wanted_repos = [r for r in agent.get("repos", []) if r in repos]
             review = bool(agent.get("codeReview", True))
-            if wanted_repos and not self.env.get("GITHUB_SERVICE_ID"):
+            github_service = self.env.get("GITHUB_SERVICE_ID")
+            if wanted_repos and not github_service:
                 raise ApplyError("GitHub is not connected: set GITHUB_MODE=app in project.env and finish the GitHub App registration")
             for name in wanted_repos:
                 link = applied["repos"].get(name)
+                repo_id = str(repos[name]["id"])
                 config = {"github": {
                     "repoName": name,
-                    "repoId": repos[name]["id"],
+                    "repoId": repo_id,
                     "owner": self.env["GITHUB_OWNER"],
                     "ownerType": self.env.get("GITHUB_OWNER_TYPE", "user"),
                 }}
                 capabilities = {REVIEW: {"enabled": review}}
                 if not link:
-                    association = self._associate(space, self.env["GITHUB_SERVICE_ID"], config, capabilities)
+                    association = existing(
+                        github_service, lambda c: str((c.get("github") or {}).get("repoId")) == repo_id)
+                    if association:  # created by an apply that stopped before saving it
+                        self.client.update_association(agentSpaceId=space, associationId=association,
+                                                       configuration=config, capabilities=capabilities)
+                    else:
+                        association = self._associate(space, github_service, config, capabilities)
                     applied["repos"][name] = {"associationId": association, "codeReview": review}
                     save()
                 elif link.get("codeReview") != review:
@@ -153,8 +207,8 @@ class Crew:
                     link["codeReview"] = review
                     save()
             for name in [r for r in applied["repos"] if r not in wanted_repos]:
-                link = applied["repos"].pop(name)
-                self._disassociate(space, link["associationId"])
+                self._disassociate(space, applied["repos"][name]["associationId"])
+                applied["repos"].pop(name)
                 save()
         except ApplyError as exc:
             save(status="error", error=str(exc))
@@ -165,6 +219,7 @@ class Crew:
             save(status="error", error=message)
             raise ApplyError(message) from exc
 
+        applied["gen"] = applied.get("gen", 0) + 1
         save(status="ready", error="")
         return {**agent, "applied": applied, "status": "ready", "error": ""}
 
@@ -188,9 +243,12 @@ class Crew:
                                             operatorAppRoleArn=self.env["OPERATOR_ROLE_ARN"])
             return True
         except ClientError as exc:
-            if exc.response["Error"]["Code"] in ("ConflictException", "ValidationException"):
-                LOG.warning("operator app not enabled for %s: %s", space, _error(exc))
+            code = exc.response["Error"]["Code"]
+            if code == "ConflictException":  # already enabled
                 return True
+            if code == "ValidationException":  # retried on the next deploy
+                LOG.warning("operator app not enabled for %s: %s", space, _error(exc))
+                return False
             raise
 
     def _associate(self, space: str, service: str, configuration: dict[str, Any],
@@ -200,6 +258,16 @@ class Crew:
             kwargs["capabilities"] = capabilities
         return self.client.associate_service(**kwargs)["association"]["associationId"]
 
+    def _list_associations(self, space: str) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        kwargs: dict[str, Any] = {"agentSpaceId": space}
+        while True:
+            page = self.client.list_associations(**kwargs)
+            out.extend(page.get("associations", []))
+            if not page.get("nextToken"):
+                return out
+            kwargs["nextToken"] = page["nextToken"]
+
     def _disassociate(self, space: str, association: str) -> None:
         try:
             self.client.disassociate_service(agentSpaceId=space, associationId=association)
@@ -207,10 +275,11 @@ class Crew:
             if exc.response["Error"]["Code"] != "ResourceNotFoundException":
                 raise
 
-    def _create_file_asset(self, space: str, kind: str, metadata: dict[str, Any], path: str, text: str) -> str:
+    def _create_file_asset(self, space: str, kind: str, metadata: dict[str, Any], path: str, text: str,
+                           client_token: str) -> str:
         response = self.client.create_asset(
             agentSpaceId=space, assetType=kind, metadata=metadata,
-            content={"file": {"path": path, "body": {"text": text}}},
+            content={"file": {"path": path, "body": {"text": text}}}, clientToken=client_token,
         )
         return response["asset"]["assetId"]
 
@@ -232,6 +301,8 @@ class Crew:
         except ClientError as exc:
             if exc.response["Error"]["Code"] != "ResourceNotFoundException":
                 raise ApplyError(_error(exc)) from exc
+        except BotoCoreError as exc:
+            raise ApplyError(_error(exc)) from exc
 
     # --- chat --------------------------------------------------------------------
 
@@ -243,10 +314,10 @@ class Crew:
             raise ApplyError("deploy this agent before talking to it")
         execution = agent.get("chatExecutionId")
         if not execution:
-            execution = self.client.create_chat(agentSpaceId=space, userType="IAM")["executionId"]
+            execution = self.chat_client.create_chat(agentSpaceId=space, userType="IAM")["executionId"]
             self.store.set_fields("AGENT", agent["id"], {"chatExecutionId": execution})
 
-        response = self.client.send_message(agentSpaceId=space, executionId=execution, content=text)
+        response = self.chat_client.send_message(agentSpaceId=space, executionId=execution, content=text)
         blocks: dict[int, str] = {}
         shown: dict[int, bool] = {}
         last_flush = 0.0
