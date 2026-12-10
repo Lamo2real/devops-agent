@@ -1,0 +1,446 @@
+"""Release packaging (scripts/package_release.py) and the customer starter's
+fetch and upgrade logic (starter/scripts/release.py). No network: releases
+are served from memory."""
+
+import hashlib
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+import package_release as pkg
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "starter" / "scripts"))
+import release as rel  # noqa: E402
+
+REPO = "vendor/devops-agent"
+
+
+# --- helpers -------------------------------------------------------------------
+
+
+def make_source(tmp_path: Path, bootstrap_tf: str = "# bootstrap v1\n") -> tuple[Path, list[str], Path]:
+    """A minimal product checkout and a built Lambda package."""
+    src = tmp_path / "src-root"
+    files = {
+        "Makefile": "all:\n",
+        "LICENSE": "license\n",
+        "README.md": "readme\n",
+        "project.env.example": "PROJECT_NAME=acme\n",
+        "requirements-dev.txt": "-r src/requirements.txt\n",
+        "src/requirements.txt": "boto3\n",
+        "src/devops_agent_lambdas/app.py": "code\n",
+        "docs/ONBOARDING.md": "onboarding\n",
+        "docs/design/x.html": "design\n",
+        "scripts/bootstrap.sh": "#!/bin/bash\n",
+        "scripts/deploy.sh": "#!/bin/bash\n",
+        "terraform/bootstrap/main.tf": bootstrap_tf,
+        "terraform/bootstrap/tests/bootstrap.tftest.hcl": "test\n",
+        "terraform/main/main.tf": "# main\n",
+        "terraform/main/tests/main.tftest.hcl": "test\n",
+        "knowledge/skills/disk-space/SKILL.md": "skill\n",
+        "tests/test_x.py": "test\n",
+        "starter/VERSION": f"# pinned\nrepository={REPO}\nversion=v1.0.0\nsha256=\n",
+        "starter/Makefile": "fetch:\n",
+        "starter/scripts/release.py": "#!/usr/bin/env python3\n",
+    }
+    for path, text in files.items():
+        p = src / path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    for exe in ("scripts/bootstrap.sh", "scripts/deploy.sh", "starter/scripts/release.py"):
+        (src / exe).chmod(0o755)
+    lam = tmp_path / "lambda"
+    (lam / "devops_agent_lambdas").mkdir(parents=True)
+    (lam / "devops_agent_lambdas" / "app.py").write_text("code\n")
+    (lam / "boto3").mkdir()
+    (lam / "boto3" / "__init__.py").write_text("")
+    return src, sorted(files), lam
+
+
+class FakeGitHub:
+    """Serves releases like the GitHub REST API."""
+
+    def __init__(self):
+        self.releases: list[dict] = []
+        self.assets: dict[str, bytes] = {}
+        self.calls: list[str] = []
+
+    def add(self, tag, files: dict[str, bytes], body="notes", draft=False, prerelease=False):
+        assets = []
+        for name, data in files.items():
+            url = f"https://api.github.com/repos/{REPO}/releases/assets/{tag}/{name}"
+            self.assets[url] = data
+            assets.append({"name": name, "url": url})
+        self.releases.append(
+            {"tag_name": tag, "body": body, "draft": draft, "prerelease": prerelease, "assets": assets}
+        )
+
+    def add_built(self, tmp_path: Path, tag: str, bootstrap_tf="# bootstrap v1\n", body=None, prev=None):
+        src, tracked, lam = make_source(tmp_path / tag, bootstrap_tf)
+        out = tmp_path / tag / "dist"
+        pkg.build(tag, src, tracked, lam, out, previous_bootstrap_digest=prev)
+        name = f"devops-agent-{tag}.tar.gz"
+        self.add(
+            tag,
+            {
+                name: (out / name).read_bytes(),
+                name + ".sha256": (out / (name + ".sha256")).read_bytes(),
+                "release.json": (out / "release.json").read_bytes(),
+            },
+            body=body or f"notes for {tag}",
+        )
+        return out
+
+    def __call__(self, url: str, accept: str) -> bytes:
+        self.calls.append(url)
+        if url in self.assets:
+            assert accept == "application/octet-stream"
+            return self.assets[url]
+        prefix = f"https://api.github.com/repos/{REPO}/releases"
+        if url.startswith(prefix + "/tags/"):
+            tag = url.rsplit("/", 1)[1]
+            for r in self.releases:
+                if r["tag_name"] == tag:
+                    return json.dumps(r).encode()
+            raise rel.ReleaseError(f"GET {url}: HTTP 404")
+        if url.startswith(prefix + "?"):
+            page = int(url.rsplit("page=", 1)[1])
+            return json.dumps(self.releases if page == 1 else []).encode()
+        raise AssertionError(f"unexpected URL {url}")
+
+
+def customer_repo(tmp_path: Path, version="v1.0.0", sha256="") -> Path:
+    root = tmp_path / "customer"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "VERSION").write_text(
+        f"# The release this repository deploys.\nrepository={REPO}\nversion={version}\nsha256={sha256}\n"
+    )
+    return root
+
+
+# --- package_release.py ----------------------------------------------------------
+
+
+def test_check_version():
+    assert pkg.check_version("v1.2.3") == "v1.2.3"
+    for bad in ("1.2.3", "v1.2", "v1.02.3", "v1.2.3-rc1"):
+        with pytest.raises(pkg.ReleaseError):
+            pkg.check_version(bad)
+
+
+def test_bundle_has_terraform_scripts_skills_but_no_tests_or_source(tmp_path):
+    _, tracked, _ = make_source(tmp_path)
+    paths = pkg.bundle_paths(tracked)
+    assert "terraform/bootstrap/main.tf" in paths
+    assert "scripts/deploy.sh" in paths
+    assert "knowledge/skills/disk-space/SKILL.md" in paths
+    assert "src/requirements.txt" in paths and "docs/ONBOARDING.md" in paths
+    for absent in (
+        "terraform/main/tests/main.tftest.hcl",
+        "tests/test_x.py",
+        "src/devops_agent_lambdas/app.py",
+        "docs/design/x.html",
+        "starter/VERSION",
+    ):
+        assert absent not in paths
+
+
+def test_bootstrap_digest_changes_only_with_the_bootstrap_stack():
+    base = {"terraform/bootstrap/main.tf": b"a", "scripts/bootstrap.sh": b"b", "terraform/main/main.tf": b"c"}
+    d = pkg.bootstrap_digest(base)
+    assert pkg.bootstrap_digest({**base, "terraform/main/main.tf": b"changed"}) == d
+    assert pkg.bootstrap_digest({**base, "terraform/bootstrap/tests/x.tftest.hcl": b"t"}) == d
+    assert pkg.bootstrap_digest({**base, "terraform/bootstrap/main.tf": b"changed"}) != d
+    assert pkg.bootstrap_digest({**base, "scripts/bootstrap.sh": b"changed"}) != d
+
+
+def test_build_is_reproducible_and_complete(tmp_path):
+    src, tracked, lam = make_source(tmp_path)
+    m1 = pkg.build("v1.2.3", src, tracked, lam, tmp_path / "a")
+    m2 = pkg.build("v1.2.3", src, tracked, lam, tmp_path / "b")
+    name = "devops-agent-v1.2.3.tar.gz"
+    data = (tmp_path / "a" / name).read_bytes()
+    assert data == (tmp_path / "b" / name).read_bytes()
+    assert m1 == m2 and m1["version"] == "v1.2.3" and m1["bootstrap_changed"] is False
+
+    line = (tmp_path / "a" / (name + ".sha256")).read_text()
+    assert line == f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        names = tar.getnames()
+        assert all(n.startswith("devops-agent-v1.2.3/") for n in names)
+        assert tar.getmember("devops-agent-v1.2.3/scripts/deploy.sh").mode == 0o755
+        assert tar.getmember("devops-agent-v1.2.3/Makefile").mode == 0o644
+        manifest = json.loads(tar.extractfile("devops-agent-v1.2.3/release.json").read())
+        assert manifest == m1
+        lambda_zip = tar.extractfile("devops-agent-v1.2.3/lambda.zip").read()
+    import zipfile
+
+    assert sorted(zipfile.ZipFile(io.BytesIO(lambda_zip)).namelist()) == [
+        "boto3/__init__.py",
+        "devops_agent_lambdas/app.py",
+    ]
+
+    starter = tmp_path / "a" / "devops-agent-starter-v1.2.3.tar.gz"
+    with tarfile.open(starter) as tar:
+        version = tar.extractfile("devops-agent-starter-v1.2.3/VERSION").read().decode()
+        assert tar.getmember("devops-agent-starter-v1.2.3/scripts/release.py").mode == 0o755
+    assert "# pinned" in version
+    assert "version=v1.2.3" in version
+    assert f"sha256={hashlib.sha256(data).hexdigest()}" in version
+
+
+def test_build_flags_a_bootstrap_change_in_the_notes(tmp_path):
+    src, tracked, lam = make_source(tmp_path)
+    same = pkg.build("v1.0.1", src, tracked, lam, tmp_path / "same", previous_bootstrap_digest=None)
+    assert "bootstrap re-run" not in (tmp_path / "same" / "NOTES.md").read_text()
+    changed = pkg.build("v1.1.0", src, tracked, lam, tmp_path / "changed", previous_bootstrap_digest="0" * 64)
+    assert changed["bootstrap_changed"] is True
+    assert "Needs the bootstrap re-run" in (tmp_path / "changed" / "NOTES.md").read_text()
+    assert same["bootstrap_digest"] == changed["bootstrap_digest"]
+
+
+def test_build_needs_the_lambda_package(tmp_path):
+    src, tracked, _ = make_source(tmp_path)
+    with pytest.raises(pkg.ReleaseError, match="build_lambda"):
+        pkg.build("v1.0.0", src, tracked, tmp_path / "nothing", tmp_path / "out")
+
+
+def test_real_repository_bundle_paths():
+    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True).stdout.split()
+    if not tracked:
+        pytest.skip("not a git checkout")
+    paths = pkg.bundle_paths(tracked)
+    for needed in ("Makefile", "scripts/deploy.sh", "scripts/config.py", "terraform/main/versions.tf",
+                   "terraform/bootstrap/main.tf", "knowledge/AGENTS.md", "src/requirements.txt"):
+        assert needed in paths
+
+
+# --- starter: VERSION --------------------------------------------------------------
+
+
+def test_version_file(tmp_path):
+    root = customer_repo(tmp_path)
+    v = rel.read_version_file(root / "VERSION")
+    assert v == {"repository": REPO, "version": "v1.0.0", "sha256": ""}
+    (root / "VERSION").write_text("repository=x\nversion=v1.0.0\n")
+    with pytest.raises(rel.ReleaseError, match="owner/name"):
+        rel.read_version_file(root / "VERSION")
+    (root / "VERSION").write_text(f"repository={REPO}\nversion=1.0\n")
+    with pytest.raises(rel.ReleaseError, match="v1.2.3"):
+        rel.read_version_file(root / "VERSION")
+    (root / "VERSION").write_text(f"repository={REPO}\nversion=v1.0.0\nsha256=abc\n")
+    with pytest.raises(rel.ReleaseError, match="sha256"):
+        rel.read_version_file(root / "VERSION")
+
+
+def test_pin_keeps_comments_and_other_keys():
+    text = "# keep me\n# version=v0 in a comment\nrepository=a/b\nversion=v1.0.0\nsha256=\n"
+    out = rel.pin(text, "v1.0.1", "f" * 64)
+    assert out == f"# keep me\n# version=v0 in a comment\nrepository=a/b\nversion=v1.0.1\nsha256={'f' * 64}\n"
+    assert rel.pin("repository=a/b\n", "v2.0.0", "e" * 64).endswith(f"version=v2.0.0\nsha256={'e' * 64}\n")
+
+
+def test_level():
+    assert rel.level("v1.2.3", "v1.2.9") == "patch"
+    assert rel.level("v1.2.3", "v1.3.0") == "minor"
+    assert rel.level("v1.2.3", "v2.0.0") == "major"
+
+
+# --- starter: fetch ----------------------------------------------------------------
+
+
+def test_fetch_unpacks_verifies_and_copies_project_env(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    root = customer_repo(tmp_path)
+    (root / "project.env").write_text("PROJECT_NAME=customer\n")
+    dest = root / ".release"
+    assert rel.fetch_release(root, dest, gh) == "v1.0.0"
+    assert (dest / "scripts" / "deploy.sh").stat().st_mode & 0o111
+    assert (dest / "lambda.zip").is_file()
+    assert (dest / "project.env").read_text() == "PROJECT_NAME=customer\n"
+    assert json.loads((dest / "release.json").read_text())["version"] == "v1.0.0"
+
+    # Second run: same release already there, no download; project.env refreshed.
+    gh.calls.clear()
+    (root / "project.env").write_text("PROJECT_NAME=changed\n")
+    rel.fetch_release(root, dest, gh)
+    assert gh.calls == []
+    assert (dest / "project.env").read_text() == "PROJECT_NAME=changed\n"
+
+
+def test_fetch_checks_the_pinned_sha256(tmp_path):
+    gh = FakeGitHub()
+    out = gh.add_built(tmp_path, "v1.0.0")
+    good = hashlib.sha256((out / "devops-agent-v1.0.0.tar.gz").read_bytes()).hexdigest()
+    root = customer_repo(tmp_path, sha256=good)
+    rel.fetch_release(root, root / ".release", gh)
+
+    root2 = customer_repo(tmp_path / "other", sha256="0" * 64)
+    with pytest.raises(rel.ReleaseError, match="sha256= in VERSION"):
+        rel.fetch_release(root2, root2 / ".release", gh)
+    assert not (root2 / ".release").exists()
+
+
+def test_fetch_refuses_a_bundle_that_does_not_match_its_checksum_asset(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    url = next(u for u in gh.assets if u.endswith(".tar.gz.sha256"))
+    gh.assets[url] = b"1" * 64 + b"  devops-agent-v1.0.0.tar.gz\n"
+    root = customer_repo(tmp_path)
+    with pytest.raises(rel.ReleaseError, match=r"\.sha256"):
+        rel.fetch_release(root, root / ".release", gh)
+
+
+def test_fetch_refuses_entries_outside_the_bundle(tmp_path):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+        info = tarfile.TarInfo("devops-agent-v1.0.0/../../evil")
+        info.size = 1
+        tar.addfile(info, io.BytesIO(b"x"))
+    data = raw.getvalue()
+    gh = FakeGitHub()
+    gh.add("v1.0.0", {"devops-agent-v1.0.0.tar.gz": data,
+                      "devops-agent-v1.0.0.tar.gz.sha256": hashlib.sha256(data).hexdigest().encode()})
+    root = customer_repo(tmp_path)
+    with pytest.raises(rel.ReleaseError, match="unexpected entry"):
+        rel.fetch_release(root, root / ".release", gh)
+
+
+def test_fetch_switches_release_and_keeps_local_bootstrap_state(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1")
+    root = customer_repo(tmp_path)
+    dest = root / ".release"
+    rel.fetch_release(root, dest, gh)
+    (dest / "terraform/bootstrap/terraform.tfstate").write_text("{}")
+    (dest / "stale-file").write_text("x")
+    (root / "VERSION").write_text(f"repository={REPO}\nversion=v1.0.1\n")
+    rel.fetch_release(root, dest, gh)
+    assert json.loads((dest / "release.json").read_text())["version"] == "v1.0.1"
+    assert (dest / "terraform/bootstrap/terraform.tfstate").read_text() == "{}"
+    assert not (dest / "stale-file").exists()
+
+
+def test_build_lambda_unpacks_the_release_package(tmp_path):
+    """In a release bundle, scripts/build_lambda.sh unpacks lambda.zip instead of building."""
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    root = customer_repo(tmp_path)
+    dest = root / ".release"
+    rel.fetch_release(root, dest, gh)
+    for script in ("lib.sh", "build_lambda.sh"):
+        shutil.copy(ROOT / "scripts" / script, dest / "scripts" / script)
+    run = subprocess.run(["bash", str(dest / "scripts" / "build_lambda.sh")], capture_output=True, text=True,
+                         env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "PYTHON": sys.executable})
+    assert run.returncode == 0, run.stderr
+    assert "unpacked from the release" in run.stderr
+    assert (dest / "build/lambda/devops_agent_lambdas/app.py").read_text() == "code\n"
+
+
+# --- starter: check (upgrade pull requests) ------------------------------------------
+
+
+def test_up_to_date(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add("v1.1.0", {}, draft=True)
+    gh.add("v1.0.1", {}, prerelease=True)
+    gh.add("nightly", {})
+    root = customer_repo(tmp_path)
+    plan, body, version_text = rel.check_upgrade(root, gh)
+    assert plan == {} and body == ""
+    assert version_text == (root / "VERSION").read_text()
+
+
+def test_patch_upgrade_auto_merges(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    out = gh.add_built(tmp_path, "v1.0.1", body="Fixed the thing.")
+    root = customer_repo(tmp_path)
+    plan, body, version_text = rel.check_upgrade(root, gh)
+    assert plan["version"] == "v1.0.1" and plan["level"] == "patch"
+    assert plan["auto_merge"] is True and plan["bootstrap_required"] is False
+    assert plan["labels"] == ["upgrade", "upgrade:patch", "auto-merge"]
+    assert plan["branch"] == "upgrade/devops-agent-v1.0.1"
+    assert "Fixed the thing." in body and "merges by itself" in body
+    assert "must run the bootstrap" not in body
+    sha = hashlib.sha256((out / "devops-agent-v1.0.1.tar.gz").read_bytes()).hexdigest()
+    assert f"version=v1.0.1\nsha256={sha}" in version_text
+    assert version_text.startswith("# The release this repository deploys.")
+
+
+def test_minor_and_major_upgrades_wait_for_review(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", body="patch notes")
+    gh.add_built(tmp_path, "v1.1.0", body="minor notes")
+    root = customer_repo(tmp_path)
+    plan, body, _ = rel.check_upgrade(root, gh)
+    assert plan["version"] == "v1.1.0" and plan["level"] == "minor"
+    assert plan["auto_merge"] is False
+    assert plan["labels"] == ["upgrade", "upgrade:minor", "needs-review"]
+    # Notes of every release being skipped, newest first.
+    assert body.index("minor notes") < body.index("patch notes")
+
+    gh.add_built(tmp_path, "v2.0.0")
+    plan, _, _ = rel.check_upgrade(root, gh)
+    assert plan["level"] == "major" and plan["auto_merge"] is False
+
+
+def test_bootstrap_change_never_auto_merges(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", bootstrap_tf="# bootstrap v2\n")
+    root = customer_repo(tmp_path)
+    plan, body, _ = rel.check_upgrade(root, gh)
+    assert plan["level"] == "patch"
+    assert plan["bootstrap_required"] is True and plan["auto_merge"] is False
+    assert "needs-bootstrap" in plan["labels"] and "auto-merge" not in plan["labels"]
+    assert "run the bootstrap first" in plan["title"]
+    assert "must run the bootstrap again before this is merged" in body
+    assert "make bootstrap" in body and "never auto-merges" in body
+
+
+def test_bootstrap_change_in_a_skipped_release_is_noticed(tmp_path):
+    """v1.0.1 changed the bootstrap and v1.0.2 changed it back: the flag still counts."""
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", prev="0" * 64)
+    gh.add_built(tmp_path, "v1.0.2")
+    root = customer_repo(tmp_path)
+    plan, body, _ = rel.check_upgrade(root, gh)
+    assert plan["version"] == "v1.0.2" and plan["bootstrap_required"] is True
+    assert "v1.0.1" in body
+
+
+def test_unknown_bootstrap_digest_counts_as_required(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.1")  # the pinned v1.0.0 release no longer exists
+    root = customer_repo(tmp_path)
+    plan, _, _ = rel.check_upgrade(root, gh)
+    assert plan["bootstrap_required"] is True and plan["auto_merge"] is False
+
+
+def test_cli_check_writes_the_pull_request_files(tmp_path, monkeypatch, capsys):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1")
+    root = customer_repo(tmp_path)
+    monkeypatch.setattr(rel, "ROOT", root)
+    monkeypatch.setattr(rel, "http_fetcher", lambda tok: gh)
+    monkeypatch.setattr(rel, "token", lambda: None)
+    assert rel.main(["check", "--out", str(tmp_path / "up")]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["version"] == "v1.0.1"
+    assert "version=v1.0.1" in (tmp_path / "up" / "VERSION").read_text()
+    assert (tmp_path / "up" / "pr-body.md").read_text().startswith("Upgrades the deployed release")

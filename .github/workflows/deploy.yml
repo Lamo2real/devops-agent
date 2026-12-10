@@ -6,7 +6,7 @@ on:
   # change this branch too; the job below also checks it.
   push:
     branches: [main]
-    paths-ignore: ["README.md", "docs/**"]
+    paths-ignore: ["README.md", "docs/**", "starter/**"]
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,94 @@
+name: upgrade
+
+# Weekdays: look for a newer AWS DevOps Agent release and open a pull request
+# that bumps VERSION, with the release notes.
+#   patch, no bootstrap change   labelled auto-merge, merges itself once the
+#                                required "Verify release" check passes
+#   minor or major               labelled needs-review, waits for a person
+#   bootstrap change (any level) labelled needs-bootstrap, never auto-merges;
+#                                its check fails until the AWS administrator
+#                                has run `make bootstrap` and removed the label
+# A pull request for a release that was closed unmerged is not opened again.
+#
+# Secret UPGRADE_PR_TOKEN (fine-grained token on this repository: contents and
+# pull requests read/write) is recommended: pull requests opened with the
+# default token do not start the checks, so nothing would ever auto-merge.
+on:
+  schedule:
+    - cron: "23 6 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upgrade
+  cancel-in-progress: false
+
+jobs:
+  upgrade:
+    name: Propose release upgrade
+    runs-on: ubuntu-latest
+    env:
+      DEVOPS_AGENT_RELEASE_TOKEN: ${{ secrets.DEVOPS_AGENT_RELEASE_TOKEN }}
+      GH_TOKEN: ${{ secrets.UPGRADE_PR_TOKEN || github.token }}
+      BASE: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.UPGRADE_PR_TOKEN || github.token }}
+      - name: Look for a newer release
+        id: check
+        run: |
+          python3 scripts/release.py check --out .upgrade > plan.json
+          cat plan.json
+          echo "version=$(jq -r '.version // empty' plan.json)" >> "$GITHUB_OUTPUT"
+      - name: Open the upgrade pull request
+        if: ${{ steps.check.outputs.version != '' }}
+        env:
+          HAS_PR_TOKEN: ${{ secrets.UPGRADE_PR_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          branch="$(jq -r .branch plan.json)"
+          version="$(jq -r .version plan.json)"
+          if [ "$(gh pr list --head "$branch" --state all --json number --jq length)" != "0" ]; then
+            echo "a pull request for $version exists already (open, merged or declined): nothing to do"
+            exit 0
+          fi
+
+          gh label create upgrade --color 0e8a16 --description "AWS DevOps Agent release upgrade" --force
+          gh label create upgrade:patch --color c2e0c6 --force
+          gh label create upgrade:minor --color fbca04 --force
+          gh label create upgrade:major --color d93f0b --force
+          gh label create auto-merge --color 0e8a16 --description "Merges itself when the checks pass" --force
+          gh label create needs-review --color fbca04 --description "Waits for a review" --force
+          gh label create needs-bootstrap --color b60205 --description "AWS admin runs make bootstrap, then removes this label" --force
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          cp .upgrade/VERSION VERSION
+          git add VERSION
+          git commit -m "$(jq -r .title plan.json)"
+          git push --force origin "$branch"
+
+          labels="$(jq -r '.labels | join(",")' plan.json)"
+          url="$(gh pr create --base "$BASE" --head "$branch" --title "$(jq -r .title plan.json)" \
+                   --body-file .upgrade/pr-body.md --label "$labels")"
+          echo "opened $url"
+
+          if [ "$(jq -r .auto_merge plan.json)" = "true" ]; then
+            gh pr merge "$url" --auto --squash --delete-branch \
+              || echo "::warning::auto-merge could not be enabled (allow auto-merge in the repository settings, or run make github-setup)"
+          fi
+          if [ "$HAS_PR_TOKEN" != "true" ]; then
+            echo "::warning::opened with the default token: checks do not start by themselves. Add the UPGRADE_PR_TOKEN secret, or close and reopen the pull request."
+          fi
+
+          # Older upgrade pull requests are superseded by this one.
+          gh pr list --label upgrade --state open --json number,headRefName \
+            --jq ".[] | select(.headRefName != \"$branch\") | .number" |
+          while read -r n; do
+            gh pr close "$n" --delete-branch --comment "Superseded by $url"
+          done

@@ -1,0 +1,93 @@
+name: deploy
+
+# Deploy on push (merge) to the production branch: the release pinned in
+# VERSION, with this repository's project.env. Merging an upgrade pull request
+# therefore deploys the new release. If you change DEPLOY_GITHUB_BRANCH in
+# project.env, change this branch too; the job below also checks it.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["README.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DEVOPS_AGENT_RELEASE_TOKEN: ${{ secrets.DEVOPS_AGENT_RELEASE_TOKEN }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  config:
+    name: Read project.env
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.cfg.outputs.configured }}
+      environment: ${{ steps.cfg.outputs.environment }}
+      region: ${{ steps.cfg.outputs.region }}
+      branch: ${{ steps.cfg.outputs.branch }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: project.env from repository variable
+        if: ${{ hashFiles('project.env') == '' && vars.PROJECT_ENV != '' }}
+        env:
+          PROJECT_ENV: ${{ vars.PROJECT_ENV }}
+        run: printf '%s\n' "$PROJECT_ENV" > project.env
+      - name: Download the pinned release
+        run: make fetch
+      - id: cfg
+        run: |
+          if [ ! -f project.env ]; then
+            echo "::notice::no configuration: run make github-setup (uploads project.env as the PROJECT_ENV variable) or commit project.env"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          config() { python3 .release/scripts/config.py "$@"; }
+          config validate
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+          echo "environment=$(config get ENVIRONMENT)" >> "$GITHUB_OUTPUT"
+          echo "region=$(config get AWS_REGION)" >> "$GITHUB_OUTPUT"
+          echo "branch=$(config get DEPLOY_GITHUB_BRANCH)" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy AWS DevOps Agent
+    needs: config
+    if: ${{ vars.AWS_DEPLOY_ROLE_ARN != '' && needs.config.outputs.configured == 'true' && github.ref_name == needs.config.outputs.branch }}
+    runs-on: ubuntu-latest
+    # The deploy role trusts only repo:<this repo>:environment:<ENVIRONMENT>,
+    # and `make github-setup` limits that environment to DEPLOY_GITHUB_BRANCH.
+    environment: ${{ needs.config.outputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: project.env from repository variable
+        if: ${{ hashFiles('project.env') == '' && vars.PROJECT_ENV != '' }}
+        env:
+          PROJECT_ENV: ${{ vars.PROJECT_ENV }}
+        run: printf '%s\n' "$PROJECT_ENV" > project.env
+      - uses: astral-sh/setup-uv@v6
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.15"
+          terraform_wrapper: false
+      - name: Download the pinned release and check its sha256
+        run: make fetch
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ needs.config.outputs.region }}
+      - name: Deploy
+        env:
+          AUTO_APPROVE: "1"
+          DEVOPS_AGENT_GITHUB_TOKEN: ${{ secrets.DEVOPS_AGENT_GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make deploy
+      - name: Smoke test (alarm -> Lambda -> investigation)
+        if: ${{ vars.RUN_SMOKE_TEST == 'true' }}
+        run: make smoke-test

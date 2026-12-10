@@ -1,0 +1,76 @@
+name: release
+
+# Push a tag vX.Y.Z on main to publish a release. Customers' starter
+# repositories pin a release in VERSION and their upgrade workflow proposes
+# newer ones (starter/README.md). Run by hand (workflow_dispatch) to build the
+# same files without publishing them: they are kept as a workflow artifact.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to label the dry-run build with (nothing is published)
+        default: v0.0.0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Test, package and publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # earlier tags: the bootstrap digest is compared with the last release
+      - name: Check the version
+        run: python3 scripts/package_release.py check-version "$VERSION"
+      - name: Tag must be on main
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          git fetch origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$VERSION is not on main; tag a commit that is"; exit 1; }
+      - uses: astral-sh/setup-uv@v6
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.15"
+          terraform_wrapper: false
+      - name: make test (also builds the Lambda package)
+        run: make test
+      - name: Package
+        run: python3 scripts/package_release.py build --version "$VERSION" --out dist
+      - name: Show what was built
+        run: |
+          ls -l dist
+          cat dist/release.json
+          (cd dist && sha256sum -c "devops-agent-$VERSION.tar.gz.sha256")
+          tar -tzf "dist/devops-agent-$VERSION.tar.gz" | head -n 40
+      - name: Publish the GitHub Release
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$VERSION" \
+            "dist/devops-agent-$VERSION.tar.gz" \
+            "dist/devops-agent-$VERSION.tar.gz.sha256" \
+            "dist/devops-agent-starter-$VERSION.tar.gz" \
+            dist/release.json \
+            --verify-tag --title "$VERSION" \
+            --notes-file dist/NOTES.md --generate-notes
+      - name: Keep the dry-run build
+        if: ${{ github.event_name != 'push' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ env.VERSION }}
+          path: dist/
+          retention-days: 7
