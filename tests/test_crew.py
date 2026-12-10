@@ -1,0 +1,264 @@
+"""Crew room: API, apply logic, chat and sign-in checks, against in-memory fakes."""
+
+import base64
+import json
+import time
+
+import pytest
+
+import crew_dev
+from devops_agent_lambdas.crew import app, auth
+from devops_agent_lambdas.crew.agents import REVIEW
+
+
+@pytest.fixture()
+def d():
+    auth._CACHE.clear()
+    app._USAGE.clear()
+    deps = crew_dev.wire()
+    yield deps
+    app._DEPS.clear()
+
+
+TOKEN = None
+
+
+def call(method, path, body=None, token="valid", query=None):
+    headers = {}
+    if token == "valid":
+        headers["authorization"] = f"Bearer {crew_dev.dev_token()}"
+    elif token:
+        headers["authorization"] = f"Bearer {token}"
+    event = {"rawPath": path, "requestContext": {"http": {"method": method}}, "headers": headers,
+             "body": json.dumps(body) if body is not None else None, "queryStringParameters": query}
+    res = app.handler(event)
+    data = res["body"]
+    if res.get("isBase64Encoded"):
+        data = base64.b64decode(data).decode()
+        return res["statusCode"], data, res["headers"]
+    return res["statusCode"], json.loads(data), res["headers"]
+
+
+def recruit(name="Pixel", repos=("devops-agent-demo-app",)):
+    for repo in repos:
+        assert call("POST", "/api/repos", {"name": repo})[0] == 201
+    status, agent, _ = call("POST", "/api/agents", {"name": name})
+    assert status == 201
+    return agent
+
+
+def token_with(**claims):
+    base = {"iss": "https://cognito-idp.eu-north-1.amazonaws.com/eu-north-1_dev", "client_id": "devclient",
+            "token_use": "access", "exp": time.time() + 600}
+    base.update(claims)
+    return "e30." + base64.urlsafe_b64encode(json.dumps(base).encode()).decode().rstrip("=") + ".sig"
+
+
+# --- sign-in -------------------------------------------------------------------------
+
+def test_api_needs_a_token(d):
+    assert call("GET", "/api/board", token=None)[0] == 401
+
+
+@pytest.mark.parametrize("claims", [
+    {"iss": "https://cognito-idp.eu-north-1.amazonaws.com/eu-north-1_attacker"},
+    {"client_id": "otherclient"},
+    {"token_use": "id"},
+    {"exp": time.time() - 5},
+])
+def test_tokens_from_elsewhere_are_refused(d, claims):
+    assert call("GET", "/api/board", token=token_with(**claims))[0] == 401
+
+
+def test_token_rejected_by_cognito_is_refused(d):
+    def reject(token):
+        raise RuntimeError("NotAuthorizedException")
+    d["get_user"] = reject
+    assert call("GET", "/api/board", token=token_with())[0] == 401
+
+
+def test_confirmed_token_is_cached(d):
+    seen = []
+    d["get_user"] = lambda token: seen.append(token) or {"Username": "u", "UserAttributes": []}
+    token = token_with()
+    assert call("GET", "/api/board", token=token)[0] == 200
+    assert call("GET", "/api/board", token=token)[0] == 200
+    assert len(seen) == 1
+
+
+def test_config_and_page_are_public_with_security_headers(d):
+    status, body, headers = call("GET", "/api/config", token=None)
+    assert status == 200 and body["clientId"] == "devclient"
+    status, html, headers = call("GET", "/", token=None)
+    assert status == 200 and "Crew Room" in html
+    assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+    assert "https://cognito-idp.eu-north-1.amazonaws.com" in headers["Content-Security-Policy"]
+
+
+def test_static_files_cannot_escape_the_web_folder(d):
+    status, html, _ = call("GET", "/../agents.py", token=None)
+    assert status == 200 and "<!doctype html>" in html.lower()
+
+
+# --- board ---------------------------------------------------------------------------------
+
+def test_import_lists_and_rejects_unknown_repos(d):
+    status, data, _ = call("GET", "/api/github/repos")
+    assert status == 200 and {r["name"] for r in data["repos"]} >= {"orders-service"}
+    assert call("POST", "/api/repos", {"name": "does-not-exist"})[0] == 400
+    status, repo, _ = call("POST", "/api/repos", {"name": "secret-repo", "id": "999"})
+    assert status == 201 and repo["private"] and repo["id"] == "999"
+
+
+def test_recruit_validates_the_loadout(d):
+    assert call("POST", "/api/agents", {"name": ""})[0] == 400
+    assert call("POST", "/api/agents", {"name": "<script>"})[0] == 400
+    agent = recruit()
+    assert agent["status"] == "draft"
+    assert call("PUT", f"/api/agents/{agent['id']}", {"skills": ["no-such-skill"]})[0] == 400
+    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": ["not-imported"]})[0] == 400
+
+
+# --- apply -----------------------------------------------------------------------------------
+
+def test_deploy_creates_space_skills_and_reviewed_repo(d):
+    agent = recruit()
+    status, out, _ = call("PUT", f"/api/agents/{agent['id']}", {
+        "skills": ["pull-request-review", "repo-maintenance"], "repos": ["devops-agent-demo-app"],
+        "orders": "Own the leaderboard API.", "codeReview": True})
+    assert status == 200, out
+    assert out["status"] == "ready"
+    assert out["deployedRepos"] == ["devops-agent-demo-app"]
+    assert out["deployedSkills"] == ["pull-request-review", "repo-maintenance"]
+
+    fake = d["devops"]
+    assert fake.names()[:3] == ["create_agent_space", "enable_operator_app", "associate_service"]
+    space = fake.calls[0][1]
+    assert space["tags"]["devops-agent-crew"] == "acme-pilot"
+    assert space["name"].startswith("acme-pilot-pixel-")
+    monitor = fake.calls[2][1]["configuration"]["aws"]
+    assert monitor["accountType"] == "monitor" and monitor["accountId"] == "123456789012"
+    orders = [c for n, c in fake.calls if n == "create_asset" and c["assetType"] == "agents_md"][0]
+    assert "Own the leaderboard API." in orders["content"]["file"]["body"]["text"]
+    skills = [c["metadata"]["name"] for n, c in fake.calls if n == "create_asset" and c["assetType"] == "skill"]
+    assert sorted(skills) == ["pull-request-review", "repo-maintenance"]
+    repo = [c for n, c in fake.calls if n == "associate_service" and c["serviceId"] == "svc-github"][0]
+    assert repo["configuration"]["github"] == {"repoName": "devops-agent-demo-app", "repoId": "1101",
+                                               "owner": "acme-ab", "ownerType": "organization"}
+    assert repo["capabilities"] == {REVIEW: {"enabled": True}}
+
+
+def test_redeploy_only_changes_what_changed(d):
+    agent = recruit(repos=("devops-agent-demo-app", "orders-service"))
+    call("PUT", f"/api/agents/{agent['id']}", {"skills": ["pull-request-review"], "repos": ["devops-agent-demo-app"]})
+    fake = d["devops"]
+    fake.calls.clear()
+
+    # Same loadout: nothing to do.
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
+    assert fake.calls == []
+
+    status, out, _ = call("PUT", f"/api/agents/{agent['id']}", {
+        "skills": ["repo-maintenance"], "repos": ["orders-service"], "codeReview": False})
+    assert status == 200
+    names = fake.names()
+    assert "create_agent_space" not in names
+    assert names.count("delete_asset") == 1 and names.count("disassociate_service") == 1
+    added = [c for n, c in fake.calls if n == "associate_service"][0]
+    assert added["capabilities"] == {REVIEW: {"enabled": False}}
+    assert out["deployedRepos"] == ["orders-service"]
+
+    fake.calls.clear()
+    call("PUT", f"/api/agents/{agent['id']}", {"codeReview": True})
+    assert fake.names() == ["update_association"]
+    assert fake.calls[0][1]["capabilities"] == {REVIEW: {"enabled": True}}
+
+
+def test_failed_deploy_is_reported_and_resumes_without_duplicates(d):
+    agent = recruit()
+    d["devops"].fail_on = "create_asset"
+    status, body, _ = call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    assert status == 502 and "refused" in body["error"]
+    board = call("GET", "/api/board")[1]
+    assert board["agents"][0]["status"] == "error"
+
+    d["devops"].fail_on = None
+    status, out, _ = call("PUT", f"/api/agents/{agent['id']}", {})
+    assert status == 200 and out["status"] == "ready"
+    assert d["devops"].names().count("create_agent_space") == 1
+
+
+def test_repos_need_github_connected(d, monkeypatch):
+    d["crew"].env["GITHUB_SERVICE_ID"] = ""
+    agent = recruit()
+    status, body, _ = call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    assert status == 502 and "GITHUB_MODE=app" in body["error"]
+
+
+def test_parallel_deploys_of_one_agent_are_refused(d):
+    agent = recruit()
+    d["store"].claim("AGENT", agent["id"], "applying", int(time.time() * 1000), 600000)
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 409
+
+
+def test_repo_with_an_agent_cannot_be_removed(d):
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    assert call("DELETE", "/api/repos/devops-agent-demo-app")[0] == 409
+
+
+def test_dismiss_deletes_the_agent_space(d):
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    assert call("DELETE", f"/api/agents/{agent['id']}")[0] == 200
+    assert "delete_agent_space" in d["devops"].names()
+    assert call("GET", "/api/board")[1]["agents"] == []
+
+
+def test_the_terraform_agent_space_is_never_dismissed(d):
+    agent = recruit()
+    d["store"].set_fields("AGENT", agent["id"], {"applied": {"agentSpaceId": "space-main"}})
+    assert call("DELETE", f"/api/agents/{agent['id']}")[0] == 502
+    assert "delete_agent_space" not in d["devops"].names()
+
+
+# --- chat -------------------------------------------------------------------------------------
+
+def test_talking_needs_a_deployed_agent(d):
+    agent = recruit()
+    assert call("POST", f"/api/agents/{agent['id']}/messages", {"text": "hi"})[0] == 409
+
+
+def test_chat_turn_streams_the_answer_without_hidden_reasoning(d):
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    status, _, _ = call("POST", f"/api/agents/{agent['id']}/messages", {"text": "Health check please"})
+    assert status == 202
+    status, data, _ = call("GET", f"/api/agents/{agent['id']}/messages")
+    roles = [m["role"] for m in data["messages"]]
+    assert roles == ["operator", "agent"]
+    answer = data["messages"][1]
+    assert answer["done"] and "leaderboard bucket" in answer["text"]
+    assert "internal reasoning" not in answer["text"]
+    assert data["busy"] is False
+    sent = [c for n, c in d["devops"].calls if n == "send_message"][0]
+    assert sent["content"] == "Health check please"
+
+    # The chat continues in the same execution.
+    call("POST", f"/api/agents/{agent['id']}/messages", {"text": "Thanks"})
+    assert d["devops"].names().count("create_chat") == 1
+
+
+def test_failed_chat_turn_is_shown_and_frees_the_agent(d):
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    d["devops"].fail_on = "send_message"
+    call("POST", f"/api/agents/{agent['id']}/messages", {"text": "hi"})
+    data = call("GET", f"/api/agents/{agent['id']}/messages")[1]
+    assert data["messages"][-1]["role"] == "system"
+    assert data["busy"] is False
+
+
+def test_agent_ids_are_validated(d):
+    assert call("GET", "/api/agents/../../x/messages")[0] == 404
+    assert call("PUT", "/api/agents/notanid", {})[0] == 404

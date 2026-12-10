@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Run the crew room locally with a simulated AWS DevOps Agent and GitHub.
+
+    make crew-dev        # http://localhost:8787
+
+Nothing here touches AWS or needs credentials: the real Lambda handler runs
+against in-memory fakes, and sign-in is skipped. Use it to demo the app, to
+develop the UI, and in the unit tests (tests/test_crew.py imports the fakes).
+"""
+
+from __future__ import annotations
+
+import base64
+import itertools
+import json
+import os
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+DEV_ENV = {
+    "AWS_REGION": "eu-north-1",
+    "AWS_DEFAULT_REGION": "eu-north-1",
+    "TABLE_NAME": "dev-crew",
+    "USER_POOL_ID": "eu-north-1_dev",
+    "USER_POOL_CLIENT_ID": "devclient",
+    "NAME_PREFIX": "acme-pilot",
+    "ACCOUNT_ID": "123456789012",
+    "MAIN_AGENT_SPACE_ID": "space-main",
+    "AGENTSPACE_ROLE_ARN": "arn:aws:iam::123456789012:role/DevOpsAgentRole-AgentSpace-acme-pilot",
+    "OPERATOR_ROLE_ARN": "arn:aws:iam::123456789012:role/DevOpsAgentRole-WebappAdmin-acme-pilot",
+    "GITHUB_SERVICE_ID": "svc-github",
+    "GITHUB_OWNER": "acme-ab",
+    "GITHUB_OWNER_TYPE": "organization",
+    "AGENT_LOCALE": "",
+    "AWS_LAMBDA_FUNCTION_NAME": "acme-pilot-crew",
+}
+
+
+class FakeStore:
+    """Same interface as crew.store.Store, kept in memory."""
+
+    def __init__(self) -> None:
+        self.items: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def list(self, pk: str, after: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
+        out = [dict(v) for (p, s), v in sorted(self.items.items()) if p == pk and (after is None or s > after)]
+        return out[:limit] if limit else out
+
+    def get(self, pk: str, sk: str) -> dict[str, Any] | None:
+        item = self.items.get((pk, sk))
+        return json.loads(json.dumps(item)) if item else None
+
+    def put(self, pk: str, sk: str, item: dict[str, Any]) -> None:
+        self.items[(pk, sk)] = json.loads(json.dumps({**item, "pk": pk, "sk": sk}))
+
+    def set_fields(self, pk: str, sk: str, fields: dict[str, Any]) -> None:
+        if (pk, sk) in self.items:
+            self.items[(pk, sk)].update(json.loads(json.dumps(fields)))
+
+    def delete(self, pk: str, sk: str) -> None:
+        self.items.pop((pk, sk), None)
+
+    def delete_all(self, pk: str) -> None:
+        for key in [k for k in self.items if k[0] == pk]:
+            del self.items[key]
+
+    def claim(self, pk: str, sk: str, flag: str, now_ms: int, stale_ms: int) -> bool:
+        item = self.items.get((pk, sk))
+        if item is None:
+            return False
+        held = item.get(flag) or 0
+        if held and held >= now_ms - stale_ms:
+            return False
+        item[flag] = now_ms
+        return True
+
+    def release(self, pk: str, sk: str, flag: str) -> None:
+        if (pk, sk) in self.items:
+            self.items[(pk, sk)][flag] = 0
+
+
+class FakeDevOpsAgent:
+    """Records calls and answers like the AWS DevOps Agent API."""
+
+    def __init__(self, delay: float = 0.0, fail_on: str | None = None) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.ids = itertools.count(1)
+        self.delay = delay
+        self.fail_on = fail_on
+        self.spaces: dict[str, dict[str, Any]] = {}
+
+    def _call(self, name: str, kwargs: dict[str, Any]) -> None:
+        self.calls.append((name, kwargs))
+        if self.delay:
+            time.sleep(self.delay)
+        if self.fail_on == name:
+            from botocore.exceptions import ClientError
+            raise ClientError({"Error": {"Code": "ValidationException", "Message": f"{name} refused (simulated)"}}, name)
+
+    def names(self) -> list[str]:
+        return [c[0] for c in self.calls]
+
+    def create_agent_space(self, **kw: Any) -> dict[str, Any]:
+        self._call("create_agent_space", kw)
+        sid = f"space-{next(self.ids)}"
+        self.spaces[sid] = kw
+        return {"agentSpace": {"agentSpaceId": sid, "name": kw["name"]}}
+
+    def enable_operator_app(self, **kw: Any) -> dict[str, Any]:
+        self._call("enable_operator_app", kw)
+        return {}
+
+    def associate_service(self, **kw: Any) -> dict[str, Any]:
+        self._call("associate_service", kw)
+        return {"association": {"associationId": f"assoc-{next(self.ids)}"}}
+
+    def update_association(self, **kw: Any) -> dict[str, Any]:
+        self._call("update_association", kw)
+        return {"association": {"associationId": kw["associationId"]}}
+
+    def disassociate_service(self, **kw: Any) -> dict[str, Any]:
+        self._call("disassociate_service", kw)
+        return {}
+
+    def create_asset(self, **kw: Any) -> dict[str, Any]:
+        self._call("create_asset", kw)
+        return {"asset": {"assetId": f"asset-{next(self.ids)}"}}
+
+    def delete_asset(self, **kw: Any) -> dict[str, Any]:
+        self._call("delete_asset", kw)
+        return {}
+
+    def delete_agent_space(self, **kw: Any) -> dict[str, Any]:
+        self._call("delete_agent_space", kw)
+        self.spaces.pop(kw["agentSpaceId"], None)
+        return {}
+
+    def create_chat(self, **kw: Any) -> dict[str, Any]:
+        self._call("create_chat", kw)
+        return {"executionId": f"exec-{next(self.ids)}"}
+
+    def send_message(self, **kw: Any) -> dict[str, Any]:
+        self._call("send_message", kw)
+        answer = (
+            "On it. Here is what I see in **your repositories**:\n\n"
+            "1. CI on `main` is green; the last deploy was 3 hours ago.\n"
+            "2. One open pull request touches IAM: it widens `s3:*` on the leaderboard bucket. I would block it.\n\n"
+            "```\nresource \"aws_iam_policy\" \"api\" {\n  # suggested: s3:GetObject, s3:PutObject only\n}\n```\n\n"
+            "Want me to open an issue with the fix?"
+        )
+
+        def events():
+            yield {"responseCreated": {"responseId": "r1"}}
+            yield {"contentBlockStart": {"index": 0, "type": "thinking"}}
+            yield {"contentBlockDelta": {"index": 0, "delta": {"textDelta": {"text": "internal reasoning"}}}}
+            yield {"contentBlockStart": {"index": 1, "type": "text"}}
+            for word in answer.split(" "):
+                if self.delay:
+                    time.sleep(0.04)
+                yield {"contentBlockDelta": {"index": 1, "delta": {"textDelta": {"text": word + " "}}}}
+            yield {"contentBlockStop": {"index": 1, "type": "text", "last": True}}
+            yield {"responseCompleted": {"responseId": "r1"}}
+
+        return {"events": events()}
+
+    def get_account_usage(self, **kw: Any) -> dict[str, Any]:
+        return {
+            "monthlyAccountOnDemandHours": {"usage": 3.4, "limit": 20},
+            "monthlyAccountInvestigationHours": {"usage": 14.6, "limit": 20},
+        }
+
+
+SAMPLE_REPOS = [
+    {"name": "devops-agent-demo-app", "id": 1101, "description": "Starfall Dodge: arcade game and leaderboard API on AWS", "language": "Python", "html_url": "https://github.com/acme-ab/devops-agent-demo-app", "owner": {"login": "acme-ab"}},
+    {"name": "orders-service", "id": 1102, "description": "Order intake, payment events and fulfilment queue", "language": "Go", "html_url": "https://github.com/acme-ab/orders-service", "owner": {"login": "acme-ab"}},
+    {"name": "platform-infra", "id": 1103, "description": "Terraform for VPC, EKS and shared services", "language": "HCL", "html_url": "https://github.com/acme-ab/platform-infra", "owner": {"login": "acme-ab"}},
+    {"name": "web-storefront", "id": 1104, "description": "Next.js storefront", "language": "TypeScript", "html_url": "https://github.com/acme-ab/web-storefront", "owner": {"login": "acme-ab"}},
+]
+
+
+def fake_github_get(url: str) -> Any:
+    from devops_agent_lambdas.crew.github import GitHubError
+    if "/repos?" in url:
+        return SAMPLE_REPOS
+    name = url.rsplit("/", 1)[-1]
+    for repo in SAMPLE_REPOS:
+        if repo["name"] == name:
+            return repo
+    raise GitHubError("not found on GitHub (private repositories need their id)")
+
+
+def wire(delay: float = 0.0) -> dict[str, Any]:
+    """Point the real handler at the fakes. Returns the dependency dict."""
+    os.environ.update(DEV_ENV)
+    from devops_agent_lambdas.crew import app
+    from devops_agent_lambdas.crew.agents import Crew, available_skills
+
+    store = FakeStore()
+    devops = FakeDevOpsAgent(delay=delay)
+    app._DEPS.clear()
+    app._DEPS.update({
+        "store": store,
+        "devops": devops,
+        "crew": Crew(devops, store, dict(os.environ)),
+        "get_user": lambda token: {"Username": "dev", "UserAttributes": [{"Name": "email", "Value": "operator@example.com"}]},
+        "invoke": lambda payload: app.chat_task(payload),
+        "github_get": fake_github_get,
+        "skills": available_skills,
+        "now_ms": lambda: int(time.time() * 1000),
+    })
+    return app._DEPS
+
+
+def dev_token() -> str:
+    claims = {
+        "iss": f"https://cognito-idp.{DEV_ENV['AWS_REGION']}.amazonaws.com/{DEV_ENV['USER_POOL_ID']}",
+        "client_id": DEV_ENV["USER_POOL_CLIENT_ID"], "token_use": "access", "exp": time.time() + 86400,
+    }
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"e30.{body}.dev"
+
+
+def main() -> None:
+    port = int(os.environ.get("PORT", "8787"))
+    wire(delay=0.25)
+    from devops_agent_lambdas.crew import app
+    import threading
+
+    # Background chat turns run in a thread, as the async Lambda invoke would.
+    app._DEPS["invoke"] = lambda payload: threading.Thread(target=app.chat_task, args=(payload,), daemon=True).start()
+    token = dev_token()
+
+    class Handler(BaseHTTPRequestHandler):
+        def _run(self) -> None:
+            url = urlsplit(self.path)
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length).decode() if length else ""
+            headers = {k: v for k, v in self.headers.items()}
+            headers["Authorization"] = f"Bearer {token}"  # sign-in skipped locally
+            query = dict(p.split("=", 1) for p in url.query.split("&") if "=" in p)
+            event = {"rawPath": url.path, "requestContext": {"http": {"method": self.command}},
+                     "headers": headers, "body": body, "queryStringParameters": query or None}
+            result = app.handler(event)
+            if url.path == "/api/config":
+                result["body"] = json.dumps({**json.loads(result["body"]), "dev": True})
+            payload = base64.b64decode(result["body"]) if result.get("isBase64Encoded") else result["body"].encode()
+            self.send_response(result["statusCode"])
+            for key, value in result["headers"].items():
+                if key == "Content-Security-Policy":
+                    continue  # the dev page talks to no Cognito
+                self.send_header(key, value)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        do_GET = do_POST = do_PUT = do_DELETE = _run
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            sys.stderr.write("crew-dev " + fmt % args + "\n")
+
+    print(f"crew room (simulated AWS) on http://localhost:{port}")
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

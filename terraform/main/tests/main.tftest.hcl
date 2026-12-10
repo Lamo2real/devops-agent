@@ -27,6 +27,15 @@ mock_provider "aws" {
   mock_resource "aws_cloudwatch_log_group" {
     defaults = { arn = "arn:aws:logs:eu-north-1:123456789012:log-group:mock" }
   }
+  mock_resource "aws_dynamodb_table" {
+    defaults = { arn = "arn:aws:dynamodb:eu-north-1:123456789012:table/mock" }
+  }
+  mock_resource "aws_cognito_user_pool" {
+    defaults = { id = "eu-north-1_mock", arn = "arn:aws:cognito-idp:eu-north-1:123456789012:userpool/eu-north-1_mock" }
+  }
+  mock_resource "aws_lambda_function_url" {
+    defaults = { function_url = "https://mock.lambda-url.eu-north-1.on.aws/" }
+  }
 }
 
 mock_provider "awscc" {
@@ -120,8 +129,8 @@ run "defaults_pilot" {
     error_message = "Smoke alarm must match the first prefix so it reaches the Lambda."
   }
   assert {
-    condition     = length(awscc_devopsagent_asset.skill) == 2 && length(awscc_devopsagent_asset.agents_md) == 1
-    error_message = "Both example skills and AGENTS.md must be uploaded."
+    condition     = length(awscc_devopsagent_asset.skill) == length(fileset(var.knowledge_dir, "skills/*/SKILL.md")) && length(awscc_devopsagent_asset.agents_md) == 1
+    error_message = "Every skill in knowledge/skills and AGENTS.md must be uploaded."
   }
   assert {
     condition     = jsondecode(awscc_devopsagent_asset.skill["incident-investigation"].metadata).agent_types == ["GENERIC"]
@@ -179,8 +188,10 @@ run "github_app_mode_without_review" {
     github_code_review  = false
     github_repositories = [{ name = "orders-service", id = "101" }]
   }
-  # With review off the capabilities are left to the service (computed), so the
-  # plan cannot show them; the repository is still connected.
+  assert {
+    condition     = awscc_devopsagent_association.github["orders-service"].capabilities.code_change_risk_analysis.enabled == false
+    error_message = "Turning code review off must disable it on the service, not leave it as it was."
+  }
   assert {
     condition     = awscc_devopsagent_association.github["orders-service"].configuration.git_hub.repo_name == "orders-service"
     error_message = "The repository must still be connected when code review is off."
@@ -272,4 +283,48 @@ run "idc_requires_instance" {
     operator_auth = "idc"
   }
   expect_failures = [var.idc_instance_arn]
+}
+
+run "crew_room" {
+  command = plan
+  variables {
+    crew_enabled        = true
+    crew_admin_emails   = ["ops@acme.se", "lead@acme.se"]
+    github_mode         = "app"
+    github_owner        = "acme-ab"
+    github_service_id   = "svc-existing"
+    github_repositories = []
+  }
+  assert {
+    condition     = length(aws_lambda_function.crew) == 1 && aws_lambda_function.crew[0].handler == "devops_agent_lambdas.crew.app.handler"
+    error_message = "The crew room runs in its own Lambda."
+  }
+  assert {
+    condition     = aws_lambda_function.crew[0].environment[0].variables.GITHUB_SERVICE_ID == "svc-existing"
+    error_message = "The app needs the GitHub registration to connect repositories."
+  }
+  assert {
+    condition     = aws_cognito_user_pool.crew[0].mfa_configuration == "ON" && aws_cognito_user_pool.crew[0].admin_create_user_config[0].allow_admin_create_user_only
+    error_message = "Sign-in: invited operators only, with MFA."
+  }
+  assert {
+    condition     = length(aws_cognito_user.crew) == 2
+    error_message = "One invitation per operator."
+  }
+  assert {
+    condition     = aws_lambda_permission.crew_url_invoke[0].invoked_via_function_url == true
+    error_message = "The public permission must only allow calls through the function URL."
+  }
+  assert {
+    condition     = aws_dynamodb_table.crew[0].point_in_time_recovery[0].enabled
+    error_message = "The board must be recoverable."
+  }
+}
+
+run "crew_room_off_by_default" {
+  command = plan
+  assert {
+    condition     = length(aws_lambda_function.crew) == 0 && length(aws_cognito_user_pool.crew) == 0 && length(aws_dynamodb_table.crew) == 0
+    error_message = "Nothing of the crew room is created unless CREW_ENABLED=true."
+  }
 }

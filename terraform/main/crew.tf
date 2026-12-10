@@ -1,0 +1,294 @@
+# -----------------------------------------------------------------------------
+# Crew room (optional, CREW_ENABLED in project.env): a hosted web app where a
+# signed-in operator recruits agents, equips them with skills, drags them onto
+# GitHub repositories and talks to them.
+#
+#   browser ── HTTPS ──► Lambda function URL "crew" ──► AWS DevOps Agent API
+#                │                  │                    (one Agent Space per agent)
+#                │                  └──► DynamoDB table "crew" (board, chats)
+#                └── sign-in ──► Cognito user pool (admin-created users, TOTP MFA)
+#
+# Agents are created live by the app through the AWS API, not by Terraform.
+# Every Agent Space it creates carries the tag devops-agent-crew=<prefix> and
+# scripts/destroy.sh removes them before the stack is destroyed.
+# -----------------------------------------------------------------------------
+
+locals {
+  crew_count         = var.crew_enabled ? 1 : 0
+  crew_function_name = "${local.name_prefix}-crew"
+  crew_function_arn  = "arn:${local.partition}:lambda:${var.aws_region}:${local.account_id}:function:${local.crew_function_name}"
+}
+
+# --- Board storage ------------------------------------------------------------------
+
+resource "aws_dynamodb_table" "crew" {
+  count        = local.crew_count
+  name         = "${local.name_prefix}-crew"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "pk"
+  range_key    = "sk"
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+
+  # Chat lines expire on their own (attribute set by the app).
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  server_side_encryption {
+    enabled = true
+  }
+}
+
+# --- Sign-in -----------------------------------------------------------------------
+
+resource "aws_cognito_user_pool" "crew" {
+  count               = local.crew_count
+  name                = "${local.name_prefix}-crew"
+  username_attributes = ["email"]
+  mfa_configuration   = "ON"
+  deletion_protection = "INACTIVE"
+
+  software_token_mfa_configuration {
+    enabled = true
+  }
+
+  # Only the operators listed in CREW_ADMIN_EMAILS can sign in.
+  admin_create_user_config {
+    allow_admin_create_user_only = true
+    invite_message_template {
+      email_subject = "Your crew room account (${local.name_prefix})"
+      email_message = "You have been added to the ${local.name_prefix} crew room. User name: {username}  Temporary password: {####}  The app address is in the deploy output (crew_url)."
+      sms_message   = "Crew room user {username}, temporary password {####}"
+    }
+  }
+
+  password_policy {
+    minimum_length                   = 12
+    require_lowercase                = true
+    require_uppercase                = true
+    require_numbers                  = true
+    require_symbols                  = false
+    temporary_password_validity_days = 7
+  }
+
+  account_recovery_setting {
+    recovery_mechanism {
+      name     = "verified_email"
+      priority = 1
+    }
+  }
+}
+
+resource "aws_cognito_user_pool_client" "crew" {
+  count        = local.crew_count
+  name         = "${local.name_prefix}-crew-web"
+  user_pool_id = aws_cognito_user_pool.crew[0].id
+  # A browser app cannot keep a secret.
+  generate_secret                      = false
+  explicit_auth_flows                  = ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+  prevent_user_existence_errors        = "ENABLED"
+  enable_token_revocation              = true
+  allowed_oauth_flows_user_pool_client = false
+  access_token_validity                = 60
+  id_token_validity                    = 60
+  refresh_token_validity               = 7
+  token_validity_units {
+    access_token  = "minutes"
+    id_token      = "minutes"
+    refresh_token = "days"
+  }
+}
+
+resource "aws_cognito_user" "crew" {
+  for_each     = var.crew_enabled ? toset(var.crew_admin_emails) : toset([])
+  user_pool_id = aws_cognito_user_pool.crew[0].id
+  username     = each.value
+  attributes = {
+    email          = each.value
+    email_verified = true
+  }
+  desired_delivery_mediums = ["EMAIL"]
+
+  lifecycle {
+    # Cognito owns the password and status after the invitation.
+    ignore_changes = [password, temporary_password]
+  }
+}
+
+# --- App -----------------------------------------------------------------------
+
+resource "aws_iam_role" "crew" {
+  count                = local.crew_count
+  name                 = "${local.name_prefix}-fn-crew"
+  description          = "Crew room app: manages the agents (Agent Spaces) an operator recruits"
+  assume_role_policy   = data.aws_iam_policy_document.lambda_trust.json
+  permissions_boundary = local.lambda_boundary_arn
+}
+
+data "aws_iam_policy_document" "crew" {
+  count = local.crew_count
+  statement {
+    sid = "ManageCrewAgents"
+    actions = [
+      "aidevops:CreateAgentSpace", "aidevops:GetAgentSpace", "aidevops:ListAgentSpaces", "aidevops:DeleteAgentSpace",
+      "aidevops:EnableOperatorApp", "aidevops:GetOperatorApp",
+      "aidevops:AssociateService", "aidevops:DisassociateService", "aidevops:UpdateAssociation",
+      "aidevops:GetAssociation", "aidevops:ListAssociations", "aidevops:ListServices", "aidevops:GetService",
+      "aidevops:CreateAsset", "aidevops:DeleteAsset", "aidevops:ListAssets", "aidevops:GetAsset",
+      "aidevops:CreateChat", "aidevops:GetChat", "aidevops:ListChats", "aidevops:SendMessage",
+      "aidevops:ListJournalRecords", "aidevops:ListPendingMessages",
+      "aidevops:TagResource", "aidevops:ListTagsForResource", "aidevops:GetAccountUsage",
+    ]
+    resources = ["*"]
+  }
+  # The Terraform-managed Agent Space is never changed by the app.
+  statement {
+    sid    = "ProtectMainAgentSpace"
+    effect = "Deny"
+    actions = [
+      "aidevops:DeleteAgentSpace", "aidevops:UpdateAgentSpace", "aidevops:DisassociateService",
+      "aidevops:UpdateAssociation", "aidevops:AssociateService", "aidevops:CreateAsset", "aidevops:DeleteAsset",
+    ]
+    resources = [local.agentspace_arn, "${local.agentspace_arn}/*"]
+  }
+  statement {
+    sid       = "PassAgentRoles"
+    actions   = ["iam:PassRole"]
+    resources = [aws_iam_role.agentspace.arn, aws_iam_role.operator.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["aidevops.amazonaws.com"]
+    }
+  }
+  statement {
+    sid = "Board"
+    actions = [
+      "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem",
+      "dynamodb:Query", "dynamodb:BatchWriteItem",
+    ]
+    resources = [aws_dynamodb_table.crew[0].arn]
+  }
+  statement {
+    sid       = "RunChatsInTheBackground"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [local.crew_function_arn]
+  }
+  statement {
+    sid       = "Logs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.crew[0].arn}:*"]
+  }
+}
+
+resource "aws_iam_role_policy" "crew" {
+  count  = local.crew_count
+  name   = "crew"
+  role   = aws_iam_role.crew[0].id
+  policy = data.aws_iam_policy_document.crew[0].json
+}
+
+resource "aws_cloudwatch_log_group" "crew" {
+  count             = local.crew_count
+  name              = "/aws/lambda/${local.crew_function_name}"
+  retention_in_days = 90
+}
+
+resource "aws_lambda_function" "crew" {
+  count            = local.crew_count
+  function_name    = local.crew_function_name
+  description      = "Crew room: web app and API to recruit, equip and talk to AWS DevOps Agents"
+  role             = aws_iam_role.crew[0].arn
+  runtime          = local.lambda_runtime
+  architectures    = ["arm64"]
+  handler          = "devops_agent_lambdas.crew.app.handler"
+  filename         = data.archive_file.lambda.output_path
+  source_code_hash = data.archive_file.lambda.output_base64sha256
+  # Recruiting an agent creates several resources in a row, and background
+  # chat turns stream the agent's whole answer.
+  timeout     = 900
+  memory_size = 512
+
+  environment {
+    variables = {
+      TABLE_NAME          = aws_dynamodb_table.crew[0].name
+      USER_POOL_ID        = aws_cognito_user_pool.crew[0].id
+      USER_POOL_CLIENT_ID = aws_cognito_user_pool_client.crew[0].id
+      NAME_PREFIX         = local.name_prefix
+      ACCOUNT_ID          = local.account_id
+      MAIN_AGENT_SPACE_ID = local.agentspace_id
+      AGENTSPACE_ROLE_ARN = aws_iam_role.agentspace.arn
+      OPERATOR_ROLE_ARN   = aws_iam_role.operator.arn
+      GITHUB_SERVICE_ID   = local.github_enabled && local.github_service_id != null ? local.github_service_id : ""
+      GITHUB_OWNER        = var.github_owner
+      GITHUB_OWNER_TYPE   = var.github_owner_type
+      AGENT_LOCALE        = var.agent_locale
+      LOG_LEVEL           = "INFO"
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.crew, aws_cloudwatch_log_group.crew]
+}
+
+resource "aws_lambda_function_url" "crew" {
+  count              = local.crew_count
+  function_name      = aws_lambda_function.crew[0].function_name
+  authorization_type = "NONE" # the app checks the Cognito token on every API call
+  invoke_mode        = "BUFFERED"
+}
+
+# Function URLs need both permissions; the second only for calls that come
+# through the URL, so the function cannot be invoked directly by others.
+resource "aws_lambda_permission" "crew_url" {
+  count                  = local.crew_count
+  statement_id           = "PublicFunctionUrl"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = aws_lambda_function.crew[0].function_name
+  principal              = "*"
+  function_url_auth_type = "NONE"
+}
+
+resource "aws_lambda_permission" "crew_url_invoke" {
+  count                    = local.crew_count
+  statement_id             = "PublicFunctionUrlInvoke"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.crew[0].function_name
+  principal                = "*"
+  invoked_via_function_url = true
+}
+
+resource "aws_lambda_function_event_invoke_config" "crew" {
+  count                        = local.crew_count
+  function_name                = aws_lambda_function.crew[0].function_name
+  maximum_retry_attempts       = 0 # a chat turn is never sent twice
+  maximum_event_age_in_seconds = 600
+}
+
+resource "aws_cloudwatch_metric_alarm" "crew_errors" {
+  count               = local.crew_count
+  alarm_name          = "${local.name_prefix}-crew-errors"
+  alarm_description   = "The crew room app is failing."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.crew[0].function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 5
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}

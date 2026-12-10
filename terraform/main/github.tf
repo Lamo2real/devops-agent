@@ -60,10 +60,13 @@ resource "awscc_devopsagent_association" "github" {
       repo_id    = each.value.id
     }
   }
-  # Code change risk analysis on every pull request (inline comments by the agent).
-  capabilities = local.code_review ? {
+  # Code change risk analysis on every pull request (inline comments by the
+  # agent). Set explicitly in app mode, so switching it off really disables it:
+  # null would leave whatever the service has. Token mode has no webhooks, so
+  # the capability is left alone there.
+  capabilities = var.github_mode == "app" ? {
     code_change_risk_analysis = {
-      enabled = true
+      enabled = local.code_review
     }
   } : null
   depends_on = [awscc_devopsagent_association.monitor]

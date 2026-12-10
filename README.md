@@ -111,7 +111,7 @@ the template supports both through `GITHUB_MODE`:
 
 | Mode | How GitHub trusts the agent | Set up | Webhooks (deploy events, PR reviews) |
 | --- | --- | --- | --- |
-| `app` (recommended) | The AWS DevOps Agent GitHub App installed on the org, limited to selected repositories | Once per AWS account in the console: AWS DevOps Agent > Capability providers > GitHub > Register. Choose **Read-only** permissions for the pilot. | Yes |
+| `app` (recommended) | The AWS DevOps Agent GitHub App installed on the org, limited to selected repositories | Once per AWS account in the console: AWS DevOps Agent > Capability providers > GitHub > Register. Choose **Read and write** when `GITHUB_CODE_REVIEW=true` (the agent comments on pull requests), otherwise **Read-only**. | Yes |
 | `token` | A fine-grained personal access token stored by the service | Fully in Terraform. Export the token as `DEVOPS_AGENT_GITHUB_TOKEN` (CI: repository secret). | No |
 
 In both modes Terraform connects **only the repositories listed in `GITHUB_REPOS`** to the
@@ -119,12 +119,28 @@ Agent Space, so the agent sees nothing else, even if the app or token could.
 
 Least-privilege GitHub permissions:
 
-- **App:** choose *Read-only* during registration and *Only select repositories* during
-  installation. *Read and write* is only needed for directed actions on GitHub (phase 2).
+- **App:** choose *Only select repositories* during installation. *Read-only* is enough for
+  investigations; pull request reviews (`GITHUB_CODE_REVIEW=true`, the default) need
+  *Read and write*, because the agent posts its review as comments and a status check.
 - **Fine-grained token:** resource owner = the organization, only the needed repositories,
   repository permissions *Contents: Read-only* and *Metadata: Read-only*, organization
   permission *Members: Read-only*. Set an expiry; rotating means changing the secret and
   redeploying (the template re-registers automatically when the token changes).
+
+**Pull request reviews (code change risk analysis).** With `GITHUB_MODE=app` and
+`GITHUB_CODE_REVIEW=true`, every repository in `GITHUB_REPOS` gets an automatic review each
+time a pull request is opened or updated: a summary, the risks with the affected code, and a
+recommendation (block, proceed with caution, or safe to release), as PR comments and the
+status check `aws-devops-agent/code-change-risk-analysis`. To manage a repository:
+
+1. Install the AWS DevOps Agent GitHub App on it (GitHub > Settings > Applications >
+   AWS DevOps Agent > Configure > add the repository).
+2. Add it to `GITHUB_REPOS` in `project.env`, rerun `make github-setup`, and merge a pull
+   request to `main`; CI connects it.
+3. Optional: make the status check required in the repository's ruleset so risky changes
+   cannot merge without a review.
+
+Setting `GITHUB_CODE_REVIEW=false` and redeploying switches the reviews off again.
 
 Repository ids are looked up through the GitHub API at deploy time. For private
 repositories without a token, write entries as `name:id`
@@ -173,6 +189,38 @@ the deploy role, so the role is built so that it cannot hand out more than the s
    after every deploy (`RUN_SMOKE_TEST=true make github-setup` sets it).
 
 If the account already has a GitHub OIDC provider, set `CREATE_GITHUB_OIDC_PROVIDER=false`.
+
+## Crew room (web app)
+
+An optional app, hosted in the same AWS account, where operators manage a crew of
+agents like a game: recruit an agent, equip skills, drag it onto one or more GitHub
+repositories, deploy, and talk to it. Turn it on with `CREW_ENABLED=true` and list
+the operators in `CREW_ADMIN_EMAILS`; the deploy output `crew_url` is the address.
+
+| You do | What happens in AWS |
+| --- | --- |
+| Recruit an agent | A draft on the board (no AWS resources yet) |
+| Drag it onto a repository, pick skills, **Deploy** | A new Agent Space for this agent (tag `devops-agent-crew=<prefix>`), the monitoring account, its orders as AGENTS.md, one asset per skill, one GitHub association per repository with pull request review on or off |
+| Change the loadout, **Deploy changes** | Only the difference is applied (skills added or removed, repositories joined or left, review switched) |
+| **Talk** | A chat with that agent (AWS DevOps Agent chat API); the answer streams into the app |
+| **Dismiss** | The agent's Agent Space is deleted |
+
+- **One agent per Agent Space.** Several agents can work at once, each on its own
+  repositories with its own skills and orders. Two agents on one repository both
+  review its pull requests.
+- **Skills** are the folders in `knowledge/skills`; adding a folder makes it
+  available in the app after the next deploy.
+- **Sign-in:** a Cognito user pool with invited operators only, their own password
+  and an authenticator app code (MFA required). The function URL is public, but every
+  API call needs a valid token from that pool.
+- **Storage:** one DynamoDB table (board, chat lines kept 30 days), point-in-time
+  recovery on.
+- **Try it without AWS:** `make crew-dev` runs the same app on
+  http://localhost:8787 against a simulated AWS DevOps Agent.
+- The bootstrap stack grants the deploy role DynamoDB and Cognito rights, and the
+  Lambda boundary the rights the app needs. An environment bootstrapped before the
+  crew room must apply the bootstrap stack once more.
+- `scripts/destroy.sh` deletes the crew's Agent Spaces before the stack.
 
 ## Knowledge as code
 

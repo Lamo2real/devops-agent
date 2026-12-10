@@ -223,3 +223,19 @@ variable "tags" {
   description = "Tags applied to every resource."
   default     = {}
 }
+
+variable "crew_enabled" {
+  type        = bool
+  description = "Deploy the crew room web app (recruit agents, assign them to repositories, chat)."
+  default     = false
+}
+
+variable "crew_admin_emails" {
+  type        = list(string)
+  description = "Operators who may sign in to the crew room; each gets an invitation e-mail."
+  default     = []
+  validation {
+    condition     = alltrue([for e in var.crew_admin_emails : can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", e))])
+    error_message = "crew_admin_emails: every entry must be an e-mail address."
+  }
+}

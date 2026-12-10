@@ -1,0 +1,930 @@
+// Crew Room: recruit AWS DevOps Agents, equip skills, drag them onto
+// repositories, deploy, and talk to them. No framework, no build step: the
+// Lambda serves these files as they are.
+
+const $app = document.getElementById("app");
+const $toasts = document.getElementById("toasts");
+
+// ---------------------------------------------------------------- helpers
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === false || value === null || value === undefined) continue;
+    if (key === "class") el.className = value;
+    else if (key === "dataset") Object.assign(el.dataset, value);
+    else if (key.startsWith("on")) el.addEventListener(key.slice(2).toLowerCase(), value);
+    else if (key === "value") el.value = value;
+    else if (key === "style") el.style.cssText = value; // CSSOM, allowed by the CSP
+    else if (key === "checked") el.checked = Boolean(value);
+    else el.setAttribute(key, value === true ? "" : value);
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return el;
+}
+
+function svg(markup) {
+  // Only ever called with constant markup from this file.
+  const t = document.createElement("template");
+  t.innerHTML = markup.trim();
+  return t.content.firstElementChild;
+}
+
+const ICON = {
+  check: '<svg width="14" height="14" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="#111" d="M5 1h1v1H5zM4 2h1v1H4zM3 3h1v1H3zM1 3h1v1H1zM2 4h1v1H2z"/></svg>',
+  x: '<svg width="12" height="12" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h1v1H0zM1 1h1v1H1zM2 2h1v1H2zM3 3h1v1H3zM4 4h1v1H4zM4 0h1v1H4zM3 1h1v1H3zM1 3h1v1H1zM0 4h1v1H0z"/></svg>',
+  plus: '<svg width="20" height="20" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M2 0h1v5H2zM0 2h5v1H0z"/></svg>',
+};
+
+function toast(text, kind = "") {
+  const el = h("div", { class: `toast ${kind}` }, text);
+  $toasts.append(el);
+  setTimeout(() => el.remove(), kind === "bad" ? 9000 : 4500);
+}
+
+function pct(used, limit) { return limit ? Math.min(100, Math.round((used / limit) * 100)) : 0; }
+
+// ------------------------------------------------------------ agent sprite
+
+const EYES = {
+  square: '<g class="eyes"><rect x="10" y="7" width="3" height="3"/><rect x="19" y="7" width="3" height="3"/></g>',
+  happy: '<g class="eyes-happy"><path d="M10 6h1v1h-1zM11 7h1v1h-1zM12 8h1v1h-1zM11 9h1v1h-1zM10 10h1v1h-1zM21 6h1v1h-1zM20 7h1v1h-1zM19 8h1v1h-1zM20 9h1v1h-1zM21 10h1v1h-1z"/></g>',
+  dizzy: '<g><path d="M10 7h1v1h-1zM12 7h1v1h-1zM11 8h1v1h-1zM10 9h1v1h-1zM12 9h1v1h-1zM19 7h1v1h-1zM21 7h1v1h-1zM20 8h1v1h-1zM19 9h1v1h-1zM21 9h1v1h-1z"/></g>',
+  hollow: '<g><path d="M10 7h3v1h-3zM10 9h3v1h-3zM10 8h1v1h-1zM12 8h1v1h-1zM19 7h3v1h-3zM19 9h3v1h-3zM19 8h1v1h-1zM21 8h1v1h-1z"/></g>',
+};
+
+function agentSprite({ size = 64, eyes = "square", motion = "idle", ghost = false } = {}) {
+  const body = ghost ? "#2f323b" : "#ec7a47";
+  const hi = ghost ? "#3a3e48" : "#f59a6b";
+  const lo = ghost ? "#262931" : "#b9572c";
+  const eyeFill = ghost ? "#4a4e59" : "#111111";
+  const height = Math.round((size * 26) / 32);
+  return svg(`
+    <svg class="agent-sprite ${motion}" width="${size}" height="${height}" viewBox="0 0 32 26" shape-rendering="crispEdges" aria-hidden="true">
+      <g class="leg-a" fill="${body}"><rect x="8" y="17" width="2" height="7"/><rect x="19" y="17" width="2" height="7"/></g>
+      <g class="leg-b" fill="${body}"><rect x="11" y="17" width="2" height="7"/><rect x="22" y="17" width="2" height="7"/></g>
+      <g class="body-group">
+        <rect x="2" y="8" width="4" height="4" fill="${body}"/>
+        <rect x="26" y="8" width="4" height="4" fill="${body}"/>
+        <rect x="6" y="2" width="20" height="16" fill="${body}"/>
+        <rect x="6" y="2" width="20" height="1" fill="${hi}"/>
+        <rect x="6" y="17" width="20" height="1" fill="${lo}"/>
+        <g fill="${eyeFill}">${EYES[eyes] || EYES.square}</g>
+      </g>
+    </svg>`);
+}
+
+function moodOf(agent) {
+  if (!agent) return { eyes: "square", motion: "idle" };
+  if (agent.status === "error") return { eyes: "dizzy", motion: "" };
+  if (agent.status === "deploying" || state.deploying === agent.id) return { eyes: "happy", motion: "walk" };
+  if (agent.busy) return { eyes: "happy", motion: "idle" };
+  if (agent.status === "draft") return { eyes: "hollow", motion: "idle" };
+  return { eyes: "square", motion: "idle" };
+}
+
+function statusText(agent) {
+  if (state.deploying === agent.id || agent.status === "deploying") return ["deploying", "Deploying…"];
+  if (agent.status === "error") return ["error", "Needs attention"];
+  if (agent.busy) return ["busy", "Thinking…"];
+  if (agent.status === "draft") return ["", "On the bench"];
+  const n = agent.deployedRepos.length;
+  return ["ready", n ? `On ${n} repo${n > 1 ? "s" : ""}` : "On duty, no repo"];
+}
+
+// ---------------------------------------------------------------- sign in
+
+const session = {
+  get access() { return sessionStorage.getItem("crew.access"); },
+  get refresh() { return sessionStorage.getItem("crew.refresh"); },
+  get email() { return sessionStorage.getItem("crew.email") || ""; },
+  save(result, email) {
+    sessionStorage.setItem("crew.access", result.AccessToken);
+    if (result.RefreshToken) sessionStorage.setItem("crew.refresh", result.RefreshToken);
+    if (email) sessionStorage.setItem("crew.email", email);
+  },
+  clear() { ["crew.access", "crew.refresh", "crew.email"].forEach((k) => sessionStorage.removeItem(k)); },
+};
+
+let config = null;
+
+async function cognito(action, body) {
+  const res = await fetch(`https://cognito-idp.${config.region}.amazonaws.com/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": `AWSCognitoIdentityProviderService.${action}` },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const type = String(data.__type || "").split("#").pop();
+    const known = {
+      NotAuthorizedException: "Wrong e-mail or password.",
+      CodeMismatchException: "That code did not match. Use the newest code from your app.",
+      EnableSoftwareTokenMFAException: "That code did not match. Use the newest code from your app.",
+      InvalidPasswordException: data.message || "That password is too weak.",
+      ExpiredCodeException: "That code has expired. Use the newest one.",
+      TooManyRequestsException: "Too many tries. Wait a minute and try again.",
+      LimitExceededException: "Too many tries. Wait a minute and try again.",
+    };
+    throw new Error(known[type] || data.message || "Sign-in failed.");
+  }
+  return data;
+}
+
+async function refreshTokens() {
+  if (!session.refresh) return false;
+  try {
+    const data = await cognito("InitiateAuth", {
+      AuthFlow: "REFRESH_TOKEN_AUTH", ClientId: config.clientId, AuthParameters: { REFRESH_TOKEN: session.refresh },
+    });
+    session.save(data.AuthenticationResult);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const signin = { step: "start", email: "", session: "", secret: "", error: "", busy: false };
+
+function renderStart() {
+  const s = signin;
+  const err = s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null;
+  const submit = (fn) => async (event) => {
+    event.preventDefault();
+    if (s.busy) return;
+    s.busy = true; s.error = ""; renderStart();
+    try { await fn(new FormData(event.target)); } catch (e) { s.error = e.message; }
+    s.busy = false;
+    if (!session.access) renderStart();
+  };
+
+  let body;
+  if (s.step === "start") {
+    body = h("div", { class: "start-hero" },
+      h("button", { class: "btn go press-start", onclick: () => { s.step = "signin"; renderStart(); } }, "Press start"),
+    );
+  } else if (s.step === "signin") {
+    body = h("form", { onsubmit: submit(onSignIn) },
+      h("label", { class: "field" }, h("span", { class: "label" }, "E-mail"),
+        h("input", { class: "input", name: "email", type: "email", autocomplete: "username", required: true, value: s.email, autofocus: true })),
+      h("label", { class: "field" }, h("span", { class: "label" }, "Password"),
+        h("input", { class: "input", name: "password", type: "password", autocomplete: "current-password", required: true })),
+      err,
+      h("button", { class: "btn go", type: "submit", disabled: s.busy }, s.busy ? "Checking…" : "Sign in"),
+      h("p", { class: "hint" }, "First time? Use the temporary password from your invitation e-mail."),
+    );
+  } else if (s.step === "newpw") {
+    body = h("form", { onsubmit: submit(onNewPassword) },
+      h("p", null, "Choose your own password: at least 12 characters with upper and lower case letters and a digit."),
+      h("label", { class: "field" }, h("span", { class: "label" }, "New password"),
+        h("input", { class: "input", name: "password", type: "password", autocomplete: "new-password", minlength: 12, required: true, autofocus: true })),
+      err,
+      h("button", { class: "btn go", type: "submit", disabled: s.busy }, s.busy ? "Saving…" : "Save password"),
+    );
+  } else if (s.step === "mfasetup") {
+    const uri = `otpauth://totp/${encodeURIComponent(`Crew Room (${config.project})`)}:${encodeURIComponent(s.email)}?secret=${s.secret}&issuer=${encodeURIComponent("Crew Room")}`;
+    body = h("form", { onsubmit: submit(onVerifyTotp) },
+      h("p", null, "Add the crew room to your authenticator app (1Password, Google Authenticator, Authy…). Enter this key, or open the link on your phone:"),
+      h("div", { class: "secret", "aria-label": "Authenticator key" }, s.secret.replace(/(.{4})/g, "$1 ").trim()),
+      h("a", { href: uri }, "Open in authenticator app"),
+      h("label", { class: "field" }, h("span", { class: "label" }, "6-digit code from the app"),
+        h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus: true })),
+      err,
+      h("button", { class: "btn go", type: "submit", disabled: s.busy }, s.busy ? "Checking…" : "Turn on two-step sign-in"),
+    );
+  } else if (s.step === "mfa") {
+    body = h("form", { onsubmit: submit(onMfa) },
+      h("label", { class: "field" }, h("span", { class: "label" }, "6-digit code from your authenticator app"),
+        h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus: true })),
+      err,
+      h("button", { class: "btn go", type: "submit", disabled: s.busy }, s.busy ? "Checking…" : "Enter"),
+    );
+  }
+
+  const hero = agentSprite({ size: 112, eyes: s.step === "start" ? "square" : "happy", motion: "idle" });
+  $app.replaceChildren(h("section", { class: "start" },
+    h("div", { class: "start-card frame" },
+      h("div", { class: "start-hero" }, hero, h("h1", null, "Crew Room"),
+        h("p", null, config?.project ? `${config.project} · AWS DevOps Agent` : "AWS DevOps Agent")),
+      body,
+    )));
+  $app.querySelector("[autofocus]")?.focus();
+}
+
+async function handleChallenge(data) {
+  if (data.AuthenticationResult) {
+    session.save(data.AuthenticationResult, signin.email);
+    signin.step = "start";
+    await startRoom();
+    return;
+  }
+  signin.session = data.Session;
+  if (data.ChallengeName === "NEW_PASSWORD_REQUIRED") signin.step = "newpw";
+  else if (data.ChallengeName === "MFA_SETUP") {
+    const assoc = await cognito("AssociateSoftwareToken", { Session: data.Session });
+    signin.session = assoc.Session;
+    signin.secret = assoc.SecretCode;
+    signin.step = "mfasetup";
+  } else if (data.ChallengeName === "SOFTWARE_TOKEN_MFA") signin.step = "mfa";
+  else if (data.ChallengeName === "SELECT_MFA_TYPE") {
+    return handleChallenge(await cognito("RespondToAuthChallenge", {
+      ClientId: config.clientId, ChallengeName: "SELECT_MFA_TYPE", Session: data.Session,
+      ChallengeResponses: { USERNAME: signin.email, ANSWER: "SOFTWARE_TOKEN_MFA" },
+    }));
+  } else throw new Error(`Unsupported sign-in step: ${data.ChallengeName}`);
+}
+
+async function onSignIn(form) {
+  signin.email = String(form.get("email")).trim();
+  await handleChallenge(await cognito("InitiateAuth", {
+    AuthFlow: "USER_PASSWORD_AUTH", ClientId: config.clientId,
+    AuthParameters: { USERNAME: signin.email, PASSWORD: String(form.get("password")) },
+  }));
+}
+
+async function onNewPassword(form) {
+  await handleChallenge(await cognito("RespondToAuthChallenge", {
+    ClientId: config.clientId, ChallengeName: "NEW_PASSWORD_REQUIRED", Session: signin.session,
+    ChallengeResponses: { USERNAME: signin.email, NEW_PASSWORD: String(form.get("password")) },
+  }));
+}
+
+async function onVerifyTotp(form) {
+  const verified = await cognito("VerifySoftwareToken", {
+    Session: signin.session, UserCode: String(form.get("code")).trim(), FriendlyDeviceName: "Crew Room",
+  });
+  await handleChallenge(await cognito("RespondToAuthChallenge", {
+    ClientId: config.clientId, ChallengeName: "MFA_SETUP", Session: verified.Session,
+    ChallengeResponses: { USERNAME: signin.email },
+  }));
+}
+
+async function onMfa(form) {
+  await handleChallenge(await cognito("RespondToAuthChallenge", {
+    ClientId: config.clientId, ChallengeName: "SOFTWARE_TOKEN_MFA", Session: signin.session,
+    ChallengeResponses: { USERNAME: signin.email, SOFTWARE_TOKEN_MFA_CODE: String(form.get("code")).trim() },
+  }));
+}
+
+async function signOut() {
+  const token = session.refresh;
+  session.clear();
+  stopPolling();
+  if (token) cognito("RevokeToken", { ClientId: config.clientId, Token: token }).catch(() => {});
+  signin.step = "start";
+  renderStart();
+}
+
+// ------------------------------------------------------------------- API
+
+class ApiError extends Error {}
+
+async function api(method, path, body) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetch(path, {
+      method,
+      headers: { Authorization: `Bearer ${session.access}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 401 && attempt === 0 && (await refreshTokens())) continue;
+    if (res.status === 401) {
+      session.clear(); stopPolling(); signin.step = "signin"; signin.error = "Your session ended. Sign in again."; renderStart();
+      throw new ApiError("signed out");
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+}
+
+// ----------------------------------------------------------------- state
+
+const state = {
+  board: null,
+  selected: null,   // agent id
+  tab: "loadout",
+  draft: null,      // loadout being edited for the selected agent
+  deploying: null,  // agent id
+  recruiting: false,
+  dismissArm: false,
+  chat: {},         // agent id -> {lines: Map(key -> line), busy}
+  importOpen: false,
+};
+
+const agentById = (id) => state.board?.agents.find((a) => a.id === id);
+
+function select(id, tab) {
+  const agent = agentById(id);
+  if (!agent) return;
+  if (state.selected !== id) {
+    state.selected = id;
+    state.draft = { name: agent.name, skills: [...agent.skills], orders: agent.orders, codeReview: agent.codeReview, repos: [...agent.repos] };
+    state.dismissArm = false;
+  }
+  if (tab) state.tab = tab;
+  renderRoom();
+  if (state.tab === "talk") loadChat(id);
+}
+
+function closeSheet() { state.selected = null; state.draft = null; renderRoom(); }
+
+function changes(agent, draft) {
+  if (!agent || !draft) return null;
+  const deployedRepos = new Set(agent.deployedRepos);
+  const deployedSkills = new Set(agent.deployedSkills);
+  const c = {
+    addRepos: draft.repos.filter((r) => !deployedRepos.has(r)),
+    dropRepos: agent.deployedRepos.filter((r) => !draft.repos.includes(r)),
+    addSkills: draft.skills.filter((s) => !deployedSkills.has(s)),
+    dropSkills: agent.deployedSkills.filter((s) => !draft.skills.includes(s)),
+    orders: draft.orders !== agent.orders,
+    review: draft.codeReview !== agent.codeReview,
+    name: draft.name.trim() !== agent.name,
+  };
+  c.any = agent.status !== "ready" || c.addRepos.length || c.dropRepos.length || c.addSkills.length || c.dropSkills.length || c.orders || c.review || c.name;
+  return c;
+}
+
+// ------------------------------------------------------------------ room
+
+async function startRoom() {
+  $app.replaceChildren(h("p", { class: "boot" }, "Opening the crew room…"));
+  try {
+    state.board = await api("GET", "/api/board");
+  } catch (e) {
+    if (e.message !== "signed out") $app.replaceChildren(h("p", { class: "boot" }, `The crew room could not load: ${e.message}`));
+    return;
+  }
+  renderRoom();
+  startPolling();
+}
+
+let lastSheetKey = "";
+
+function renderRoom() {
+  if (!state.board) return;
+  // Keep the sheet's scroll position only while the same agent and tab stay open.
+  const sheetKey = `${state.selected}:${state.tab}`;
+  const keepScroll = sheetKey === lastSheetKey ? document.querySelector(".sheet-body")?.scrollTop : undefined;
+  lastSheetKey = sheetKey;
+  const active = document.activeElement?.dataset?.keep;
+  $app.replaceChildren(h("div", { class: "room" },
+    renderHud(),
+    h("div", { class: `stage ${state.selected ? "with-sheet" : ""}` },
+      renderBarracks(),
+      renderMap(),
+      state.selected ? renderSheet() : null,
+    ),
+    state.importOpen ? renderImport() : null,
+  ));
+  if (keepScroll !== undefined) { const body = document.querySelector(".sheet-body"); if (body) body.scrollTop = keepScroll; }
+  if (active) document.querySelector(`[data-keep="${active}"]`)?.focus();
+}
+
+function renderHud() {
+  const u = state.board.usage || {};
+  const meter = (label, m) => m && h("div", { class: "meter" },
+    h("div", { class: "row" }, h("span", { class: "label" }, label), h("span", { class: "num" }, `${m.used} / ${m.limit} h`)),
+    h("div", { class: "bar", role: "meter", "aria-valuenow": m.used, "aria-valuemax": m.limit, "aria-label": label },
+      h("div", { class: `fill ${pct(m.used, m.limit) > 90 ? "bad" : pct(m.used, m.limit) > 70 ? "warn" : ""}`, style: `width:${pct(m.used, m.limit)}%` })));
+  return h("header", { class: "hud" },
+    h("div", { class: "brand" }, agentSprite({ size: 36 }),
+      h("div", null, h("h1", null, "Crew Room"), h("span", { class: "label" }, config.project))),
+    h("div", { class: "meters" },
+      meter("Chat hours this month", u.monthlyAccountOnDemandHours),
+      meter("Investigation hours", u.monthlyAccountInvestigationHours)),
+    h("div", { class: "who" }, h("span", null, session.email),
+      h("button", { class: "btn ghost small", onclick: signOut }, "Sign out")),
+  );
+}
+
+function renderBarracks() {
+  const agents = state.board.agents;
+  const cards = agents.map((agent) => {
+    const [cls, text] = statusText(agent);
+    const mood = moodOf(agent);
+    return h("div", {
+      class: `agent-card ${state.selected === agent.id ? "selected" : ""}`,
+      role: "button", tabindex: 0,
+      "aria-label": `${agent.name}, ${text}. Drag onto a repository, or press Enter to open.`,
+      dataset: { agent: agent.id },
+      onpointerdown: (e) => beginDrag(e, agent.id, null),
+      onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(agent.id, "loadout"); } },
+    },
+      agentSprite({ size: 72, ...mood }),
+      h("span", { class: "nametag" }, agent.name),
+      h("span", { class: `status-pill ${cls}` }, text));
+  });
+
+  const recruit = state.recruiting
+    ? h("form", { class: "recruit-form agent-card", style: "cursor:default", onsubmit: onRecruit },
+        agentSprite({ size: 56, ghost: true }),
+        h("label", { class: "sr", for: "recruit-name" }, "Agent name"),
+        h("input", { id: "recruit-name", class: "input", name: "name", placeholder: "Name", maxlength: 24, required: true, autofocus: true, "data-keep": "recruit" }),
+        h("div", { class: "foot-row" },
+          h("button", { class: "btn go small", type: "submit" }, "Recruit"),
+          h("button", { class: "btn ghost small", type: "button", onclick: () => { state.recruiting = false; renderRoom(); } }, "Cancel")))
+    : agents.length < 12 && h("button", { class: "recruit-slot", onclick: () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); } },
+        agentSprite({ size: 56, ghost: true }), "Recruit agent");
+
+  return h("aside", { class: "barracks frame", "aria-label": "Your agents", dataset: { drop: "barracks" } },
+    h("header", null, h("h2", null, "Barracks"), h("span", { class: "label num" }, `${agents.length}/12`)),
+    agents.length ? null : h("p", { class: "hint" }, "Recruit your first agent, then drag it onto a repository."),
+    h("div", { class: "roster" }, cards, recruit),
+  );
+}
+
+function renderMap() {
+  const { repos, agents, github } = state.board;
+  const selected = agentById(state.selected);
+  const draft = state.draft;
+
+  const islands = repos.map((repo) => {
+    const here = [];
+    for (const agent of agents) {
+      const deployed = agent.deployedRepos.includes(repo.name);
+      const wanted = agent.id === state.selected && draft ? draft.repos.includes(repo.name) : agent.repos.includes(repo.name);
+      if (!deployed && !wanted) continue;
+      const pending = deployed !== wanted;
+      here.push(h("button", {
+        class: `mini-agent ${pending ? "pending" : ""}`,
+        "aria-label": `${agent.name} on ${repo.name}${pending ? (wanted ? ", waiting to deploy" : ", leaving after deploy") : ""}`,
+        onpointerdown: (e) => beginDrag(e, agent.id, repo.name),
+        onkeydown: (e) => { if (e.key === "Enter") select(agent.id, "loadout"); },
+      }, agentSprite({ size: 44, ...moodOf(agent), motion: pending ? "walk" : moodOf(agent).motion }), h("span", { class: "nametag" }, agent.name)));
+    }
+    const reviewers = agents.filter((a) => a.deployedRepos.includes(repo.name) && a.codeReview).length;
+    return h("article", { class: "island", dataset: { repo: repo.name }, "aria-label": `Repository ${repo.name}` },
+      h("div", { class: "island-top" },
+        h("div", { class: "title" }, h("h3", null, repo.name),
+          repo.url ? h("a", { href: repo.url, target: "_blank", rel: "noopener noreferrer", class: "label" }, "GitHub") : null),
+        repo.description ? h("p", null, repo.description) : null,
+        h("div", { class: "tags" },
+          repo.language ? h("span", { class: "tag" }, repo.language) : null,
+          repo.private ? h("span", { class: "tag" }, "private") : null,
+          reviewers ? h("span", { class: "tag review" }, reviewers > 1 ? `${reviewers} reviewers` : "PR review on") : null)),
+      h("div", { class: "platform" }, here.length ? here : h("p", { class: "platform-empty" }, "Drop an agent here")),
+      h("div", { class: "island-foot" },
+        selected && !(draft?.repos || []).includes(repo.name)
+          ? h("button", { class: "btn small", onclick: () => assign(selected.id, repo.name) }, `Send ${selected.name}`)
+          : h("span"),
+        h("button", { class: "btn ghost small", onclick: (e) => removeRepo(repo.name, e.currentTarget), "aria-label": `Remove ${repo.name} from the map` }, "Remove")),
+    );
+  });
+
+  return h("section", { class: "map", "aria-label": "Repositories" },
+    h("div", { class: "map-head" },
+      h("div", null, h("h2", null, "Repositories"),
+        h("p", null, github.owner ? `Repos from ${github.owner} your crew can work on. Drag an agent onto one, pick its skills, then deploy.` : "Set GITHUB_OWNER in project.env to import repositories.")),
+      github.owner ? h("button", { class: "btn", onclick: () => { state.importOpen = true; renderRoom(); } }, svg(ICON.plus), "Import repo") : null),
+    github.connected ? null : h("div", { class: "banner", role: "note" },
+      h("p", null, "GitHub is not connected to AWS DevOps Agent yet. Agents can still be deployed and answer questions about your AWS account, but they can only work on repositories once GITHUB_MODE=app is deployed with the GitHub App installed (Read and write).")),
+    h("div", { class: "islands" },
+      islands,
+      repos.length === 0 && github.owner
+        ? h("div", { class: "import-island" },
+            h("p", null, "No repositories on the map yet."),
+            h("button", { class: "btn go", onclick: () => { state.importOpen = true; renderRoom(); } }, "Import your first repo"))
+        : null),
+  );
+}
+
+function renderSheet() {
+  const agent = agentById(state.selected);
+  if (!agent) return null;
+  const draft = state.draft;
+  const c = changes(agent, draft);
+  const [cls, text] = statusText(agent);
+  const tabs = [["loadout", "Loadout"], ["talk", "Talk"]];
+
+  const tabBar = h("div", { class: "tabs", role: "tablist" }, tabs.map(([id, label]) =>
+    h("button", { class: "tab", role: "tab", "aria-selected": String(state.tab === id), onclick: () => select(agent.id, id) }, label)));
+
+  return h("aside", { class: "sheet frame", "aria-label": `Agent ${agent.name}` },
+    h("div", { class: "sheet-inner" },
+      h("div", { class: "sheet-head" },
+        agentSprite({ size: 64, ...moodOf(agent), motion: state.deploying === agent.id ? "walk" : moodOf(agent).motion }),
+        h("div", null,
+          h("label", { class: "sr", for: "agent-name" }, "Agent name"),
+          h("input", { id: "agent-name", class: "name-input", value: draft.name, maxlength: 24, "data-keep": "name",
+            oninput: (e) => { draft.name = e.target.value; refreshFoot(); } }),
+          h("span", { class: `status-pill ${cls}` }, text)),
+        h("button", { class: "btn ghost small", onclick: closeSheet, "aria-label": "Close agent sheet" }, "Close")),
+      tabBar,
+      state.tab === "loadout" ? renderLoadout(agent, draft) : renderTalk(agent),
+      state.tab === "loadout" ? renderFoot(agent, c) : h("div"),
+    ));
+}
+
+function renderLoadout(agent, draft) {
+  const skills = state.board.skills;
+  const toggleSkill = (name) => (e) => {
+    const on = draft.skills.includes(name);
+    draft.skills = on ? draft.skills.filter((s) => s !== name) : [...draft.skills, name];
+    e.currentTarget.setAttribute("aria-pressed", String(!on));
+    refreshFoot();
+  };
+  const deployed = new Set(agent.deployedRepos);
+  const allRepos = [...new Set([...draft.repos, ...agent.deployedRepos])].sort();
+
+  return h("div", { class: "sheet-body" },
+    agent.error ? h("div", { class: "banner", role: "alert", style: "border-color:var(--bad);background:#2a1716;color:#ffc4bd" }, agent.error) : null,
+    h("section", { class: "section" },
+      h("header", null, h("h3", null, "Skills"), h("span", { class: "label num" }, `${draft.skills.length}/${skills.length} equipped`)),
+      h("div", { class: "cartridges" }, skills.map((s) =>
+        h("button", { class: "cartridge", "aria-pressed": String(draft.skills.includes(s.name)), onclick: toggleSkill(s.name) },
+          h("span", { class: "slot" }, svg(ICON.check)),
+          h("span", null, h("strong", null, s.name.replace(/-/g, " ")), h("span", null, s.description)))))),
+    h("section", { class: "section" },
+      h("header", null, h("h3", null, "Repositories"), h("span", { class: "label" }, "drag onto the map")),
+      allRepos.length
+        ? h("div", { class: "chips" }, allRepos.map((name) => {
+            const wanted = draft.repos.includes(name);
+            const state_ = wanted && !deployed.has(name) ? "adding" : !wanted ? "removing" : "";
+            return h("span", { class: `chip ${state_}` }, name,
+              wanted
+                ? h("button", { "aria-label": `Take ${agent.name} off ${name}`, onclick: () => unassign(agent.id, name) }, svg(ICON.x))
+                : h("button", { "aria-label": `Keep ${agent.name} on ${name}`, onclick: () => assign(agent.id, name) }, "undo"));
+          }))
+        : h("p", { class: "hint" }, `Not on any repository yet. Drag ${agent.name} onto one, or use "Send" on a repository.`)),
+    h("section", { class: "section" },
+      h("label", { class: "switch" },
+        h("input", { type: "checkbox", checked: draft.codeReview, onchange: (e) => { draft.codeReview = e.target.checked; refreshFoot(); } }),
+        h("span", null, h("strong", null, "Review every pull request"), h("br"),
+          h("span", { class: "hint" }, "Comments with risks and a block / caution / safe call on each PR.")))),
+    h("section", { class: "section" },
+      h("label", { class: "field" },
+        h("h3", null, "Orders"),
+        h("span", { class: "hint" }, "Standing instructions only this agent follows, on top of the crew's AGENTS.md."),
+        h("textarea", { class: "textarea", maxlength: 4000, "data-keep": "orders", value: draft.orders,
+          placeholder: "For example: you own the leaderboard API. Flag any change to its DynamoDB table.",
+          oninput: (e) => { draft.orders = e.target.value; refreshFoot(); } }))),
+    agent.consoleUrl ? h("a", { href: agent.consoleUrl, target: "_blank", rel: "noopener noreferrer" }, "Open in the AWS console") : null,
+  );
+}
+
+function diffLine(c) {
+  const parts = [];
+  const join = (xs) => xs.join(", ");
+  if (c.addRepos.length) parts.push(["joins ", join(c.addRepos)]);
+  if (c.dropRepos.length) parts.push(["leaves ", join(c.dropRepos)]);
+  if (c.addSkills.length) parts.push(["learns ", join(c.addSkills)]);
+  if (c.dropSkills.length) parts.push(["forgets ", join(c.dropSkills)]);
+  if (c.orders) parts.push(["", "new orders"]);
+  if (c.review) parts.push(["PR review ", state.draft.codeReview ? "on" : "off"]);
+  if (c.name) parts.push(["renamed to ", state.draft.name.trim()]);
+  return parts;
+}
+
+function renderFoot(agent, c) {
+  const parts = diffLine(c);
+  const busy = state.deploying === agent.id;
+  const label = busy ? "Deploying…" : agent.status === "draft" ? "Deploy agent" : agent.status === "error" ? "Retry deploy" : "Deploy changes";
+  return h("div", { class: "sheet-foot", id: "sheet-foot" },
+    h("p", { class: "diff" }, parts.length
+      ? [`${state.draft.name.trim() || agent.name} `, parts.map(([a, b], i) => [i ? " · " : "", a, h("b", null, b)])]
+      : agent.status === "ready" ? "Everything here is live." : "Ready to deploy as shown."),
+    h("div", { class: "foot-row" },
+      h("button", { class: "btn go", disabled: busy || !c.any, onclick: () => deploy(agent.id) }, label),
+      h("button", { class: "btn danger", disabled: busy, onclick: () => dismiss(agent.id) },
+        state.dismissArm ? "Click again" : "Dismiss")),
+    state.dismissArm ? h("p", { class: "hint" }, `Dismissing deletes ${agent.name}'s Agent Space, skills and chat history. This cannot be undone.`) : null,
+  );
+}
+
+function refreshFoot() {
+  const agent = agentById(state.selected);
+  const foot = document.getElementById("sheet-foot");
+  if (agent && foot) foot.replaceWith(renderFoot(agent, changes(agent, state.draft)));
+  // Islands show pending moves; re-render them without touching the sheet.
+  const map = document.querySelector(".map");
+  if (map) map.replaceWith(renderMap());
+}
+
+// ----------------------------------------------------------- drag and drop
+
+let drag = null;
+
+function beginDrag(event, agentId, fromRepo) {
+  if (event.button !== 0 || state.deploying === agentId) return;
+  event.preventDefault(); // no text selection or native image drag
+  const origin = event.currentTarget;
+  origin.focus({ preventScroll: true });
+  cancelDrag();
+  drag = { agentId, fromRepo, x: event.clientX, y: event.clientY, origin, moved: false, ghost: null, over: null };
+  // Window listeners: the drag survives re-renders and pointers leaving the card.
+  window.addEventListener("pointermove", onDragMove);
+  window.addEventListener("pointerup", onDragEnd);
+  window.addEventListener("pointercancel", cancelDrag);
+  window.addEventListener("blur", cancelDrag);
+  window.addEventListener("keydown", onDragKey);
+}
+
+function onDragKey(event) { if (event.key === "Escape") cancelDrag(); }
+
+function onDragMove(event) {
+  if (!drag) return;
+  if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
+  if (!drag.moved) {
+    drag.moved = true;
+    const agent = agentById(drag.agentId);
+    drag.ghost = h("div", { class: "drag-ghost" }, agentSprite({ size: 84, eyes: "happy", motion: "walk" }), h("div", { class: "nametag" }, agent.name));
+    document.body.append(drag.ghost);
+    drag.origin.classList.add("lifted");
+    document.querySelectorAll(".island").forEach((el) => el.classList.add("drop-ready"));
+  }
+  drag.ghost.style.transform = `translate(${event.clientX - 42}px, ${event.clientY - 50}px)`;
+  drag.ghost.style.display = "none";
+  const under = document.elementFromPoint(event.clientX, event.clientY);
+  drag.ghost.style.display = "";
+  const island = under?.closest(".island");
+  const target = island ? island.dataset.repo : under?.closest("[data-drop='barracks']") ? "@barracks" : null;
+  if (target !== drag.over) {
+    document.querySelectorAll(".island.drop-over").forEach((el) => el.classList.remove("drop-over"));
+    island?.classList.add("drop-over");
+    drag.over = target;
+  }
+}
+
+function onDragEnd(event) {
+  if (drag?.moved) onDragMove(event); // the release point decides the target
+  const d = drag;
+  cancelDrag();
+  if (!d) return;
+  if (!d.moved) { select(d.agentId, "loadout"); return; }
+  if (d.over && d.over !== "@barracks") assign(d.agentId, d.over);
+  else if (d.over === "@barracks" && d.fromRepo) unassign(d.agentId, d.fromRepo);
+}
+
+function cancelDrag() {
+  window.removeEventListener("pointermove", onDragMove);
+  window.removeEventListener("pointerup", onDragEnd);
+  window.removeEventListener("pointercancel", cancelDrag);
+  window.removeEventListener("blur", cancelDrag);
+  window.removeEventListener("keydown", onDragKey);
+  if (!drag) return;
+  drag.origin.classList.remove("lifted");
+  drag.ghost?.remove();
+  document.querySelectorAll(".drop-ready, .drop-over").forEach((el) => el.classList.remove("drop-ready", "drop-over"));
+  drag = null;
+}
+
+function assign(agentId, repo) {
+  if (state.selected !== agentId) select(agentId);
+  if (!state.draft.repos.includes(repo)) state.draft.repos = [...state.draft.repos, repo];
+  state.tab = "loadout";
+  renderRoom();
+  const agent = agentById(agentId);
+  if (!agent.deployedRepos.includes(repo)) toast(`${agent.name} is heading to ${repo}. Check the skills, then deploy.`);
+}
+
+function unassign(agentId, repo) {
+  if (state.selected !== agentId) select(agentId);
+  state.draft.repos = state.draft.repos.filter((r) => r !== repo);
+  renderRoom();
+}
+
+// --------------------------------------------------------------- actions
+
+async function onRecruit(event) {
+  event.preventDefault();
+  const name = String(new FormData(event.target).get("name")).trim();
+  try {
+    const agent = await api("POST", "/api/agents", { name });
+    state.recruiting = false;
+    state.board.agents.push(agent);
+    select(agent.id, "loadout");
+    toast(`${agent.name} joined the crew. Drag them onto a repository.`, "good");
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+async function deploy(agentId) {
+  const draft = state.draft;
+  const agent = agentById(agentId);
+  state.deploying = agentId;
+  agent.status = "deploying";
+  renderRoom();
+  try {
+    const updated = await api("PUT", `/api/agents/${agentId}`, {
+      name: draft.name.trim(), skills: draft.skills, orders: draft.orders, codeReview: draft.codeReview, repos: draft.repos,
+    });
+    Object.assign(agent, updated);
+    toast(`${updated.name} is live${updated.deployedRepos.length ? ` on ${updated.deployedRepos.join(", ")}` : ""}.`, "good");
+    state.deploying = null;
+    renderRoom();
+    document.querySelectorAll(`[data-agent="${agentId}"] .agent-sprite, .sheet-head .agent-sprite`).forEach((s) => s.classList.add("cheer"));
+  } catch (e) {
+    state.deploying = null;
+    if (e.message !== "signed out") toast(e.message, "bad");
+    await refreshBoard();
+  }
+}
+
+async function dismiss(agentId) {
+  if (!state.dismissArm) { state.dismissArm = true; refreshFoot(); return; }
+  const agent = agentById(agentId);
+  try {
+    await api("DELETE", `/api/agents/${agentId}`);
+    state.board.agents = state.board.agents.filter((a) => a.id !== agentId);
+    toast(`${agent.name} left the crew.`);
+    closeSheet();
+  } catch (e) { toast(e.message, "bad"); state.dismissArm = false; refreshFoot(); }
+}
+
+async function removeRepo(name, button) {
+  if (button.dataset.armed !== "1") {
+    button.dataset.armed = "1"; button.textContent = "Click again"; button.classList.add("danger");
+    setTimeout(() => { if (button.isConnected) { button.dataset.armed = ""; button.textContent = "Remove"; button.classList.remove("danger"); } }, 4000);
+    return;
+  }
+  try {
+    await api("DELETE", `/api/repos/${encodeURIComponent(name)}`);
+    state.board.repos = state.board.repos.filter((r) => r.name !== name);
+    renderRoom();
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+// ---------------------------------------------------------------- import
+
+const importState = { loading: false, repos: null, error: "" };
+
+function renderImport() {
+  if (!importState.repos && !importState.loading && !importState.error) loadImportable();
+  const close = () => { state.importOpen = false; renderRoom(); };
+  const rows = (importState.repos || []).map((r) => h("div", { class: "repo-row" },
+    h("div", null, h("strong", null, r.name), h("span", null, r.description || r.language || "No description")),
+    r.imported ? h("span", { class: "label" }, "On the map")
+      : h("button", { class: "btn small", onclick: (e) => importRepo({ name: r.name }, e.currentTarget) }, "Import")));
+
+  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) close(); },
+    onkeydown: (e) => { if (e.key === "Escape") close(); } },
+    h("div", { class: "drawer frame", role: "dialog", "aria-modal": "true", "aria-label": "Import repositories" },
+      h("header", null, h("h2", null, `Import from ${state.board.github.owner}`), h("button", { class: "btn ghost small", onclick: close }, "Done")),
+      h("div", { class: "drawer-body" },
+        importState.loading ? h("p", { class: "hint" }, "Asking GitHub…") : null,
+        importState.error ? h("p", { class: "error-text" }, importState.error) : null,
+        rows,
+        importState.repos && !rows.length ? h("p", { class: "hint" }, "No public repositories found.") : null),
+      h("footer", null,
+        h("form", { class: "manual", style: "width:100%", onsubmit: (e) => {
+          e.preventDefault();
+          const f = new FormData(e.target);
+          importRepo({ name: String(f.get("name")).trim(), id: String(f.get("id")).trim() || undefined }, e.target.querySelector("button"));
+        } },
+          h("input", { class: "input", name: "name", placeholder: "Private repo name", required: true, "aria-label": "Private repository name" }),
+          h("input", { class: "input num", name: "id", placeholder: "Repo id", inputmode: "numeric", "aria-label": "Repository id", pattern: "[0-9]+" }),
+          h("button", { class: "btn", type: "submit" }, "Add")))));
+}
+
+async function loadImportable() {
+  importState.loading = true;
+  try { importState.repos = (await api("GET", "/api/github/repos")).repos; importState.error = ""; }
+  catch (e) { importState.error = e.message; }
+  importState.loading = false;
+  if (state.importOpen) renderRoom();
+}
+
+async function importRepo(body, button) {
+  if (button) { button.disabled = true; button.textContent = "Importing…"; }
+  try {
+    const repo = await api("POST", "/api/repos", body);
+    state.board.repos.push(repo);
+    const row = importState.repos?.find((r) => r.name === repo.name);
+    if (row) row.imported = true;
+    toast(`${repo.name} is on the map.`, "good");
+  } catch (e) { toast(e.message, "bad"); }
+  renderRoom();
+}
+
+// ------------------------------------------------------------------ talk
+
+function renderMarkdownLite(text) {
+  const out = [];
+  const blocks = text.split(/```[a-zA-Z0-9_-]*\n?/);
+  blocks.forEach((block, i) => {
+    if (i % 2 === 1) { out.push(h("pre", null, block.replace(/\n$/, ""))); return; }
+    for (const para of block.split(/\n{2,}/)) {
+      if (!para.trim()) continue;
+      const p = h("p");
+      para.split(/(`[^`]+`|\*\*[^*]+\*\*)/).forEach((tok, j) => {
+        if (j % 2 === 0) { tok.split("\n").forEach((line, k) => { if (k) p.append(h("br")); p.append(line); }); }
+        else if (tok.startsWith("`")) p.append(h("code", null, tok.slice(1, -1)));
+        else p.append(h("strong", null, tok.slice(2, -2)));
+      });
+      out.push(p);
+    }
+  });
+  return out;
+}
+
+function renderTalk(agent) {
+  const chat = state.chat[agent.id] || { lines: new Map(), busy: false };
+  const lines = [...chat.lines.values()];
+  const deployed = Boolean(agent.agentSpaceId);
+  const ask = (text) => sendMessage(agent.id, text);
+  const quick = ["Give me a health check of your repositories", "What changed in the last 24 hours?", "Review the latest open pull request"];
+
+  const dialog = h("div", { class: "dialog", id: "dialog" },
+    lines.length ? lines.map((line) => renderLine(agent, line)) : h("div", { class: "empty-talk" },
+      agentSprite({ size: 72, eyes: deployed ? "square" : "hollow" }),
+      h("p", null, deployed ? `${agent.name} is listening. Ask for anything: a review, an investigation, a plan.` : `Deploy ${agent.name} first; then you can talk.`)));
+
+  return h("div", { class: "sheet-body" },
+    dialog,
+    deployed ? h("form", { class: "talk-form", onsubmit: (e) => {
+      e.preventDefault();
+      const field = e.target.elements.text;
+      if (field.value.trim()) { ask(field.value.trim()); field.value = ""; }
+    } },
+      lines.length ? null : h("div", { class: "quick" }, quick.map((q) => h("button", { type: "button", class: "btn ghost small", onclick: () => ask(q) }, q))),
+      h("label", { class: "sr", for: "talk" }, `Message to ${agent.name}`),
+      h("textarea", { id: "talk", class: "textarea", name: "text", maxlength: 8000, "data-keep": "talk", placeholder: `Tell ${agent.name} what to do…`, disabled: agent.busy,
+        onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); } } }),
+      h("button", { class: "btn go", type: "submit", disabled: agent.busy }, agent.busy ? `${agent.name} is thinking…` : "Send")) : null,
+  );
+}
+
+function renderLine(agent, line) {
+  const face = line.role === "operator"
+    ? h("div", { class: "operator-face", "aria-hidden": "true" }, (line.by || session.email || "?").slice(0, 1).toUpperCase())
+    : agentSprite({ size: 40, eyes: line.role === "system" ? "dizzy" : line.done ? "square" : "happy" });
+  const who = line.role === "operator" ? "You" : line.role === "system" ? "Crew room" : agent.name;
+  const bubble = h("div", { class: `bubble ${line.role === "agent" && !line.done ? "typing" : ""}` },
+    line.text ? renderMarkdownLite(line.text) : line.role === "agent" ? h("span", { class: "hint" }, "Thinking") : "");
+  return h("div", { class: `line ${line.role}`, dataset: { key: line.key } }, face, h("div", null, h("div", { class: "who-tag" }, who), bubble));
+}
+
+async function loadChat(agentId) {
+  try {
+    const data = await api("GET", `/api/agents/${agentId}/messages`);
+    const chat = state.chat[agentId] || (state.chat[agentId] = { lines: new Map(), busy: false });
+    let changed = data.messages.length !== chat.lines.size;
+    for (const m of data.messages) {
+      const old = chat.lines.get(m.key);
+      if (!old || old.text !== m.text || old.done !== m.done) { chat.lines.set(m.key, m); changed = true; }
+    }
+    const agent = agentById(agentId);
+    if (agent && agent.busy !== data.busy) { agent.busy = data.busy; changed = true; }
+    if (changed && state.selected === agentId && state.tab === "talk") {
+      const draftText = document.getElementById("talk")?.value;
+      renderRoom();
+      const field = document.getElementById("talk");
+      if (field && draftText) field.value = draftText;
+      document.getElementById("dialog")?.lastElementChild?.scrollIntoView({ block: "end" });
+    }
+    clearTimeout(chatTimer);
+    if (data.busy && state.selected === agentId && state.tab === "talk") chatTimer = setTimeout(() => loadChat(agentId), 1500);
+  } catch (e) { if (e.message !== "signed out") toast(e.message, "bad"); }
+}
+
+let chatTimer = null;
+
+async function sendMessage(agentId, text) {
+  const agent = agentById(agentId);
+  try {
+    await api("POST", `/api/agents/${agentId}/messages`, { text });
+    agent.busy = true;
+    await loadChat(agentId);
+    clearTimeout(chatTimer);
+    chatTimer = setTimeout(() => loadChat(agentId), 1200);
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+// --------------------------------------------------------------- polling
+
+let boardTimer = null;
+
+async function refreshBoard() {
+  try {
+    const board = await api("GET", "/api/board");
+    const typing = ["orders", "name", "talk", "recruit"].includes(document.activeElement?.dataset?.keep);
+    state.board = board;
+    if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
+    if (!drag && !typing && !state.deploying) renderRoom();
+  } catch { /* the next tick tries again */ }
+}
+
+function startPolling() {
+  stopPolling();
+  boardTimer = setInterval(() => { if (!document.hidden) refreshBoard(); }, 20000);
+}
+
+function stopPolling() { clearInterval(boardTimer); clearTimeout(chatTimer); }
+
+// ------------------------------------------------------------------ boot
+
+(async function boot() {
+  try {
+    config = await (await fetch("/api/config")).json();
+  } catch {
+    $app.replaceChildren(h("p", { class: "boot" }, "The crew room could not reach its server. Reload to try again."));
+    return;
+  }
+  // Local demo server (scripts/crew_dev.py): no Cognito, simulated AWS.
+  if (config.dev && !session.access) session.save({ AccessToken: "dev" }, "operator@example.com");
+  if (session.access) await startRoom();
+  else renderStart();
+})();
