@@ -199,12 +199,14 @@ alarm on the CloudWatch agent metric `disk_used_percent` (dimensions `InstanceId
 | The disk | What happens |
 | --- | --- |
 | EBS volume tagged `devops-agent-disk-auto-grow=true` | Snapshot first (point-in-time copy), then the volume grows in place by `DISK_GROW_PERCENT` (EBS Elastic Volumes: no data is moved, the server keeps running), then the partition and file system grow. The owner gets what was done, before and after. |
-| Not tagged, at its cap (`DISK_MAX_GIB` or tag `devops-agent-disk-max-gib`), resized in the last 6 hours, LVM, not EBS, Windows | Nothing is changed. The owner gets a summary: how full, the largest folders, why it was not grown and what to do. |
+| Not tagged (the value must be exactly `true`), at its cap (`DISK_MAX_GIB` or tag `devops-agent-disk-max-gib`), resized in the last 6 hours, LVM, RAID, encrypted, not EBS, not ext4/XFS, Windows, a metric-math alarm | Nothing is changed (checked before the snapshot). The owner gets a summary: how full, the largest folders, why it was not grown and what to do. |
+| Resized, but the partition or file system could not grow (for example not the last partition) | The owner is told the new volume size, the snapshot, and the two commands to finish by hand. |
 
 In both cases the alarm also starts an AWS DevOps Agent investigation, which looks for
 what filled the disk (skill `disk-space`). Nothing is ever deleted or shrunk.
 
-- **Who is told:** `FIRST_CONTACT_EMAILS` get every message. `OWNER_CONTACTS`
+- **Who is told:** `FIRST_CONTACT_EMAILS` (required) get every message, including
+  servers without an owner tag. `OWNER_CONTACTS`
   (`owner=email`) get messages about servers or volumes tagged
   `devops-agent-owner=<owner>`. Each address confirms an SNS subscription e-mail once.
 - **Needs on the servers:** the SSM agent online (Linux), and `growpart`

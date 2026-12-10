@@ -275,8 +275,15 @@ def load(env: dict[str, str]) -> Config:
         errors.append("DISK_GROW_PERCENT: between 10 and 200")
     if not 1 <= values["DISK_MAX_GIB"] <= 65536:
         errors.append("DISK_MAX_GIB: between 1 and 65536")
-    if values["DISK_REMEDIATION_ENABLED"] and not (values["FIRST_CONTACT_EMAILS"] or values["OWNER_CONTACTS"]):
-        errors.append("FIRST_CONTACT_EMAILS: list at least one contact when DISK_REMEDIATION_ENABLED=true (nobody would hear about full disks)")
+    if values["DISK_REMEDIATION_ENABLED"] and not values["FIRST_CONTACT_EMAILS"]:
+        errors.append("FIRST_CONTACT_EMAILS: list at least one first contact when DISK_REMEDIATION_ENABLED=true "
+                      "(they hear about every disk, including servers without an owner)")
+    owner_emails = [e.split("=", 1)[1].lower() for e in values["OWNER_CONTACTS"] if "=" in e]
+    seen = [e.lower() for e in values["FIRST_CONTACT_EMAILS"]] + owner_emails
+    dupes = sorted({e for e in seen if seen.count(e) > 1})
+    if dupes:
+        errors.append(f"OWNER_CONTACTS: each e-mail may appear once across FIRST_CONTACT_EMAILS and OWNER_CONTACTS "
+                      f"(SNS keeps one subscription per address): {', '.join(dupes)}")
     if values["CREW_ENABLED"] and values["GITHUB_MODE"] != "app":
         warnings.append("CREW_ENABLED without GITHUB_MODE=app: agents can be deployed and chat about AWS, but not work on repositories")
     if not 1 <= values["DEDUP_WINDOW_MINUTES"] <= 10080:

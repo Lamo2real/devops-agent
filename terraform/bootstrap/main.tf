@@ -205,8 +205,18 @@ data "aws_iam_policy_document" "lambda_boundary" {
   }
   statement {
     sid       = "DiskSnapshots"
-    actions   = ["ec2:CreateSnapshot", "ec2:CreateTags"]
+    actions   = ["ec2:CreateSnapshot"]
     resources = ["arn:${local.partition}:ec2:${var.aws_region}::snapshot/*"]
+  }
+  statement {
+    sid       = "DiskTagNewSnapshots"
+    actions   = ["ec2:CreateTags"]
+    resources = ["arn:${local.partition}:ec2:${var.aws_region}::snapshot/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:CreateAction"
+      values   = ["CreateSnapshot"]
+    }
   }
   statement {
     sid     = "DiskDocuments"

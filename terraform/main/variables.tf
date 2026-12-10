@@ -286,4 +286,8 @@ variable "owner_contacts" {
     condition     = alltrue([for e in var.owner_contacts : can(regex("^[A-Za-z0-9_.-]{1,64}=[^@\\s=]+@[^@\\s]+\\.[^@\\s]+$", e))])
     error_message = "owner_contacts: every entry must look like team-a=lead@example.com."
   }
+  validation {
+    condition     = length(distinct(concat([for e in var.first_contact_emails : lower(e)], [for e in var.owner_contacts : lower(split("=", e)[1])]))) == length(var.first_contact_emails) + length(var.owner_contacts)
+    error_message = "owner_contacts: each e-mail may appear once across first_contact_emails and owner_contacts (one SNS subscription per address)."
+  }
 }

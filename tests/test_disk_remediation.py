@@ -101,7 +101,8 @@ def test_volume_is_found_by_nvme_serial_or_device_name():
     (volume({"devops-agent-disk-auto-grow": "true"}), [{"ModificationState": "optimizing", "StartTime": NOW}], "already being resized"),
     (volume({"devops-agent-disk-auto-grow": "true"}), [{"ModificationState": "completed", "StartTime": NOW - timedelta(hours=2)}], "every 6 hours"),
     (volume({"devops-agent-disk-auto-grow": "true"}), [{"ModificationState": "completed", "StartTime": NOW - timedelta(hours=7)}], ("grow", 150)),
-    (volume({"devops-agent-disk-auto-grow": "TRUE"}, size=1), [], ("grow", 2)),
+    (volume({"devops-agent-disk-auto-grow": "true"}, size=1), [], ("grow", 2)),
+    (volume({"devops-agent-disk-auto-grow": "TRUE"}), [], "exactly true"),
 ])
 def test_decide(vol, mods, expected):
     action, value = dr.decide(vol, mods, CFG, NOW)
@@ -113,66 +114,133 @@ def test_decide(vol, mods, expected):
 
 # --- whole runs ---------------------------------------------------------------------------
 
-def test_tagged_volume_is_snapshotted_then_grown_and_owner_told(aws):
-    expect_instance(aws, {"devops-agent-owner": "payments"})
-    expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
-    aws["ec2"].add_response("describe_volumes", {"Volumes": [volume({"devops-agent-disk-auto-grow": "true"})]}, {"VolumeIds": [VOLUME]})
+TAGGED = {"devops-agent-disk-auto-grow": "true"}
+
+
+def expect_up_to_decision(aws, vol_tags=TAGGED, report=REPORT, owner_tags=None):
+    expect_instance(aws, owner_tags)
+    expect_command(aws, "acme-pilot-disk-report", report, C1)
+    aws["ec2"].add_response("describe_volumes", {"Volumes": [volume(vol_tags)]}, {"VolumeIds": [VOLUME]})
     aws["ec2"].add_response("describe_volumes_modifications", {"VolumesModifications": []}, {"VolumeIds": [VOLUME]})
+
+
+def expect_snapshot_and_resize(aws, stale_first=False):
     aws["ec2"].add_response("create_snapshot", {"SnapshotId": "snap-1", "State": "pending"},
                             {"VolumeId": VOLUME, "Description": ANY, "TagSpecifications": ANY})
     aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "pending"}]}, {"SnapshotIds": ["snap-1"]})
-    aws["ec2"].add_response("modify_volume", {"VolumeModification": {"VolumeId": VOLUME}}, {"VolumeId": VOLUME, "Size": 150})
-    aws["ec2"].add_response("describe_volumes_modifications", {"VolumesModifications": [{"ModificationState": "modifying"}]}, {"VolumeIds": [VOLUME]})
-    aws["ec2"].add_response("describe_volumes_modifications", {"VolumesModifications": [{"ModificationState": "optimizing"}]}, {"VolumeIds": [VOLUME]})
+    aws["ec2"].add_response("modify_volume", {"VolumeModification": {"VolumeId": VOLUME, "TargetSize": 150}}, {"VolumeId": VOLUME, "Size": 150})
+    if stale_first:  # an older, finished change is all EC2 shows at first
+        aws["ec2"].add_response("describe_volumes_modifications", {"VolumesModifications": [
+            {"ModificationState": "completed", "TargetSize": 100}]}, {"VolumeIds": [VOLUME]})
+    aws["ec2"].add_response("describe_volumes_modifications", {"VolumesModifications": [
+        {"ModificationState": "optimizing", "TargetSize": 150}]}, {"VolumeIds": [VOLUME]})
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    out = []
+    monkeypatch.setattr(dr, "notify", lambda cfg, owner, subject, lines: out.append((owner, subject, "\n".join(lines))))
+    return out
+
+
+def run():
+    return dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW)
+
+
+def test_tagged_volume_is_snapshotted_then_grown_and_owner_told(aws):
+    expect_up_to_decision(aws, owner_tags={"devops-agent-owner": "payments"})
+    expect_snapshot_and_resize(aws, stale_first=True)
     expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "completed"}]}, {"SnapshotIds": ["snap-1"]})
     expect_publish(aws, "payments")
-
-    result = dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW)
-    assert result == {"action": "grown", "volume": VOLUME, "size": 150, "snapshot": "snap-1"}
+    assert run() == {"action": "grown", "volume": VOLUME, "size": 150, "snapshot": "snap-1"}
 
 
-def test_untagged_volume_is_left_alone_and_owner_told(aws, monkeypatch):
-    sent = []
-    monkeypatch.setattr(dr, "notify", lambda cfg, owner, subject, lines: sent.append((owner, subject, "\n".join(lines))))
-    expect_instance(aws, {"devops-agent-owner": "payments"})
-    expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
-    aws["ec2"].add_response("describe_volumes", {"Volumes": [volume()]}, {"VolumeIds": [VOLUME]})
-    aws["ec2"].add_response("describe_volumes_modifications", {"VolumesModifications": []}, {"VolumeIds": [VOLUME]})
+def test_success_message_says_what_was_done(aws, sent):
+    expect_up_to_decision(aws)
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "pending"}]}, {"SnapshotIds": ["snap-1"]})
+    assert run()["action"] == "grown"
+    owner, subject, body = sent[0]
+    assert owner == "" and subject.startswith("Disk grown")
+    assert "100 -> 150 GiB" in body and "62% used" in body and "still being copied" in body
 
-    result = dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW)
-    assert result["action"] == "notified"
+
+def test_untagged_volume_is_left_alone_and_owner_told(aws, sent):
+    expect_up_to_decision(aws, vol_tags={}, owner_tags={"devops-agent-owner": "payments"})
+    assert run()["action"] == "notified"
     owner, subject, body = sent[0]
     assert owner == "payments" and "action needed" in subject
-    assert "92% used" in body and "/data/logs 61.0G" in body and "devops-agent-disk-auto-grow=true" in body
+    assert "Nothing was changed" in body and "92% used" in body and "/data/logs 61.0G" in body
+    assert "tag it devops-agent-disk-auto-grow=true" in body
 
 
-def test_failed_snapshot_means_the_volume_is_not_touched(aws, monkeypatch):
-    sent = []
-    monkeypatch.setattr(dr, "notify", lambda cfg, owner, subject, lines: sent.append("\n".join(lines)))
+def test_tag_value_must_be_exactly_true_like_iam(aws, sent):
+    expect_up_to_decision(aws, vol_tags={"devops-agent-disk-auto-grow": "True"})
+    result = run()
+    assert result["action"] == "notified" and "exactly true" in result["reason"]
+
+
+def test_lvm_is_refused_before_anything_changes(aws, sent):
     expect_instance(aws)
-    expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
-    aws["ec2"].add_response("describe_volumes", {"Volumes": [volume({"devops-agent-disk-auto-grow": "true"})]}, {"VolumeIds": [VOLUME]})
-    aws["ec2"].add_response("describe_volumes_modifications", {"VolumesModifications": []}, {"VolumeIds": [VOLUME]})
+    expect_command(aws, "acme-pilot-disk-report", REPORT.replace("layout=disk", "layout=lvm"), C1)
+    result = run()  # no describe_volumes, snapshot or resize: the stubber would fail on them
+    assert result["action"] == "notified" and "LVM" in result["reason"]
+    assert "Nothing was changed" in sent[0][2]
+
+
+def test_failed_snapshot_means_the_volume_is_not_touched(aws, sent):
+    expect_up_to_decision(aws)
     aws["ec2"].add_response("create_snapshot", {"SnapshotId": "snap-1"}, {"VolumeId": VOLUME, "Description": ANY, "TagSpecifications": ANY})
     aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "error"}]}, {"SnapshotIds": ["snap-1"]})
-    result = dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW)
+    result = run()  # the stubber fails the test on any modify_volume call
     assert result["action"] == "notified" and "snapshot" in result["reason"]
-    # The stubber fails the test on any unexpected call, so modify_volume was never made.
+    assert "the volume itself was not changed" in sent[0][2]
 
 
-def test_unsupported_layout_reported_by_the_grow_document(aws, monkeypatch):
-    sent = []
-    monkeypatch.setattr(dr, "notify", lambda cfg, owner, subject, lines: sent.append("\n".join(lines)))
-    expect_instance(aws)
-    aws["ssm"].add_response("send_command", {"Command": {"CommandId": C1}})
-    aws["ssm"].add_response("get_command_invocation", {"Status": "Failed", "StandardOutputContent": "unsupported disk layout: lvm"})
-    result = dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW)
-    assert result["action"] == "notified" and "unsupported disk layout: lvm" in result["reason"]
+def test_grow_document_failure_after_resize_says_what_is_left(aws, sent):
+    expect_up_to_decision(aws)
+    expect_snapshot_and_resize(aws)
+    aws["ssm"].add_response("send_command", {"Command": {"CommandId": C2}}, {
+        "DocumentName": "acme-pilot-disk-grow", "InstanceIds": [INSTANCE], "Parameters": {"MountPath": ["/data"]},
+        "TimeoutSeconds": ANY, "Comment": ANY})
+    aws["ssm"].add_response("get_command_invocation", {"Status": "Failed", "StandardOutputContent": "file system did not grow"},
+                            {"CommandId": C2, "InstanceId": INSTANCE})
+    result = run()
+    assert result["action"] == "resized"
+    owner, subject, body = sent[0]
+    assert "resized, file system not grown" in subject
+    assert "resized to 150 GiB" in body and "snap-1" in body and "xfs_growfs -d /data" in body
+    assert "tag it" not in body
 
 
-def test_alarm_without_instance_dimension_notifies(aws, monkeypatch):
-    sent = []
-    monkeypatch.setattr(dr, "notify", lambda cfg, owner, subject, lines: sent.append(owner))
+def test_unchanged_size_is_not_reported_as_grown(aws, sent):
+    expect_up_to_decision(aws)
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", "size_kb=104857600\nused_kb=96468992\nused_pct=92%\n", C2)
+    result = run()
+    assert result["action"] == "resized" and "did not grow" in result["reason"]
+
+
+def test_too_little_time_left_changes_nothing(aws, sent):
+    expect_up_to_decision(aws)
+    aws["ec2"].add_response("create_snapshot", {"SnapshotId": "snap-1"}, {"VolumeId": VOLUME, "Description": ANY, "TagSpecifications": ANY})
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "pending"}]}, {"SnapshotIds": ["snap-1"]})
+    remaining = iter([800_000] * 2 + [300_000] * 10)  # report, snapshot wait; then the resize check
+    result = dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW, dr.Clock(lambda: next(remaining)))
+    assert result["action"] == "notified" and "not enough time" in result["reason"]
+
+
+def test_metric_math_alarm_is_reported_not_fixed(sent):
+    ev = event()
+    ev["detail"]["configuration"]["metrics"].append({"id": "e1", "expression": "MAX(METRICS())", "returnData": True})
+    alarm = dr.parse_alarm(ev, ["symptom-"])
+    result = dr.remediate(alarm, CFG, NOW)
+    assert result["action"] == "notified" and "metric math" in result["reason"]
+
+
+def test_alarm_without_instance_dimension_notifies(sent):
     alarm = dr.parse_alarm(event(), ["symptom-"]) | {"instance": ""}
     assert dr.remediate(alarm, CFG, NOW)["action"] == "notified"
-    assert sent == [""]
+    assert sent[0][0] == ""

@@ -84,14 +84,19 @@ resource "aws_ssm_document" "disk_grow" {
           "SRC=$(findmnt -n -o SOURCE --target \"$M\")",
           "FST=$(findmnt -n -o FSTYPE --target \"$M\")",
           "TYPE=$(lsblk -no TYPE \"$SRC\" | head -1)",
+          "BEFORE=$(df -P -k \"$M\" | tail -1 | awk '{print $2}')",
           "if [ \"$TYPE\" = part ]; then",
           "  PK=$(lsblk -no PKNAME \"$SRC\" | head -1)",
           "  N=$(cat \"/sys/class/block/$(basename \"$SRC\")/partition\")",
+          "  echo 1 > \"/sys/class/block/$PK/device/rescan\" 2>/dev/null || true",
           "  command -v growpart >/dev/null || { echo 'growpart is not installed (cloud-utils-growpart)'; exit 4; }",
           "  growpart \"/dev/$PK\" \"$N\" || [ $? -eq 1 ]",
-          "elif [ \"$TYPE\" != disk ]; then echo \"unsupported disk layout: $TYPE\"; exit 3; fi",
+          "elif [ \"$TYPE\" = disk ]; then echo 1 > \"/sys/class/block/$(basename \"$SRC\")/device/rescan\" 2>/dev/null || true",
+          "else echo \"unsupported disk layout: $TYPE\"; exit 3; fi",
           "case \"$FST\" in ext2|ext3|ext4) resize2fs \"$SRC\" ;; xfs) xfs_growfs -d \"$M\" ;; *) echo \"unsupported file system: $FST\"; exit 3 ;; esac",
           "df -P -k \"$M\" | tail -1 | awk '{print \"size_kb=\"$2; print \"used_kb=\"$3; print \"used_pct=\"$5}'",
+          "AFTER=$(df -P -k \"$M\" | tail -1 | awk '{print $2}')",
+          "[ \"$AFTER\" -gt \"$BEFORE\" ] || { echo \"file system did not grow ($BEFORE kB); is $SRC the last partition on the disk?\"; exit 5; }",
         ]
       }
     }]
@@ -151,8 +156,19 @@ data "aws_iam_policy_document" "disk" {
   }
   statement {
     sid       = "NewSnapshots"
-    actions   = ["ec2:CreateSnapshot", "ec2:CreateTags"]
+    actions   = ["ec2:CreateSnapshot"]
     resources = ["arn:${local.partition}:ec2:${var.aws_region}::snapshot/*"]
+  }
+  # Tags only while creating a snapshot, never on existing ones.
+  statement {
+    sid       = "TagNewSnapshots"
+    actions   = ["ec2:CreateTags"]
+    resources = ["arn:${local.partition}:ec2:${var.aws_region}::snapshot/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:CreateAction"
+      values   = ["CreateSnapshot"]
+    }
   }
   statement {
     sid       = "GrowTaggedVolumes"
@@ -232,12 +248,19 @@ resource "aws_lambda_function" "disk" {
   depends_on = [aws_iam_role_policy.disk, aws_cloudwatch_log_group.disk]
 }
 
-# Never retried: a second run could resize twice. Failures notify the owners and raise the alarm below.
+# Never retried: a second run could resize twice. A run that dies anyway (it
+# should not: every wait is capped by the time left) still reaches the first
+# contacts through the owners topic, and raises the alarm below.
 resource "aws_lambda_function_event_invoke_config" "disk" {
   count                        = local.disk_count
   function_name                = aws_lambda_function.disk[0].function_name
   maximum_retry_attempts       = 0
   maximum_event_age_in_seconds = 3600
+  destination_config {
+    on_failure {
+      destination = aws_sns_topic.owners[0].arn
+    }
+  }
 }
 
 resource "aws_cloudwatch_event_rule" "disk" {
