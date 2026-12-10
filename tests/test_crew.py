@@ -207,6 +207,122 @@ def test_repo_with_an_agent_cannot_be_removed(d):
     assert call("DELETE", "/api/repos/devops-agent-demo-app")[0] == 409
 
 
+# --- one agent per repository ------------------------------------------------------------------
+
+def test_an_agent_works_on_one_repository(d):
+    agent = recruit(repos=("devops-agent-demo-app", "orders-service"))
+    status, body, _ = call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app", "orders-service"]})
+    assert status == 400 and "one repository" in body["error"]
+    assert call("POST", "/api/agents", {"name": "Twin", "repos": ["devops-agent-demo-app", "orders-service"]})[0] == 400
+    assert d["devops"].calls == []
+
+
+def test_a_repository_takes_one_agent(d):
+    first = recruit("Pixel")
+    second = recruit("Bolt")
+    assert call("PUT", f"/api/agents/{first['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 200
+    d["devops"].calls.clear()
+
+    status, body, _ = call("PUT", f"/api/agents/{second['id']}", {"repos": ["devops-agent-demo-app"]})
+    assert status == 409 and "Pixel already works on devops-agent-demo-app" in body["error"]
+    assert d["devops"].calls == []  # nothing touched in AWS
+    board = call("GET", "/api/board")[1]
+    assert {a["name"]: a["repos"] for a in board["agents"]} == {"Pixel": ["devops-agent-demo-app"], "Bolt": []}
+    assert call("POST", "/api/agents", {"name": "Echo", "repos": ["devops-agent-demo-app"]})[0] == 409
+    assert sorted(a["name"] for a in call("GET", "/api/board")[1]["agents"]) == ["Bolt", "Pixel"]
+
+
+def test_a_wanted_but_undeployed_repository_is_taken_too(d):
+    first = recruit("Pixel")
+    second = recruit("Bolt")
+    d["devops"].fail_on = "create_agent_space"
+    assert call("PUT", f"/api/agents/{first['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 502
+    d["devops"].fail_on = None
+    assert call("PUT", f"/api/agents/{second['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 409
+
+
+def test_the_claim_is_atomic(d):
+    # Another request took the repository between the check and the write.
+    first = recruit("Pixel")
+    d["store"].take("REPO", "devops-agent-demo-app", "agent", first["id"])
+    d["store"].claim("AGENT", first["id"], "applying", int(time.time() * 1000), 600000)  # its deploy is running
+    second = recruit("Bolt")
+    status, body, _ = call("PUT", f"/api/agents/{second['id']}", {"repos": ["devops-agent-demo-app"]})
+    assert status == 409 and "one agent per repository" in body["error"]
+
+
+def test_moving_an_agent_frees_its_old_repository(d):
+    first = recruit("Pixel", repos=("devops-agent-demo-app", "orders-service"))
+    second = recruit("Bolt", repos=())
+    call("PUT", f"/api/agents/{first['id']}", {"repos": ["devops-agent-demo-app"]})
+    status, out, _ = call("PUT", f"/api/agents/{first['id']}", {"repos": ["orders-service"]})
+    assert status == 200 and out["deployedRepos"] == ["orders-service"]
+    assert call("PUT", f"/api/agents/{second['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 200
+    assert call("PUT", f"/api/agents/{second['id']}", {"repos": ["orders-service"]})[0] == 409
+
+
+def test_a_repository_still_associated_stays_taken(d):
+    first = recruit("Pixel", repos=("devops-agent-demo-app", "orders-service"))
+    second = recruit("Bolt", repos=())
+    call("PUT", f"/api/agents/{first['id']}", {"repos": ["devops-agent-demo-app"]})
+    d["devops"].fail_on = "disassociate_service"  # leaving fails: still on it in AWS
+    assert call("PUT", f"/api/agents/{first['id']}", {"repos": ["orders-service"]})[0] == 502
+    d["devops"].fail_on = None
+    assert call("PUT", f"/api/agents/{second['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 409
+    assert call("PUT", f"/api/agents/{first['id']}", {})[0] == 200  # the retry leaves it
+    assert call("PUT", f"/api/agents/{second['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 200
+
+
+def test_unassigning_and_dismissing_free_the_repository(d):
+    first = recruit("Pixel")
+    second = recruit("Bolt")
+    third = recruit("Echo")
+    call("PUT", f"/api/agents/{first['id']}", {"repos": ["devops-agent-demo-app"]})
+    call("PUT", f"/api/agents/{first['id']}", {"repos": []})
+    assert call("PUT", f"/api/agents/{second['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 200
+    assert call("DELETE", f"/api/agents/{second['id']}")[0] == 200
+    assert call("PUT", f"/api/agents/{third['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 200
+
+
+def test_reimporting_keeps_the_repositorys_agent(d):
+    first = recruit("Pixel")
+    call("PUT", f"/api/agents/{first['id']}", {"repos": ["devops-agent-demo-app"]})
+    assert call("POST", "/api/repos", {"name": "devops-agent-demo-app"})[0] == 201
+    assert d["store"].get("REPO", "devops-agent-demo-app")["agent"] == first["id"]
+
+
+def test_a_lock_left_by_an_agent_that_moved_on_is_reclaimed(d):
+    first = recruit("Pixel", repos=("devops-agent-demo-app", "orders-service"))
+    second = recruit("Bolt", repos=())
+    call("PUT", f"/api/agents/{first['id']}", {"repos": ["orders-service"]})
+    d["store"].take("REPO", "devops-agent-demo-app", "agent", first["id"])  # as if a free() was lost
+    assert call("PUT", f"/api/agents/{second['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 200
+
+
+def test_a_lock_of_an_agent_mid_deploy_is_respected(d):
+    first = recruit("Pixel", repos=("devops-agent-demo-app", "orders-service"))
+    second = recruit("Bolt", repos=())
+    d["store"].take("REPO", "devops-agent-demo-app", "agent", first["id"])
+    d["store"].claim("AGENT", first["id"], "applying", int(time.time() * 1000), 600000)
+    assert call("PUT", f"/api/agents/{second['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 409
+
+
+def test_reimport_never_overwrites_the_lock(d):
+    first = recruit("Pixel")
+    d["store"].set_fields("REPO", "devops-agent-demo-app", {"description": "old"})
+    d["store"].take("REPO", "devops-agent-demo-app", "agent", first["id"])
+    assert call("POST", "/api/repos", {"name": "devops-agent-demo-app"})[0] == 201
+    item = d["store"].get("REPO", "devops-agent-demo-app")
+    assert item["agent"] == first["id"] and item["description"] != "old"
+
+
+def test_a_claim_left_by_a_gone_agent_is_reclaimed(d):
+    recruit("Pixel")
+    d["store"].take("REPO", "devops-agent-demo-app", "agent", "0" * 32)  # no such agent
+    second = recruit("Bolt", repos=())
+    assert call("PUT", f"/api/agents/{second['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 200
+
+
 def test_dismiss_deletes_the_agent_space(d):
     agent = recruit()
     call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
@@ -393,3 +509,28 @@ def test_unverified_email_is_not_an_identity(d):
         {"Name": "email", "Value": "boss@example.com"}, {"Name": "email_verified", "Value": "false"}]}
     agent = recruit()
     assert d["store"].get("AGENT", agent["id"])["createdBy"] == "sub-123"
+
+
+def test_dynamodb_store_takes_a_repository_with_a_condition():
+    from unittest.mock import MagicMock
+
+    from boto3.dynamodb.conditions import ConditionExpressionBuilder
+    from botocore.exceptions import ClientError
+
+    from devops_agent_lambdas.crew.store import Store
+
+    table = MagicMock()
+    store = Store(table)
+    assert store.take("REPO", "orders-service", "agent", "a1") is True
+    kwargs = table.update_item.call_args.kwargs
+    built = ConditionExpressionBuilder().build_expression(kwargs["ConditionExpression"])
+    assert built.condition_expression.count("attribute_not_exists") == 1
+    assert set(built.attribute_value_placeholders.values()) == {"", "a1"}
+
+    taken = ClientError({"Error": {"Code": "ConditionalCheckFailedException", "Message": ""}}, "UpdateItem")
+    table.update_item.side_effect = taken
+    assert store.take("REPO", "orders-service", "agent", "a2") is False
+    store.give_back("REPO", "orders-service", "agent", "a2")  # not the holder: no error
+    table.update_item.side_effect = ClientError({"Error": {"Code": "ThrottlingException", "Message": ""}}, "UpdateItem")
+    with pytest.raises(ClientError):
+        store.take("REPO", "orders-service", "agent", "a2")

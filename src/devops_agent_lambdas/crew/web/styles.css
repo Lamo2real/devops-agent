@@ -258,6 +258,33 @@ p { margin: 0; }
 .platform-empty { color: #8b867c; font-size: 14px; align-self: center; margin: 0 auto 18px; text-align: center; }
 .island-foot { padding: 14px var(--s3) var(--s3); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .island.drop-ready { border-color: var(--stone-hi); }
+/* one agent per repo: a taken repo says no while an agent is dragged */
+.island.drop-blocked { border-color: #6b3a35; }
+.island.drop-blocked > :not(.taken-stamp) { opacity: 0.4; }
+.island.deny-over { border-color: var(--bad); box-shadow: 0 var(--px) 0 #7a2c24, 0 24px 40px rgb(255 116 102 / 0.2); }
+.island.deny-over .platform { border-bottom-color: #7a2c24; }
+.island.deny-over .mini-agent .agent-sprite .body-group { animation: shake 0.45s steps(6) infinite; }
+.taken-stamp {
+  position: absolute; inset: 0; display: grid; align-content: start; justify-content: center; justify-items: center; gap: 4px;
+  padding-top: var(--s3); pointer-events: none; color: var(--bad); text-align: center; z-index: 1;
+}
+.taken-stamp svg { width: 28px; height: 32px; }
+.taken-stamp span { font: 700 22px/1 var(--display); text-transform: uppercase; letter-spacing: 0.06em;
+  padding: 6px 10px; border: var(--px) solid var(--bad); background: #2a1716; transform: rotate(-6deg); }
+.taken-stamp small { font: 400 13px/1.2 var(--display); color: #ffc4bd; }
+.island.deny-over .taken-stamp span { animation: stamp 0.25s steps(3); }
+.tag.full { border-color: var(--stone-hi); color: var(--bone); }
+.taken-note { display: inline-flex; align-items: center; gap: 6px; color: #ffc4bd; font-size: 13px; }
+.drag-ghost.denied .nametag { border-color: var(--bad); color: #ffc4bd; }
+.ghost-sign {
+  margin: 0 auto 6px; width: max-content; padding: 4px 8px; font: 700 12px/1 var(--display); text-transform: uppercase;
+  color: #111; background: var(--bad); box-shadow: 0 3px 0 #7a2c24;
+}
+.ghost-sign[hidden] { display: none; }
+.agent-sprite.shake .body-group, .agent-sprite.shake-once .body-group { animation: shake 0.45s steps(6) infinite; }
+.agent-sprite.shake-once .body-group { animation-iteration-count: 2; }
+@keyframes shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-2px); } 40% { transform: translateX(2px); } 60% { transform: translateX(-2px); } 80% { transform: translateX(2px); } }
+@keyframes stamp { from { transform: rotate(-6deg) scale(1.4); } }
 .island.drop-over { border-color: var(--agent); transform: translateY(-4px); box-shadow: 0 var(--px) 0 var(--agent-lo), 0 24px 40px rgb(236 122 71 / 0.18); }
 .island.drop-over .platform { border-bottom-color: var(--agent-lo); }
 .mini-agent {

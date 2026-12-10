@@ -8,6 +8,11 @@ API (every /api route except /api/config needs a Cognito access token):
     GET    /api/github/repos                repositories that can be imported
     POST   /api/repos          {name, id?}  import a repository
     DELETE /api/repos/<name>                remove it (no agent may work on it)
+
+One agent per repository and one repository per agent: an agent works on at
+most one repository, and a repository takes at most one agent. The repository
+item records its agent ("agent" = agent id), taken with a conditional write so
+two deploys can never land on the same repository.
     POST   /api/agents         {name, ...}  recruit an agent (not deployed yet)
     PUT    /api/agents/<id>    {loadout}    save the loadout and apply it to AWS
     DELETE /api/agents/<id>                 dismiss: delete its Agent Space
@@ -231,6 +236,8 @@ def validate_loadout(data: dict[str, Any], repos: set[str], skills: set[str], pa
         unknown = sorted(set(wanted) - repos)
         if unknown:
             raise HttpError(400, f"import these repositories first: {', '.join(unknown)}")
+        if len(set(wanted)) > 1:
+            raise HttpError(400, "an agent works on one repository; pick one")
         out["repos"] = sorted(set(wanted))
     if "orders" in data:
         orders = str(data["orders"])
@@ -240,6 +247,44 @@ def validate_loadout(data: dict[str, Any], repos: set[str], skills: set[str], pa
     if "codeReview" in data:
         out["codeReview"] = bool(data["codeReview"])
     return out
+
+
+# --- one agent per repository -------------------------------------------------------------
+
+def _on(agent: dict[str, Any], repo: str) -> bool:
+    """The agent wants this repository or is still associated with it in AWS."""
+    return repo in agent.get("repos", []) or repo in ((agent.get("applied") or {}).get("repos") or {})
+
+
+def occupy(agent: dict[str, Any], repos: list[str]) -> None:
+    """Take these repositories for the agent, or raise 409 if another agent has one."""
+    store = deps()["store"]
+    for name in repos:
+        others = [a for a in store.list("AGENT") if a["id"] != agent["id"] and _on(a, name)]
+        if others:
+            raise HttpError(409, f"{others[0]['name']} already works on {name}; one agent per repository")
+        if store.take("REPO", name, "agent", agent["id"]):
+            continue
+        # Held by an agent that is gone, or that neither wants it nor is associated with
+        # it and is not deploying (a lock left by a crash): free it once.
+        holder = (store.get("REPO", name) or {}).get("agent", "")
+        held_by = store.get("AGENT", holder) if holder else None
+        now = deps()["now_ms"]()
+        stale = not held_by or (not _on(held_by, name) and not (held_by.get("applying", 0) > now - APPLY_STALE_MS))
+        if holder and stale:
+            store.give_back("REPO", name, "agent", holder)
+            if store.take("REPO", name, "agent", agent["id"]):
+                continue
+        raise HttpError(409, f"another agent just took {name}; one agent per repository")
+
+
+def free(agent_id: str) -> None:
+    """Give back the repositories this agent neither wants nor is associated with."""
+    store = deps()["store"]
+    agent = store.get("AGENT", agent_id) or {}
+    for repo in store.list("REPO"):
+        if repo.get("agent") == agent_id and not _on(agent, repo["name"]):
+            store.give_back("REPO", repo["name"], "agent", agent_id)
 
 
 # --- routes ------------------------------------------------------------------------------
@@ -279,7 +324,9 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             except github.GitHubError as exc:
                 raise HttpError(400, f"{name}: {exc}") from exc
         repo.update(owner=owner, importedAt=d["now_ms"](), importedBy=user)
-        store.put("REPO", repo["name"], repo)
+        # Importing again refreshes the facts and never touches the "agent" lock.
+        if not store.create("REPO", repo["name"], {**repo, "agent": ""}):
+            store.set_fields("REPO", repo["name"], {k: v for k, v in repo.items() if k != "agent"})
         return respond(201, repo)
 
     match = re.fullmatch(r"/api/repos/([A-Za-z0-9_.-]{1,100})", path)
@@ -313,6 +360,12 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             "chatting": 0,
         }
         store.put("AGENT", agent["id"], agent)
+        try:
+            occupy(agent, agent["repos"])
+        except HttpError:
+            store.delete("AGENT", agent["id"])
+            free(agent["id"])
+            raise
         return respond(201, public_agent(agent))
 
     match = re.fullmatch(r"/api/agents/([^/]+)", path)
@@ -326,6 +379,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         try:
             # Read again under the lock: another deploy may have just finished.
             agent = {**get_agent(agent["id"]), **loadout}
+            occupy(agent, agent.get("repos", []))
             store.set_fields("AGENT", agent["id"], {**loadout, "status": "deploying", "error": "", "updatedBy": user})
             try:
                 agent = d["crew"].apply(agent, repo_items, skills)
@@ -335,6 +389,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
                 store.set_fields("AGENT", agent["id"], {"status": "error", "error": "deploy failed; see the logs"})
                 raise
         finally:
+            free(agent["id"])
             store.release("AGENT", agent["id"], "applying")
         return respond(200, public_agent(get_agent(agent["id"])))
 
@@ -351,6 +406,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             store.release("AGENT", agent["id"], "applying")
             raise
         store.delete("AGENT", agent["id"])
+        free(agent["id"])
         store.delete_all(f"CHAT#{agent['id']}")
         return respond(200, {"dismissed": agent["id"]})
 

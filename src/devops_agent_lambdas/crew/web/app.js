@@ -36,6 +36,7 @@ function svg(markup) {
 const ICON = {
   check: '<svg width="14" height="14" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="#111" d="M5 1h1v1H5zM4 2h1v1H4zM3 3h1v1H3zM1 3h1v1H1zM2 4h1v1H2z"/></svg>',
   x: '<svg width="12" height="12" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h1v1H0zM1 1h1v1H1zM2 2h1v1H2zM3 3h1v1H3zM4 4h1v1H4zM4 0h1v1H4zM3 1h1v1H3zM1 3h1v1H1zM0 4h1v1H0z"/></svg>',
+  lock: '<svg width="14" height="16" viewBox="0 0 7 8" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M2 0h3v1H2zM1 1h1v2H1zM5 1h1v2H5zM0 3h7v5H0z"/><path fill="#1b1d23" d="M3 5h1v2H3z"/></svg>',
   plus: '<svg width="20" height="20" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M2 0h1v5H2zM0 2h5v1H0z"/></svg>',
 };
 
@@ -44,6 +45,30 @@ function toast(text, kind = "") {
   $toasts.append(el);
   setTimeout(() => el.remove(), kind === "bad" ? 9000 : 4500);
 }
+
+// A short low "nope" buzz, made in the browser (no sound files). Only ever played
+// right after the operator drops an agent, so browsers allow it.
+let audio = null;
+function buzz() {
+  try {
+    audio = audio || new AudioContext();
+    const t = audio.currentTime;
+    [[0, 196], [0.13, 147]].forEach(([at, freq]) => {
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = "square";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t + at);
+      gain.gain.exponentialRampToValueAtTime(0.09, t + at + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.12);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(t + at);
+      osc.stop(t + at + 0.13);
+    });
+  } catch { /* no audio: the shake and the message still explain it */ }
+}
+
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 function pct(used, limit) { return limit ? Math.min(100, Math.round((used / limit) * 100)) : 0; }
 
@@ -331,6 +356,16 @@ const state = {
 
 const agentById = (id) => state.board?.agents.find((a) => a.id === id);
 
+const takenMessage = (holder, repo) => wantsOf(holder).includes(repo)
+  ? `Oops! ${repo} already has ${holder.name}. Each repo can only have one agent. To swap, drag ${holder.name} back to the barracks and press Deploy changes.`
+  : `Wait! ${holder.name} is still leaving ${repo}. Open ${holder.name}, press Deploy changes, then try again.`;
+
+// One agent per repository: the other agent that wants or still holds this repo, if any.
+// The selected agent counts with its unsaved draft, exactly as the map draws it.
+const wantsOf = (a) => (a.id === state.selected && state.draft ? state.draft.repos : a.repos);
+const holderOf = (repo, exceptId) => state.board?.agents.find((a) => a.id !== exceptId
+  && (wantsOf(a).includes(repo) || a.deployedRepos.includes(repo)));
+
 function select(id, tab) {
   const agent = agentById(id);
   if (!agent) return;
@@ -402,8 +437,11 @@ function watchHud() {
   hudObserver.observe(hud);
 }
 
+let renderLater = false;
 function renderRoom() {
   if (!state.board || !session.access) return;
+  // A render mid-drag would replace the islands and their TAKEN stamps under the pointer.
+  if (drag?.moved) { renderLater = true; return; }
   const typed = {};
   for (const el of $app.querySelectorAll("[data-keep]")) if (FREE_TEXT.includes(el.dataset.keep) && el.value) typed[el.dataset.keep] = el.value;
   const focused = document.activeElement;
@@ -509,7 +547,8 @@ function renderMap() {
         onkeydown: (e) => { if (e.key === "Enter") select(agent.id, "loadout"); },
       }, agentSprite({ size: 44, ...moodOf(agent), motion: pending ? "walk" : moodOf(agent).motion }), h("span", { class: "nametag" }, agent.name)));
     }
-    const reviewers = agents.filter((a) => a.deployedRepos.includes(repo.name) && a.codeReview).length;
+    const reviewed = agents.some((a) => a.deployedRepos.includes(repo.name) && a.codeReview);
+    const taken = selected ? holderOf(repo.name, selected.id) : null;
     return h("article", { class: "island", dataset: { repo: repo.name }, "aria-label": `Repository ${repo.name}` },
       h("div", { class: "island-top" },
         h("div", { class: "title" }, h("h3", null, repo.name),
@@ -518,12 +557,14 @@ function renderMap() {
         h("div", { class: "tags" },
           repo.language ? h("span", { class: "tag" }, repo.language) : null,
           repo.private ? h("span", { class: "tag" }, "private") : null,
-          reviewers ? h("span", { class: "tag review" }, reviewers > 1 ? `${reviewers} reviewers` : "PR review on") : null)),
-      h("div", { class: "platform" }, here.length ? here : h("p", { class: "platform-empty" }, "Drop an agent here")),
+          reviewed ? h("span", { class: "tag review" }, "PR review on") : null,
+          here.length ? h("span", { class: "tag full", title: "Each repo can only have one agent" }, "Full") : null)),
+      h("div", { class: "platform" }, here.length ? here : h("p", { class: "platform-empty" }, "Free! Drop one agent here")),
       h("div", { class: "island-foot" },
-        selected && !(draft?.repos || []).includes(repo.name)
+        selected && !taken && !(draft?.repos || []).includes(repo.name)
           ? h("button", { class: "btn small", onclick: () => assign(selected.id, repo.name) }, `Send ${selected.name}`)
-          : h("span"),
+          : taken ? h("span", { class: "taken-note" }, svg(ICON.lock),
+              wantsOf(taken).includes(repo.name) ? `Taken by ${taken.name}` : `${taken.name} is leaving: deploy first`) : h("span"),
         h("button", { class: "btn ghost small", onclick: (e) => removeRepo(repo.name, e.currentTarget), "aria-label": `Remove ${repo.name} from the map` }, "Remove")),
     );
   });
@@ -531,7 +572,7 @@ function renderMap() {
   return h("section", { class: "map", "aria-label": "Repositories" },
     h("div", { class: "map-head" },
       h("div", null, h("h2", null, "Repositories"),
-        h("p", null, github.owner ? `Repos from ${github.owner} your crew can work on. Drag an agent onto one, pick its skills, then deploy.` : "Set GITHUB_OWNER in project.env to import repositories.")),
+        h("p", null, github.owner ? `Repos from ${github.owner} your crew can work on. One agent per repo: drag an agent onto a free one, pick its skills, then deploy.` : "Set GITHUB_OWNER in project.env to import repositories.")),
       github.owner ? h("button", { class: "btn", onclick: openImport }, svg(ICON.plus), "Import repo") : null),
     github.connected ? null : h("div", { class: "banner", role: "note" },
       h("p", null, "GitHub is not connected to AWS DevOps Agent yet. Agents can still be deployed and answer questions about your AWS account, but they can only work on repositories once GITHUB_MODE=app is deployed with the GitHub App installed (Read and write).")),
@@ -592,7 +633,7 @@ function renderLoadout(agent, draft) {
           h("span", { class: "slot" }, svg(ICON.check)),
           h("span", null, h("strong", null, s.name.replace(/-/g, " ")), h("span", null, s.description)))))),
     h("section", { class: "section" },
-      h("header", null, h("h3", null, "Repositories"), h("span", { class: "label" }, "drag onto the map")),
+      h("header", null, h("h3", null, "Repository"), h("span", { class: "label" }, "one per agent")),
       allRepos.length
         ? h("div", { class: "chips" }, allRepos.map((name) => {
             const wanted = draft.repos.includes(name);
@@ -684,32 +725,82 @@ function onDragMove(event) {
   if (!drag.moved) {
     drag.moved = true;
     const agent = agentById(drag.agentId);
-    drag.ghost = h("div", { class: "drag-ghost" }, agentSprite({ size: 84, eyes: "happy", motion: "walk" }), h("div", { class: "nametag" }, agent.name));
+    drag.ghost = h("div", { class: "drag-ghost" },
+      h("div", { class: "ghost-sign", hidden: true }, "No room!"),
+      agentSprite({ size: 84, eyes: "happy", motion: "walk" }), h("div", { class: "nametag" }, agent.name));
     document.body.append(drag.ghost);
     drag.origin.classList.add("lifted");
-    document.querySelectorAll(".island").forEach((el) => el.classList.add("drop-ready"));
+    document.querySelectorAll(".island").forEach((el) => {
+      const holder = holderOf(el.dataset.repo, drag.agentId);
+      el.classList.add(holder ? "drop-blocked" : "drop-ready");
+      if (holder) el.append(h("div", { class: "taken-stamp", "aria-hidden": "true" }, svg(ICON.lock), h("span", null, "Taken"), h("small", null, `by ${holder.name}`)));
+    });
   }
   drag.ghost.style.transform = `translate(${event.clientX - 42}px, ${event.clientY - 50}px)`;
   drag.ghost.style.display = "none";
   const under = document.elementFromPoint(event.clientX, event.clientY);
   drag.ghost.style.display = "";
   const island = under?.closest(".island");
-  const target = island ? island.dataset.repo : under?.closest("[data-drop='barracks']") ? "@barracks" : null;
+  const free = island && !holderOf(island.dataset.repo, drag.agentId);
+  const target = free ? island.dataset.repo : island ? null : under?.closest("[data-drop='barracks']") ? "@barracks" : null;
   if (target !== drag.over) {
     document.querySelectorAll(".island.drop-over").forEach((el) => el.classList.remove("drop-over"));
-    island?.classList.add("drop-over");
+    if (free) island.classList.add("drop-over");
     drag.over = target;
   }
+  const denied = island && !free ? island : null;
+  if (denied !== drag.denied) {
+    drag.denied?.classList.remove("deny-over");
+    denied?.classList.add("deny-over");
+    drag.denied = denied;
+    setGhostMood(!!denied);
+  }
+}
+
+// The dragged agent shakes its head with X eyes while it is over a taken repo.
+function setGhostMood(denied) {
+  if (!drag?.ghost) return;
+  drag.ghost.classList.toggle("denied", denied);
+  drag.ghost.querySelector(".agent-sprite").replaceWith(
+    agentSprite({ size: 84, eyes: denied ? "dizzy" : "happy", motion: denied ? "shake" : "walk" }));
+  drag.ghost.querySelector(".ghost-sign").hidden = !denied;
+}
+
+// Dropped on a taken repo: buzz, shake "no", then walk back to where it came from.
+function refuseDrop(d, repo) {
+  const holder = holderOf(repo, d.agentId);
+  buzz();
+  toast(takenMessage(holder, repo), "bad");
+  const ghost = d.ghost;
+  if (!ghost || reducedMotion()) { ghost?.remove(); return; }
+  d.ghost = null; // keep it on screen after the drag ends
+  const from = ghost.style.transform;
+  const origin = d.origin.isConnected ? d.origin : document.querySelector(`[data-agent="${d.agentId}"]`);
+  if (!origin) { ghost.remove(); return; }
+  const box = origin.getBoundingClientRect();
+  const home = `translate(${box.left + box.width / 2 - 42}px, ${box.top + box.height / 2 - 50}px)`;
+  const shake = [0, -10, 10, -8, 8, -4, 0].map((dx) => ({ transform: `${from} translateX(${dx}px)` }));
+  ghost.animate(shake, { duration: 420, easing: "steps(7)" }).finished
+    .then(() => ghost.animate([{ transform: from }, { transform: home, opacity: 0.2 }], { duration: 380, easing: "cubic-bezier(.2,.8,.2,1)" }).finished)
+    .catch(() => {})
+    .finally(() => ghost.remove());
 }
 
 function onDragEnd(event) {
   if (drag?.moved) onDragMove(event); // the release point decides the target
   const d = drag;
+  if (d) d.ending = true; // onDragEnd decides what happens to the ghost
   cancelDrag();
   if (!d) return;
   if (!d.moved) { select(d.agentId, "loadout"); return; }
-  if (d.over && d.over !== "@barracks") assign(d.agentId, d.over);
-  else if (d.over === "@barracks" && d.fromRepo) unassign(d.agentId, d.fromRepo);
+  try {
+    if (d.denied && holderOf(d.denied.dataset.repo, d.agentId)) refuseDrop(d, d.denied.dataset.repo);
+    else if (d.denied) assign(d.agentId, d.denied.dataset.repo); // freed while dragging
+    else if (d.over && d.over !== "@barracks") assign(d.agentId, d.over);
+    else if (d.over === "@barracks" && d.fromRepo) unassign(d.agentId, d.fromRepo);
+  } finally {
+    d.ghost?.remove();
+  }
 }
 
 function cancelDrag() {
@@ -720,21 +811,38 @@ function cancelDrag() {
   window.removeEventListener("keydown", onDragKey);
   if (!drag) return;
   drag.origin.classList.remove("lifted");
-  drag.ghost?.remove();
-  document.querySelectorAll(".drop-ready, .drop-over").forEach((el) => el.classList.remove("drop-ready", "drop-over"));
+  if (drag.ghost && !drag.ending) drag.ghost.remove();
+  document.querySelectorAll(".drop-ready, .drop-over, .drop-blocked, .deny-over").forEach((el) => el.classList.remove("drop-ready", "drop-over", "drop-blocked", "deny-over"));
+  document.querySelectorAll(".taken-stamp").forEach((el) => el.remove());
   drag = null;
+  if (renderLater) { renderLater = false; renderRoom(); }
 }
 
 function assign(agentId, repo) {
+  const agent = agentById(agentId);
+  if (!agent) return; // dismissed in another tab
+  const holder = holderOf(repo, agentId);
+  if (holder) {
+    buzz();
+    toast(takenMessage(holder, repo), "bad");
+    document.querySelectorAll(`[data-agent="${agentId}"] .agent-sprite, .sheet-head .agent-sprite`).forEach((el) => {
+      el.classList.remove("shake-once"); void el.getBoundingClientRect(); el.classList.add("shake-once");
+    });
+    return;
+  }
   if (state.selected !== agentId) select(agentId);
-  if (!state.draft.repos.includes(repo)) state.draft.repos = [...state.draft.repos, repo];
+  if (!state.draft) return;
+  const leaving = state.draft.repos.filter((r) => r !== repo);
+  state.draft.repos = [repo]; // one repository per agent: assigning moves the agent
   state.tab = "loadout";
   renderRoom();
-  const agent = agentById(agentId);
-  if (!agent.deployedRepos.includes(repo)) toast(`${agent.name} is heading to ${repo}. Check the skills, then deploy.`);
+  if (!agent.deployedRepos.includes(repo) || leaving.length) {
+    toast(`${agent.name} is heading to ${repo}${leaving.length ? ` and leaves ${leaving.join(", ")}` : ""}. Check the skills, then deploy.`);
+  }
 }
 
 function unassign(agentId, repo) {
+  if (!agentById(agentId)) return;
   if (state.selected !== agentId) select(agentId);
   state.draft.repos = state.draft.repos.filter((r) => r !== repo);
   renderRoom();

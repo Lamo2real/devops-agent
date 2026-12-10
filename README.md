@@ -261,21 +261,23 @@ what filled the disk (skill `disk-space`). Nothing is ever deleted or shrunk.
 ## Crew room (web app)
 
 An optional app, hosted in the same AWS account, where operators manage a crew of
-agents like a game: recruit an agent, equip skills, drag it onto one or more GitHub
-repositories, deploy, and talk to it. Turn it on with `CREW_ENABLED=true` and list
+agents like a game: recruit an agent, equip skills, drag it onto a GitHub
+repository, deploy, and talk to it. Turn it on with `CREW_ENABLED=true` and list
 the operators in `CREW_ADMIN_EMAILS`; the deploy output `crew_url` is the address.
 
 | You do | What happens in AWS |
 | --- | --- |
 | Recruit an agent | A draft on the board (no AWS resources yet) |
-| Drag it onto a repository, pick skills, **Deploy** | A new Agent Space for this agent (tag `devops-agent-crew=<prefix>`), the monitoring account, its orders as AGENTS.md, one asset per skill, one GitHub association per repository with pull request review on or off |
-| Change the loadout, **Deploy changes** | Only the difference is applied (skills added or removed, repositories joined or left, review switched) |
+| Drag it onto a repository, pick skills, **Deploy** | A new Agent Space for this agent (tag `devops-agent-crew=<prefix>`), the monitoring account, its orders as AGENTS.md, one asset per skill, one GitHub association for its repository with pull request review on or off |
+| Change the loadout, **Deploy changes** | Only the difference is applied (skills added or removed, repository joined or left, review switched) |
 | **Talk** | A chat with that agent (AWS DevOps Agent chat API); the answer streams into the app |
 | **Dismiss** | The agent's Agent Space is deleted |
 
-- **One agent per Agent Space.** Several agents can work at once, each on its own
-  repositories with its own skills and orders. Two agents on one repository both
-  review its pull requests.
+- **One agent per Agent Space, one agent per repository.** Each agent works on exactly
+  one repository and each repository takes exactly one agent. Dropping an agent on
+  another repository moves it; a repository that already has an agent refuses a
+  second one (in the app and in the API). Several agents can work at once, each on
+  its own repository with its own skills and orders.
 - **Skills** are the folders in `knowledge/skills`; adding a folder makes it
   available in the app after the next deploy.
 - **Sign-in:** a Cognito user pool with invited operators only, their own password
