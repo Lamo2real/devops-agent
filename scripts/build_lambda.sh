@@ -18,6 +18,8 @@ else
 fi
 
 cp -R "$ROOT/src/devops_agent_lambdas" "$OUT/"
+# The crew room reads the skills and standing instructions it equips agents with.
+cp -R "$ROOT/knowledge" "$OUT/devops_agent_lambdas/crew/knowledge"
 # Smaller, reproducible package: no caches, fixed timestamps.
 find "$OUT" -name '__pycache__' -type d -prune -exec rm -rf {} +
 find "$OUT" -exec touch -t 202001010000 {} +

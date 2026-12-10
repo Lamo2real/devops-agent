@@ -52,6 +52,8 @@ locals {
   lambda_role_glob = "${local.iam}:role/${local.name_prefix}-fn-*"
   agent_role_glob  = "${local.iam}:role/DevOpsAgentRole-*-${local.name_prefix}"
   ci_role_glob     = "${local.iam}:role/${local.name_prefix}-github-*"
+  table_glob       = "arn:${local.partition}:dynamodb:${var.aws_region}:${local.account}:table/${local.name_prefix}-*"
+  function_glob    = "arn:${local.partition}:lambda:${var.aws_region}:${local.account}:function:${local.name_prefix}-*"
 
   # Names are fixed so the main stack can compute the ARNs (scripts/config.py).
   lambda_boundary_name = "${local.name_prefix}-lambda-boundary"
@@ -179,6 +181,37 @@ data "aws_iam_policy_document" "lambda_boundary" {
       "sqs:SendMessage",
     ]
     resources = ["*"]
+  }
+  # Crew app (terraform/main/crew.tf): creates and manages Agent Spaces for the
+  # agents a signed-in operator recruits, keeps its board in one DynamoDB
+  # table and runs chats asynchronously by invoking itself.
+  statement {
+    sid       = "CrewAgentSpaces"
+    actions   = ["aidevops:*"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "CrewPassAgentRoles"
+    actions   = ["iam:PassRole"]
+    resources = [local.agent_role_glob]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["aidevops.amazonaws.com"]
+    }
+  }
+  statement {
+    sid = "CrewTable"
+    actions = [
+      "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem",
+      "dynamodb:Query", "dynamodb:BatchWriteItem",
+    ]
+    resources = [local.table_glob]
+  }
+  statement {
+    sid       = "CrewSelfInvoke"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [local.function_glob]
   }
 }
 
@@ -394,6 +427,42 @@ data "aws_iam_policy_document" "deploy" {
     ]
   }
   statement {
+    sid       = "ProjectTables"
+    actions   = ["dynamodb:*"]
+    resources = [local.table_glob]
+  }
+  # Cognito user pool ARNs carry a random id, not the project name, so the
+  # crew app's sign-in pool is scoped by its tag devops-agent-crew=<prefix>:
+  # created only with the tag, managed only while it has it.
+  statement {
+    sid       = "CrewSignInCreate"
+    actions   = ["cognito-idp:CreateUserPool"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
+  statement {
+    sid = "CrewSignInManage"
+    actions = [
+      "cognito-idp:DescribeUserPool", "cognito-idp:UpdateUserPool", "cognito-idp:DeleteUserPool",
+      "cognito-idp:GetUserPoolMfaConfig", "cognito-idp:SetUserPoolMfaConfig",
+      "cognito-idp:CreateUserPoolClient", "cognito-idp:DescribeUserPoolClient",
+      "cognito-idp:UpdateUserPoolClient", "cognito-idp:DeleteUserPoolClient",
+      "cognito-idp:AdminCreateUser", "cognito-idp:AdminGetUser", "cognito-idp:AdminUpdateUserAttributes",
+      "cognito-idp:AdminDeleteUser", "cognito-idp:AdminEnableUser", "cognito-idp:AdminDisableUser",
+      "cognito-idp:TagResource", "cognito-idp:UntagResource", "cognito-idp:ListTagsForResource",
+    ]
+    resources = ["arn:${local.partition}:cognito-idp:${var.aws_region}:${local.account}:userpool/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
+  statement {
     sid = "DescribeOnly"
     actions = [
       "logs:DescribeLogGroups", "logs:ListTagsForResource", "cloudwatch:DescribeAlarms", "sns:ListTopics",
@@ -490,6 +559,11 @@ data "aws_iam_policy_document" "plan" {
       "lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:GetPolicy", "lambda:ListVersionsByFunction",
       "lambda:GetFunctionCodeSigningConfig", "lambda:GetFunctionEventInvokeConfig", "lambda:GetFunctionConcurrency",
       "lambda:ListTags", "lambda:GetRuntimeManagementConfig", "lambda:GetFunctionRecursionConfig",
+      "lambda:GetFunctionUrlConfig",
+      "dynamodb:DescribeTable", "dynamodb:DescribeContinuousBackups", "dynamodb:DescribeTimeToLive",
+      "dynamodb:ListTagsOfResource",
+      "cognito-idp:DescribeUserPool", "cognito-idp:DescribeUserPoolClient", "cognito-idp:GetUserPoolMfaConfig",
+      "cognito-idp:AdminGetUser", "cognito-idp:ListTagsForResource",
       "events:DescribeRule", "events:ListTargetsByRule", "events:ListTagsForResource",
       "logs:DescribeLogGroups", "logs:ListTagsForResource", "logs:ListTagsLogGroup",
       "sqs:GetQueueAttributes", "sqs:GetQueueUrl", "sqs:ListQueueTags",

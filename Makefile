@@ -49,6 +49,9 @@ plan: $(STAMP) ## Plan the main stack
 deploy: $(STAMP) ## Plan and apply the main stack
 	scripts/deploy.sh
 
+crew-dev: $(STAMP) ## Run the crew room locally against a simulated AWS (http://localhost:8787)
+	$(PY) scripts/crew_dev.py
+
 smoke-test: $(STAMP) ## Fire the test alarm and check an investigation starts (costs one short investigation)
 	$(PY) scripts/smoke_test.py
 

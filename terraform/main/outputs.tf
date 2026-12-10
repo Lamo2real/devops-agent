@@ -57,3 +57,8 @@ output "skills" {
   description = "Skill name to asset id."
   value       = { for name, s in awscc_devopsagent_asset.skill : name => s.asset_id }
 }
+
+output "crew_url" {
+  description = "Crew room web app (sign in with an address from CREW_ADMIN_EMAILS)."
+  value       = var.crew_enabled ? aws_lambda_function_url.crew[0].function_url : null
+}

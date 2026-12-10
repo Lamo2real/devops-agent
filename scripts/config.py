@@ -145,6 +145,7 @@ SCHEMA: list[Var] = [
     Var("GITHUB_OWNER_TYPE", default="organization", choices=("organization", "user")),
     Var("GITHUB_REPOS", kind="list", default="", pattern=r"[A-Za-z0-9_.-]{1,100}(:\d{1,20})?", help="name or name:repo_id"),
     Var("GITHUB_SERVICE_ID", default="", pattern=r"[A-Za-z0-9_-]{1,255}"),
+    Var("GITHUB_CODE_REVIEW", kind="bool", default="true"),
     Var("ALARM_NAME_PREFIXES", kind="list", default="symptom-", pattern=r"[^,\s][^,]{0,254}"),
     Var("DEDUP_WINDOW_MINUTES", kind="int", default="60"),
     Var("INVESTIGATION_PRIORITY", default="HIGH", choices=PRIORITIES),
@@ -156,6 +157,8 @@ SCHEMA: list[Var] = [
     Var("SOURCE_ACCOUNT_ROLE_ARNS", kind="list", default="", pattern=r"arn:aws:iam::\d{12}:role/[\w+=,.@/-]{1,512}"),
     Var("SKILLS_ENABLED", kind="bool", default="true"),
     Var("WEEKLY_REPORT_ENABLED", kind="bool", default="false"),
+    Var("CREW_ENABLED", kind="bool", default="false"),
+    Var("CREW_ADMIN_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+"),
 ]
 SCHEMA_BY_KEY = {v.key: v for v in SCHEMA}
 
@@ -251,13 +254,19 @@ def load(env: dict[str, str]) -> Config:
     if values["GITHUB_MODE"] != "off":
         if not values["GITHUB_OWNER"]:
             errors.append(f"GITHUB_OWNER: required when GITHUB_MODE={values['GITHUB_MODE']}")
-        if not values["GITHUB_REPOS"]:
+        if not values["GITHUB_REPOS"] and not values["CREW_ENABLED"]:
             errors.append(f"GITHUB_REPOS: list at least one repository when GITHUB_MODE={values['GITHUB_MODE']}")
         names = [repo_name(r) for r in values["GITHUB_REPOS"]]
         if len(set(names)) != len(names):
             errors.append("GITHUB_REPOS: contains duplicates")
+    if values["GITHUB_MODE"] == "token" and values["GITHUB_CODE_REVIEW"] and "GITHUB_CODE_REVIEW" in env:
+        warnings.append("GITHUB_CODE_REVIEW needs the GitHub App (GITHUB_MODE=app); it is ignored in token mode")
     if values["GITHUB_MODE"] != "app" and values["GITHUB_SERVICE_ID"]:
         warnings.append("GITHUB_SERVICE_ID is ignored unless GITHUB_MODE=app")
+    if values["CREW_ENABLED"] and not values["CREW_ADMIN_EMAILS"]:
+        errors.append("CREW_ADMIN_EMAILS: list at least one operator when CREW_ENABLED=true (nobody could sign in)")
+    if values["CREW_ENABLED"] and values["GITHUB_MODE"] != "app":
+        warnings.append("CREW_ENABLED without GITHUB_MODE=app: agents can be deployed and chat about AWS, but not work on repositories")
     if not 1 <= values["DEDUP_WINDOW_MINUTES"] <= 10080:
         errors.append("DEDUP_WINDOW_MINUTES: must be between 1 and 10080 (one week)")
     if values["MONTHLY_INVESTIGATION_HOURS_ALERT"] < 1:
@@ -457,6 +466,7 @@ def render_tfvars(
         "github_owner_type": cfg["GITHUB_OWNER_TYPE"],
         "github_repositories": repos,
         "github_service_id": service_id,
+        "github_code_review": cfg["GITHUB_CODE_REVIEW"],
         "alarm_name_prefixes": cfg["ALARM_NAME_PREFIXES"],
         "dedup_window_minutes": cfg["DEDUP_WINDOW_MINUTES"],
         "investigation_priority": cfg["INVESTIGATION_PRIORITY"],
@@ -468,6 +478,8 @@ def render_tfvars(
         "source_account_role_arns": cfg["SOURCE_ACCOUNT_ROLE_ARNS"],
         "skills_enabled": cfg["SKILLS_ENABLED"],
         "weekly_report_enabled": cfg["WEEKLY_REPORT_ENABLED"],
+        "crew_enabled": cfg["CREW_ENABLED"],
+        "crew_admin_emails": cfg["CREW_ADMIN_EMAILS"],
         "tags": common_tags(cfg),
     }
 

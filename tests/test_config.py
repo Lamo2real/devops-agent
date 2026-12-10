@@ -205,3 +205,19 @@ def test_repo_entries_with_ids_skip_lookup():
                           http_get=http_get)
     assert out["github_repositories"] == [{"name": "orders-service", "id": "123"}, {"name": "platform-infra", "id": "55"}]
     assert "duplicates" in errors_of(env(GITHUB_MODE="app", GITHUB_REPOS="a:1,a:2"))
+
+
+def test_code_review_setting_is_rendered():
+    assert c.render_tfvars(c.load(env()))["github_code_review"] is True
+    assert c.render_tfvars(c.load(env(GITHUB_CODE_REVIEW="false")))["github_code_review"] is False
+
+
+def test_crew_needs_operators_and_renders():
+    assert "CREW_ADMIN_EMAILS" in errors_of(env(CREW_ENABLED="true"))
+    assert "CREW_ADMIN_EMAILS" in errors_of(env(CREW_ENABLED="true", CREW_ADMIN_EMAILS="not-an-email"))
+    cfg = c.load(env(CREW_ENABLED="true", CREW_ADMIN_EMAILS="ops@acme.se", GITHUB_MODE="app", GITHUB_REPOS=""))
+    out = c.render_tfvars(cfg, resolve_github=False)
+    assert out["crew_enabled"] is True and out["crew_admin_emails"] == ["ops@acme.se"]
+    assert out["github_repositories"] == []
+    off = c.load(env(CREW_ENABLED="true", CREW_ADMIN_EMAILS="ops@acme.se"))
+    assert any("GITHUB_MODE=app" in w for w in off.warnings)
