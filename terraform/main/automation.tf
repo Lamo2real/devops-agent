@@ -234,6 +234,7 @@ resource "aws_lambda_function_event_invoke_config" "alarm_trigger" {
 
 resource "aws_cloudwatch_event_rule" "alarm_state" {
   name        = "${local.name_prefix}-alarm-to-investigation"
+  state       = "ENABLED"
   description = var.crew_enabled ? "Any alarm entering ALARM; the Lambda passes those of a project to its agent" : "Symptom alarms entering ALARM start an AWS DevOps Agent investigation"
   # Crew room on: every alarm, of any kind; the Lambda keeps only those that belong
   # to a project (tag devops-agent-repo) and ignores the rest of the account.
@@ -348,6 +349,7 @@ resource "aws_lambda_function" "usage_guard" {
 
 resource "aws_cloudwatch_event_rule" "usage_schedule" {
   name                = "${local.name_prefix}-usage-guard"
+  state               = "ENABLED"
   description         = "Publish AWS DevOps Agent usage every hour"
   schedule_expression = "rate(1 hour)"
 }

@@ -138,6 +138,7 @@ resource "aws_lambda_function_event_invoke_config" "fixer" {
 resource "aws_cloudwatch_event_rule" "fixer_investigations" {
   count       = local.fixes_count
   name        = "${local.name_prefix}-investigation-to-fix"
+  state       = "ENABLED"
   description = "Finished AWS DevOps Agent investigations; the fixer keeps those of a project's alarm"
   event_pattern = jsonencode({
     source        = ["aws.aidevops"]
@@ -149,6 +150,7 @@ resource "aws_cloudwatch_event_rule" "fixer_investigations" {
 resource "aws_cloudwatch_event_rule" "fixer_alarm_ok" {
   count       = local.fixes_count
   name        = "${local.name_prefix}-alarm-ok-to-fix"
+  state       = "ENABLED"
   description = "Alarms back to OK; the fixer tells the owner when its fix was merged"
   event_pattern = jsonencode({
     source        = ["aws.cloudwatch"]
@@ -161,6 +163,7 @@ resource "aws_cloudwatch_event_rule" "fixer_alarm_ok" {
 resource "aws_cloudwatch_event_rule" "fixer_sweep" {
   count               = local.fixes_count
   name                = "${local.name_prefix}-fix-sweep"
+  state               = "ENABLED"
   description         = "Hourly: finished investigations whose event never arrived"
   schedule_expression = "rate(1 hour)"
 }
