@@ -74,6 +74,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
    | Full-disk fix | `DISK_REMEDIATION_ENABLED=true`, `FIRST_CONTACT_EMAILS`, optional `OWNER_CONTACTS` | CloudWatch agent `disk_used_percent` alarms named `symptom-…`; tag volumes that may grow `devops-agent-disk-auto-grow=true` and servers `devops-agent-owner=<owner>`; contacts confirm the SNS e-mail |
 
    | Owner messages in Slack | `SLACK_TEAM_ID` (crew room on) | The steps under [Slack](#slack) |
+   | Code fixes as pull requests | `CODE_FIXES_ENABLED=true`, optional `CODE_FIX_AUTO_MERGE` (crew room on, `GITHUB_OWNER`) | The steps under [Code fixes](#code-fixes) |
 
    If the customer was bootstrapped with an older release, check
    [the bootstrap section](#when-the-admin-must-run-the-bootstrap-again) before merging these.
@@ -109,6 +110,80 @@ Press **Send test message**: it should be in the channel within a minute.
 
 Alarms only reach a channel when the alarm, or the resource it watches, carries the tag
 `devops-agent-repo=<repository>` (see the README).
+
+## Code fixes
+
+With code fixes on, an alarm of a project ends in a fix, not just a finding:
+
+1. The alarm goes off; the agent on that repository investigates it (Slack: "We're on it").
+2. When it knows the cause, it is asked for the smallest change in that repository
+   that fixes it, as a raised Terraform setting (a bigger disk, more memory, a longer
+   timeout, more capacity; the list is below). Other fixes, such as a bug in the code,
+   come to the owner as steps to take.
+3. The change is checked against fixed rules, put on a new branch
+   `devops-agent/fix-…` and opened as a **pull request** to the default branch.
+   Slack: "Fix ready: please check it", with the link.
+4. A person checks it and presses **Merge** (or, with `CODE_FIX_AUTO_MERGE=true`, it
+   merges itself once the repository's required checks pass). The repository's own
+   pipeline puts it live.
+5. When the alarm is back to normal, Slack says **Fixed**.
+
+When there is no code fix (a one-off spike, a problem elsewhere, a decision only a
+person can make), Slack says so, with the steps to take.
+
+**Safety.** Nothing is ever written to the default branch. The agent never gets a
+GitHub write key: the fixer holds it, limited to the alarm's own repository, and only
+opens `devops-agent/fix-*` branches. A fix may only **raise one of these settings,
+written directly in a resource block of a Terraform `.tf` file**, to at most 4 times its
+value (never from 0), or set a bigger instance size of the same kind (at most 4 times):
+
+| Resource | Settings |
+|---|---|
+| `aws_ebs_volume` | `size`, `iops`, `throughput` |
+| `aws_instance` | `instance_type`, `root_block_device.volume_size`, `ebs_block_device.volume_size` |
+| `aws_launch_template` | `instance_type`, `block_device_mappings.ebs.volume_size` |
+| `aws_lambda_function` | `memory_size`, `timeout`, `ephemeral_storage.size` |
+| `aws_db_instance` | `allocated_storage`, `max_allocated_storage`, `instance_class`, `iops` |
+| `aws_rds_cluster_instance` | `instance_class` |
+| `aws_ecs_task_definition` / `aws_ecs_service` | `cpu`, `memory` / `desired_count` |
+| `aws_autoscaling_group` / `aws_appautoscaling_target` | `max_size`, `desired_capacity` / `max_capacity` |
+| `aws_elasticache_cluster` / `_replication_group` | `node_type`, `num_cache_nodes` / `node_type` |
+| `aws_dynamodb_table` | `read_capacity`, `write_capacity` |
+| `aws_sqs_queue` | `visibility_timeout_seconds` |
+| `aws_opensearch_domain` | `cluster_config.instance_type`, `cluster_config.instance_count`, `ebs_options.volume_size` |
+| `aws_eks_node_group` | `disk_size`, `scaling_config.desired_size`, `scaling_config.max_size` |
+| `aws_kinesis_stream` | `shard_count` |
+
+It cannot add or remove a line, and never changes variables, locals, maps, scripts,
+alarm thresholds, permissions, network rules, code or the pipeline, because the fix
+branch's own checks run before anyone reviews it. Anything else comes to the owner as
+steps to take. At most two fixes per alarm a week (a fix needed again soon did not work, so a person should look); while one waits to be merged, no second one is opened. The pull request and Slack list the exact values changed, from the diff itself.
+
+**Auto-merge** puts an AI-written change live without a person, only gated by the
+repository's required checks. Turn it on only where those checks include a Terraform
+plan review you trust, or require an approving review in the branch protection (then
+auto-merge waits for it).
+
+**Set up once, as a GitHub organization owner:**
+
+1. Create a GitHub App in the organization (*Settings, Developer settings, GitHub Apps,
+   New GitHub App*): any name, no webhook, **Repository permissions: Contents: Read and
+   write, Pull requests: Read and write** (Metadata: Read is added by GitHub). Nothing else.
+2. Install it on the repositories that are on the crew room map (*Only select repositories*).
+3. Generate a private key (a `.pem` file) and note the App ID.
+4. After the deploy that turns `CODE_FIXES_ENABLED` on, the AWS administrator puts both
+   in the secret `<name prefix>-github-fixer`, in the AWS console (*Secrets Manager*,
+   that secret, *Retrieve secret value*, *Set secret value*, *Plaintext*):
+   ```json
+   {"app_id": "123456", "private_key": "-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----\n"}
+   ```
+   The key never goes through Terraform, CI or this repository. A fine-grained token
+   with the same two permissions also works: `{"token": "github_pat_..."}`.
+5. To let fixes merge by themselves, protect the default branch with required checks
+   and allow auto-merge in each repository, then set `CODE_FIX_AUTO_MERGE=true`.
+
+Each repository's Terraform should tag what it deploys `devops-agent-repo=<repository>`
+(README), or its alarms never reach its agent.
 
 ## Upgrades
 
@@ -147,6 +222,7 @@ notes; the release workflow detects any change to the bootstrap stack
 | Full-disk fix | `DISK_REMEDIATION_ENABLED=true` (SSM documents, snapshot and resize of tagged volumes) |
 | Alarms per project | Finding which repository an alarm belongs to (tag lookups) |
 | Owner messages in Slack | `SLACK_TEAM_ID` (SNS topics and Amazon Q channel configurations) |
+| Code fixes | `CODE_FIXES_ENABLED=true` (the secret for the GitHub App key) |
 
 **Forgot it?** What already runs keeps working: the deploy fails with `AccessDenied`
 (for example on `cognito-idp:CreateUserPool` or `ssm:CreateDocument`) while creating the

@@ -411,6 +411,50 @@ run "crew_room_with_slack" {
   }
 }
 
+run "code_fixes" {
+  command = plan
+  variables {
+    crew_enabled       = true
+    crew_admin_emails  = ["ops@acme.se"]
+    github_mode        = "app"
+    github_owner       = "acme-ab"
+    github_service_id  = "svc-github"
+    code_fixes_enabled = true
+  }
+  assert {
+    condition     = aws_iam_role.fixer[0].name == "acme-orders-pilot-fn-fixer" && aws_iam_role.fixer[0].permissions_boundary == "arn:aws:iam::123456789012:policy/acme-orders-pilot-lambda-boundary"
+    error_message = "The fixer runs inside the Lambda boundary."
+  }
+  assert {
+    condition     = aws_secretsmanager_secret.github_fixer[0].name == "acme-orders-pilot-github-fixer"
+    error_message = "Terraform makes the secret but never holds the GitHub key."
+  }
+  assert {
+    condition     = one([for st in data.aws_iam_policy_document.fixer[0].statement : st if st.sid == "AskCrewAgents"]).condition != null
+    error_message = "The fixer may only talk to the crew's own agents."
+  }
+  assert {
+    condition     = length(aws_cloudwatch_event_target.fixer) == 3 && aws_lambda_function_event_invoke_config.fixer[0].maximum_retry_attempts == 0
+    error_message = "Finished investigations, alarms back to OK and the hourly sweep reach the fixer, once each."
+  }
+  assert {
+    condition     = aws_lambda_function.alarm_trigger.environment[0].variables.CODE_FIXES_ENABLED == "true" && length([for st in data.aws_iam_policy_document.alarm_trigger.statement : st if st.sid == "RememberIncidents"]) == 1
+    error_message = "The alarm router remembers each project alarm's investigation for the fixer."
+  }
+  assert {
+    condition     = aws_lambda_function.fixer[0].environment[0].variables.AUTO_MERGE == "false"
+    error_message = "Fix pull requests wait for a person unless auto-merge is chosen."
+  }
+}
+
+run "code_fixes_need_the_crew_room" {
+  command = plan
+  variables {
+    code_fixes_enabled = true
+  }
+  expect_failures = [var.code_fixes_enabled]
+}
+
 run "crew_room_without_slack" {
   command = plan
   variables {

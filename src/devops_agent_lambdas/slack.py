@@ -36,12 +36,13 @@ USER_ID = re.compile(r"^[UW][A-Z0-9]{8,12}$")
 TEAM_ID = re.compile(r"^T[A-Z0-9]{8,12}$")
 CHATBOT_REGION = "us-east-2"  # the Amazon Q Developer in chat applications API is served here
 
-WORKING, FIXED, NEEDS_YOU, TEST = "working", "fixed", "needs_you", "test"
+WORKING, FIXED, NEEDS_YOU, TEST, PR_READY = "working", "fixed", "needs_you", "test", "pr_ready"
 HEADS = {
     WORKING: (":mag:", "We're on it"),
     FIXED: (":white_check_mark:", "Fixed"),
     NEEDS_YOU: (":warning:", "Not fixed yet: you need to act"),
     TEST: (":bell:", "Test message"),
+    PR_READY: (":hammer_and_wrench:", "Fix ready: please check it"),
 }
 
 _CLIENTS: dict[str, Any] = {}
@@ -115,7 +116,7 @@ def message(kind: str, repo: str, headline: str, what: list[str], todo: list[str
     lines = [f"*{label}* on *{repo}*: {headline}", ""]
     lines += what
     lines.append("")
-    if kind == NEEDS_YOU:
+    if kind in (NEEDS_YOU, PR_READY):
         lines.append("*What you need to do:*" + (f" <@{mention}>" if mention else ""))
     elif kind == WORKING:
         lines.append("*What you need to do:* nothing yet." + (f" {waiting}" if waiting else ""))
@@ -126,7 +127,7 @@ def message(kind: str, repo: str, headline: str, what: list[str], todo: list[str
         "title": f"{emoji} {label}: {repo}"[:250],
         "description": "\n".join(lines)[:8000],
     }
-    if kind == NEEDS_YOU:
+    if kind in (NEEDS_YOU, PR_READY):
         content["nextSteps"] = [step[:350] for step in (todo or ["Look at it and decide what to do."])][:10]
     msg: dict[str, Any] = {"version": "1.0", "source": "custom", "content": content,
                            "metadata": {"enableCustomActions": False, "summary": f"{label}: {repo}"[:250]}}

@@ -18,4 +18,6 @@ description: Step-by-step investigation playbook for symptom alarms (HTTP 5xx, u
 5. **Delayed data.** CloudTrail and database logs can arrive minutes late.
    Re-check before concluding that nothing changed.
 6. **Conclude.** State the root cause with the evidence that proves it, the
-   mitigation, and the permanent fix as a GitHub issue.
+   mitigation, and the permanent fix: the file in the repository, its current
+   value and the new value (it becomes a pull request, or an issue when code
+   fixes are off).

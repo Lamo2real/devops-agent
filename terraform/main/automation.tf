@@ -72,7 +72,7 @@ data "aws_iam_policy_document" "dlq" {
     condition {
       test     = "ArnEquals"
       variable = "aws:SourceArn"
-      values   = concat([aws_cloudwatch_event_rule.alarm_state.arn, aws_cloudwatch_event_rule.usage_schedule.arn], aws_cloudwatch_event_rule.disk[*].arn)
+      values   = concat([aws_cloudwatch_event_rule.alarm_state.arn, aws_cloudwatch_event_rule.usage_schedule.arn], aws_cloudwatch_event_rule.disk[*].arn, aws_cloudwatch_event_rule.fixer_investigations[*].arn, aws_cloudwatch_event_rule.fixer_alarm_ok[*].arn, aws_cloudwatch_event_rule.fixer_sweep[*].arn)
     }
   }
 }
@@ -156,6 +156,14 @@ data "aws_iam_policy_document" "alarm_trigger" {
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.alarm_trigger.arn}:*"]
   }
+  dynamic "statement" {
+    for_each = var.code_fixes_enabled ? [1] : []
+    content {
+      sid       = "RememberIncidents"
+      actions   = ["dynamodb:PutItem"]
+      resources = [aws_dynamodb_table.crew[0].arn]
+    }
+  }
   statement {
     sid       = "DeadLetters"
     actions   = ["sqs:SendMessage"]
@@ -205,7 +213,9 @@ resource "aws_lambda_function" "alarm_trigger" {
       ACCOUNT_ID  = local.account_id
       # Disk alarms get a second message from the disk fix, so "we post again" is true.
       DISK_FIX_ENABLED = tostring(var.disk_remediation_enabled)
-      LOG_LEVEL        = "INFO"
+      # Code fixes on: remember each project alarm's investigation for the fixer.
+      CODE_FIXES_ENABLED = tostring(var.code_fixes_enabled)
+      LOG_LEVEL          = "INFO"
     }
   }
 

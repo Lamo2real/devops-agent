@@ -160,6 +160,8 @@ SCHEMA: list[Var] = [
     Var("CREW_ENABLED", kind="bool", default="false"),
     Var("CREW_ADMIN_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+"),
     Var("SLACK_TEAM_ID", default="", pattern=r"T[A-Z0-9]{8,12}"),
+    Var("CODE_FIXES_ENABLED", kind="bool", default="false"),
+    Var("CODE_FIX_AUTO_MERGE", kind="bool", default="false"),
     Var("DISK_REMEDIATION_ENABLED", kind="bool", default="false"),
     Var("DISK_GROW_PERCENT", kind="int", default="50"),
     Var("DISK_MAX_GIB", kind="int", default="2048"),
@@ -272,6 +274,12 @@ def load(env: dict[str, str]) -> Config:
         warnings.append("GITHUB_SERVICE_ID is ignored unless GITHUB_MODE=app")
     if values["CREW_ENABLED"] and not values["CREW_ADMIN_EMAILS"]:
         errors.append("CREW_ADMIN_EMAILS: list at least one operator when CREW_ENABLED=true (nobody could sign in)")
+    if values["CODE_FIXES_ENABLED"] and not values["CREW_ENABLED"]:
+        errors.append("CODE_FIXES_ENABLED: needs CREW_ENABLED=true (fixes are made by the agent on each repository)")
+    if values["CODE_FIXES_ENABLED"] and not values["GITHUB_OWNER"]:
+        errors.append("CODE_FIXES_ENABLED: set GITHUB_OWNER (the organization or user that owns the repositories)")
+    if values["CODE_FIX_AUTO_MERGE"] and not values["CODE_FIXES_ENABLED"]:
+        warnings.append("CODE_FIX_AUTO_MERGE is ignored unless CODE_FIXES_ENABLED=true")
     if not 10 <= values["DISK_GROW_PERCENT"] <= 200:
         errors.append("DISK_GROW_PERCENT: between 10 and 200")
     if not 1 <= values["DISK_MAX_GIB"] <= 65536:
@@ -501,6 +509,8 @@ def render_tfvars(
         "crew_enabled": cfg["CREW_ENABLED"],
         "crew_admin_emails": cfg["CREW_ADMIN_EMAILS"],
         "slack_team_id": cfg["SLACK_TEAM_ID"],
+        "code_fixes_enabled": cfg["CODE_FIXES_ENABLED"],
+        "code_fix_auto_merge": cfg["CODE_FIX_AUTO_MERGE"],
         "disk_remediation_enabled": cfg["DISK_REMEDIATION_ENABLED"],
         "disk_grow_percent": cfg["DISK_GROW_PERCENT"],
         "disk_max_gib": cfg["DISK_MAX_GIB"],

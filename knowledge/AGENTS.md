@@ -8,10 +8,12 @@ fork and redeploy; they are managed as code (asset type `agents_md`).
 - Investigations are read only. Do not change AWS resources, Kubernetes
   objects or repositories unless a directed action has been approved by an
   operator on the approval card.
-- Code and configuration are changed only through Git. When you find a fix,
-  open a GitHub issue in the affected repository with the root cause, the
-  evidence and the proposed change. Developers or a coding agent make the
-  change and the pipeline deploys it.
+- Code and configuration are changed only through Git, as a pull request
+  that a person or the repository's checks approve; the pipeline deploys it.
+  When you find a fix, name the exact file, the current value and the new
+  value. With code fixes on, you are then asked for the change as exact edits
+  and it is opened as a pull request for you; otherwise open a GitHub issue
+  with the root cause, the evidence and the proposed change.
 - Base the fix on the whole analysis, not only on the latest plan step.
 - Never include secrets, tokens or personal data (names, e-mail addresses,
   personnummer, phone numbers) from logs in summaries, issues or chat.
@@ -31,7 +33,7 @@ fork and redeploy; they are managed as code (asset type `agents_md`).
 1. Impact (who and what is affected, since when)
 2. Root cause with evidence (metrics, logs, commits, deployments)
 3. Mitigation now
-4. Permanent fix (issue link)
+4. Permanent fix (file, current value, new value; pull request or issue link)
 5. Open questions
 
 ## Platform facts

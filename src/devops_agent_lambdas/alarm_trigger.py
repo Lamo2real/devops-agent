@@ -32,7 +32,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import projects, slack
+from . import incidents, projects, slack
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -160,6 +160,10 @@ def build_task(alarm: dict[str, Any], settings: dict[str, Any], project: dict[st
         _metric_summary(alarm["metrics"]),
         "",
         "Investigate the root cause and write a mitigation plan. Correlate with recent deployments, "
+        "commits and configuration changes. Say which code or configuration change in the repository "
+        "would fix the cause (file, current value, new value); do not change resources yourself."
+        if project and os.environ.get("CODE_FIXES_ENABLED") == "true" else
+        "Investigate the root cause and write a mitigation plan. Correlate with recent deployments, "
         "commits and configuration changes. Propose code or configuration fixes as a GitHub issue; "
         "do not change resources.",
     ])[:MAX_DESCRIPTION]
@@ -203,6 +207,18 @@ def find_open_task(agent_space_id: str, ref_id: str, window_minutes: int, now: d
     return None
 
 
+def remember(task: dict[str, Any], alarm: dict[str, Any], project: dict[str, Any]) -> bool:
+    """Code fixes on: keep what the fixer needs when this investigation ends."""
+    if os.environ.get("CODE_FIXES_ENABLED") != "true":
+        return False
+    try:
+        incidents.record(task["taskId"], alarm, project, task.get("executionId") or "")
+        return True
+    except Exception:  # noqa: BLE001 - the investigation runs anyway; only the code fix is lost
+        LOG.warning("could not record the incident for %s", task.get("taskId"), exc_info=True)
+        return False
+
+
 def disk_fix_will_answer(alarm: dict[str, Any], prefixes: list[str]) -> bool:
     """True when the disk fix gets this same alarm and can act on it, so it will post
     the next message: same name filter as its rule, one disk metric with server and path."""
@@ -224,6 +240,8 @@ def tell_working(alarm: dict[str, Any], project: dict[str, Any], prefixes: list[
         # Promise a next message only where one will come.
         if disk_fix_will_answer(alarm, prefixes or []):
             waiting = "We post here again when the disk is fixed, or if you need to act."
+        elif project.get("fixing"):
+            waiting = "When it knows the cause, it makes a fix in the code and we post it here."
         elif owner.get("channel") and project["agent"].get("slackChannel") == owner["channel"]:
             waiting = f"{project['agent']['name']} posts what it finds here."
         else:
@@ -281,6 +299,7 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     task = response["task"]
     routed = {"repo": project["repo"], "agent": project["agent"]["name"]} if project else {}
     if project:
+        project["fixing"] = remember(task, alarm, project)
         tell_working(alarm, project, settings["prefixes"])
     LOG.info(json.dumps({"msg": "investigation started", "alarm": alarm["name"], "taskId": task["taskId"], "status": task["status"], **routed}))
     return {"status": "created", "alarm": alarm["name"], "taskId": task["taskId"], **routed}
