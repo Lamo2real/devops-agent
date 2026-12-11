@@ -163,6 +163,11 @@ p { margin: 0; }
   font: 600 18px/1.4 var(--body); letter-spacing: 0.12em; word-break: break-all;
   background: var(--night); border: var(--px) dashed var(--stone-hi); padding: 12px; text-align: center;
 }
+.qr { justify-self: center; width: min(240px, 100%); background: #fff; padding: 0; line-height: 0; }
+.qr svg { width: 100%; height: auto; display: block; }
+.manual-key { display: grid; gap: 10px; color: var(--dim); }
+.manual-key summary { cursor: pointer; }
+.manual-key[open] { gap: 10px; }
 .press-start { animation: pulse 1.2s steps(2) infinite; }
 @keyframes pulse { 50% { opacity: 0.55; } }
 
