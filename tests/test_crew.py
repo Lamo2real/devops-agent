@@ -70,6 +70,33 @@ def test_tokens_from_elsewhere_are_refused(d, claims):
     assert call("GET", "/api/board", token=token_with(**claims))[0] == 401
 
 
+def b64json(value):
+    return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+
+@pytest.mark.parametrize("token", [
+    "e30." + b64json([1, 2]) + ".sig",           # claims that are not an object
+    "e30." + b64json("text") + ".sig",
+    b64json([]) + "." + b64json({}) + ".sig",    # header that is not an object
+    "not-a-token",
+])
+def test_malformed_tokens_are_refused_not_crashed(d, token):
+    assert call("GET", "/api/board", token=token)[0] == 401
+
+
+@pytest.mark.parametrize("exp", ["soon", None, True, [1]])
+def test_tokens_with_a_strange_expiry_are_refused(d, exp):
+    assert call("GET", "/api/board", token=token_with(exp=exp))[0] == 401
+
+
+def test_sign_in_check_that_breaks_is_a_503(d, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("cannot reach Cognito")
+    monkeypatch.setattr(auth, "verify", broken)
+    status, body, _ = call("GET", "/api/board", token=token_with())
+    assert status == 503 and "try again" in body["error"]
+
+
 def test_token_rejected_by_cognito_is_refused(d):
     def reject(token):
         raise RuntimeError("NotAuthorizedException")

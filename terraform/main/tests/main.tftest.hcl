@@ -424,6 +424,22 @@ run "crew_sign_in_pool_is_valid" {
     ])
     error_message = "Cognito refuses verification-before-update for attributes it does not auto-verify."
   }
+  assert {
+    condition     = aws_cognito_user_pool_client.crew[0].auth_session_validity == 15
+    error_message = "A first sign-in (new password, authenticator app, QR code) needs more than Cognito's 3-minute default."
+  }
+  assert {
+    # Changing or removing a repository connection is checked on the
+    # association too, which has no tags: it needs its own allow.
+    condition = anytrue([
+      for st in data.aws_iam_policy_document.crew[0].statement :
+      st.sid == "ManageCrewAssociations" && coalesce(st.effect, "Allow") == "Allow"
+      && contains(st.actions, "aidevops:UpdateAssociation")
+      && contains(st.actions, "aidevops:DisassociateService")
+      && length(st.condition) == 0
+    ])
+    error_message = "The crew role must be allowed to update and remove associations without a tag condition."
+  }
 }
 
 run "code_fixes" {

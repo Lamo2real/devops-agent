@@ -39,6 +39,26 @@ def test_a_key_that_is_not_pem_is_refused():
         gh.rsa_key("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----")
 
 
+@pytest.mark.parametrize("pem", [
+    "-----BEGIN RSA PRIVATE KEY-----\\nMIIB\\n-----END RSA PRIVATE KEY-----",  # literal \\n, cut short
+    "-----BEGIN RSA PRIVATE KEY-----\n!!!not base64!!!\n-----END RSA PRIVATE KEY-----",
+    "-----BEGIN RSA PRIVATE KEY----------END RSA PRIVATE KEY-----",
+    "just some text",
+    "",
+])
+def test_a_broken_key_is_a_github_error_not_a_crash(pem):
+    with pytest.raises(gh.GitHubError):
+        gh.rsa_key(pem)
+
+
+@pytest.mark.skipif(not openssl, reason="openssl not installed")
+def test_a_key_pasted_with_literal_newlines_still_works(tmp_path):
+    key = tmp_path / "key.pem"
+    subprocess.run([openssl, "genrsa", "-traditional", "-out", str(key), "2048"], check=True, capture_output=True)
+    pem = key.read_text()
+    assert gh.rsa_key(pem.replace("\n", "\\n")) == gh.rsa_key(pem)
+
+
 class FakeGitHub:
     """Enough of the REST API for one repository."""
 

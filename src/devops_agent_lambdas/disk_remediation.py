@@ -408,7 +408,11 @@ def half_done_lines(progress: dict[str, Any], alarm: dict[str, Any], report: dic
 def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: Clock | None = None) -> dict[str, Any]:
     ec2 = client("ec2")
     clock = clock or Clock()
-    owner, report, volume, repo = "", {}, None, ""
+    owner, report, volume = "", {}, None
+    # The alarm's own tag wins (as in the alarm router), then the volume's, then the
+    # instance's. Read it first so even an early stop reaches the project's channel.
+    tagged = alarm_repo(alarm)
+    repo = tagged
     project_tag = os.environ.get("PROJECT_TAG_KEY") or "devops-agent-repo"
     progress: dict[str, Any] = {}
     where = f"{alarm['instance'] or '?'} {alarm['path'] or ''}".strip()
@@ -422,7 +426,7 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
             raise Stop(f"instance {alarm['instance']} was not found")
         instance = reservations[0]["Instances"][0]
         owner = tags_of(instance).get(TAG_OWNER, "")
-        repo = tags_of(instance).get(project_tag, "")
+        repo = tagged or tags_of(instance).get(project_tag, "")
         if instance.get("Platform") == "windows":
             raise Stop("Windows disks are not grown automatically")
 
@@ -431,8 +435,7 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
         volume_id = volume_for(report, instance.get("BlockDeviceMappings", []))
         volume = ec2.describe_volumes(VolumeIds=[volume_id])["Volumes"][0]
         owner = tags_of(volume).get(TAG_OWNER, owner)
-        repo = tags_of(volume).get(project_tag, repo)
-        repo = alarm_repo(alarm) or repo
+        repo = tagged or tags_of(volume).get(project_tag, "") or repo
         try:
             mods = ec2.describe_volumes_modifications(VolumeIds=[volume_id])["VolumesModifications"]
         except ClientError as exc:  # never modified: some regions answer "not found"

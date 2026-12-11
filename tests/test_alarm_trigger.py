@@ -113,8 +113,9 @@ def test_retry_of_same_event_reuses_client_token():
     assert at.build_task(at.parse_alarm_event(later), at._settings())["clientToken"] != a["clientToken"]
 
 
-def test_open_investigation_for_same_alarm_is_not_duplicated(stub):
-    expect_list(stub, [task(ref="cw-alarm-other"), task("t-9", "IN_PROGRESS")])
+@pytest.mark.parametrize("status", ["IN_PROGRESS", "WAITING", "PENDING_TRIAGE", "SOME_NEW_STATUS"])
+def test_open_investigation_for_same_alarm_is_not_duplicated(stub, status):
+    expect_list(stub, [task(ref="cw-alarm-other"), task("t-9", status)])
     assert at.handler(event()) == {"status": "duplicate", "alarm": "symptom-orders-5xx", "taskId": "t-9"}
 
 
