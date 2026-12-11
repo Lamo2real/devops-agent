@@ -95,6 +95,14 @@ def test_config_and_page_are_public_with_security_headers(d):
     assert "https://cognito-idp.eu-north-1.amazonaws.com" in headers["Content-Security-Policy"]
 
 
+def test_qr_code_script_is_served_as_a_module(d):
+    status, js, headers = call("GET", "/qr.js", token=None)
+    assert status == 200 and "export function qrSvg" in js
+    assert headers["Content-Type"].startswith("text/javascript")
+    status, app, _ = call("GET", "/app.js", token=None)
+    assert 'import { qrSvg } from "./qr.js"' in app
+
+
 def test_static_files_cannot_escape_the_web_folder(d):
     status, html, _ = call("GET", "/../agents.py", token=None)
     assert status == 200 and "<!doctype html>" in html.lower()

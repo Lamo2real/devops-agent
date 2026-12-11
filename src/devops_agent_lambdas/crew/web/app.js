@@ -2,6 +2,8 @@
 // repositories, deploy, and talk to them. No framework, no build step: the
 // Lambda serves these files as they are.
 
+import { qrSvg } from "./qr.js";
+
 const $app = document.getElementById("app");
 const $toasts = document.getElementById("toasts");
 
@@ -220,9 +222,12 @@ function renderStart() {
   } else if (s.step === "mfasetup") {
     const uri = `otpauth://totp/${encodeURIComponent(`Crew Room (${config.project})`)}:${encodeURIComponent(s.email)}?secret=${s.secret}&issuer=${encodeURIComponent("Crew Room")}`;
     body = h("form", { onsubmit: submit(onVerifyTotp) },
-      h("p", null, "Add the crew room to your authenticator app (1Password, Google Authenticator, Authy…). Enter this key, or open the link on your phone:"),
-      h("div", { class: "secret", "aria-label": "Authenticator key" }, s.secret.replace(/(.{4})/g, "$1 ").trim()),
-      h("a", { href: uri }, "Open in authenticator app"),
+      h("p", null, "Scan this with your authenticator app (Microsoft Authenticator, Google Authenticator, 1Password…): add an account, then scan a QR code."),
+      h("div", { class: "qr" }, qrSvg(uri, { label: "QR code for your authenticator app" })),
+      h("details", { class: "manual-key" },
+        h("summary", null, "Can't scan? Enter the key by hand"),
+        h("div", { class: "secret", "aria-label": "Authenticator key" }, s.secret.replace(/(.{4})/g, "$1 ").trim()),
+        h("a", { href: uri }, "Open in authenticator app")),
       h("label", { class: "field" }, h("span", { class: "label" }, "6-digit code from the app"),
         h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus: true })),
       err,
