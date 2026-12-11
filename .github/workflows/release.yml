@@ -29,7 +29,7 @@ jobs:
     env:
       VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # earlier tags: the bootstrap digest is compared with the last release
       - name: Check the version
@@ -40,8 +40,8 @@ jobs:
           git fetch origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
             || { echo "::error::$VERSION is not on main; tag a commit that is"; exit 1; }
-      - uses: astral-sh/setup-uv@v6
-      - uses: hashicorp/setup-terraform@v3
+      - uses: astral-sh/setup-uv@v10
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "~1.15"
           terraform_wrapper: false
@@ -69,7 +69,7 @@ jobs:
             --notes-file dist/NOTES.md --generate-notes
       - name: Keep the dry-run build
         if: ${{ github.event_name != 'push' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ env.VERSION }}
           path: dist/

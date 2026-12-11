@@ -12,14 +12,14 @@ jobs:
     name: Tests (no AWS)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: project.env from repository variable
         if: ${{ hashFiles('project.env') == '' && vars.PROJECT_ENV != '' }}
         env:
           PROJECT_ENV: ${{ vars.PROJECT_ENV }}
         run: printf '%s\n' "$PROJECT_ENV" > project.env
-      - uses: astral-sh/setup-uv@v6
-      - uses: hashicorp/setup-terraform@v3
+      - uses: astral-sh/setup-uv@v10
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "~1.15"
           terraform_wrapper: false
@@ -38,21 +38,21 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: project.env from repository variable
         if: ${{ hashFiles('project.env') == '' && vars.PROJECT_ENV != '' }}
         env:
           PROJECT_ENV: ${{ vars.PROJECT_ENV }}
         run: printf '%s\n' "$PROJECT_ENV" > project.env
-      - uses: astral-sh/setup-uv@v6
-      - uses: hashicorp/setup-terraform@v3
+      - uses: astral-sh/setup-uv@v10
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "~1.15"
           terraform_wrapper: false
       - name: Region from project.env
         id: cfg
         run: echo "region=$(python3 scripts/config.py get AWS_REGION)" >> "$GITHUB_OUTPUT"
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ steps.cfg.outputs.region }}

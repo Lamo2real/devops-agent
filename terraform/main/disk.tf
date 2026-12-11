@@ -294,6 +294,7 @@ resource "aws_lambda_function_event_invoke_config" "disk" {
 resource "aws_cloudwatch_event_rule" "disk" {
   count       = local.disk_count
   name        = "${local.name_prefix}-disk-alarm-to-remediation"
+  state       = "ENABLED"
   description = "Disk usage alarms entering ALARM start the disk remediation"
   event_pattern = jsonencode({
     source        = ["aws.cloudwatch"]
