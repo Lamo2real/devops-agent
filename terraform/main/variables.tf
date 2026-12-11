@@ -250,6 +250,24 @@ variable "slack_team_id" {
   }
 }
 
+# --- Code fixes -------------------------------------------------------------------------
+
+variable "code_fixes_enabled" {
+  type        = bool
+  default     = false
+  description = "After the crew agent on a repository investigated one of its alarms, open a pull request with the fix it proposes (never pushed to the default branch). Needs the crew room and a GitHub App key in Secrets Manager."
+  validation {
+    condition     = !var.code_fixes_enabled || (var.crew_enabled && var.github_owner != "")
+    error_message = "code_fixes_enabled needs crew_enabled = true and github_owner."
+  }
+}
+
+variable "code_fix_auto_merge" {
+  type        = bool
+  default     = false
+  description = "Turn on GitHub auto-merge for fix pull requests: they merge once the repository's required checks pass. Off: a person merges."
+}
+
 # --- Disk remediation -----------------------------------------------------------------
 
 variable "disk_remediation_enabled" {

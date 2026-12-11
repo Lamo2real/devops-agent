@@ -453,3 +453,37 @@ def test_disk_follow_up_is_promised_only_when_the_disk_fix_gets_the_alarm(monkey
     assert at.disk_fix_will_answer(alarm, ["symptom-"]) is promised
     monkeypatch.setenv("DISK_FIX_ENABLED", "false")
     assert at.disk_fix_will_answer(alarm, ["symptom-"]) is False
+
+
+def test_code_fixes_remember_the_investigation_for_the_fixer(stub, crew, monkeypatch):
+    from devops_agent_lambdas import incidents, slack
+    kept = []
+    monkeypatch.setenv("CODE_FIXES_ENABLED", "true")
+    monkeypatch.setattr(incidents, "record", lambda task, alarm, project, execution="": kept.append((task, alarm["name"], project["repo"])))
+    monkeypatch.setattr(slack, "tell_owner", lambda *a, **k: True)
+    tags, _ = crew
+    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    out = at.handler(event())
+    assert kept == [(out["taskId"], out["alarm"], "orders-service")]
+
+
+def test_a_failed_incident_record_never_stops_the_investigation(stub, crew, monkeypatch):
+    from devops_agent_lambdas import incidents
+
+    def boom(*a, **k):
+        raise RuntimeError("table gone")
+    monkeypatch.setenv("CODE_FIXES_ENABLED", "true")
+    monkeypatch.setattr(incidents, "record", boom)
+    tags, _ = crew
+    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    assert at.handler(event())["status"] == "created"
+
+
+def test_with_code_fixes_the_agent_is_asked_for_the_exact_change(monkeypatch):
+    monkeypatch.setenv("CODE_FIXES_ENABLED", "true")
+    alarm = at.parse_alarm_event(event())
+    assert "file, current value, new value" in at.build_task(
+        alarm, {"agent_space_id": "s", "association_id": "a", "priority": "HIGH"},
+        {"repo": "orders-service", "how": "alarm tag", "agent": {"name": "Pixel"}})["description"]

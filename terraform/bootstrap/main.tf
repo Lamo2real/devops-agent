@@ -179,6 +179,8 @@ data "aws_iam_policy_document" "lambda_boundary" {
       # Alarm routing: which project (tag devops-agent-repo) an alarm belongs to.
       "cloudwatch:ListTagsForResource",
       "tag:GetResources",
+      # Code fixes: is the alarm back to normal?
+      "cloudwatch:DescribeAlarms",
       "logs:CreateLogStream",
       "logs:PutLogEvents",
       "sqs:SendMessage",
@@ -294,6 +296,12 @@ data "aws_iam_policy_document" "lambda_boundary" {
       variable = "iam:PassedToService"
       values   = ["chatbot.amazonaws.com"]
     }
+  }
+  # Code fixes (terraform/main/fixes.tf): the fixer reads the GitHub App key.
+  statement {
+    sid       = "FixerGitHubKey"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = ["arn:${local.partition}:secretsmanager:${var.aws_region}:${local.account}:secret:${local.name_prefix}-*"]
   }
   statement {
     sid       = "CrewSelfInvoke"
@@ -520,6 +528,16 @@ data "aws_iam_policy_document" "deploy" {
     "ssm:RemoveTagsFromResource", "ssm:ListTagsForResource"]
     resources = ["arn:${local.partition}:ssm:${var.aws_region}:${local.account}:document/${local.name_prefix}-*"]
   }
+  # The empty secret for the code fixer's GitHub key (the admin sets the value).
+  statement {
+    sid = "ProjectSecrets"
+    actions = [
+      "secretsmanager:CreateSecret", "secretsmanager:DeleteSecret", "secretsmanager:DescribeSecret",
+      "secretsmanager:UpdateSecret", "secretsmanager:TagResource", "secretsmanager:UntagResource",
+      "secretsmanager:GetResourcePolicy", "secretsmanager:RestoreSecret",
+    ]
+    resources = ["arn:${local.partition}:secretsmanager:${var.aws_region}:${local.account}:secret:${local.name_prefix}-*"]
+  }
   statement {
     sid       = "ProjectTables"
     actions   = ["dynamodb:*"]
@@ -664,6 +682,7 @@ data "aws_iam_policy_document" "plan" {
       "sqs:GetQueueAttributes", "sqs:GetQueueUrl", "sqs:ListQueueTags",
       "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:GetSubscriptionAttributes", "sns:ListSubscriptionsByTopic",
       "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource",
+      "secretsmanager:DescribeSecret", "secretsmanager:GetResourcePolicy",
       "eks:DescribeAccessEntry", "eks:ListAssociatedAccessPolicies", "eks:DescribeCluster",
       "sts:GetCallerIdentity",
     ]

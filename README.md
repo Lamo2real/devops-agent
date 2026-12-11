@@ -15,7 +15,8 @@ CloudWatch symptom alarm ──► EventBridge rule ──► Lambda alarm-trigg
        GitHub repos (App or token) ◄── reads code, commits, deployments ───────────┤
        EKS (view only), CloudWatch, CloudTrail, other accounts ◄── reads ──────────┘
                                                                                      ▼
-                          Operators read the root cause in the web app; fixes become GitHub issues
+                          Operators read the root cause in the web app; fixes become GitHub issues,
+                          or pull requests with code fixes on (crew room, below)
 
 EventBridge (hourly) ──► Lambda usage-guard ──► CloudWatch metrics ──► alarm ──► SNS e-mail
 Failures ──► SQS dead-letter queue ──► alarm ──► SNS e-mail
@@ -292,6 +293,14 @@ the operators in `CREW_ADMIN_EMAILS`; the deploy output `crew_url` is the addres
     default_tags { tags = { "devops-agent-repo" = "orders-service" } }
   }
   ```
+- **Problems end in a fix, as a pull request** (`CODE_FIXES_ENABLED=true`). When the
+  agent knows the cause of its repository's alarm, it is asked for the smallest change
+  that fixes it (a bigger disk, more memory, a longer timeout...). Only a raised value
+  of an existing Terraform setting is accepted; that change is opened as a pull request on a `devops-agent/fix-*` branch:
+  never pushed to the default branch. A person merges it (or it merges itself once the
+  required checks pass, `CODE_FIX_AUTO_MERGE=true`), the repository's pipeline deploys
+  it, and when the alarm is back to normal the owner hears "Fixed". Setup:
+  [onboarding guide](docs/ONBOARDING.md#code-fixes).
 - **The owner hears about it in Slack, in plain words.** Each repository can have one
   Slack channel and one person to tag (**Set owner** on its card). When its alarm goes
   off the channel gets "We're on it"; a disk the agent grew gets "Fixed" with what was
