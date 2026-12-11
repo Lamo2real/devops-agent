@@ -291,3 +291,13 @@ variable "owner_contacts" {
     error_message = "owner_contacts: each e-mail may appear once across first_contact_emails and owner_contacts (one SNS subscription per address)."
   }
 }
+
+variable "project_tag_key" {
+  type        = string
+  default     = "devops-agent-repo"
+  description = "Tag that says which repository (project) an AWS resource or alarm belongs to. With the crew room on, an alarm reaches only the agent on that repository; untagged alarms are ignored."
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.:/=+@-]{1,128}$", var.project_tag_key))
+    error_message = "project_tag_key: a valid AWS tag key."
+  }
+}

@@ -10,6 +10,12 @@ Design notes (from the Norway lab, 30 Oct 2026):
   the alarm and the state change time, so a retry never creates a second task.
 * If the duplicate check itself fails (for example missing permission), we
   still start the investigation: a duplicate is cheaper than a missed incident.
+
+Projects (crew room on, CREW_TABLE_NAME set): every alarm is considered, of any
+kind, but only one that belongs to a project (projects.py: tagged
+devops-agent-repo, on the alarm or on what it watches) goes anywhere: to the
+one agent on that repository, in its own Agent Space. Alarms outside every
+project, or on a repository without a deployed agent, are ignored.
 """
 
 from __future__ import annotations
@@ -25,6 +31,8 @@ from typing import Any
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+
+from . import projects
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -56,6 +64,7 @@ def _settings() -> dict[str, Any]:
         "priority": os.environ.get("INVESTIGATION_PRIORITY", "HIGH"),
         "dedup_minutes": int(os.environ.get("DEDUP_WINDOW_MINUTES", "60")),
         "prefixes": [p for p in os.environ.get("ALARM_NAME_PREFIXES", "").split(",") if p],
+        "projects": bool(os.environ.get("CREW_TABLE_NAME")),
     }
 
 
@@ -120,10 +129,25 @@ def _metric_summary(metrics: list[dict[str, Any]]) -> str:
     return "\n".join(lines) or "- (not included in the event)"
 
 
-def build_task(alarm: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+# Alarms AWS creates and manages itself (scaling policies): they go to ALARM as part
+# of normal scaling, so they are never an incident.
+MANAGED_ALARM_PREFIXES = ("TargetTracking-", "AWSApplicationAutoScaling-", "AutoScaling-")
+
+
+def is_managed(alarm: dict[str, Any]) -> bool:
+    return alarm["name"].startswith(MANAGED_ALARM_PREFIXES) or "DO NOT EDIT OR DELETE" in alarm["description"]
+
+
+def build_task(alarm: dict[str, Any], settings: dict[str, Any], project: dict[str, Any] | None = None) -> dict[str, Any]:
     url = console_url(alarm["region"], alarm["name"])
     title = f"CloudWatch alarm {alarm['name']} is in ALARM"[:MAX_TITLE]
-    description = "\n".join([
+    scope = [
+        f"Project: this alarm belongs to the repository **{project['repo']}** ({project['how']}), "
+        "the one repository you are responsible for. Only look at and propose changes for this "
+        "repository and the AWS resources it deploys.",
+        "",
+    ] if project else []
+    description = "\n".join(scope + [
         f"The symptom alarm **{alarm['name']}** changed from {alarm['previous']} to ALARM at {alarm['timestamp']}.",
         "",
         f"Account: {alarm['account']}  Region: {alarm['region']}",
@@ -184,7 +208,26 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     alarm = parse_alarm_event(event)
     if alarm is None:
         return {"status": "ignored"}
-    if settings["prefixes"] and not any(alarm["name"].startswith(p) for p in settings["prefixes"]):
+    project = None
+    own = os.environ.get("OWN_ALARM_PREFIX", "")
+    if settings["projects"] and own and alarm["name"].startswith(own):
+        pass  # this stack's own alarms (the smoke test) stay with the main Agent Space
+    elif settings["projects"]:
+        if is_managed(alarm):
+            LOG.info(json.dumps({"msg": "alarm managed by AWS (scaling), ignored", "alarm": alarm["name"]}))
+            return {"status": "ignored", "alarm": alarm["name"], "why": "managed by AWS"}
+        repo, how = projects.project_of(alarm)
+        if not repo:
+            LOG.info(json.dumps({"msg": "alarm is not in any project, ignored", "alarm": alarm["name"], "why": how}))
+            return {"status": "not-in-project", "alarm": alarm["name"], "why": how}
+        agent = projects.agent_for(repo)
+        if not agent:
+            LOG.info(json.dumps({"msg": "project has no deployed agent, ignored", "alarm": alarm["name"], "repo": repo}))
+            return {"status": "no-agent", "alarm": alarm["name"], "repo": repo}
+        project = {"repo": repo, "how": how, "agent": agent}
+        settings = {**settings, "agent_space_id": agent["agentSpaceId"],
+                    "association_id": agent["associationId"]}
+    elif settings["prefixes"] and not any(alarm["name"].startswith(p) for p in settings["prefixes"]):
         LOG.info("alarm %s does not match ALARM_NAME_PREFIXES, ignored", alarm["name"])
         return {"status": "ignored", "alarm": alarm["name"]}
 
@@ -198,8 +241,9 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
         LOG.info(json.dumps({"msg": "open investigation exists", "alarm": alarm["name"], "taskId": existing["taskId"]}))
         return {"status": "duplicate", "alarm": alarm["name"], "taskId": existing["taskId"]}
 
-    request = build_task(alarm, settings)
+    request = build_task(alarm, settings, project)
     response = client().create_backlog_task(**request)
     task = response["task"]
-    LOG.info(json.dumps({"msg": "investigation started", "alarm": alarm["name"], "taskId": task["taskId"], "status": task["status"]}))
-    return {"status": "created", "alarm": alarm["name"], "taskId": task["taskId"]}
+    routed = {"repo": project["repo"], "agent": project["agent"]["name"]} if project else {}
+    LOG.info(json.dumps({"msg": "investigation started", "alarm": alarm["name"], "taskId": task["taskId"], "status": task["status"], **routed}))
+    return {"status": "created", "alarm": alarm["name"], "taskId": task["taskId"], **routed}
