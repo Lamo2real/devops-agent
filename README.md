@@ -124,7 +124,9 @@ the template supports both through `GITHUB_MODE`:
 | `token` | A fine-grained personal access token stored by the service | Fully in Terraform. Export the token as `DEVOPS_AGENT_GITHUB_TOKEN` (CI: repository secret). | No |
 
 In both modes Terraform connects **only the repositories listed in `GITHUB_REPOS`** to the
-Agent Space, so the agent sees nothing else, even if the app or token could.
+main Agent Space, so its agent sees nothing else, even if the app or token could. With the
+crew room on, operators also choose repositories themselves: each crew agent is connected
+to the one repository it is dragged onto, and nothing else.
 
 Least-privilege GitHub permissions:
 

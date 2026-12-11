@@ -572,6 +572,9 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any] | None
         user = auth.verify(headers.get("authorization"), deps()["get_user"], deps()["check_signature"])
     except auth.Unauthorized as exc:
         return respond(401, {"error": "sign in again", "reason": str(exc)})
+    except Exception:  # e.g. Cognito's signing keys could not be fetched
+        LOG.exception("sign-in check failed on %s %s", method, path)
+        return respond(503, {"error": "could not check your sign-in; try again in a minute"})
 
     try:
         return route(method, path, event, user)

@@ -336,3 +336,15 @@ def test_the_alarms_own_project_tag_wins_like_in_the_alarm_router(aws, sent, sla
     evt["resources"] = ["arn:aws:cloudwatch:eu-north-1:123456789012:alarm:symptom-orders-disk"]
     dr.remediate(dr.parse_alarm(evt, ["symptom-"]), CFG, NOW)
     assert slack_sent[0]["repo"] == "orders-service"
+
+
+def test_an_early_stop_still_reaches_the_alarms_project(sent, slack_sent, monkeypatch):
+    # A metric-math alarm stops before any instance or volume is read: only the
+    # alarm's own tag says which project it is, and that must be enough.
+    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
+    monkeypatch.setattr(dr.projects, "_alarm_repo", lambda arn: "orders-service")
+    evt = event()
+    evt["resources"] = ["arn:aws:cloudwatch:eu-north-1:123456789012:alarm:symptom-orders-disk"]
+    evt["detail"]["configuration"]["metrics"].append({"id": "e1", "expression": "MAX(METRICS())", "returnData": True})
+    assert dr.remediate(dr.parse_alarm(evt, ["symptom-"]), CFG, NOW)["action"] == "notified"
+    assert slack_sent and slack_sent[0]["repo"] == "orders-service" and slack_sent[0]["kind"] == "needs_you"

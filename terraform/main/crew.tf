@@ -122,6 +122,9 @@ resource "aws_cognito_user_pool_client" "crew" {
   access_token_validity                = 60
   id_token_validity                    = 60
   refresh_token_validity               = 7
+  # Minutes for each sign-in step. A first sign-in includes installing an
+  # authenticator app and scanning its QR code; 15 is Cognito's maximum.
+  auth_session_validity = 15
   token_validity_units {
     access_token  = "minutes"
     id_token      = "minutes"
@@ -184,6 +187,14 @@ data "aws_iam_policy_document" "crew" {
       variable = "aws:ResourceTag/devops-agent-crew"
       values   = [local.name_prefix]
     }
+  }
+  # Changing or removing a repository connection also names the association,
+  # a child of the Agent Space that has no tags of its own. The statement
+  # above still requires the crew tag on the parent Agent Space.
+  statement {
+    sid       = "ManageCrewAssociations"
+    actions   = ["aidevops:DisassociateService", "aidevops:UpdateAssociation"]
+    resources = ["arn:${local.partition}:aidevops:${var.aws_region}:${local.account_id}:agentspace/*/association/*"]
   }
   statement {
     sid = "ReadAgents"

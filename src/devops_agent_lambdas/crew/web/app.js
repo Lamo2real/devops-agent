@@ -149,7 +149,7 @@ async function cognito(action, body) {
   if (!res.ok) {
     const type = String(data.__type || "").split("#").pop();
     const known = {
-      NotAuthorizedException: "Wrong e-mail or password.",
+      NotAuthorizedException: notAuthorized(data.message),
       CodeMismatchException: "That code did not match. Use the newest code from your app.",
       EnableSoftwareTokenMFAException: "That code did not match. Use the newest code from your app.",
       InvalidPasswordException: data.message || "That password is too weak.",
@@ -162,6 +162,15 @@ async function cognito(action, body) {
     throw error;
   }
   return data;
+}
+
+// Cognito answers NotAuthorizedException for several different problems.
+function notAuthorized(message = "") {
+  if (/temporary password has expired/i.test(message)) return "Your invitation has expired. Ask an admin to send a new one.";
+  if (/attempts exceeded/i.test(message)) return "Too many tries. Wait a few minutes and try again.";
+  if (/disabled/i.test(message)) return "This account is turned off. Ask an admin.";
+  if (/session/i.test(message)) return "Your sign-in timed out. Enter your e-mail and password again.";
+  return "Wrong e-mail or password.";
 }
 
 async function refreshTokens() {
@@ -187,7 +196,7 @@ function renderStart() {
     if (s.busy) return;
     s.busy = true; s.error = ""; renderStart();
     try { await fn(new FormData(event.target)); } catch (e) {
-      // Cognito's sign-in session lasts 3 minutes; after that only a fresh start works.
+      // Each sign-in step expires after a while (15 minutes); after that only a fresh start works.
       if (s.step !== "signin" && e.type === "NotAuthorizedException") {
         s.step = "signin"; s.session = ""; s.error = "Your sign-in timed out. Enter your e-mail and password again.";
       } else s.error = e.message;
@@ -263,9 +272,14 @@ async function handleChallenge(data) {
   if (data.ChallengeName === "NEW_PASSWORD_REQUIRED") signin.step = "newpw";
   else if (data.ChallengeName === "MFA_SETUP") {
     const assoc = await cognito("AssociateSoftwareToken", { Session: data.Session });
+    const earlier = signin.secret;
     signin.session = assoc.Session;
     signin.secret = assoc.SecretCode;
     signin.step = "mfasetup";
+    // Starting over makes a new key: an entry scanned before will never match.
+    if (earlier && earlier !== assoc.SecretCode) {
+      signin.error = "This is a new QR code. Delete the Crew Room entry you added before in your authenticator app, then scan this one.";
+    }
   } else if (data.ChallengeName === "SOFTWARE_TOKEN_MFA") signin.step = "mfa";
   else if (data.ChallengeName === "SELECT_MFA_TYPE") {
     return handleChallenge(await cognito("RespondToAuthChallenge", {
@@ -1083,7 +1097,9 @@ async function importRepo(body, button, form) {
   if (button) { button.disabled = true; button.textContent = "Importing…"; }
   try {
     const repo = await api("POST", "/api/repos", body);
-    state.board.repos.push(repo);
+    const known = state.board.repos.findIndex((r) => r.name === repo.name);
+    if (known >= 0) state.board.repos[known] = { ...state.board.repos[known], ...repo };
+    else state.board.repos.push(repo);
     const row = importState.repos?.find((r) => r.name === repo.name);
     if (row) row.imported = true;
     form?.reset();

@@ -62,10 +62,23 @@ def _ints(data: bytes, start: int, end: int) -> list[int]:
     return out
 
 
+PEM_BODY = re.compile(r"-----BEGIN [A-Z ]+-----(.*?)-----END ", re.S)
+
+
 def rsa_key(pem: str) -> tuple[int, int]:
     """(n, d) from a PKCS#1 ('RSA PRIVATE KEY', what GitHub hands out) or PKCS#8 PEM."""
-    body = "".join(line for line in pem.strip().splitlines() if line and not line.startswith("-----"))
-    data = base64.b64decode(body)
+    try:
+        return _rsa_key(pem)
+    except (ValueError, IndexError, TypeError) as exc:  # binascii.Error is a ValueError
+        raise GitHubError("the GitHub App private key could not be read") from exc
+
+
+def _rsa_key(pem: str) -> tuple[int, int]:
+    # Accept a key pasted with literal "\n" in place of line breaks.
+    match = PEM_BODY.search(pem.replace("\\n", "\n"))
+    if not match:
+        raise GitHubError("the GitHub App private key is not a PEM private key")
+    data = base64.b64decode("".join(match.group(1).split()), validate=True)
     tag, start, end = _der(data, 0)
     if tag != 0x30:
         raise GitHubError("the GitHub App private key is not a PEM private key")

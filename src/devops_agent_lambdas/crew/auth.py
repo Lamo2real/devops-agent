@@ -42,9 +42,13 @@ def _b64(part: str) -> bytes:
 def _segments(token: str) -> tuple[dict[str, Any], dict[str, Any], bytes, bytes]:
     try:
         head, body, sig = token.split(".")
-        return json.loads(_b64(head)), json.loads(_b64(body)), f"{head}.{body}".encode(), _b64(sig)
-    except ValueError as exc:  # wrong part count, bad base64 or JSON
+        header, claims = json.loads(_b64(head)), json.loads(_b64(body))
+        signed, signature = f"{head}.{body}".encode(), _b64(sig)
+    except (ValueError, TypeError) as exc:  # wrong part count, bad base64 or JSON
         raise Unauthorized("malformed token") from exc
+    if not isinstance(header, dict) or not isinstance(claims, dict):
+        raise Unauthorized("malformed token")
+    return header, claims, signed, signature
 
 
 def rsa_sha256_verify(n: int, e: int, signed: bytes, signature: bytes) -> bool:
@@ -112,7 +116,9 @@ def verify(
         raise Unauthorized("wrong client")
     if claims.get("token_use") != "access":
         raise Unauthorized("not an access token")
-    expires = float(claims.get("exp", 0))
+    expires = claims.get("exp")
+    if not isinstance(expires, (int, float)) or isinstance(expires, bool):
+        raise Unauthorized("malformed token")
     if expires <= now:
         raise Unauthorized("expired")
 

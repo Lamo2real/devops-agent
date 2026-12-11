@@ -169,7 +169,14 @@ auto-merge waits for it).
 1. Create a GitHub App in the organization (*Settings, Developer settings, GitHub Apps,
    New GitHub App*): any name, no webhook, **Repository permissions: Contents: Read and
    write, Pull requests: Read and write** (Metadata: Read is added by GitHub). Nothing else.
-2. Install it on the repositories that are on the crew room map (*Only select repositories*).
+2. Install it. Two choices, both safe:
+   - *All repositories*: operators then pick repositories themselves in the crew room,
+     with no GitHub step each time. The fixer still writes only to a repository that has a
+     crew agent on it, only for that repository's own alarms, with a token limited to that
+     one repository, and only to `devops-agent/fix-*` branches.
+   - *Only select repositories*: the strictest choice. Add each repository here before it
+     goes on the crew room map; otherwise its fixes stop and the owner is asked in Slack to
+     check the GitHub App.
 3. Generate a private key (a `.pem` file) and note the App ID.
 4. After the deploy that turns `CODE_FIXES_ENABLED` on, the AWS administrator puts both
    in the secret `<name prefix>-github-fixer`, in the AWS console (*Secrets Manager*,

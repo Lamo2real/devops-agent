@@ -37,7 +37,9 @@ from . import incidents, projects, slack
 LOG = logging.getLogger(__name__)
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
-OPEN_STATUSES = {"PENDING_TRIAGE", "LINKED", "PENDING_START", "IN_PROGRESS", "PENDING_CUSTOMER_APPROVAL"}
+# Every other status (PENDING_TRIAGE, IN_PROGRESS, WAITING, ... and any the service
+# adds later) is an investigation that is still open.
+CLOSED_STATUSES = {"COMPLETED", "FAILED", "TIMED_OUT", "CANCELED", "SKIPPED"}
 REFERENCE_SYSTEM = "CloudWatch"
 MAX_TITLE = 400
 MAX_DESCRIPTION = 10000
@@ -198,7 +200,7 @@ def find_open_task(agent_space_id: str, ref_id: str, window_minutes: int, now: d
         page = client().list_backlog_tasks(**kwargs)
         for task in page.get("tasks", []):
             ref = task.get("reference") or {}
-            if ref.get("referenceId") == ref_id and task.get("status") in OPEN_STATUSES:
+            if ref.get("referenceId") == ref_id and task.get("status") not in CLOSED_STATUSES:
                 return task
         token = page.get("nextToken")
         if not token:
