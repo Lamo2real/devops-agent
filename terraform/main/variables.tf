@@ -240,6 +240,16 @@ variable "crew_admin_emails" {
   }
 }
 
+variable "slack_team_id" {
+  type        = string
+  default     = ""
+  description = "Slack workspace ID (T…) authorized in Amazon Q Developer in chat applications. With the crew room on, each repository's owner channel gets plain 'we're on it / fixed / you need to act' messages. Empty = no Slack."
+  validation {
+    condition     = can(regex("^(T[A-Z0-9]{8,12})?$", var.slack_team_id))
+    error_message = "slack_team_id: the Slack workspace ID, like T0123ABCD, or empty."
+  }
+}
+
 # --- Disk remediation -----------------------------------------------------------------
 
 variable "disk_remediation_enabled" {

@@ -385,3 +385,71 @@ def test_missing_permission_is_loud(crew, monkeypatch):
     monkeypatch.setattr(tags, "list_tags_for_resource", denied)
     with pytest.raises(ClientError):
         at.handler(disk_event())
+
+
+def test_routed_alarm_tells_the_owner_were_on_it(stub, crew, monkeypatch):
+    from devops_agent_lambdas import slack
+    told = []
+    monkeypatch.setattr(slack, "owner_of", lambda repo: {"channel": "C0123ABCD9", "mention": ""})
+    monkeypatch.setattr(slack, "tell_owner", lambda repo, kind, headline, what, todo=None, thread="", waiting="":
+                        told.append((repo, kind, headline, "\n".join(what), thread, waiting)))
+    tags, _ = crew
+    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"] = {"devops-agent-repo": "orders-service"}
+    evt = disk_event()
+    evt["detail"]["state"]["reasonData"] = '{"recentDatapoints": [85.3], "threshold": 80.0}'
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    at.handler(evt)
+    repo, kind, headline, text, thread, waiting = told[0]
+    assert (repo, kind) == ("orders-service", "working") and "orders-disk-80" in headline
+    assert "disk_used_percent is 85.3, past the limit of 80." in text and "Pixel" in text
+    assert thread == slack.thread_for("eu-north-1", "123456789012", "orders-disk-80", evt["detail"]["state"]["timestamp"])
+    assert waiting == "Pixel's findings are in the AWS DevOps Agent web app."  # no promise it cannot keep
+
+
+def test_disk_alarm_promises_a_next_message_only_with_the_disk_fix_on(stub, crew, monkeypatch):
+    from devops_agent_lambdas import slack
+    told = []
+    monkeypatch.setenv("DISK_FIX_ENABLED", "true")
+    monkeypatch.setattr(slack, "owner_of", lambda repo: {"channel": "C0123ABCD9", "mention": ""})
+    monkeypatch.setattr(slack, "tell_owner", lambda *a, waiting="", **k: told.append(waiting))
+    tags, _ = crew
+    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"] = {"devops-agent-repo": "orders-service"}
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    at.handler(disk_event(name="symptom-orders-disk-80"))
+    assert told == ["We post here again when the disk is fixed, or if you need to act."]
+
+
+def test_duplicate_alarm_does_not_message_again(stub, crew, monkeypatch):
+    from devops_agent_lambdas import slack
+    told = []
+    monkeypatch.setattr(slack, "tell_owner", lambda *a, **k: told.append(a))
+    tags, _ = crew
+    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
+    stub.add_response("list_backlog_tasks", {"tasks": [{**task(), "agentSpaceId": "space-pixel"}]},
+                      {"agentSpaceId": "space-pixel", "filter": ANY, "limit": 100, "sortField": "CREATED_AT", "order": "DESC"})
+    assert at.handler(event())["status"] == "duplicate" and told == []
+
+
+def test_a_broken_slack_message_never_fails_the_alarm(stub, crew, monkeypatch):
+    from devops_agent_lambdas import slack
+
+    def boom(*a, **k):
+        raise RuntimeError("bad message")
+    monkeypatch.setattr(slack, "plain_reason", boom)
+    tags, _ = crew
+    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    assert at.handler(event())["status"] == "created"
+
+
+@pytest.mark.parametrize("name,dims,promised", [
+    ("symptom-orders-disk", {"InstanceId": "i-0abc", "path": "/"}, True),
+    ("orders-disk", {"InstanceId": "i-0abc", "path": "/"}, False),   # the disk fix's rule never sees it
+    ("symptom-orders-disk", {"InstanceId": "i-0abc"}, False),        # no path: it can only tell, not fix
+])
+def test_disk_follow_up_is_promised_only_when_the_disk_fix_gets_the_alarm(monkeypatch, name, dims, promised):
+    monkeypatch.setenv("DISK_FIX_ENABLED", "true")
+    alarm = {"name": name, "metrics": [{"metricStat": {"metric": {"name": "disk_used_percent", "dimensions": dims}}}]}
+    assert at.disk_fix_will_answer(alarm, ["symptom-"]) is promised
+    monkeypatch.setenv("DISK_FIX_ENABLED", "false")
+    assert at.disk_fix_will_answer(alarm, ["symptom-"]) is False

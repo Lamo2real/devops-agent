@@ -238,7 +238,7 @@ p { margin: 0; }
 }
 .islands { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 22px; }
 .island {
-  position: relative; display: grid; grid-template-rows: auto 1fr auto; min-height: 250px;
+  position: relative; display: grid; grid-template-rows: auto 1fr auto auto; min-height: 250px;
   background: var(--night-2); border: var(--px) solid var(--stone);
   box-shadow: 0 var(--px) 0 #0b0c0f, 0 18px 30px rgb(0 0 0 / 0.35);
   transition: border-color 140ms, transform 200ms var(--ease-out), box-shadow 200ms var(--ease-out);
@@ -424,3 +424,12 @@ p { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* owner in Slack, per repository */
+.owner-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px var(--s3) 0; font-size: 13px; color: var(--dim); }
+.owner-line > span { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.owner-line b { color: var(--bone); font-weight: 400; }
+.owner-line.missing > span { color: #ffc4bd; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.02em; }
+.owner-dialog .field strong { font: 700 13px/1.2 var(--display); text-transform: uppercase; }
+.owner-dialog .foot-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }

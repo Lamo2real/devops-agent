@@ -199,6 +199,31 @@ data "aws_iam_policy_document" "disk" {
     actions   = ["sns:Publish"]
     resources = [aws_sns_topic.owners[0].arn]
   }
+  # The repository's owner channel in Slack, found on the crew board.
+  dynamic "statement" {
+    for_each = local.slack_count == 1 ? [1] : []
+    content {
+      sid       = "TellTheOwnerInSlack"
+      actions   = ["sns:Publish"]
+      resources = [local.slack_topic_glob]
+    }
+  }
+  dynamic "statement" {
+    for_each = local.slack_count == 1 ? [1] : []
+    content {
+      sid       = "FindTheProject"
+      actions   = ["cloudwatch:ListTagsForResource"]
+      resources = ["arn:${local.partition}:cloudwatch:${var.aws_region}:${local.account_id}:alarm:*"]
+    }
+  }
+  dynamic "statement" {
+    for_each = local.slack_count == 1 ? [1] : []
+    content {
+      sid       = "FindTheOwner"
+      actions   = ["dynamodb:GetItem"]
+      resources = [aws_dynamodb_table.crew[0].arn]
+    }
+  }
   statement {
     sid       = "Logs"
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -241,6 +266,9 @@ resource "aws_lambda_function" "disk" {
       DISK_MAX_GIB         = tostring(var.disk_max_gib)
       ALARM_NAME_PREFIXES  = join(",", var.alarm_name_prefixes)
       NAME_PREFIX          = local.name_prefix
+      ACCOUNT_ID           = local.account_id
+      PROJECT_TAG_KEY      = var.project_tag_key
+      CREW_TABLE_NAME      = local.slack_count == 1 ? aws_dynamodb_table.crew[0].name : ""
       LOG_LEVEL            = "INFO"
     }
   }

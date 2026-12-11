@@ -8,6 +8,9 @@ API (every /api route except /api/config needs a Cognito access token):
     GET    /api/github/repos                repositories that can be imported
     POST   /api/repos          {name, id?}  import a repository
     DELETE /api/repos/<name>                remove it (no agent may work on it)
+    PUT    /api/repos/<name>/owner {slackChannel, slackMention}
+                                            who hears about it in Slack ("" = nobody)
+    POST   /api/repos/<name>/owner/test     send a test message to that channel
 
 One agent per repository and one repository per agent: an agent works on at
 most one repository, and a repository takes at most one agent. The repository
@@ -36,6 +39,7 @@ from typing import Any, Callable
 import boto3
 from botocore.config import Config
 
+from .. import slack
 from . import auth, github
 from .agents import ApplyError, Crew, available_skills
 from .store import CHAT_TTL_SECONDS, Store
@@ -90,6 +94,9 @@ def deps() -> dict[str, Any]:
                 FunctionName=os.environ["AWS_LAMBDA_FUNCTION_NAME"], InvocationType="Event",
                 Payload=json.dumps(payload).encode()),
             "github_get": github.http_get,
+            "slack_setup": slack.ensure_channel,
+            "slack_publish": lambda channel, body: slack.client("sns").publish(
+                TopicArn=slack.topic_arn(channel), Message=json.dumps(body)),
             "skills": available_skills,
             "now_ms": lambda: int(time.time() * 1000),
         })
@@ -197,6 +204,7 @@ def board() -> dict[str, Any]:
         "agents": [public_agent(a) for a in agents],
         "skills": [{"name": s["name"], "description": s["description"]} for s in deps()["skills"]().values()],
         "github": {"owner": os.environ.get("GITHUB_OWNER", ""), "connected": bool(os.environ.get("GITHUB_SERVICE_ID"))},
+        "slack": {"connected": bool(slack.TEAM_ID.match(os.environ.get("SLACK_TEAM_ID", "")))},
         "usage": usage(),
     }
 
@@ -287,6 +295,28 @@ def free(agent_id: str) -> None:
             store.give_back("REPO", repo["name"], "agent", agent_id)
 
 
+def relink_agent(repo: str, user: str) -> bool:
+    """Apply the agent on this repository again, so its own Slack posts follow the
+    new owner channel. Best effort: while it is being deployed this returns False
+    and the operator is told the agent follows after its next deploy."""
+    d = deps()
+    store = d["store"]
+    agent_id = (store.get("REPO", repo) or {}).get("agent")
+    agent = store.get("AGENT", agent_id) if agent_id else None
+    if not agent or not (agent.get("applied") or {}).get("agentSpaceId"):
+        return False
+    if not store.claim("AGENT", agent_id, "applying", d["now_ms"](), APPLY_STALE_MS):
+        return False
+    try:
+        d["crew"].apply(_clean(store.get("AGENT", agent_id)), {r["name"]: r for r in store.list("REPO")}, d["skills"]())
+        return True
+    except Exception:  # noqa: BLE001 - the agent shows the error; the owner is saved anyway
+        LOG.warning("could not relink %s to its new Slack channel", agent.get("name"), exc_info=True)
+        return False
+    finally:
+        store.release("AGENT", agent_id, "applying")
+
+
 # --- routes ------------------------------------------------------------------------------
 
 def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str, Any]:
@@ -328,6 +358,42 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         if not store.create("REPO", repo["name"], {**repo, "agent": ""}):
             store.set_fields("REPO", repo["name"], {k: v for k, v in repo.items() if k != "agent"})
         return respond(201, repo)
+
+    match = re.fullmatch(r"/api/repos/([A-Za-z0-9_.-]{1,100})/owner(/test)?", path)
+    if match:
+        name, test = match.group(1), bool(match.group(2))
+        repo = store.get("REPO", name)
+        if not repo:
+            raise HttpError(404, "no such repository on the map")
+        if test and method == "POST":
+            owner = {"channel": repo.get("slackChannel", ""), "mention": repo.get("slackMention", "")}
+            if not owner["channel"]:
+                raise HttpError(409, f"{name} has no Slack owner yet")
+            try:
+                d["slack_publish"](owner["channel"], slack.test_message(name, owner))
+            except Exception as exc:
+                LOG.warning("test message for %s failed: %s", name, exc)
+                raise HttpError(502, "the test message could not be sent; check the Slack setup") from exc
+            return respond(200, {"sent": True})
+        if not test and method == "PUT":
+            data = _body(event)
+            channel = str(data.get("slackChannel", "")).strip().upper()
+            mention = str(data.get("slackMention", "")).strip().upper()
+            if channel and not slack.CHANNEL_ID.match(channel):
+                raise HttpError(400, "the Slack channel ID looks like C0123ABCD (in Slack: channel name > About, at the bottom)")
+            if mention and not slack.USER_ID.match(mention):
+                raise HttpError(400, "the person's Slack member ID looks like U0123ABCD (in Slack: their profile > ⋮ > Copy member ID)")
+            if mention and not channel:
+                raise HttpError(400, "pick the channel first, then the person to mention in it")
+            if channel:
+                try:
+                    d["slack_setup"](channel)
+                except slack.SlackSetupError as exc:
+                    raise HttpError(409, str(exc)) from exc
+            store.set_fields("REPO", name, {"slackChannel": channel, "slackMention": mention, "ownerSetBy": user})
+            relinked = relink_agent(name, user)
+            return respond(200, {**_clean(store.get("REPO", name) or {}), "agentRelinked": relinked})
+        raise HttpError(405, "method not allowed")
 
     match = re.fullmatch(r"/api/repos/([A-Za-z0-9_.-]{1,100})", path)
     if match and method == "DELETE":

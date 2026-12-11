@@ -136,6 +136,14 @@ data "aws_iam_policy_document" "alarm_trigger" {
     }
   }
   dynamic "statement" {
+    for_each = local.slack_count == 1 ? [1] : []
+    content {
+      sid       = "TellTheOwnerInSlack"
+      actions   = ["sns:Publish"]
+      resources = [local.slack_topic_glob]
+    }
+  }
+  dynamic "statement" {
     for_each = var.crew_enabled ? [1] : []
     content {
       sid       = "FindTheAgent"
@@ -192,6 +200,11 @@ resource "aws_lambda_function" "alarm_trigger" {
       PROJECT_TAG_KEY = var.project_tag_key
       # This stack's own alarms (the smoke test) keep going to the main Agent Space.
       OWN_ALARM_PREFIX = "${var.alarm_name_prefixes[0]}${local.name_prefix}-"
+      # Slack messages to the repository's owner channel (topic per channel).
+      NAME_PREFIX = local.name_prefix
+      ACCOUNT_ID  = local.account_id
+      # Disk alarms get a second message from the disk fix, so "we post again" is true.
+      DISK_FIX_ENABLED = tostring(var.disk_remediation_enabled)
       LOG_LEVEL        = "INFO"
     }
   }

@@ -184,4 +184,5 @@ def agent_for(repo: str) -> dict[str, Any] | None:
         "agentSpaceId": applied["agentSpaceId"],
         "associationId": applied["monitorAssociationId"],
         "repoLinked": repo in (applied.get("repos") or {}),
+        "slackChannel": str((applied.get("slack") or {}).get("channel") or ""),
     }

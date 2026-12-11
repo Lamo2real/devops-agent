@@ -76,6 +76,7 @@ class Crew:
         self.chat_client = chat_client or client
         self.store = store
         self.env = env if env is not None else dict(os.environ)
+        self._cache: dict[str, Any] = {}
 
     # --- apply -------------------------------------------------------------------
 
@@ -210,6 +211,13 @@ class Crew:
                 self._disassociate(space, applied["repos"][name]["associationId"])
                 applied["repos"].pop(name)
                 save()
+
+            # The agent posts its own findings in its repository's owner channel.
+            # Optional, like the operator app: a Slack problem never fails the deploy.
+            try:
+                self._link_slack(space, agent, applied, repos, wanted_repos, existing, save)
+            except (ClientError, BotoCoreError, ApplyError):
+                LOG.warning("agent %s: Slack link not changed", agent.get("name"), exc_info=True)
         except ApplyError as exc:
             save(status="error", error=str(exc))
             raise
@@ -234,6 +242,55 @@ class Crew:
         if self.env.get("AGENT_LOCALE"):
             kwargs["locale"] = self.env["AGENT_LOCALE"]
         return self.client.create_agent_space(**kwargs)["agentSpace"]["agentSpaceId"]
+
+    def _link_slack(self, space: str, agent: dict[str, Any], applied: dict[str, Any], repos: dict[str, Any],
+                    wanted_repos: list[str], existing: Callable[..., str | None], save: Callable[..., None]) -> None:
+        channel = next((str(repos[r].get("slackChannel") or "") for r in wanted_repos), "")
+        slack = self._slack_service() if channel else None
+        have = applied.get("slack") or {}
+        if slack and have.get("channel") != channel:
+            config = {"slack": {
+                "workspaceId": slack["teamId"], "workspaceName": slack["teamName"],
+                "transmissionTarget": {"opsOncallTarget": {"channelId": channel}},
+            }}
+            # One Slack link per agent: change the one it has (or one an apply cut off
+            # before saving it left behind), else make it.
+            association = have.get("associationId") or existing(slack["serviceId"], lambda c: "slack" in c)
+            if association:
+                try:
+                    self.client.update_association(agentSpaceId=space, associationId=association, configuration=config)
+                except ClientError as exc:
+                    if exc.response["Error"]["Code"] != "ResourceNotFoundException":
+                        raise
+                    association = self._associate(space, slack["serviceId"], config)  # removed outside the app
+            else:
+                association = self._associate(space, slack["serviceId"], config)
+            applied["slack"] = {"associationId": association, "channel": channel}
+            save()
+        elif not channel and have.get("associationId"):
+            self._disassociate(space, have["associationId"])
+            applied.pop("slack")
+            save()
+
+    def _slack_service(self) -> dict[str, str] | None:
+        """The Slack workspace registered in AWS DevOps Agent (console, once), or None.
+        Only a found one is kept: the admin may register Slack while this container lives."""
+        if not self._cache.get("slack"):
+            found = None
+            kwargs: dict[str, Any] = {"filterServiceType": "slack"}
+            while not found:
+                page = self.client.list_services(**kwargs)
+                for svc in page.get("services", []):
+                    details = (svc.get("additionalServiceDetails") or {}).get("slack") or {}
+                    if details.get("teamId"):
+                        found = {"serviceId": svc["serviceId"], "teamId": details["teamId"],
+                                 "teamName": details.get("teamName") or details["teamId"]}
+                        break
+                if not page.get("nextToken"):
+                    break
+                kwargs["nextToken"] = page["nextToken"]
+            self._cache["slack"] = found
+        return self._cache["slack"]
 
     def _enable_operator_app(self, space: str) -> bool:
         """Lets operators open this agent in the AWS web app too. Optional:

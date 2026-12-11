@@ -73,11 +73,42 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
    | Crew room (web app) | `CREW_ENABLED=true`, `CREW_ADMIN_EMAILS` | Operators accept the invitation e-mail and set up an authenticator app |
    | Full-disk fix | `DISK_REMEDIATION_ENABLED=true`, `FIRST_CONTACT_EMAILS`, optional `OWNER_CONTACTS` | CloudWatch agent `disk_used_percent` alarms named `symptom-…`; tag volumes that may grow `devops-agent-disk-auto-grow=true` and servers `devops-agent-owner=<owner>`; contacts confirm the SNS e-mail |
 
+   | Owner messages in Slack | `SLACK_TEAM_ID` (crew room on) | The steps under [Slack](#slack) |
+
    If the customer was bootstrapped with an older release, check
    [the bootstrap section](#when-the-admin-must-run-the-bootstrap-again) before merging these.
 8. **Hand over:** show the team the crew room (or the operator web app), where alarms
    and owner messages arrive, how to add a repository (`GITHUB_REPOS` or the crew room),
    and the upgrade pull requests.
+
+## Slack
+
+Each repository in the crew room gets one Slack channel, and optionally one person to tag.
+That channel hears, in plain words, when an alarm of that project goes off ("We're on
+it"), when it is fixed ("Fixed"), and when a person has to act ("Not fixed yet: you
+need to act"). Messages of one alarm stay in one thread. No Slack token is stored
+anywhere: AWS posts the messages.
+
+The Slack workspace admin does this once:
+
+1. **Let AWS post plain messages:** in the AWS console, open *Amazon Q Developer in chat
+   applications*, choose *Configure new client*, *Slack*, and allow it in the workspace.
+   Copy the **workspace ID** it shows (starts with `T`) into `SLACK_TEAM_ID` in
+   `project.env` and merge.
+2. **Let the agents talk in Slack:** in the AWS console, open *AWS DevOps Agent*,
+   *Capabilities*, *Communications*, register *Slack* and allow it in the same workspace.
+   Optional: without it, the plain messages still arrive, but the agent does not post its
+   own findings.
+3. **In each owner channel**, type `/invite @Amazon Q` (and invite the *AWS DevOps Agent*
+   app if step 2 was done).
+
+Then, in the crew room, press **Set owner** on a repository, paste the channel ID (in
+Slack: click the channel name, it is at the bottom of *About*, like `C0123ABCD`) and,
+optionally, a member ID (in Slack: the person's profile, the ⋮ menu, *Copy member ID*).
+Press **Send test message**: it should be in the channel within a minute.
+
+Alarms only reach a channel when the alarm, or the resource it watches, carries the tag
+`devops-agent-repo=<repository>` (see the README).
 
 ## Upgrades
 
@@ -114,6 +145,8 @@ notes; the release workflow detects any change to the bootstrap stack
 | --- | --- |
 | Crew room | `CREW_ENABLED=true` (DynamoDB table, Cognito sign-in, agent management) |
 | Full-disk fix | `DISK_REMEDIATION_ENABLED=true` (SSM documents, snapshot and resize of tagged volumes) |
+| Alarms per project | Finding which repository an alarm belongs to (tag lookups) |
+| Owner messages in Slack | `SLACK_TEAM_ID` (SNS topics and Amazon Q channel configurations) |
 
 **Forgot it?** What already runs keeps working: the deploy fails with `AccessDenied`
 (for example on `cognito-idp:CreateUserPool` or `ssm:CreateDocument`) while creating the

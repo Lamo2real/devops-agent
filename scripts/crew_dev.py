@@ -40,6 +40,8 @@ DEV_ENV = {
     "GITHUB_OWNER_TYPE": "organization",
     "AGENT_LOCALE": "",
     "AWS_LAMBDA_FUNCTION_NAME": "acme-pilot-crew",
+    "SLACK_TEAM_ID": "T0DEVTEAM1",
+    "SLACK_ROLE_ARN": "arn:aws:iam::123456789012:role/acme-pilot-fn-slack",
 }
 
 
@@ -117,6 +119,9 @@ class FakeDevOpsAgent:
         self.spaces: dict[str, dict[str, Any]] = {}
         self.associations: list[dict[str, Any]] = []
         self.tokens: dict[Any, str] = {}
+        self.slack_registered = True
+        self.slack_channels: list[str] = []      # channels set up for owner messages
+        self.slack_messages: list[tuple[str, dict[str, Any]]] = []  # (channel, message) sent
 
     def _call(self, name: str, kwargs: dict[str, Any]) -> None:
         self.calls.append((name, kwargs))
@@ -145,6 +150,13 @@ class FakeDevOpsAgent:
                  "configuration": kw["configuration"], "agentSpaceId": kw["agentSpaceId"]}
         self.associations.append(assoc)
         return {"association": assoc}
+
+    def list_services(self, **kw: Any) -> dict[str, Any]:
+        self._call("list_services", kw)
+        if not self.slack_registered:
+            return {"services": []}
+        return {"services": [{"serviceId": "svc-slack", "serviceType": "slack",
+                              "additionalServiceDetails": {"slack": {"teamId": "T0DEVTEAM1", "teamName": "Acme"}}}]}
 
     def list_associations(self, **kw: Any) -> dict[str, Any]:
         self._call("list_associations", kw)
@@ -247,6 +259,8 @@ def wire(delay: float = 0.0) -> dict[str, Any]:
         "check_signature": lambda *args: True,  # the dev token is unsigned
         "invoke": lambda payload: app.chat_task(payload),
         "github_get": fake_github_get,
+        "slack_setup": devops.slack_channels.append,
+        "slack_publish": lambda channel, body: devops.slack_messages.append((channel, body)),
         "skills": available_skills,
         "now_ms": lambda: int(time.time() * 1000),
     })
