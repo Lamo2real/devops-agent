@@ -292,6 +292,12 @@ the operators in `CREW_ADMIN_EMAILS`; the deploy output `crew_url` is the addres
     default_tags { tags = { "devops-agent-repo" = "orders-service" } }
   }
   ```
+- **The owner hears about it in Slack, in plain words.** Each repository can have one
+  Slack channel and one person to tag (**Set owner** on its card). When its alarm goes
+  off the channel gets "We're on it"; a disk the agent grew gets "Fixed" with what was
+  done; anything it could not fix gets "Not fixed yet: you need to act" with the steps,
+  tagging the person. The agent also posts its own findings there. Set `SLACK_TEAM_ID`
+  after the Slack admin steps in [the onboarding guide](docs/ONBOARDING.md#slack).
 - **Skills** are the folders in `knowledge/skills`; adding a folder makes it
   available in the app after the next deploy.
 - **Sign-in:** a Cognito user pool with invited operators only, their own password

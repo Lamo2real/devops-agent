@@ -244,3 +244,95 @@ def test_alarm_without_instance_dimension_notifies(sent):
     alarm = dr.parse_alarm(event(), ["symptom-"]) | {"instance": ""}
     assert dr.remediate(alarm, CFG, NOW)["action"] == "notified"
     assert sent[0][0] == ""
+
+
+# --- the owner channel in Slack (step 2) -------------------------------------------------
+
+@pytest.fixture
+def slack_sent(monkeypatch):
+    out = []
+    monkeypatch.setattr(dr.slack, "tell_owner", lambda repo, kind, headline, what, todo=None, thread="":
+                        out.append({"repo": repo, "kind": kind, "headline": headline, "text": "\n".join(what),
+                                    "todo": todo or [], "thread": thread}))
+    return out
+
+
+def test_grown_disk_is_reported_fixed_to_the_projects_channel(aws, sent, slack_sent):
+    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"})
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "completed"}]}, {"SnapshotIds": ["snap-1"]})
+    run()
+    msg = slack_sent[0]
+    assert msg["repo"] == "orders-service" and msg["kind"] == "fixed"
+    assert "from 100 GB to 150 GB" in msg["text"] and "62% full" in msg["text"] and "snap-1" in msg["text"]
+    assert msg["thread"].startswith("alarm-")
+
+
+def test_disk_that_could_not_be_grown_asks_the_owner_to_act(aws, sent, slack_sent):
+    expect_up_to_decision(aws, vol_tags={}, owner_tags={"devops-agent-repo": "orders-service"})
+    run()
+    msg = slack_sent[0]
+    assert msg["kind"] == "needs_you" and "could not fix it" in msg["headline"]
+    assert "92% full" in msg["text"] and any("devops-agent-disk-auto-grow=true" in t for t in msg["todo"])
+
+
+def test_disk_outside_every_project_sends_nothing_to_slack(aws, sent, slack_sent):
+    expect_up_to_decision(aws, vol_tags={})
+    run()
+    assert slack_sent == [] and len(sent) == 1  # the e-mail still goes out
+
+
+def test_grown_disk_whose_snapshot_check_failed_is_still_reported_fixed(aws, sent, slack_sent):
+    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"})
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
+    aws["ec2"].add_client_error("describe_snapshots", "RequestLimitExceeded", "slow down")
+    result = run()  # no raise: a retry must not grow the disk again
+    assert result["action"] == "grown" and result["size"] == 150
+    assert [m["kind"] for m in slack_sent] == ["fixed"]
+    assert "Disk grown" in sent[0][1] and "could not be read" in sent[0][2]
+
+
+def test_failed_email_after_growing_does_not_turn_slack_into_not_fixed(aws, monkeypatch, slack_sent):
+    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"})
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "completed"}]}, {"SnapshotIds": ["snap-1"]})
+    from botocore.exceptions import ClientError
+
+    def broken(*a):
+        raise ClientError({"Error": {"Code": "KMSAccessDenied", "Message": "no"}}, "Publish")
+    monkeypatch.setattr(dr, "notify", broken)
+    assert run()["action"] == "grown"
+    assert [m["kind"] for m in slack_sent] == ["fixed"]
+
+
+def test_fixed_message_says_when_there_is_no_backup(aws, sent, slack_sent):
+    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"})
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "error"}]}, {"SnapshotIds": ["snap-1"]})
+    run()
+    assert "no copy from before the change" in slack_sent[0]["text"] and "backup copy was started" not in slack_sent[0]["text"]
+
+
+def test_no_agent_means_no_claim_that_one_is_looking(aws, sent, slack_sent, monkeypatch):
+    monkeypatch.setattr(dr.projects, "agent_for", lambda repo: None)
+    expect_up_to_decision(aws, vol_tags={}, owner_tags={"devops-agent-repo": "orders-service"})
+    run()
+    assert "looking for the cause" not in slack_sent[0]["text"]
+    monkeypatch.setattr(dr.projects, "agent_for", lambda repo: {"name": "Pixel"})
+    expect_up_to_decision(aws, vol_tags={}, owner_tags={"devops-agent-repo": "orders-service"})
+    run()
+    assert "looking for the cause" in slack_sent[1]["text"]
+
+
+def test_the_alarms_own_project_tag_wins_like_in_the_alarm_router(aws, sent, slack_sent, monkeypatch):
+    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
+    monkeypatch.setattr(dr.projects, "_alarm_repo", lambda arn: "orders-service" if arn.endswith(":alarm:symptom-orders-disk") else "")
+    expect_up_to_decision(aws, vol_tags={"devops-agent-repo": "other-repo"})
+    evt = event()
+    evt["resources"] = ["arn:aws:cloudwatch:eu-north-1:123456789012:alarm:symptom-orders-disk"]
+    dr.remediate(dr.parse_alarm(evt, ["symptom-"]), CFG, NOW)
+    assert slack_sent[0]["repo"] == "orders-service"

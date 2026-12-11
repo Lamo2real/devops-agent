@@ -381,3 +381,44 @@ run "disk_remediation_off_by_default" {
     error_message = "Nothing of the disk remediation is created unless DISK_REMEDIATION_ENABLED=true."
   }
 }
+
+run "crew_room_with_slack" {
+  command = plan
+  variables {
+    crew_enabled      = true
+    crew_admin_emails = ["ops@acme.se"]
+    slack_team_id     = "T0123ABCD9"
+  }
+  assert {
+    condition     = aws_iam_role.slack[0].name == "acme-orders-pilot-fn-slack" && aws_iam_role.slack[0].permissions_boundary == "arn:aws:iam::123456789012:policy/acme-orders-pilot-lambda-boundary"
+    error_message = "Amazon Q posts owner messages with its own role, inside the Lambda boundary."
+  }
+  assert {
+    condition     = length(aws_iam_role_policy.crew) == 1 && aws_lambda_function.crew[0].environment[0].variables.SLACK_TEAM_ID == "T0123ABCD9"
+    error_message = "The crew room sets up owner channels in the configured workspace."
+  }
+  assert {
+    condition     = length([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "SlackTopics" && one(st.resources) == "arn:aws:sns:eu-north-1:123456789012:acme-orders-pilot-slack-*"]) == 1
+    error_message = "The crew room may only make and use this project's Slack topics."
+  }
+  assert {
+    condition     = length([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "SlackServiceLinkedRole" && one(one(st.condition).values) == "management.chatbot.amazonaws.com"]) == 1
+    error_message = "The first owner channel creates Amazon Q's service-linked role, and only that one."
+  }
+  assert {
+    condition     = length([for st in data.aws_iam_policy_document.alarm_trigger.statement : st if st.sid == "TellTheOwnerInSlack"]) == 1
+    error_message = "The alarm router tells the owner the agent is on it."
+  }
+}
+
+run "crew_room_without_slack" {
+  command = plan
+  variables {
+    crew_enabled      = true
+    crew_admin_emails = ["ops@acme.se"]
+  }
+  assert {
+    condition     = length(aws_iam_role.slack) == 0 && length([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "SlackTopics"]) == 0
+    error_message = "No Slack resources or rights without SLACK_TEAM_ID."
+  }
+}

@@ -260,6 +260,41 @@ data "aws_iam_policy_document" "lambda_boundary" {
     ]
     resources = [local.table_glob]
   }
+  # Owner channels in Slack (crew room): a topic per channel and an Amazon Q
+  # Developer in chat configuration that posts what lands on it.
+  statement {
+    sid       = "CrewSlackTopics"
+    actions   = ["sns:CreateTopic", "sns:TagResource", "sns:GetTopicAttributes", "sns:Subscribe", "sns:ListSubscriptionsByTopic", "sns:Publish"]
+    resources = ["arn:${local.partition}:sns:${var.aws_region}:${local.account}:${local.name_prefix}-slack-*"]
+  }
+  statement {
+    sid = "CrewSlackChannels"
+    actions = [
+      "chatbot:CreateSlackChannelConfiguration", "chatbot:UpdateSlackChannelConfiguration",
+      "chatbot:DescribeSlackChannelConfigurations", "chatbot:TagResource",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "CrewSlackServiceLinkedRole"
+    actions   = ["iam:CreateServiceLinkedRole"]
+    resources = ["${local.iam}:role/aws-service-role/management.chatbot.amazonaws.com/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:AWSServiceName"
+      values   = ["management.chatbot.amazonaws.com"]
+    }
+  }
+  statement {
+    sid       = "CrewPassSlackRole"
+    actions   = ["iam:PassRole"]
+    resources = ["${local.iam}:role/${local.name_prefix}-fn-slack"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["chatbot.amazonaws.com"]
+    }
+  }
   statement {
     sid       = "CrewSelfInvoke"
     actions   = ["lambda:InvokeFunction"]

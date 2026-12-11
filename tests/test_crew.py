@@ -534,3 +534,123 @@ def test_dynamodb_store_takes_a_repository_with_a_condition():
     table.update_item.side_effect = ClientError({"Error": {"Code": "ThrottlingException", "Message": ""}}, "UpdateItem")
     with pytest.raises(ClientError):
         store.take("REPO", "orders-service", "agent", "a2")
+
+
+# --- owner in Slack, per repository (step 2) -----------------------------------------------
+
+def test_owner_channel_is_checked_and_saved(d):
+    recruit()
+    path = "/api/repos/devops-agent-demo-app/owner"
+    assert call("PUT", path, {"slackChannel": "#ops"})[0] == 400
+    assert call("PUT", path, {"slackChannel": "C0123ABCD9", "slackMention": "bob"})[0] == 400
+    assert call("PUT", path, {"slackMention": "U0456EFGH7"})[0] == 400  # a person needs a channel
+    status, repo, _ = call("PUT", path, {"slackChannel": "c0123abcd9", "slackMention": "u0456efgh7"})
+    assert status == 200 and repo["slackChannel"] == "C0123ABCD9" and repo["slackMention"] == "U0456EFGH7"
+    assert d["devops"].slack_channels == ["C0123ABCD9"]
+    board = call("GET", "/api/board")[1]
+    assert board["slack"]["connected"] and board["repos"][0]["slackChannel"] == "C0123ABCD9"
+    assert call("PUT", "/api/repos/nope/owner", {"slackChannel": "C0123ABCD9"})[0] == 404
+
+
+def test_owner_setup_failure_is_explained(d):
+    from devops_agent_lambdas import slack as slack_mod
+    recruit()
+
+    def refuse(channel):
+        raise slack_mod.SlackSetupError("Slack is not connected yet: set SLACK_TEAM_ID")
+    d["slack_setup"] = refuse
+    status, body, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    assert status == 409 and "SLACK_TEAM_ID" in body["error"]
+    assert not d["store"].get("REPO", "devops-agent-demo-app").get("slackChannel")
+
+
+def test_test_message_goes_to_the_owner_channel(d):
+    recruit()
+    assert call("POST", "/api/repos/devops-agent-demo-app/owner/test")[0] == 409  # no owner yet
+    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7"})
+    assert call("POST", "/api/repos/devops-agent-demo-app/owner/test")[0] == 200
+    channel, body = d["devops"].slack_messages[0]
+    assert channel == "C0123ABCD9" and "test message" in body["content"]["description"]
+
+
+def test_owner_can_be_removed_and_survives_reimport(d):
+    recruit()
+    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    call("POST", "/api/repos", {"name": "devops-agent-demo-app"})
+    assert d["store"].get("REPO", "devops-agent-demo-app")["slackChannel"] == "C0123ABCD9"
+    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": ""})
+    assert status == 200 and repo["slackChannel"] == ""
+
+
+def test_agent_posts_its_findings_in_its_repos_owner_channel(d):
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    fake = d["devops"]
+    fake.calls.clear()
+    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    linked = [c for n, c in fake.calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
+    assert linked and linked[0]["configuration"]["slack"] == {
+        "workspaceId": "T0DEVTEAM1", "workspaceName": "Acme",
+        "transmissionTarget": {"opsOncallTarget": {"channelId": "C0123ABCD9"}}}
+
+    fake.calls.clear()  # a new channel moves the same link
+    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0999ZZZZ9"})
+    moved = [c for n, c in fake.calls if n == "update_association"]
+    assert moved and moved[0]["configuration"]["slack"]["transmissionTarget"]["opsOncallTarget"]["channelId"] == "C0999ZZZZ9"
+    assert "associate_service" not in fake.names()
+
+    fake.calls.clear()  # no owner: the link goes
+    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": ""})
+    assert "disassociate_service" in fake.names()
+    assert "slack" not in d["store"].get("AGENT", agent["id"])["applied"]
+
+
+def test_without_slack_in_devops_agent_the_owner_still_gets_plain_messages(d):
+    d["devops"].slack_registered = False
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    status, _, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    assert status == 200 and not [c for n, c in d["devops"].calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
+
+
+def test_a_slack_problem_never_fails_the_agents_deploy(d):
+    from botocore.exceptions import ClientError
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    fake = d["devops"]
+    real = fake.associate_service
+
+    def refuse_slack(**kw):
+        if kw.get("serviceId") == "svc-slack":
+            raise ClientError({"Error": {"Code": "ValidationException", "Message": "channel not found"}}, "AssociateService")
+        return real(**kw)
+    fake.associate_service = refuse_slack
+    assert call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})[0] == 200
+    saved = d["store"].get("AGENT", agent["id"])
+    assert saved["status"] == "ready" and "slack" not in saved["applied"]
+
+
+def test_slack_registered_later_is_found_without_a_restart(d):
+    d["devops"].slack_registered = False
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    d["devops"].slack_registered = True
+    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0999ZZZZ9"})
+    assert d["store"].get("AGENT", agent["id"])["applied"]["slack"]["channel"] == "C0999ZZZZ9"
+
+
+def test_slack_link_removed_outside_the_app_is_made_again(d):
+    from botocore.exceptions import ClientError
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    fake = d["devops"]
+
+    def gone(**kw):
+        raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "no such association"}}, "UpdateAssociation")
+    fake.update_association = gone
+    fake.calls.clear()
+    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0999ZZZZ9"})
+    assert [c for n, c in fake.calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
+    assert d["store"].get("AGENT", agent["id"])["applied"]["slack"]["channel"] == "C0999ZZZZ9"

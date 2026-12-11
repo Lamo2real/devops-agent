@@ -37,6 +37,7 @@ const ICON = {
   check: '<svg width="14" height="14" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="#111" d="M5 1h1v1H5zM4 2h1v1H4zM3 3h1v1H3zM1 3h1v1H1zM2 4h1v1H2z"/></svg>',
   x: '<svg width="12" height="12" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h1v1H0zM1 1h1v1H1zM2 2h1v1H2zM3 3h1v1H3zM4 4h1v1H4zM4 0h1v1H4zM3 1h1v1H3zM1 3h1v1H1zM0 4h1v1H0z"/></svg>',
   lock: '<svg width="14" height="16" viewBox="0 0 7 8" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M2 0h3v1H2zM1 1h1v2H1zM5 1h1v2H5zM0 3h7v5H0z"/><path fill="#1b1d23" d="M3 5h1v2H3z"/></svg>',
+  bell: '<svg width="14" height="14" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M3 0h1v1H3zM2 1h3v1H2zM1 2h5v3H1zM0 5h7v1H0zM3 6h1v1H3z"/></svg>',
   plus: '<svg width="20" height="20" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M2 0h1v5H2zM0 2h5v1H0z"/></svg>',
 };
 
@@ -459,6 +460,7 @@ function renderRoom() {
       state.selected ? renderSheet() : null,
     ),
     state.importOpen ? renderImport() : null,
+    ownerState.repo ? renderOwner() : null,
   ));
   watchHud();
   if (keepScroll !== undefined) { const body = document.querySelector(".sheet-body"); if (body) body.scrollTop = keepScroll; }
@@ -560,6 +562,13 @@ function renderMap() {
           reviewed ? h("span", { class: "tag review" }, "PR review on") : null,
           here.length ? h("span", { class: "tag full", title: "Each repo can only have one agent" }, "Full") : null)),
       h("div", { class: "platform" }, here.length ? here : h("p", { class: "platform-empty" }, "Free! Drop one agent here")),
+      h("div", { class: `owner-line ${repo.slackChannel ? "" : "missing"}` },
+        repo.slackChannel
+          ? h("span", null, svg(ICON.bell), "Tells ", h("b", { class: "mono" }, repo.slackChannel), repo.slackMention ? [" and ", h("b", { class: "mono" }, repo.slackMention)] : null)
+          : h("span", null, svg(ICON.bell), "Nobody is told in Slack yet"),
+        h("button", { class: "btn ghost small", onclick: () => openOwner(repo.name),
+          "aria-label": `${repo.slackChannel ? "Change" : "Set owner"}: who hears about ${repo.name} in Slack` },
+          repo.slackChannel ? "Change" : "Set owner")),
       h("div", { class: "island-foot" },
         selected && !taken && !(draft?.repos || []).includes(repo.name)
           ? h("button", { class: "btn small", onclick: () => assign(selected.id, repo.name) }, `Send ${selected.name}`)
@@ -938,7 +947,97 @@ function closeImport() {
   document.querySelector(".map-head .btn")?.focus();
 }
 
-window.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.importOpen) closeImport(); });
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (ownerState.repo) closeOwner();
+  else if (state.importOpen) closeImport();
+});
+
+// ------------------------------------------------- owner in Slack (per repository)
+
+// The dialog keeps what is typed itself, so a re-render neither loses nor resurrects it.
+const ownerState = { repo: null, busy: false, error: "", channel: "", mention: "" };
+
+function openOwner(name) {
+  const repo = state.board.repos.find((r) => r.name === name) || {};
+  Object.assign(ownerState, { repo: name, busy: false, error: "", channel: repo.slackChannel || "", mention: repo.slackMention || "" });
+  renderRoom();
+  document.querySelector(".owner-dialog input")?.focus();
+}
+
+function closeOwner() {
+  if (ownerState.busy) return; // the answer belongs to this dialog
+  const name = ownerState.repo;
+  ownerState.repo = null;
+  renderRoom();
+  document.querySelector(`.island[data-repo="${CSS.escape(name || "")}"] .owner-line button`)?.focus();
+}
+
+function renderOwner() {
+  const repo = state.board.repos.find((r) => r.name === ownerState.repo);
+  if (!repo) { ownerState.repo = null; return null; }
+  const connected = state.board.slack?.connected;
+  const save = async (e) => {
+    e.preventDefault();
+    await saveOwner(repo.name, ownerState.channel.trim(), ownerState.mention.trim());
+  };
+  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) closeOwner(); } },
+    h("div", { class: "drawer frame owner-dialog", role: "dialog", "aria-modal": "true", "aria-label": `Who hears about ${repo.name}` },
+      h("header", null, h("h2", null, `Who hears about ${repo.name}?`), h("button", { class: "btn ghost small", onclick: closeOwner }, "Close")),
+      h("form", { class: "drawer-body", onsubmit: save },
+        h("p", null, "When something goes wrong on this repository, we post in one Slack channel: when an agent starts on it, when it is fixed, and when a person has to act."),
+        connected ? null : h("div", { class: "banner", role: "note" },
+          h("p", null, "Slack is not connected yet. Your Slack admin connects it once (see the onboarding guide), then set SLACK_TEAM_ID in project.env.")),
+        h("label", { class: "field" },
+          h("strong", null, "1. Slack channel ID"),
+          h("span", { class: "hint" }, "In Slack, click the channel name, then scroll down in About. It looks like C0123ABCD. Then type /invite @Amazon Q in that channel."),
+          h("input", { class: "input mono", name: "channel", value: ownerState.channel, oninput: (e) => { ownerState.channel = e.target.value; }, placeholder: "C0123ABCD", maxlength: 13,
+            autocomplete: "off", spellcheck: "false", "data-keep": "owner-channel" })),
+        h("label", { class: "field" },
+          h("strong", null, "2. Person to tag when they must act (optional)"),
+          h("span", { class: "hint" }, "In Slack, open their profile, click ⋮, then Copy member ID. It looks like U0123ABCD."),
+          h("input", { class: "input mono", name: "mention", value: ownerState.mention, oninput: (e) => { ownerState.mention = e.target.value; }, placeholder: "U0123ABCD", maxlength: 13,
+            autocomplete: "off", spellcheck: "false", "data-keep": "owner-mention" })),
+        ownerState.error ? h("p", { class: "error-text", role: "alert" }, ownerState.error) : null,
+        h("div", { class: "foot-row" },
+          h("button", { class: "btn go", type: "submit", disabled: ownerState.busy || !connected }, ownerState.busy ? "Saving…" : "Save"),
+          repo.slackChannel ? h("button", { class: "btn", type: "button", disabled: ownerState.busy, onclick: () => testOwner(repo.name) }, "Send test message") : null,
+          repo.slackChannel ? h("button", { class: "btn ghost", type: "button", disabled: ownerState.busy, onclick: () => saveOwner(repo.name, "", "") }, "Tell nobody") : null))));
+}
+
+function focusOwner() {
+  document.querySelector(".owner-dialog input[name=channel]")?.focus();
+}
+
+async function saveOwner(name, channel, mention) {
+  if (ownerState.busy) return;
+  ownerState.busy = true; ownerState.error = ""; renderRoom();
+  try {
+    const repo = await api("PUT", `/api/repos/${encodeURIComponent(name)}/owner`, { slackChannel: channel, slackMention: mention });
+    const i = state.board.repos.findIndex((r) => r.name === name);
+    if (i >= 0) state.board.repos[i] = repo;
+    Object.assign(ownerState, { channel: repo.slackChannel || "", mention: repo.slackMention || "" });
+    const later = !repo.agent || repo.agentRelinked ? ""
+      : channel ? " The agent itself starts posting there after its next Deploy changes."
+        : " The agent itself stops posting there after its next Deploy changes.";
+    toast((channel ? `${name}: news goes to Slack channel ${repo.slackChannel}. Try "Send test message".` : `${name}: nobody is told in Slack any more.`) + later, "good");
+  } catch (e) { if (e.message !== "signed out") ownerState.error = e.message; }
+  ownerState.busy = false;
+  renderRoom();
+  focusOwner();
+}
+
+async function testOwner(name) {
+  if (ownerState.busy) return;
+  ownerState.busy = true; ownerState.error = ""; renderRoom();
+  try {
+    await api("POST", `/api/repos/${encodeURIComponent(name)}/owner/test`);
+    toast("Test message sent. Check the Slack channel: it should be there within a minute.", "good");
+  } catch (e) { if (e.message !== "signed out") ownerState.error = e.message; }
+  ownerState.busy = false;
+  renderRoom();
+  focusOwner();
+}
 
 function renderImport() {
   if (!importState.repos && !importState.loading && !importState.error) loadImportable();

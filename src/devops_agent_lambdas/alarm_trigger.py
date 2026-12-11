@@ -32,7 +32,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import projects
+from . import projects, slack
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -203,6 +203,41 @@ def find_open_task(agent_space_id: str, ref_id: str, window_minutes: int, now: d
     return None
 
 
+def disk_fix_will_answer(alarm: dict[str, Any], prefixes: list[str]) -> bool:
+    """True when the disk fix gets this same alarm and can act on it, so it will post
+    the next message: same name filter as its rule, one disk metric with server and path."""
+    if os.environ.get("DISK_FIX_ENABLED") != "true" or len(alarm["metrics"]) != 1:
+        return False
+    if prefixes and not any(alarm["name"].startswith(p) for p in prefixes):
+        return False
+    metric = ((alarm["metrics"][0] or {}).get("metricStat") or {}).get("metric") or {}
+    dims = metric.get("dimensions") or {}
+    return metric.get("name") == "disk_used_percent" and bool(dims.get("InstanceId")) and bool(dims.get("path"))
+
+
+def tell_working(alarm: dict[str, Any], project: dict[str, Any], prefixes: list[str] | None = None) -> None:
+    """'We're on it' in the repository's owner channel. Never fails the alarm."""
+    try:
+        metric = next((((m.get("metricStat") or {}).get("metric") or {}).get("name", "")
+                       for m in alarm["metrics"] if isinstance(m, dict)), "")
+        owner = slack.owner_of(project["repo"]) or {}
+        # Promise a next message only where one will come.
+        if disk_fix_will_answer(alarm, prefixes or []):
+            waiting = "We post here again when the disk is fixed, or if you need to act."
+        elif owner.get("channel") and project["agent"].get("slackChannel") == owner["channel"]:
+            waiting = f"{project['agent']['name']} posts what it finds here."
+        else:
+            waiting = f"{project['agent']['name']}'s findings are in the AWS DevOps Agent web app."
+        slack.tell_owner(project["repo"], slack.WORKING, f"the alarm *{alarm['name']}* went off.", [
+            f"*What happened:* {slack.plain_reason(alarm['reason'], alarm['reason_data'], metric)}",
+            f"*Who is on it:* {project['agent']['name']}, the agent on this repository, is finding out why "
+            f"and how to fix it. <{console_url(alarm['region'], alarm['name'])}|See the alarm>",
+        ], thread=slack.thread_for(alarm["region"], alarm["account"] or "", alarm["name"], alarm["timestamp"]),
+            waiting=waiting)
+    except Exception:  # noqa: BLE001 - Slack is a courtesy; the investigation already started
+        LOG.warning("could not tell the owner of %s", project.get("repo"), exc_info=True)
+
+
 def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     settings = _settings()
     alarm = parse_alarm_event(event)
@@ -245,5 +280,7 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     response = client().create_backlog_task(**request)
     task = response["task"]
     routed = {"repo": project["repo"], "agent": project["agent"]["name"]} if project else {}
+    if project:
+        tell_working(alarm, project, settings["prefixes"])
     LOG.info(json.dumps({"msg": "investigation started", "alarm": alarm["name"], "taskId": task["taskId"], "status": task["status"], **routed}))
     return {"status": "created", "alarm": alarm["name"], "taskId": task["taskId"], **routed}

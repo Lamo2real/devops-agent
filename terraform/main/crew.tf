@@ -14,7 +14,10 @@
 # -----------------------------------------------------------------------------
 
 locals {
-  crew_count         = var.crew_enabled ? 1 : 0
+  crew_count  = var.crew_enabled ? 1 : 0
+  slack_count = var.crew_enabled && var.slack_team_id != "" ? 1 : 0
+  # One SNS topic per owner channel, made by the crew app; Amazon Q posts what lands on it.
+  slack_topic_glob   = "arn:${local.partition}:sns:${var.aws_region}:${local.account_id}:${local.name_prefix}-slack-*"
   crew_function_name = "${local.name_prefix}-crew"
   crew_function_arn  = "arn:${local.partition}:lambda:${var.aws_region}:${local.account_id}:function:${local.crew_function_name}"
 }
@@ -219,6 +222,54 @@ data "aws_iam_policy_document" "crew" {
     ]
     resources = [aws_dynamodb_table.crew[0].arn]
   }
+  # Owner channels in Slack: a topic per channel, an Amazon Q channel configuration
+  # subscribed to it, and test messages.
+  dynamic "statement" {
+    for_each = local.slack_count == 1 ? [1] : []
+    content {
+      sid       = "SlackTopics"
+      actions   = ["sns:CreateTopic", "sns:TagResource", "sns:GetTopicAttributes", "sns:Subscribe", "sns:ListSubscriptionsByTopic", "sns:Publish"]
+      resources = [local.slack_topic_glob]
+    }
+  }
+  dynamic "statement" {
+    for_each = local.slack_count == 1 ? [1] : []
+    content {
+      sid = "SlackChannels"
+      actions = [
+        "chatbot:CreateSlackChannelConfiguration", "chatbot:UpdateSlackChannelConfiguration",
+        "chatbot:DescribeSlackChannelConfigurations", "chatbot:TagResource",
+      ]
+      resources = ["*"]
+    }
+  }
+  # The first channel configuration in an account creates Amazon Q's service-linked role.
+  dynamic "statement" {
+    for_each = local.slack_count == 1 ? [1] : []
+    content {
+      sid       = "SlackServiceLinkedRole"
+      actions   = ["iam:CreateServiceLinkedRole"]
+      resources = ["arn:${local.partition}:iam::${local.account_id}:role/aws-service-role/management.chatbot.amazonaws.com/*"]
+      condition {
+        test     = "StringEquals"
+        variable = "iam:AWSServiceName"
+        values   = ["management.chatbot.amazonaws.com"]
+      }
+    }
+  }
+  dynamic "statement" {
+    for_each = local.slack_count == 1 ? [1] : []
+    content {
+      sid       = "PassSlackRole"
+      actions   = ["iam:PassRole"]
+      resources = [aws_iam_role.slack[0].arn]
+      condition {
+        test     = "StringEquals"
+        variable = "iam:PassedToService"
+        values   = ["chatbot.amazonaws.com"]
+      }
+    }
+  }
   statement {
     sid       = "RunChatsInTheBackground"
     actions   = ["lambda:InvokeFunction"]
@@ -236,6 +287,26 @@ resource "aws_iam_role_policy" "crew" {
   name   = "crew"
   role   = aws_iam_role.crew[0].id
   policy = data.aws_iam_policy_document.crew[0].json
+}
+
+# Amazon Q Developer in chat applications uses this role for the owner channels. It
+# only posts notifications, so it has no permissions at all.
+data "aws_iam_policy_document" "slack_trust" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["chatbot.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "slack" {
+  count                = local.slack_count
+  name                 = "${local.name_prefix}-fn-slack"
+  description          = "Amazon Q Developer in chat: posts owner messages to Slack (no permissions)"
+  assume_role_policy   = data.aws_iam_policy_document.slack_trust.json
+  permissions_boundary = local.lambda_boundary_arn
 }
 
 resource "aws_cloudwatch_log_group" "crew" {
@@ -274,6 +345,8 @@ resource "aws_lambda_function" "crew" {
       GITHUB_OWNER      = var.github_owner
       GITHUB_OWNER_TYPE = var.github_owner_type
       AGENT_LOCALE      = var.agent_locale
+      SLACK_TEAM_ID     = var.slack_team_id
+      SLACK_ROLE_ARN    = local.slack_count == 1 ? aws_iam_role.slack[0].arn : ""
       LOG_LEVEL         = "INFO"
     }
   }
