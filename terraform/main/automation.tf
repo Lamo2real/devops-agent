@@ -112,6 +112,37 @@ data "aws_iam_policy_document" "alarm_trigger" {
     actions   = ["aidevops:CreateBacklogTask", "aidevops:ListBacklogTasks"]
     resources = [local.agentspace_arn]
   }
+  # Crew room on: an alarm goes to the agent on its project's repository, in that
+  # agent's own Agent Space (only spaces this project's crew room made).
+  dynamic "statement" {
+    for_each = var.crew_enabled ? [1] : []
+    content {
+      sid       = "StartInvestigationsForCrewAgents"
+      actions   = ["aidevops:CreateBacklogTask", "aidevops:ListBacklogTasks"]
+      resources = ["arn:${local.partition}:aidevops:${var.aws_region}:${local.account_id}:agentspace/*"]
+      condition {
+        test     = "StringEquals"
+        variable = "aws:ResourceTag/devops-agent-crew"
+        values   = [local.name_prefix]
+      }
+    }
+  }
+  dynamic "statement" {
+    for_each = var.crew_enabled ? [1] : []
+    content {
+      sid       = "FindTheProject"
+      actions   = ["cloudwatch:ListTagsForResource", "tag:GetResources"]
+      resources = ["*"]
+    }
+  }
+  dynamic "statement" {
+    for_each = var.crew_enabled ? [1] : []
+    content {
+      sid       = "FindTheAgent"
+      actions   = ["dynamodb:GetItem"]
+      resources = [aws_dynamodb_table.crew[0].arn]
+    }
+  }
   statement {
     sid       = "Logs"
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -156,7 +187,12 @@ resource "aws_lambda_function" "alarm_trigger" {
       INVESTIGATION_PRIORITY = var.investigation_priority
       DEDUP_WINDOW_MINUTES   = tostring(var.dedup_window_minutes)
       ALARM_NAME_PREFIXES    = join(",", var.alarm_name_prefixes)
-      LOG_LEVEL              = "INFO"
+      # Crew room on: route every alarm of a project to the agent on its repository.
+      CREW_TABLE_NAME = var.crew_enabled ? aws_dynamodb_table.crew[0].name : ""
+      PROJECT_TAG_KEY = var.project_tag_key
+      # This stack's own alarms (the smoke test) keep going to the main Agent Space.
+      OWN_ALARM_PREFIX = "${var.alarm_name_prefixes[0]}${local.name_prefix}-"
+      LOG_LEVEL        = "INFO"
     }
   }
 
@@ -175,8 +211,14 @@ resource "aws_lambda_function_event_invoke_config" "alarm_trigger" {
 
 resource "aws_cloudwatch_event_rule" "alarm_state" {
   name        = "${local.name_prefix}-alarm-to-investigation"
-  description = "Symptom alarms entering ALARM start an AWS DevOps Agent investigation"
-  event_pattern = jsonencode({
+  description = var.crew_enabled ? "Any alarm entering ALARM; the Lambda passes those of a project to its agent" : "Symptom alarms entering ALARM start an AWS DevOps Agent investigation"
+  # Crew room on: every alarm, of any kind; the Lambda keeps only those that belong
+  # to a project (tag devops-agent-repo) and ignores the rest of the account.
+  event_pattern = var.crew_enabled ? jsonencode({
+    source        = ["aws.cloudwatch"]
+    "detail-type" = ["CloudWatch Alarm State Change"]
+    detail        = { state = { value = ["ALARM"] } }
+    }) : jsonencode({
     source        = ["aws.cloudwatch"]
     "detail-type" = ["CloudWatch Alarm State Change"]
     detail = {

@@ -178,3 +178,210 @@ def test_find_open_task_uses_window(stub):
         "limit": 100, "sortField": "CREATED_AT", "order": "DESC",
     })
     assert at.find_open_task("space-1", "r", 30, now=now) is None
+
+
+# --- projects: an alarm goes only to the agent on its own repository -----------------------
+
+class FakeTags:
+    """cloudwatch + resourcegroupstaggingapi, the calls projects.py makes."""
+
+    def __init__(self, alarm_tags=None, resource_tags=None):
+        self.alarm_tags = alarm_tags or {}
+        self.resource_tags = resource_tags or {}
+        self.asked = []
+
+    def list_tags_for_resource(self, ResourceARN):
+        return {"Tags": [{"Key": k, "Value": v} for k, v in self.alarm_tags.get(ResourceARN, {}).items()]}
+
+    def get_resources(self, ResourceARNList):
+        self.asked.extend(ResourceARNList)
+        return {"ResourceTagMappingList": [
+            {"ResourceARN": arn, "Tags": [{"Key": k, "Value": v} for k, v in self.resource_tags[arn].items()]}
+            for arn in ResourceARNList if arn in self.resource_tags]}
+
+
+class FakeTable:
+    def __init__(self, items):
+        self.items = items
+
+    def get_item(self, Key, ConsistentRead=False):
+        item = self.items.get((Key["pk"], Key["sk"]))
+        return {"Item": item} if item else {}
+
+
+PIXEL = {"name": "Pixel", "repos": ["orders-service"],
+         "applied": {"agentSpaceId": "space-pixel", "monitorAssociationId": "assoc-pixel", "repos": {"orders-service": {}}}}
+
+
+@pytest.fixture
+def crew(monkeypatch):
+    from devops_agent_lambdas import projects
+    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
+    tags = FakeTags()
+    table = FakeTable({("REPO", "orders-service"): {"name": "orders-service", "agent": "a1"}, ("AGENT", "a1"): PIXEL})
+    monkeypatch.setattr(projects, "_CLIENTS", {"cloudwatch": tags, "resourcegroupstaggingapi": tags, "dynamodb": table})
+    return tags, table
+
+
+def expect_create_in(stub, space, association):
+    stub.add_response("list_backlog_tasks", {"tasks": []},
+                      {"agentSpaceId": space, "filter": ANY, "limit": 100, "sortField": "CREATED_AT", "order": "DESC"})
+    now = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)
+    stub.add_response("create_backlog_task", {"task": {
+        "agentSpaceId": space, "taskId": "t-9", "title": "x", "taskType": "INVESTIGATION", "priority": "HIGH",
+        "status": "PENDING_START", "createdAt": now, "updatedAt": now, "version": 1}},
+        {"agentSpaceId": space, "taskType": "INVESTIGATION", "title": ANY, "description": ANY, "priority": "HIGH",
+         "reference": {"system": "CloudWatch", "title": ANY, "referenceId": ANY, "referenceUrl": ANY, "associationId": association},
+         "clientToken": ANY})
+
+
+def disk_event(name="orders-disk-80", **dims):
+    evt = event(name=name)
+    evt["detail"]["configuration"]["metrics"][0]["metricStat"]["metric"] = {
+        "namespace": "CWAgent", "name": "disk_used_percent", "dimensions": dims or {"InstanceId": "i-0abc", "path": "/"}}
+    return evt
+
+
+def test_any_alarm_tagged_with_a_repo_goes_to_its_agent(stub, crew):
+    tags, _ = crew
+    arn = "arn:aws:cloudwatch:eu-north-1:123456789012:alarm:no-prefix-at-all"
+    tags.alarm_tags[arn] = {"devops-agent-repo": "orders-service"}
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    out = at.handler(event(name="no-prefix-at-all"))
+    assert out["status"] == "created" and out["repo"] == "orders-service" and out["agent"] == "Pixel"
+    assert tags.asked == []  # the alarm's own tag is enough
+
+
+def test_alarm_on_a_tagged_resource_goes_to_its_agent(stub, crew):
+    tags, _ = crew
+    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"] = {"devops-agent-repo": "orders-service"}
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    assert at.handler(disk_event())["status"] == "created"
+
+
+def test_the_task_tells_the_agent_its_repository(crew):
+    alarm = at.parse_alarm_event(disk_event())
+    request = at.build_task(alarm, {**at._settings(), "agent_space_id": "space-pixel", "association_id": "assoc-pixel"},
+                            {"repo": "orders-service", "how": "resource tag", "agent": {}})
+    assert "**orders-service**" in request["description"] and request["agentSpaceId"] == "space-pixel"
+
+
+def test_alarm_outside_every_project_is_ignored(crew):
+    out = at.handler(disk_event())  # no stub: nothing may be called on DevOps Agent
+    assert out["status"] == "not-in-project" and "devops-agent-repo" in out["why"]
+
+
+def test_alarm_on_resources_of_two_projects_is_ignored(crew):
+    tags, _ = crew
+    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"] = {"devops-agent-repo": "orders-service"}
+    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:volume/vol-1"] = {"devops-agent-repo": "billing"}
+    out = at.handler(disk_event(InstanceId="i-0abc", VolumeId="vol-1"))
+    assert out["status"] == "not-in-project" and "more than one project" in out["why"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda t: t.items.pop(("REPO", "orders-service")),                            # repo not on the board
+    lambda t: t.items[("REPO", "orders-service")].update(agent=""),                # no agent on it
+    lambda t: t.items[("AGENT", "a1")].update(applied={}),                         # agent never deployed
+    lambda t: t.items[("AGENT", "a1")].update(repos=["billing"]),                  # agent moved away
+])
+def test_project_without_a_deployed_agent_is_ignored(crew, change):
+    tags, table = crew
+    table.items = {k: dict(v) for k, v in table.items.items()}
+    change(table)
+    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
+    assert at.handler(event())["status"] == "no-agent"
+
+
+def test_resource_arns_cover_common_services():
+    from devops_agent_lambdas import projects
+    alarm = {"arn": ALARM_ARN, "region": "eu-north-1", "account": "123456789012", "metrics": [
+        {"metricStat": {"metric": {"dimensions": {"DBInstanceIdentifier": "orders-db"}}}},
+        {"metricStat": {"metric": {"dimensions": {"FunctionName": "orders-api", "Resource": "orders-api"}}}},
+        {"metricStat": {"metric": {"dimensions": {"LoadBalancer": "app/orders/abc"}}}},
+        {"metricStat": {"metric": {"dimensions": {"ClusterName": "prod", "ServiceName": "orders"}}}},
+        {"expression": "m1+m2", "id": "e1"},
+    ]}
+    arns, parents = projects.resource_arns(alarm)
+    assert "arn:aws:ecs:eu-north-1:123456789012:cluster/prod" in parents
+    assert "arn:aws:rds:eu-north-1:123456789012:db:orders-db" in arns
+    assert "arn:aws:lambda:eu-north-1:123456789012:function:orders-api" in arns
+    assert "arn:aws:elasticloadbalancing:eu-north-1:123456789012:loadbalancer/app/orders/abc" in arns
+    assert "arn:aws:ecs:eu-north-1:123456789012:service/prod/orders" in arns
+
+
+def test_without_the_crew_room_prefixes_still_decide(monkeypatch):
+    monkeypatch.delenv("CREW_TABLE_NAME", raising=False)
+    assert at.handler(event(name="other-alarm"))["status"] == "ignored"
+
+
+def test_tag_lookups_match_the_real_aws_apis(monkeypatch):
+    """Stubber checks the request shapes against the real CloudWatch and tagging models."""
+    from devops_agent_lambdas import projects
+    cw = boto3.client("cloudwatch", region_name="eu-north-1")
+    tagging = boto3.client("resourcegroupstaggingapi", region_name="eu-north-1")
+    monkeypatch.setattr(projects, "_CLIENTS", {"cloudwatch": cw, "resourcegroupstaggingapi": tagging})
+    instance = "arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"
+    with Stubber(cw) as s1, Stubber(tagging) as s2:
+        s1.add_response("list_tags_for_resource", {"Tags": []}, {"ResourceARN": ALARM_ARN})
+        s2.add_response("get_resources", {"ResourceTagMappingList": [], "PaginationToken": "p2"}, {"ResourceARNList": [instance]})
+        s2.add_response("get_resources", {"ResourceTagMappingList": [
+            {"ResourceARN": instance, "Tags": [{"Key": "devops-agent-repo", "Value": "orders-service"}]}]},
+            {"ResourceARNList": [instance], "PaginationToken": "p2"})
+        alarm = at.parse_alarm_event(disk_event())
+        alarm["arn"] = ALARM_ARN
+        assert projects.project_of(alarm) == ("orders-service", "resource tag")
+
+
+def test_scaling_alarms_made_by_aws_are_ignored(crew):
+    tags, _ = crew
+    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"] = {"devops-agent-repo": "orders-service"}
+    out = at.handler(disk_event(name="TargetTracking-table/orders-AlarmHigh-1a2b"))
+    assert out["status"] == "ignored" and out["why"] == "managed by AWS"
+
+
+def test_the_service_decides_over_a_shared_cluster(stub, crew):
+    tags, _ = crew
+    tags.resource_tags["arn:aws:ecs:eu-north-1:123456789012:service/prod/orders"] = {"devops-agent-repo": "orders-service"}
+    tags.resource_tags["arn:aws:ecs:eu-north-1:123456789012:cluster/prod"] = {"devops-agent-repo": "platform"}
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    out = at.handler(disk_event(ClusterName="prod", ServiceName="orders"))
+    assert out["status"] == "created" and out["repo"] == "orders-service"
+
+
+def test_a_cluster_decides_when_the_service_has_no_tag(crew):
+    tags, _ = crew
+    tags.resource_tags["arn:aws:ecs:eu-north-1:123456789012:cluster/prod"] = {"devops-agent-repo": "platform"}
+    out = at.handler(disk_event(ClusterName="prod", ServiceName="orders"))
+    assert out["status"] == "no-agent" and out["repo"] == "platform"
+
+
+def test_this_stacks_own_alarms_stay_with_the_main_space(stub, crew, monkeypatch):
+    monkeypatch.setenv("OWN_ALARM_PREFIX", "symptom-acme-pilot-")
+    expect_list(stub, [])
+    now = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)
+    stub.add_response("create_backlog_task", {"task": {
+        "agentSpaceId": "space-1", "taskId": "t-1", "title": "x", "taskType": "INVESTIGATION", "priority": "HIGH",
+        "status": "PENDING_START", "createdAt": now, "updatedAt": now, "version": 1}})
+    assert at.handler(event(name="symptom-acme-pilot-smoke-test"))["status"] == "created"
+
+
+def test_an_alarm_deleted_since_it_fired_is_not_an_error(crew, monkeypatch):
+    from botocore.exceptions import ClientError
+    tags, _ = crew
+
+    def gone(ResourceARN):
+        raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": ""}}, "ListTagsForResource")
+    monkeypatch.setattr(tags, "list_tags_for_resource", gone)
+    assert at.handler(disk_event())["status"] == "not-in-project"
+
+
+def test_missing_permission_is_loud(crew, monkeypatch):
+    from botocore.exceptions import ClientError
+    tags, _ = crew
+
+    def denied(ResourceARN):
+        raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": ""}}, "ListTagsForResource")
+    monkeypatch.setattr(tags, "list_tags_for_resource", denied)
+    with pytest.raises(ClientError):
+        at.handler(disk_event())

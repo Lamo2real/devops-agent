@@ -176,6 +176,9 @@ data "aws_iam_policy_document" "lambda_boundary" {
       "aidevops:ListBacklogTasks",
       "aidevops:GetAccountUsage",
       "cloudwatch:PutMetricData",
+      # Alarm routing: which project (tag devops-agent-repo) an alarm belongs to.
+      "cloudwatch:ListTagsForResource",
+      "tag:GetResources",
       "logs:CreateLogStream",
       "logs:PutLogEvents",
       "sqs:SendMessage",

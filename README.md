@@ -278,6 +278,20 @@ the operators in `CREW_ADMIN_EMAILS`; the deploy output `crew_url` is the addres
   another repository moves it; a repository that already has an agent refuses a
   second one (in the app and in the API). Several agents can work at once, each on
   its own repository with its own skills and orders.
+- **Alarms go to the agent of their project, and nowhere else.** With the crew room on,
+  every CloudWatch alarm is checked, of any kind (CPU, memory, disk, errors, queue
+  depth...). It belongs to a project when the alarm, or what it watches (server,
+  disk, database, function, table, queue, load balancer, cluster...), has the tag
+  `devops-agent-repo=<repository name>`. The one agent on that repository then
+  investigates it in its own Agent Space. An alarm outside every project, or on a
+  repository without a deployed agent, is ignored. Tag everything a repository
+  deploys, in its Terraform:
+
+  ```hcl
+  provider "aws" {
+    default_tags { tags = { "devops-agent-repo" = "orders-service" } }
+  }
+  ```
 - **Skills** are the folders in `knowledge/skills`; adding a folder makes it
   available in the app after the next deploy.
 - **Sign-in:** a Cognito user pool with invited operators only, their own password

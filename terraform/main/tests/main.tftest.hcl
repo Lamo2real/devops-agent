@@ -319,6 +319,18 @@ run "crew_room" {
     condition     = aws_dynamodb_table.crew[0].point_in_time_recovery[0].enabled
     error_message = "The board must be recoverable."
   }
+  assert {
+    condition     = !can(jsondecode(aws_cloudwatch_event_rule.alarm_state.event_pattern).detail.alarmName) && jsondecode(aws_cloudwatch_event_rule.alarm_state.event_pattern).detail.state.value == ["ALARM"]
+    error_message = "With the crew room on, every alarm reaches the router (which keeps only project alarms)."
+  }
+  assert {
+    condition     = aws_lambda_function.alarm_trigger.environment[0].variables.CREW_TABLE_NAME == aws_dynamodb_table.crew[0].name && aws_lambda_function.alarm_trigger.environment[0].variables.PROJECT_TAG_KEY == "devops-agent-repo" && aws_lambda_function.alarm_trigger.environment[0].variables.OWN_ALARM_PREFIX == "symptom-acme-orders-pilot-"
+    error_message = "The router finds the project by its tag and the agent in the crew table."
+  }
+  assert {
+    condition     = length([for st in data.aws_iam_policy_document.alarm_trigger.statement : st if st.sid == "StartInvestigationsForCrewAgents" && one(st.condition).variable == "aws:ResourceTag/devops-agent-crew" && one(one(st.condition).values) == "acme-orders-pilot"]) == 1
+    error_message = "The router may only start tasks in this crew's Agent Spaces."
+  }
 }
 
 run "crew_room_off_by_default" {
@@ -326,6 +338,10 @@ run "crew_room_off_by_default" {
   assert {
     condition     = length(aws_lambda_function.crew) == 0 && length(aws_cognito_user_pool.crew) == 0 && length(aws_dynamodb_table.crew) == 0
     error_message = "Nothing of the crew room is created unless CREW_ENABLED=true."
+  }
+  assert {
+    condition     = aws_lambda_function.alarm_trigger.environment[0].variables.CREW_TABLE_NAME == "" && jsondecode(aws_cloudwatch_event_rule.alarm_state.event_pattern).detail.alarmName[0].prefix == "symptom-"
+    error_message = "Without the crew room, alarms keep going by name prefix to the main Agent Space."
   }
 }
 
