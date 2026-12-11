@@ -411,6 +411,21 @@ run "crew_room_with_slack" {
   }
 }
 
+run "crew_sign_in_pool_is_valid" {
+  command = plan
+  variables {
+    crew_enabled      = true
+    crew_admin_emails = ["ops@acme.se"]
+  }
+  assert {
+    condition = alltrue([
+      for attr in aws_cognito_user_pool.crew[0].user_attribute_update_settings[0].attributes_require_verification_before_update :
+      contains(aws_cognito_user_pool.crew[0].auto_verified_attributes, attr)
+    ])
+    error_message = "Cognito refuses verification-before-update for attributes it does not auto-verify."
+  }
+}
+
 run "code_fixes" {
   command = plan
   variables {

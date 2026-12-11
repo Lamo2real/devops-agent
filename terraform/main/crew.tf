@@ -61,8 +61,10 @@ resource "aws_cognito_user_pool" "crew" {
   count               = local.crew_count
   name                = "${local.name_prefix}-crew"
   username_attributes = ["email"]
-  mfa_configuration   = "ON"
-  deletion_protection = "INACTIVE"
+  # Required by Cognito for attributes_require_verification_before_update below.
+  auto_verified_attributes = ["email"]
+  mfa_configuration        = "ON"
+  deletion_protection      = "INACTIVE"
   # The deploy role may only manage pools carrying this tag (bootstrap stack).
   tags = { "devops-agent-crew" = local.name_prefix }
 
