@@ -3,6 +3,7 @@
 // Lambda serves these files as they are.
 
 import { qrSvg } from "./qr.js";
+import * as fx from "./fx.js";
 
 const $app = document.getElementById("app");
 const $toasts = document.getElementById("toasts");
@@ -40,38 +41,30 @@ const ICON = {
   x: '<svg width="12" height="12" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h1v1H0zM1 1h1v1H1zM2 2h1v1H2zM3 3h1v1H3zM4 4h1v1H4zM4 0h1v1H4zM3 1h1v1H3zM1 3h1v1H1zM0 4h1v1H0z"/></svg>',
   lock: '<svg width="14" height="16" viewBox="0 0 7 8" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M2 0h3v1H2zM1 1h1v2H1zM5 1h1v2H5zM0 3h7v5H0z"/><path fill="#1b1d23" d="M3 5h1v2H3z"/></svg>',
   bell: '<svg width="14" height="14" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M3 0h1v1H3zM2 1h3v1H2zM1 2h5v3H1zM0 5h7v1H0zM3 6h1v1H3z"/></svg>',
+  sound: '<svg width="16" height="14" viewBox="0 0 8 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 2h2v3H0zM2 1h1v5H2zM3 0h1v7H3zM5 2h1v3H5zM6 1h1v1H6zM6 5h1v1H6zM7 2h1v3H7z"/></svg>',
+  mute: '<svg width="16" height="14" viewBox="0 0 8 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 2h2v3H0zM2 1h1v5H2zM3 0h1v7H3zM5 2h1v1H5zM7 2h1v1H7zM6 3h1v1H6zM5 4h1v1H5zM7 4h1v1H7z"/></svg>',
   plus: '<svg width="20" height="20" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M2 0h1v5H2zM0 2h5v1H0z"/></svg>',
 };
 
 function toast(text, kind = "") {
-  const el = h("div", { class: `toast ${kind}` }, text);
+  const face = agentSprite({ size: 28, eyes: kind === "bad" ? "dizzy" : kind === "good" ? "happy" : "square", motion: kind === "good" ? "cheer" : "" });
+  const el = h("div", { class: `toast ${kind}` }, face, h("span", null, text));
   $toasts.append(el);
-  setTimeout(() => el.remove(), kind === "bad" ? 9000 : 4500);
+  // At most three at once; routine news makes room first, so an error stays readable.
+  while ($toasts.children.length > 3) ([...$toasts.children].find((t) => !t.classList.contains("bad")) || $toasts.firstElementChild).remove();
+  setTimeout(() => {
+    if (!el.isConnected) return;
+    if (fx.still()) { el.remove(); return; }
+    el.classList.add("out");
+    el.addEventListener("animationend", () => el.remove(), { once: true });
+    setTimeout(() => el.remove(), 600);
+  }, kind === "bad" ? 9000 : 4500);
 }
 
 // A short low "nope" buzz, made in the browser (no sound files). Only ever played
 // right after the operator drops an agent, so browsers allow it.
-let audio = null;
-function buzz() {
-  try {
-    audio = audio || new AudioContext();
-    const t = audio.currentTime;
-    [[0, 196], [0.13, 147]].forEach(([at, freq]) => {
-      const osc = audio.createOscillator();
-      const gain = audio.createGain();
-      osc.type = "square";
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.0001, t + at);
-      gain.gain.exponentialRampToValueAtTime(0.09, t + at + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.12);
-      osc.connect(gain).connect(audio.destination);
-      osc.start(t + at);
-      osc.stop(t + at + 0.13);
-    });
-  } catch { /* no audio: the shake and the message still explain it */ }
-}
-
-const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const buzz = () => fx.sound("buzz");
+const reducedMotion = fx.still;
 
 function pct(used, limit) { return limit ? Math.min(100, Math.round((used / limit) * 100)) : 0; }
 
@@ -84,25 +77,39 @@ const EYES = {
   hollow: '<g><path d="M10 7h3v1h-3zM10 9h3v1h-3zM10 8h1v1h-1zM12 8h1v1h-1zM19 7h3v1h-3zM19 9h3v1h-3zM19 8h1v1h-1zM21 8h1v1h-1z"/></g>',
 };
 
-function agentSprite({ size = 64, eyes = "square", motion = "idle", ghost = false } = {}) {
+// A stable number from a name, so each agent blinks and glances on its own beat.
+function beat(seed) {
+  let n = 7;
+  for (const ch of String(seed || "")) n = (n * 31 + ch.charCodeAt(0)) % 9973;
+  return n;
+}
+
+function agentSprite({ size = 64, eyes = "square", motion = "idle", ghost = false, seed = "" } = {}) {
   const body = ghost ? "#2f323b" : "#ec7a47";
   const hi = ghost ? "#3a3e48" : "#f59a6b";
   const lo = ghost ? "#262931" : "#b9572c";
   const eyeFill = ghost ? "#4a4e59" : "#111111";
   const height = Math.round((size * 26) / 32);
-  return svg(`
+  const el = svg(`
     <svg class="agent-sprite ${motion}" width="${size}" height="${height}" viewBox="0 0 32 26" shape-rendering="crispEdges" aria-hidden="true">
       <g class="leg-a" fill="${body}"><rect x="8" y="17" width="2" height="7"/><rect x="19" y="17" width="2" height="7"/></g>
       <g class="leg-b" fill="${body}"><rect x="11" y="17" width="2" height="7"/><rect x="22" y="17" width="2" height="7"/></g>
       <g class="body-group">
-        <rect x="2" y="8" width="4" height="4" fill="${body}"/>
-        <rect x="26" y="8" width="4" height="4" fill="${body}"/>
+        <rect class="arm-l" x="2" y="8" width="4" height="4" fill="${body}"/>
+        <rect class="arm-r" x="26" y="8" width="4" height="4" fill="${body}"/>
         <rect x="6" y="2" width="20" height="16" fill="${body}"/>
         <rect x="6" y="2" width="20" height="1" fill="${hi}"/>
         <rect x="6" y="17" width="20" height="1" fill="${lo}"/>
-        <g fill="${eyeFill}">${EYES[eyes] || EYES.square}</g>
+        <g class="look" fill="${eyeFill}">${EYES[eyes] || EYES.square}</g>
       </g>
     </svg>`);
+  if (!ghost) {
+    // Own rhythm per agent: no two blink or glance at the same time.
+    const n = beat(seed);
+    el.style.setProperty("--beat", `-${(n % 50) / 10}s`);
+    el.style.setProperty("--glance", `-${(n % 90) / 10}s`);
+  }
+  return el;
 }
 
 function moodOf(agent) {
@@ -188,6 +195,14 @@ async function refreshTokens() {
 
 const signin = { step: "start", email: "", session: "", secret: "", error: "", busy: false };
 
+// Sound effects on or off, remembered in this browser.
+function soundToggle(rerender) {
+  const on = fx.soundOn();
+  return h("button", { class: "btn ghost small sound-toggle", type: "button", "aria-pressed": String(on), "aria-label": "Sound effects",
+    title: on ? "Sound on" : "Sound off",
+    onclick: () => { fx.setSound(!on); if (!on) fx.sound("pick"); rerender(); } }, svg(on ? ICON.sound : ICON.mute));
+}
+
 function renderStart() {
   const s = signin;
   const err = s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null;
@@ -208,7 +223,7 @@ function renderStart() {
   let body;
   if (s.step === "start") {
     body = h("div", { class: "start-hero" },
-      h("button", { class: "btn go press-start", onclick: () => { s.step = "signin"; renderStart(); } }, "Press start"),
+      h("button", { class: "btn go press-start", onclick: () => { fx.sound("start"); s.step = "signin"; renderStart(); } }, "Press start"),
     );
   } else if (s.step === "signin") {
     body = h("form", { onsubmit: submit(onSignIn) },
@@ -251,9 +266,10 @@ function renderStart() {
     );
   }
 
-  const hero = agentSprite({ size: 112, eyes: s.step === "start" ? "square" : "happy", motion: "idle" });
+  const hero = agentSprite({ size: 112, eyes: s.step === "start" ? "square" : "happy", motion: s.step === "start" ? "idle wave" : "idle", seed: "hero" });
   $app.replaceChildren(h("section", { class: "start" },
     h("div", { class: "start-card frame" },
+      h("div", { class: "start-corner" }, soundToggle(renderStart)),
       h("div", { class: "start-hero" }, hero, h("h1", null, "Crew Room"),
         h("p", null, config?.project ? `${config.project} · AWS DevOps Agent` : "AWS DevOps Agent")),
       body,
@@ -265,7 +281,8 @@ async function handleChallenge(data) {
   if (data.AuthenticationResult) {
     session.save(data.AuthenticationResult, signin.email);
     signin.step = "start";
-    await startRoom();
+    fx.sound("deploy");
+    await startRoom({ wipe: true });
     return;
   }
   signin.session = data.Session;
@@ -377,8 +394,8 @@ const state = {
 const agentById = (id) => state.board?.agents.find((a) => a.id === id);
 
 const takenMessage = (holder, repo) => wantsOf(holder).includes(repo)
-  ? `Oops! ${repo} already has ${holder.name}. Each repo can only have one agent. To swap, drag ${holder.name} back to the barracks and press Deploy changes.`
-  : `Wait! ${holder.name} is still leaving ${repo}. Open ${holder.name}, press Deploy changes, then try again.`;
+  ? `${repo} already has ${holder.name}. Each repo can only have one agent. To swap, drag ${holder.name} back to the barracks and press Deploy changes.`
+  : `${holder.name} is still leaving ${repo}. Open ${holder.name}, press Deploy changes, then try again.`;
 
 // One agent per repository: the other agent that wants or still holds this repo, if any.
 // The selected agent counts with its unsaved draft, exactly as the map draws it.
@@ -420,7 +437,7 @@ function changes(agent, draft) {
 
 // ------------------------------------------------------------------ room
 
-async function startRoom() {
+async function startRoom({ wipe = false } = {}) {
   $app.replaceChildren(h("p", { class: "boot" }, "Opening the crew room…"));
   try {
     state.board = await api("GET", "/api/board");
@@ -428,7 +445,10 @@ async function startRoom() {
     if (e.message !== "signed out") $app.replaceChildren(h("p", { class: "boot" }, `The crew room could not load: ${e.message}`));
     return;
   }
-  renderRoom();
+  // After sign-in the pixel wipe is the entrance; on a reload the room drops in.
+  const show = () => { state.entering = !wipe && !fx.still(); renderRoom(); state.entering = false; };
+  if (wipe) await fx.pixelWipe(show); else show();
+  setTimeout(() => document.querySelector(".room.enter")?.classList.remove("enter"), 1400);
   startPolling();
 }
 
@@ -471,7 +491,7 @@ function renderRoom() {
   const sheetKey = `${state.selected}:${state.tab}`;
   const keepScroll = sheetKey === lastSheetKey ? document.querySelector(".sheet-body")?.scrollTop : undefined;
   lastSheetKey = sheetKey;
-  $app.replaceChildren(h("div", { class: "room" },
+  $app.replaceChildren(h("div", { class: `room ${state.entering ? "enter" : ""}` },
     renderHud(),
     h("div", { class: `stage ${state.selected ? "with-sheet" : ""}` },
       renderBarracks(),
@@ -501,14 +521,16 @@ function renderHud() {
   const meter = (label, m) => m && h("div", { class: "meter" },
     h("div", { class: "row" }, h("span", { class: "label" }, label), h("span", { class: "num" }, `${m.used} / ${m.limit} h`)),
     h("div", { class: "bar", role: "meter", "aria-valuenow": m.used, "aria-valuemax": m.limit, "aria-label": label },
-      h("div", { class: `fill ${pct(m.used, m.limit) > 90 ? "bad" : pct(m.used, m.limit) > 70 ? "warn" : ""}`, style: `width:${pct(m.used, m.limit)}%` })));
+      h("div", { class: `fill ${pct(m.used, m.limit) > 90 ? "bad" : pct(m.used, m.limit) > 70 ? "warn" : ""} ${state.entering ? "grow" : ""}`, style: `width:${pct(m.used, m.limit)}%` })));
+
   return h("header", { class: "hud" },
-    h("div", { class: "brand" }, agentSprite({ size: 36 }),
+    h("div", { class: "brand" }, agentSprite({ size: 36, seed: "brand" }),
       h("div", null, h("h1", null, "Crew Room"), h("span", { class: "label" }, config.project))),
     h("div", { class: "meters" },
       meter("Chat hours this month", u.monthlyAccountOnDemandHours),
       meter("Investigation hours", u.monthlyAccountInvestigationHours)),
     h("div", { class: "who" }, h("span", null, session.email),
+      soundToggle(renderRoom),
       h("button", { class: "btn ghost small", onclick: signOut }, "Sign out")),
   );
 }
@@ -519,14 +541,14 @@ function renderBarracks() {
     const [cls, text] = statusText(agent);
     const mood = moodOf(agent);
     return h("div", {
-      class: `agent-card ${state.selected === agent.id ? "selected" : ""}`,
+      class: `agent-card ${state.selected === agent.id ? "selected" : ""} ${state.spawned === agent.id ? "spawn" : ""}`,
       role: "button", tabindex: 0,
       "aria-label": `${agent.name}, ${text}. Drag onto a repository, or press Enter to open.`,
       dataset: { agent: agent.id },
       onpointerdown: (e) => beginDrag(e, agent.id, null),
       onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(agent.id, "loadout"); } },
     },
-      agentSprite({ size: 72, ...mood }),
+      agentSprite({ size: 72, ...mood, seed: agent.id }),
       h("span", { class: "nametag" }, agent.name),
       h("span", { class: `status-pill ${cls}` }, text));
   });
@@ -562,15 +584,21 @@ function renderMap() {
       if (!deployed && !wanted) continue;
       const pending = deployed !== wanted;
       here.push(h("button", {
-        class: `mini-agent ${pending ? "pending" : ""}`,
+        class: `mini-agent ${pending ? "pending" : ""} ${agent.busy ? "busy" : ""}`,
         "aria-label": `${agent.name} on ${repo.name}${pending ? (wanted ? ", waiting to deploy" : ", leaving after deploy") : ""}`,
         onpointerdown: (e) => beginDrag(e, agent.id, repo.name),
         onkeydown: (e) => { if (e.key === "Enter") select(agent.id, "loadout"); },
-      }, agentSprite({ size: 44, ...moodOf(agent), motion: pending ? "walk" : moodOf(agent).motion }), h("span", { class: "nametag" }, agent.name)));
+        dataset: { mini: agent.id },
+      },
+        agent.busy ? h("span", { class: "think", "aria-hidden": "true" }, h("i"), h("i"), h("i")) : null,
+        agentSprite({ size: 44, ...moodOf(agent), motion: pending ? "walk" : `${moodOf(agent).motion} roam`, seed: agent.id }),
+        h("span", { class: "nametag" }, agent.name)));
     }
     const reviewed = agents.some((a) => a.deployedRepos.includes(repo.name) && a.codeReview);
     const taken = selected ? holderOf(repo.name, selected.id) : null;
-    return h("article", { class: "island", dataset: { repo: repo.name }, "aria-label": `Repository ${repo.name}` },
+    const working = agents.some((a) => (state.deploying === a.id || a.status === "deploying")
+      && (a.deployedRepos.includes(repo.name) || wantsOf(a).includes(repo.name)));
+    return h("article", { class: `island ${working ? "working" : ""} ${state.arrived === repo.name ? "arrive" : ""}`, dataset: { repo: repo.name }, "aria-label": `Repository ${repo.name}` },
       h("div", { class: "island-top" },
         h("div", { class: "title" }, h("h3", null, repo.name),
           repo.url ? h("a", { href: repo.url, target: "_blank", rel: "noopener noreferrer", class: "label" }, "GitHub") : null),
@@ -580,7 +608,7 @@ function renderMap() {
           repo.private ? h("span", { class: "tag" }, "private") : null,
           reviewed ? h("span", { class: "tag review" }, "PR review on") : null,
           here.length ? h("span", { class: "tag full", title: "Each repo can only have one agent" }, "Full") : null)),
-      h("div", { class: "platform" }, here.length ? here : h("p", { class: "platform-empty" }, "Free! Drop one agent here")),
+      h("div", { class: "platform" }, here.length ? here : h("p", { class: "platform-empty" }, "Free · drop one agent here")),
       h("div", { class: `owner-line ${repo.slackChannel ? "" : "missing"}` },
         repo.slackChannel
           ? h("span", null, svg(ICON.bell), "Tells ", h("b", { class: "mono" }, repo.slackChannel), repo.slackMention ? [" and ", h("b", { class: "mono" }, repo.slackMention)] : null)
@@ -628,7 +656,7 @@ function renderSheet() {
   return h("aside", { class: "sheet frame", "aria-label": `Agent ${agent.name}` },
     h("div", { class: "sheet-inner" },
       h("div", { class: "sheet-head" },
-        agentSprite({ size: 64, ...moodOf(agent), motion: state.deploying === agent.id ? "walk" : moodOf(agent).motion }),
+        agentSprite({ size: 64, ...moodOf(agent), motion: state.deploying === agent.id ? "walk" : moodOf(agent).motion, seed: agent.id }),
         h("div", null,
           h("label", { class: "sr", for: "agent-name" }, "Agent name"),
           h("input", { id: "agent-name", class: "name-input", value: draft.name, maxlength: 24, "data-keep": "name",
@@ -754,10 +782,11 @@ function onDragMove(event) {
     drag.moved = true;
     const agent = agentById(drag.agentId);
     drag.ghost = h("div", { class: "drag-ghost" },
-      h("div", { class: "ghost-sign", hidden: true }, "No room!"),
+      h("div", { class: "ghost-sign", hidden: true }, "No room"),
       agentSprite({ size: 84, eyes: "happy", motion: "walk" }), h("div", { class: "nametag" }, agent.name));
     document.body.append(drag.ghost);
     drag.origin.classList.add("lifted");
+    fx.sound("pick");
     document.querySelectorAll(".island").forEach((el) => {
       const holder = holderOf(el.dataset.repo, drag.agentId);
       el.classList.add(holder ? "drop-blocked" : "drop-ready");
@@ -765,6 +794,20 @@ function onDragMove(event) {
     });
   }
   drag.ghost.style.transform = `translate(${event.clientX - 42}px, ${event.clientY - 50}px)`;
+  // Lean into the move, in whole steps, and kick up a speck of dust now and then.
+  const dx = event.clientX - (drag.lastX ?? event.clientX);
+  const dy = event.clientY - (drag.lastY ?? event.clientY);
+  drag.lastX = event.clientX; drag.lastY = event.clientY;
+  if (!reducedMotion()) {
+    drag.lean = Math.max(-12, Math.min(12, (drag.lean || 0) * 0.6 + dx * 0.8));
+    drag.ghost.style.setProperty("--lean", `${Math.round(drag.lean / 6) * 6}deg`);
+    clearTimeout(drag.settle); // stand up straight again once the pointer rests
+    const ghost = drag.ghost;
+    drag.settle = setTimeout(() => { if (drag?.ghost === ghost) { drag.lean = 0; ghost.style.setProperty("--lean", "0deg"); } }, 140);
+  }
+  drag.travel = (drag.travel || 0) + Math.hypot(dx, dy);
+  // dust falls behind the agent, clear of the sprite itself
+  if (drag.travel > 34) { drag.travel = 0; fx.trail(event.clientX - Math.sign(dx || 1) * 48, event.clientY + 18); }
   drag.ghost.style.display = "none";
   const under = document.elementFromPoint(event.clientX, event.clientY);
   drag.ghost.style.display = "";
@@ -838,6 +881,7 @@ function cancelDrag() {
   window.removeEventListener("blur", cancelDrag);
   window.removeEventListener("keydown", onDragKey);
   if (!drag) return;
+  clearTimeout(drag.settle);
   drag.origin.classList.remove("lifted");
   if (drag.ghost && !drag.ending) drag.ghost.remove();
   document.querySelectorAll(".drop-ready, .drop-over, .drop-blocked, .deny-over").forEach((el) => el.classList.remove("drop-ready", "drop-over", "drop-blocked", "deny-over"));
@@ -861,12 +905,28 @@ function assign(agentId, repo) {
   if (state.selected !== agentId) select(agentId);
   if (!state.draft) return;
   const leaving = state.draft.repos.filter((r) => r !== repo);
+  const arriving = !state.draft.repos.includes(repo);
   state.draft.repos = [repo]; // one repository per agent: assigning moves the agent
   state.tab = "loadout";
   renderRoom();
+  if (arriving) landOn(agentId, repo);
   if (!agent.deployedRepos.includes(repo) || leaving.length) {
     toast(`${agent.name} is heading to ${repo}${leaving.length ? ` and leaves ${leaving.join(", ")}` : ""}. Check the skills, then deploy.`);
   }
+}
+
+// The agent drops onto the repository's platform, squashes, and kicks up dust.
+function miniOn(agentId, repo) {
+  return document.querySelector(`.island[data-repo="${CSS.escape(repo)}"] [data-mini="${CSS.escape(agentId)}"]`);
+}
+
+function landOn(agentId, repo) {
+  const el = miniOn(agentId, repo);
+  if (!el) return;
+  fx.sound("land");
+  if (reducedMotion()) return;
+  fx.replay(el, "land");
+  setTimeout(() => { if (el.isConnected) fx.dust(...fx.feet(el.querySelector(".agent-sprite"))); }, 240);
 }
 
 function unassign(agentId, repo) {
@@ -889,7 +949,12 @@ async function onRecruit(event) {
     state.recruiting = false;
     state.recruitBusy = false;
     state.board.agents.push(agent);
+    state.spawned = agent.id;
     select(agent.id, "loadout");
+    state.spawned = null;
+    fx.sound("recruit");
+    const card = document.querySelector(`.agent-card[data-agent="${CSS.escape(agent.id)}"]`);
+    if (card) setTimeout(() => card.isConnected && fx.sparkle(card.getBoundingClientRect(), 14), 300);
     toast(`${agent.name} joined the crew. Drag them onto a repository.`, "good");
   } catch (e) {
     state.recruitBusy = false;
@@ -915,10 +980,28 @@ async function deploy(agentId) {
     state.deploying = null;
     renderRoom();
     document.querySelectorAll(`[data-agent="${agentId}"] .agent-sprite, .sheet-head .agent-sprite`).forEach((s) => s.classList.add("cheer"));
+    celebrateDeploy(updated);
   } catch (e) {
     state.deploying = null;
     if (e.message !== "signed out") toast(e.message, "bad");
     await refreshBoard();
+  }
+}
+
+// The deploy is the big moment: a beam of light drops onto each repository the
+// agent now works on, the agent materialises in it, and confetti flies.
+function celebrateDeploy(agent) {
+  fx.sound("deploy");
+  if (reducedMotion()) return;
+  const minis = agent.deployedRepos.map((repo) => miniOn(agent.id, repo)).filter(Boolean);
+  for (const mini of minis) {
+    fx.beam(mini.closest(".platform").getBoundingClientRect());
+    fx.replay(mini, "materialize");
+    setTimeout(() => { if (mini.isConnected) fx.confetti(...fx.feet(mini.querySelector(".agent-sprite"))); }, 420);
+  }
+  if (!minis.length) {
+    const head = document.querySelector(".sheet-head .agent-sprite");
+    if (head) fx.confetti(...fx.feet(head), 30);
   }
 }
 
@@ -927,6 +1010,9 @@ async function dismiss(agentId) {
   const agent = agentById(agentId);
   try {
     await api("DELETE", `/api/agents/${agentId}`);
+    fx.sound("dismiss");
+    document.querySelectorAll(`.agent-card[data-agent="${CSS.escape(agentId)}"] .agent-sprite, [data-mini="${CSS.escape(agentId)}"] .agent-sprite, .sheet-head .agent-sprite`)
+      .forEach((el) => fx.disintegrate(el));
     state.board.agents = state.board.agents.filter((a) => a.id !== agentId);
     toast(`${agent.name} left the crew.`);
     closeSheet();
@@ -1099,13 +1185,14 @@ async function importRepo(body, button, form) {
     const repo = await api("POST", "/api/repos", body);
     const known = state.board.repos.findIndex((r) => r.name === repo.name);
     if (known >= 0) state.board.repos[known] = { ...state.board.repos[known], ...repo };
-    else state.board.repos.push(repo);
+    else { state.board.repos.push(repo); state.arrived = repo.name; }
     const row = importState.repos?.find((r) => r.name === repo.name);
     if (row) row.imported = true;
     form?.reset();
     toast(`${repo.name} is on the map.`, "good");
   } catch (e) { if (e.message !== "signed out") toast(e.message, "bad"); }
   renderRoom();
+  state.arrived = null;
 }
 
 // ------------------------------------------------------------------ talk
@@ -1130,15 +1217,15 @@ function renderMarkdownLite(text) {
 }
 
 function renderTalk(agent) {
-  const chat = state.chat[agent.id] || { lines: new Map(), busy: false };
+  const chat = state.chat[agent.id] || { lines: new Map(), busy: false, seen: new Set() };
   const lines = [...chat.lines.values()];
   const deployed = Boolean(agent.agentSpaceId);
   const ask = (text) => sendMessage(agent.id, text);
   const quick = ["Give me a health check of your repositories", "What changed in the last 24 hours?", "Review the latest open pull request"];
 
   const dialog = h("div", { class: "dialog", id: "dialog" },
-    lines.length ? lines.map((line) => renderLine(agent, line)) : h("div", { class: "empty-talk" },
-      agentSprite({ size: 72, eyes: deployed ? "square" : "hollow" }),
+    lines.length ? lines.map((line) => renderLine(agent, line, chat)) : h("div", { class: "empty-talk" },
+      agentSprite({ size: 72, eyes: deployed ? "square" : "hollow", seed: agent.id }),
       h("p", null, deployed ? `${agent.name} is listening. Ask for anything: a review, an investigation, a plan.` : `Deploy ${agent.name} first; then you can talk.`)));
 
   return h("div", { class: "sheet-body" },
@@ -1156,20 +1243,21 @@ function renderTalk(agent) {
   );
 }
 
-function renderLine(agent, line) {
+function renderLine(agent, line, chat) {
   const face = line.role === "operator"
     ? h("div", { class: "operator-face", "aria-hidden": "true" }, (line.by || session.email || "?").slice(0, 1).toUpperCase())
-    : agentSprite({ size: 40, eyes: line.role === "system" ? "dizzy" : line.done ? "square" : "happy" });
+    : agentSprite({ size: 40, eyes: line.role === "system" ? "dizzy" : line.done ? "square" : "happy", seed: agent.id });
   const who = line.role === "operator" ? "You" : line.role === "system" ? "Crew room" : agent.name;
   const bubble = h("div", { class: `bubble ${line.role === "agent" && !line.done ? "typing" : ""}` },
     line.text ? renderMarkdownLite(line.text) : line.role === "agent" ? h("span", { class: "hint" }, "Thinking") : "");
-  return h("div", { class: `line ${line.role}`, dataset: { key: line.key } }, face, h("div", null, h("div", { class: "who-tag" }, who), bubble));
+  const fresh = chat?.ready && !chat.seen.has(line.key); // arrived since the chat opened
+  return h("div", { class: `line ${line.role} ${fresh ? "enter" : ""}`, dataset: { key: line.key } }, face, h("div", null, h("div", { class: "who-tag" }, who), bubble));
 }
 
 async function loadChat(agentId) {
   try {
     const data = await api("GET", `/api/agents/${agentId}/messages`);
-    const chat = state.chat[agentId] || (state.chat[agentId] = { lines: new Map(), busy: false });
+    const chat = state.chat[agentId] || (state.chat[agentId] = { lines: new Map(), busy: false, seen: new Set() });
     let changed = data.messages.length !== chat.lines.size;
     for (const m of data.messages) {
       const old = chat.lines.get(m.key);
@@ -1184,6 +1272,8 @@ async function loadChat(agentId) {
       if (field && draftText) field.value = draftText;
       document.getElementById("dialog")?.lastElementChild?.scrollIntoView({ block: "end" });
     }
+    for (const key of chat.lines.keys()) chat.seen.add(key);
+    chat.ready = true;
     clearTimeout(chatTimer);
     if (data.busy && state.selected === agentId && state.tab === "talk") chatTimer = setTimeout(() => loadChat(agentId), 1500);
   } catch (e) { if (e.message !== "signed out") toast(e.message, "bad"); }
@@ -1194,6 +1284,7 @@ let chatTimer = null;
 async function sendMessage(agentId, text) {
   const agent = agentById(agentId);
   try {
+    fx.sound("send");
     await api("POST", `/api/agents/${agentId}/messages`, { text });
     agent.busy = true;
     await loadChat(agentId);
@@ -1225,6 +1316,9 @@ function startPolling() {
 function stopPolling() { clearInterval(boardTimer); clearTimeout(chatTimer); }
 
 // ------------------------------------------------------------------ boot
+
+// Ambient loops (stars, idle agents) rest while the tab is hidden.
+document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("asleep", document.hidden));
 
 (async function boot() {
   try {

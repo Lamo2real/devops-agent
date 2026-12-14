@@ -138,8 +138,14 @@ p { margin: 0; }
 
 .agent-sprite { display: block; image-rendering: pixelated; overflow: visible; }
 .agent-sprite .body-group { transform-box: fill-box; }
-.agent-sprite.idle .body-group { animation: bob 1.6s steps(2) infinite; }
-.agent-sprite .eyes { transform-box: fill-box; transform-origin: center; animation: blink 5s steps(1) infinite; }
+.agent-sprite.idle .body-group { animation: bob 1.6s steps(2) infinite; animation-delay: var(--beat, 0s); }
+.agent-sprite .eyes { transform-box: fill-box; transform-origin: center; animation: blink 5s steps(1) infinite; animation-delay: var(--beat, 0s); }
+/* every few seconds the eyes glance left, then right: each agent on its own beat */
+.agent-sprite .look { animation: glance 9s steps(1) infinite; animation-delay: var(--glance, 0s); }
+.agent-sprite.cheer .arm-l, .agent-sprite.cheer .arm-r { animation: arms-up 0.5s steps(2) 3; }
+.agent-sprite.wave .arm-r { animation: wave 0.9s steps(2) infinite; }
+/* an agent on duty hops on its platform now and then */
+.agent-sprite.roam { animation: roam 11s steps(1) infinite; animation-delay: var(--glance, 0s); transform-origin: 50% 100%; }
 .agent-sprite.walk .leg-a { animation: step 0.3s steps(1) infinite; }
 .agent-sprite.walk .leg-b { animation: step 0.3s steps(1) infinite reverse; }
 .agent-sprite.walk .body-group { animation: bob 0.3s steps(2) infinite; }
@@ -148,13 +154,18 @@ p { margin: 0; }
 @keyframes blink { 0%, 96% { transform: scaleY(1); } 97%, 99% { transform: scaleY(0.15); } }
 @keyframes step { 0% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
 @keyframes hop { 50% { transform: translateY(-5px); } }
+@keyframes glance { 0%, 70% { transform: translateX(0); } 72%, 76% { transform: translateX(-1px); } 78%, 82% { transform: translateX(1px); } 84% { transform: translateX(0); } }
+@keyframes arms-up { 50% { transform: translateY(-5px); } }
+@keyframes wave { 50% { transform: translateY(-4px); } }
+@keyframes roam { 0%, 92% { transform: translateY(0); } 93%, 95% { transform: translateY(-2px); } 96% { transform: none; } } /* a small stretch, not a bounce */
 
 /* --- sign in ---------------------------------------------------------------------- */
 
 .start {
   min-height: 100vh; display: grid; place-items: center; padding: 32px 20px;
 }
-.start-card { width: min(440px, 100%); padding: 32px 28px 28px; display: grid; gap: 22px; }
+.start-card { position: relative; width: min(440px, 100%); padding: 32px 28px 28px; display: grid; gap: 22px; }
+.start-corner { position: absolute; top: 12px; right: 12px; }
 .start-hero { display: grid; justify-items: center; gap: 14px; text-align: center; }
 .start-hero h1 { font-size: 34px; color: var(--bone); }
 .start-hero p { color: var(--dim); }
@@ -266,7 +277,7 @@ p { margin: 0; }
 /* one agent per repo: a taken repo says no while an agent is dragged */
 .island.drop-blocked { border-color: #6b3a35; }
 .island.drop-blocked > :not(.taken-stamp) { opacity: 0.4; }
-.island.deny-over { border-color: var(--bad); box-shadow: 0 var(--px) 0 #7a2c24, 0 24px 40px rgb(255 116 102 / 0.2); }
+.island.deny-over { border-color: var(--bad); box-shadow: 0 var(--px) 0 #7a2c24, 0 24px 40px rgb(0 0 0 / 0.45); }
 .island.deny-over .platform { border-bottom-color: #7a2c24; }
 .island.deny-over .mini-agent .agent-sprite .body-group { animation: shake 0.45s steps(6) infinite; }
 .taken-stamp {
@@ -290,7 +301,7 @@ p { margin: 0; }
 .agent-sprite.shake-once .body-group { animation-iteration-count: 2; }
 @keyframes shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-2px); } 40% { transform: translateX(2px); } 60% { transform: translateX(-2px); } 80% { transform: translateX(2px); } }
 @keyframes stamp { from { transform: rotate(-6deg) scale(1.4); } }
-.island.drop-over { border-color: var(--agent); transform: translateY(-4px); box-shadow: 0 var(--px) 0 var(--agent-lo), 0 24px 40px rgb(236 122 71 / 0.18); }
+.island.drop-over { border-color: var(--agent); transform: translateY(-4px); box-shadow: 0 var(--px) 0 var(--agent-lo), 0 24px 40px rgb(0 0 0 / 0.45); }
 .island.drop-over .platform { border-bottom-color: var(--agent-lo); }
 .mini-agent {
   display: grid; justify-items: center; gap: 2px; background: none; border: 0; padding: 0 2px; cursor: pointer;
@@ -310,6 +321,7 @@ p { margin: 0; }
   filter: drop-shadow(0 10px 0 rgb(0 0 0 / 0.35));
 }
 .drag-ghost .nametag { margin: 4px auto 0; width: max-content; }
+.drag-ghost .agent-sprite { transform: rotate(var(--lean, 0deg)); transform-origin: 50% 100%; transition: transform 90ms steps(2); }
 
 /* agent sheet */
 .sheet { position: sticky; top: calc(var(--hud-h) + var(--s1)); }
@@ -428,6 +440,7 @@ p { margin: 0; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  .drag-ghost .agent-sprite { transform: none; }
 }
 
 /* owner in Slack, per repository */
@@ -438,3 +451,129 @@ p { margin: 0; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.02em; }
 .owner-dialog .field strong { font: 700 13px/1.2 var(--display); text-transform: uppercase; }
 .owner-dialog .foot-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+
+/* --- pixel motion ------------------------------------------------------------------ */
+/* Every move snaps in whole steps (steps()), like the sprites themselves. */
+
+.fx-layer { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 300; pointer-events: none; image-rendering: pixelated; }
+.fx-layer.blocking { pointer-events: auto; cursor: progress; }
+
+/* the deploy beam: a striped column of light that drops in and narrows out */
+.beam {
+  position: fixed; z-index: 250; pointer-events: none; transform-origin: 50% 0;
+  background: repeating-linear-gradient(to bottom, rgb(245 154 107 / 0.55) 0 8px, rgb(236 122 71 / 0.22) 8px 16px);
+  box-shadow: inset 4px 0 0 rgb(239 232 220 / 0.5), inset -4px 0 0 rgb(239 232 220 / 0.5);
+  mix-blend-mode: screen; animation: beam 900ms steps(9) forwards;
+}
+@keyframes beam {
+  0% { transform: scale(0.25, 0); opacity: 1; }
+  30% { transform: scale(1, 1); opacity: 1; }
+  70% { transform: scale(0.6, 1); opacity: 0.9; }
+  100% { transform: scale(0.08, 1); opacity: 0; }
+}
+
+/* landing: the agent drops onto the platform, squashes, settles */
+.mini-agent { position: relative; transform-origin: 50% 100%; }
+.mini-agent.land { animation: land 420ms steps(7); }
+@keyframes land {
+  0% { transform: translateY(-56px) scaleY(1.12); opacity: 0.4; }
+  50% { transform: translateY(0) scale(1.18, 0.78); opacity: 1; }
+  72% { transform: translateY(-4px) scale(0.94, 1.06); }
+  100% { transform: none; }
+}
+/* deploy: the agent builds up from the top down inside the beam */
+.mini-agent.materialize .agent-sprite { animation: materialize 640ms steps(8); }
+@keyframes materialize {
+  0% { clip-path: inset(0 0 100% 0); filter: brightness(3); }
+  60% { filter: brightness(1.8); }
+  100% { clip-path: inset(0 0 0 0); filter: none; }
+}
+/* a new recruit builds up from the floor */
+.agent-card.spawn .agent-sprite { animation: spawn 700ms steps(8); }
+.agent-card.spawn .nametag, .agent-card.spawn .status-pill { animation: rise 300ms steps(3) 500ms both; }
+@keyframes spawn {
+  0% { clip-path: inset(100% 0 0 0); filter: brightness(3); }
+  70% { filter: brightness(1.6); }
+  100% { clip-path: inset(0 0 0 0); filter: none; }
+}
+/* a freshly imported repository rises onto the map */
+.island.arrive { animation: rise 420ms steps(6); }
+@keyframes rise { from { transform: translateY(16px); opacity: 0; } }
+
+/* where a dragged agent will land: a bouncing pixel arrow */
+.island.drop-over .platform::before {
+  content: ""; position: absolute; left: 50%; top: 2px; width: 20px; height: 12px; margin-left: -10px;
+  background: var(--agent); clip-path: polygon(0 0, 100% 0, 100% 34%, 70% 34%, 70% 67%, 50% 100%, 30% 67%, 30% 34%, 0 34%);
+  animation: pad 0.5s steps(2) infinite;
+}
+@keyframes pad { 50% { transform: translateY(6px); } }
+
+/* deploying: hazard tape marches along the platform edge */
+.island.working .platform::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -12px; height: 12px;
+  background: repeating-linear-gradient(90deg, var(--warn) 0 12px, #3b3f4a 12px 24px);
+  animation: march 0.6s steps(6) infinite;
+}
+@keyframes march { to { background-position: 24px 0; } } /* 4px a step: the tape travels */
+
+/* thinking: three dots in a speech bubble over the agent's head */
+.think {
+  position: absolute; top: -16px; right: -8px; display: flex; gap: 3px; padding: 4px 5px;
+  background: var(--bone); box-shadow: 0 3px 0 #8b867c; z-index: 1;
+}
+.think::after { content: ""; position: absolute; left: 4px; bottom: -6px; width: 4px; height: 3px; background: var(--bone); }
+.think i { width: 4px; height: 4px; background: var(--ink); animation: dot 0.9s steps(1) infinite; }
+.think i:nth-child(2) { animation-delay: 0.3s; }
+.think i:nth-child(3) { animation-delay: 0.6s; }
+@keyframes dot { 0%, 100% { opacity: 0.25; } 33% { opacity: 1; } 66% { opacity: 0.25; } }
+
+/* opening the room: HUD first, then the crew and the map drop into place */
+.room.enter .hud { animation: drop-in 300ms steps(4) both; }
+.room.enter .barracks, .room.enter .map-head { animation: drop-in 360ms steps(5) 120ms both; }
+.room.enter .roster > *, .room.enter .islands > * { animation: drop-in 360ms steps(5) both; animation-delay: 240ms; }
+.room.enter .roster > :nth-child(2), .room.enter .islands > :nth-child(2) { animation-delay: 300ms; }
+.room.enter .roster > :nth-child(3), .room.enter .islands > :nth-child(3) { animation-delay: 360ms; }
+.room.enter .roster > :nth-child(4), .room.enter .islands > :nth-child(4) { animation-delay: 420ms; }
+.room.enter .roster > :nth-child(n+5), .room.enter .islands > :nth-child(n+5) { animation-delay: 480ms; }
+@keyframes drop-in { from { transform: translateY(-12px); opacity: 0; } }
+.meter .fill.grow { transform-origin: 0 50%; animation: grow 720ms steps(12) 300ms both; }
+@keyframes grow { from { transform: scaleX(0); } }
+
+/* chat: a new line types itself out, a block at a time */
+.line.enter .bubble { animation: type-in 420ms steps(7) both; }
+.line.enter > :first-child { animation: rise 240ms steps(3) both; }
+@keyframes type-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+
+/* toasts: a face that matches the news, and a stepped exit */
+.toast { display: flex; align-items: center; gap: 12px; }
+.toast > .agent-sprite { flex: none; }
+.toast.out { animation: toast-out 220ms steps(3) forwards; }
+@keyframes toast-out { to { transform: translateX(24px); opacity: 0; } }
+
+/* sound switch in the HUD */
+.sound-toggle { width: var(--control-sm); padding: 0; }
+.sound-toggle[aria-pressed="false"] { color: var(--cloud); }
+
+/* night sky: some stars twinkle, and now and then one shoots past */
+.twinkle {
+  position: absolute; inset: 0;
+  background-image: radial-gradient(circle, #efe8dc 0 2px, transparent 3px), radial-gradient(circle, #aaa498 0 1px, transparent 2px);
+  background-size: 410px 290px, 230px 370px; background-position: 140px 60px, 30px 200px;
+  animation: twinkle 3.2s steps(2) infinite; opacity: 0.6;
+}
+.twinkle.t2 { background-size: 330px 410px, 290px 250px; background-position: 260px 160px, 180px 20px; animation-duration: 4.4s; animation-delay: -1.7s; }
+@keyframes twinkle { 50% { opacity: 0.08; } }
+.shooting {
+  position: absolute; top: 9vh; left: 72vw; width: 4px; height: 4px; background: var(--bone);
+  box-shadow: 4px -4px 0 rgb(239 232 220 / 0.7), 8px -8px 0 rgb(239 232 220 / 0.45), 12px -12px 0 rgb(239 232 220 / 0.25), 16px -16px 0 rgb(239 232 220 / 0.1);
+  opacity: 0; animation: shoot 23s linear infinite 6s;
+}
+@keyframes shoot {
+  0%, 96% { transform: translate(0, 0); opacity: 0; }
+  96.2% { opacity: 1; }
+  99.6% { transform: translate(-34vw, 34vw); opacity: 1; }
+  100% { transform: translate(-36vw, 36vw); opacity: 0; }
+}
+
+/* a hidden tab rests: no loops run where nobody can see them */
+html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-state: paused !important; }
