@@ -130,6 +130,14 @@ def test_qr_code_script_is_served_as_a_module(d):
     assert 'import { qrSvg } from "./qr.js"' in app
 
 
+def test_effects_script_is_served_as_a_module(d):
+    status, js, headers = call("GET", "/fx.js", token=None)
+    assert status == 200 and "export function confetti" in js and "export async function pixelWipe" in js
+    assert headers["Content-Type"].startswith("text/javascript")
+    status, app, _ = call("GET", "/app.js", token=None)
+    assert 'import * as fx from "./fx.js"' in app
+
+
 def test_static_files_cannot_escape_the_web_folder(d):
     status, html, _ = call("GET", "/../agents.py", token=None)
     assert status == 200 and "<!doctype html>" in html.lower()
