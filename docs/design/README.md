@@ -2,7 +2,7 @@
 
 | File | What |
 | --- | --- |
-| [room-dimensions.html](room-dimensions.html) | Dimensional drawing of the crew room layout (UI-ROOM-001): every spacing, size and offset as a code, with its variable in `styles.css` |
+| [room-dimensions.html](room-dimensions.html) | Dimensional drawing of the crew room layout (UI-ROOM-001, rev C, light theme): every spacing, size, radius and offset as a code, with its variable in `styles.css` |
 | [room-dimensions-motion.html](room-dimensions-motion.html) | The same sheet as a ~10 s film; `?t=4.5` freezes a frame |
 | [room-dimensions-motion.mp4](room-dimensions-motion.mp4) | Rendered film, 1920×1080, 30 fps |
 
@@ -24,16 +24,26 @@ The drawings open from disk in any browser; the film needs JavaScript.
 
 ## Crew room design system
 
-Everything lives at the top of `styles.css`; components below it use only these tokens.
+Everything lives at the top of `styles.css`; components below it use only these tokens. The look is a warm
+light theme for everyday people: soft shapes, gentle depth, plain words. The orange block creature (pixel
+art, crisp edges) is the one pixel thing left, with the logo.
 
 | Group | Tokens | Rule |
 | --- | --- | --- |
-| Type | `--t-xs` 12, `--t-sm` 13, `--t-md` 15, `--t-lg` 17, `--t-xl` 20, `--t-2xl` 24, `--t-3xl` 32 | Inter for anything read for more than a glance; Silkscreen (pixel) for names, headings, buttons and tags, never below 12px |
+| Type | `--t-xs` 12, `--t-sm` 13, `--t-md` 15, `--t-lg` 17, `--t-xl` 20, `--t-2xl` 24, `--t-3xl` 32 | Inter for all text; Silkscreen only for the logo and the start-screen title |
 | Space | `--sp-1` to `--sp-7` (4, 8, 12, 16, 24, 32, 48) | A 4px grid; the drawing's `--s1`, `--s2`, `--s3` stay as the layout edges |
-| Colour | `--night*` surfaces, `--stone*` lines, `--bone` / `--dim` / `--cloud` text, `--agent*` accent, `--go`, `--warn*`, `--bad*` | Text is at least 4.5:1 on every surface (quietest is `--cloud`, 5.7:1 on `--night-2`) |
-| Motion | `steps()` for sprites and pixel effects, `--ease-out` for layout | Everything stops under `prefers-reduced-motion`; sound is off until the operator turns it on |
+| Colour | `--night` page, `--night-2` cards, `--night-3` raised, `--stone*` lines, `--bone` / `--dim` / `--cloud` text, `--agent*` orange, `--go`, `--warn*`, `--bad*` | Text is at least 4.5:1 on every surface (`--agent-text` for orange text, `--cloud` is 5.9:1 on white) |
+| Shape | `--r-sm` 8, `--r-md` 12, `--r-lg` 20, `--r-pill` 99; `--shadow-1`, `--shadow-2` | Two soft shadow layers, no hard edges |
+| Motion | `--ease`, `--spring`, `--dur-1` 140 ms, `--dur-2` 240 ms, `--dur-3` 420 ms | Transform and opacity only; everything stops under `prefers-reduced-motion`; sound is off until the person turns it on |
 
-States every control has: rest, hover, `:focus-visible` (3px orange outline), active (presses 4px), disabled (50%, no pointer),
-loading (`.loading`: label kept, pixel bar marches, no layout shift) and error (`aria-invalid`, `.banner.bad`, `.error-text`).
-Empty and failed screens use one component (`stateCard` in `app.js`: faded agent, title, one sentence, one action).
-Touch devices (`pointer: coarse`) get 44px targets. Fonts are served by the Lambda from `web/fonts/` (see its README).
+States every control has: rest, hover (lifts 1px), `:focus-visible` (3px orange outline), active (presses),
+disabled (50%), loading (`.loading`: label kept, a bar slides under it, no layout shift) and error
+(`aria-invalid`, `.banner.bad`, `.error-text`). Empty and failed screens use one component (`stateCard` in
+`app.js`: faded helper, title, one sentence, one action). Touch devices (`pointer: coarse`) get 44px targets.
+Fonts are served by the Lambda from `web/fonts/` (see its README).
+
+## Wording
+
+People see helpers, projects, "what it can do", Start and Save changes, and amounts as words ("Plenty left"), never
+agents, repositories, skills, deploy or hour counters. The API's technical names stay behind "Technical details",
+and `copy.js` translates server messages into plain sentences.
