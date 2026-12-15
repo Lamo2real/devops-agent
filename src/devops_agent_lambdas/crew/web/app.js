@@ -430,13 +430,18 @@ const holderOf = (repo, exceptId) => state.board?.agents.find((a) => a.id !== ex
 function select(id, tab) {
   const agent = agentById(id);
   if (!agent) return;
-  if (state.selected !== id) {
+  const opening = state.selected !== id;
+  if (opening) {
     state.selected = id;
     state.draft = { name: agent.name, skills: [...agent.skills], orders: agent.orders, codeReview: agent.codeReview, repos: [...agent.repos] };
     state.dismissArm = false;
   }
   if (tab) state.tab = tab;
   renderRoom();
+  // One column on a phone: bring the sheet into view instead of leaving it below the map.
+  if (opening && window.matchMedia("(max-width: 860px)").matches) {
+    document.querySelector(".sheet")?.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+  }
   if (state.tab === "talk") loadChat(id);
 }
 

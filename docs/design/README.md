@@ -21,3 +21,19 @@ docs/design/render_motion.sh
 ```
 
 The drawings open from disk in any browser; the film needs JavaScript.
+
+## Crew room design system
+
+Everything lives at the top of `styles.css`; components below it use only these tokens.
+
+| Group | Tokens | Rule |
+| --- | --- | --- |
+| Type | `--t-xs` 12, `--t-sm` 13, `--t-md` 15, `--t-lg` 17, `--t-xl` 20, `--t-2xl` 24, `--t-3xl` 32 | Inter for anything read for more than a glance; Silkscreen (pixel) for names, headings, buttons and tags, never below 12px |
+| Space | `--sp-1` to `--sp-7` (4, 8, 12, 16, 24, 32, 48) | A 4px grid; the drawing's `--s1`, `--s2`, `--s3` stay as the layout edges |
+| Colour | `--night*` surfaces, `--stone*` lines, `--bone` / `--dim` / `--cloud` text, `--agent*` accent, `--go`, `--warn*`, `--bad*` | Text is at least 4.5:1 on every surface (quietest is `--cloud`, 5.7:1 on `--night-2`) |
+| Motion | `steps()` for sprites and pixel effects, `--ease-out` for layout | Everything stops under `prefers-reduced-motion`; sound is off until the operator turns it on |
+
+States every control has: rest, hover, `:focus-visible` (3px orange outline), active (presses 4px), disabled (50%, no pointer),
+loading (`.loading`: label kept, pixel bar marches, no layout shift) and error (`aria-invalid`, `.banner.bad`, `.error-text`).
+Empty and failed screens use one component (`stateCard` in `app.js`: faded agent, title, one sentence, one action).
+Touch devices (`pointer: coarse`) get 44px targets. Fonts are served by the Lambda from `web/fonts/` (see its README).
