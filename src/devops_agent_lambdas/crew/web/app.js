@@ -48,7 +48,7 @@ const ICON = {
 
 function toast(text, kind = "") {
   const face = agentSprite({ size: 28, eyes: kind === "bad" ? "dizzy" : kind === "good" ? "happy" : "square", motion: kind === "good" ? "cheer" : "" });
-  const el = h("div", { class: `toast ${kind}` }, face, h("span", null, text));
+  const el = h("div", { class: `toast ${kind}`, role: kind === "bad" ? "alert" : null }, face, h("span", null, text));
   $toasts.append(el);
   // At most three at once; routine news makes room first, so an error stays readable.
   while ($toasts.children.length > 3) ([...$toasts.children].find((t) => !t.classList.contains("bad")) || $toasts.firstElementChild).remove();
@@ -65,6 +65,30 @@ function toast(text, kind = "") {
 // right after the operator drops an agent, so browsers allow it.
 const buzz = () => fx.sound("buzz");
 const reducedMotion = fx.still;
+
+// Loading shows the room's real geometry, so nothing moves when the board arrives.
+function skeleton() {
+  const bones = (n, cls) => Array.from({ length: n }, () => h("div", { class: `bone ${cls}` }));
+  return h("div", { class: "room skeleton", "aria-busy": "true" },
+    h("header", { class: "hud" }, h("div", { class: "bone t" }), h("div", { class: "meters" }, bones(2, "m")), h("div")),
+    h("div", { class: "stage" },
+      h("aside", { class: "barracks frame" }, h("div", { class: "roster" }, bones(2, "card"))),
+      h("section", { class: "map" }, h("div", { class: "islands" }, bones(2, "island-bone")))),
+    h("p", { class: "sr", role: "status" }, "Opening the crew room…"));
+}
+
+// One shape for every empty or failed state: a faded agent, one sentence, one action.
+function stateCard({ title, text, action, eyes = "hollow", wide = false, tone = "" }) {
+  return h("div", { class: `empty-state ${wide ? "wide" : ""} ${tone}`, role: tone === "bad" ? "alert" : null },
+    agentSprite({ size: 64, eyes, ghost: true }),
+    h("h3", null, title), text ? h("p", null, text) : null, action);
+}
+
+function showBootError(title, text, retry) {
+  $app.replaceChildren(h("div", { class: "boot-error" },
+    stateCard({ title, text, eyes: "dizzy", tone: "bad", action: h("button", { class: "btn go", onclick: retry }, "Try again") })));
+  $app.querySelector(".boot-error .btn")?.focus();
+}
 
 function pct(used, limit) { return limit ? Math.min(100, Math.round((used / limit) * 100)) : 0; }
 
@@ -232,7 +256,7 @@ function renderStart() {
       h("label", { class: "field" }, h("span", { class: "label" }, "Password"),
         h("input", { class: "input", name: "password", type: "password", autocomplete: "current-password", required: true })),
       err,
-      h("button", { class: "btn go", type: "submit", disabled: s.busy }, s.busy ? "Checking…" : "Sign in"),
+      h("button", { class: `btn go ${s.busy ? "loading" : ""}`, type: "submit", "aria-disabled": s.busy ? "true" : null }, s.busy ? "Checking…" : "Sign in"),
       h("p", { class: "hint" }, "First time? Use the temporary password from your invitation e-mail."),
     );
   } else if (s.step === "newpw") {
@@ -241,7 +265,7 @@ function renderStart() {
       h("label", { class: "field" }, h("span", { class: "label" }, "New password"),
         h("input", { class: "input", name: "password", type: "password", autocomplete: "new-password", minlength: 12, required: true, autofocus: true })),
       err,
-      h("button", { class: "btn go", type: "submit", disabled: s.busy }, s.busy ? "Saving…" : "Save password"),
+      h("button", { class: `btn go ${s.busy ? "loading" : ""}`, type: "submit", "aria-disabled": s.busy ? "true" : null }, s.busy ? "Saving…" : "Save password"),
     );
   } else if (s.step === "mfasetup") {
     const uri = `otpauth://totp/${encodeURIComponent(`Crew Room (${config.project})`)}:${encodeURIComponent(s.email)}?secret=${s.secret}&issuer=${encodeURIComponent("Crew Room")}`;
@@ -255,14 +279,14 @@ function renderStart() {
       h("label", { class: "field" }, h("span", { class: "label" }, "6-digit code from the app"),
         h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus: true })),
       err,
-      h("button", { class: "btn go", type: "submit", disabled: s.busy }, s.busy ? "Checking…" : "Turn on two-step sign-in"),
+      h("button", { class: `btn go ${s.busy ? "loading" : ""}`, type: "submit", "aria-disabled": s.busy ? "true" : null }, s.busy ? "Checking…" : "Turn on two-step sign-in"),
     );
   } else if (s.step === "mfa") {
     body = h("form", { onsubmit: submit(onMfa) },
       h("label", { class: "field" }, h("span", { class: "label" }, "6-digit code from your authenticator app"),
         h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus: true })),
       err,
-      h("button", { class: "btn go", type: "submit", disabled: s.busy }, s.busy ? "Checking…" : "Enter"),
+      h("button", { class: `btn go ${s.busy ? "loading" : ""}`, type: "submit", "aria-disabled": s.busy ? "true" : null }, s.busy ? "Checking…" : "Enter"),
     );
   }
 
@@ -438,11 +462,11 @@ function changes(agent, draft) {
 // ------------------------------------------------------------------ room
 
 async function startRoom({ wipe = false } = {}) {
-  $app.replaceChildren(h("p", { class: "boot" }, "Opening the crew room…"));
+  $app.replaceChildren(skeleton());
   try {
     state.board = await api("GET", "/api/board");
   } catch (e) {
-    if (e.message !== "signed out") $app.replaceChildren(h("p", { class: "boot" }, `The crew room could not load: ${e.message}`));
+    if (e.message !== "signed out") showBootError("The crew room could not load", e.message, () => startRoom({ wipe }));
     return;
   }
   // After sign-in the pixel wipe is the entrance; on a reload the room drops in.
@@ -520,7 +544,7 @@ function renderHud() {
   const u = state.board.usage || {};
   const meter = (label, m) => m && h("div", { class: "meter" },
     h("div", { class: "row" }, h("span", { class: "label" }, label), h("span", { class: "num" }, `${m.used} / ${m.limit} h`)),
-    h("div", { class: "bar", role: "meter", "aria-valuenow": m.used, "aria-valuemax": m.limit, "aria-label": label },
+    h("div", { class: "bar", role: "meter", "aria-valuemin": 0, "aria-valuenow": m.used, "aria-valuemax": m.limit, "aria-valuetext": `${m.used} of ${m.limit} hours`, "aria-label": label },
       h("div", { class: `fill ${pct(m.used, m.limit) > 90 ? "bad" : pct(m.used, m.limit) > 70 ? "warn" : ""} ${state.entering ? "grow" : ""}`, style: `width:${pct(m.used, m.limit)}%` })));
 
   return h("header", { class: "hud" },
@@ -529,9 +553,9 @@ function renderHud() {
     h("div", { class: "meters" },
       meter("Chat hours this month", u.monthlyAccountOnDemandHours),
       meter("Investigation hours", u.monthlyAccountInvestigationHours)),
-    h("div", { class: "who" }, h("span", null, session.email),
+    h("div", { class: "who" }, h("span", { class: "email", title: session.email }, session.email),
       soundToggle(renderRoom),
-      h("button", { class: "btn ghost small", onclick: signOut }, "Sign out")),
+      h("button", { class: "btn ghost small", type: "button", onclick: signOut }, "Sign out")),
   );
 }
 
@@ -554,12 +578,12 @@ function renderBarracks() {
   });
 
   const recruit = state.recruiting
-    ? h("form", { class: "recruit-form agent-card", style: "cursor:default", onsubmit: onRecruit },
+    ? h("form", { class: "recruit-form agent-card", onsubmit: onRecruit },
         agentSprite({ size: 56, ghost: true }),
         h("label", { class: "sr", for: "recruit-name" }, "Agent name"),
         h("input", { id: "recruit-name", class: "input", name: "name", placeholder: "Name", maxlength: 24, required: true, autofocus: true, "data-keep": "recruit" }),
         h("div", { class: "foot-row" },
-          h("button", { class: "btn go small", type: "submit", disabled: state.recruitBusy }, state.recruitBusy ? "Recruiting…" : "Recruit"),
+          h("button", { class: `btn go small ${state.recruitBusy ? "loading" : ""}`, type: "submit", "aria-disabled": state.recruitBusy ? "true" : null }, state.recruitBusy ? "Recruiting…" : "Recruit"),
           h("button", { class: "btn ghost small", type: "button", onclick: () => { state.recruiting = false; renderRoom(); } }, "Cancel")))
     : agents.length < 12 && h("button", { class: "recruit-slot", onclick: () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); } },
         agentSprite({ size: 56, ghost: true }), "Recruit agent");
@@ -587,7 +611,7 @@ function renderMap() {
         class: `mini-agent ${pending ? "pending" : ""} ${agent.busy ? "busy" : ""}`,
         "aria-label": `${agent.name} on ${repo.name}${pending ? (wanted ? ", waiting to deploy" : ", leaving after deploy") : ""}`,
         onpointerdown: (e) => beginDrag(e, agent.id, repo.name),
-        onkeydown: (e) => { if (e.key === "Enter") select(agent.id, "loadout"); },
+        onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(agent.id, "loadout"); } },
         dataset: { mini: agent.id },
       },
         agent.busy ? h("span", { class: "think", "aria-hidden": "true" }, h("i"), h("i"), h("i")) : null,
@@ -635,9 +659,9 @@ function renderMap() {
     h("div", { class: "islands" },
       islands,
       repos.length === 0 && github.owner
-        ? h("div", { class: "import-island" },
-            h("p", null, "No repositories on the map yet."),
-            h("button", { class: "btn go", onclick: openImport }, "Import your first repo"))
+        ? stateCard({ wide: true, title: "No repositories yet",
+            text: `Import a repository from ${github.owner}, then drag an agent onto it.`,
+            action: h("button", { class: "btn go", onclick: openImport }, svg(ICON.plus), "Import your first repo") })
         : null),
   );
 }
@@ -650,8 +674,17 @@ function renderSheet() {
   const [cls, text] = statusText(agent);
   const tabs = [["loadout", "Loadout"], ["talk", "Talk"]];
 
-  const tabBar = h("div", { class: "tabs", role: "tablist" }, tabs.map(([id, label]) =>
-    h("button", { class: "tab", role: "tab", "aria-selected": String(state.tab === id), onclick: () => select(agent.id, id) }, label)));
+  const tabBar = h("div", { class: "tabs", role: "tablist", "aria-label": `${agent.name} sections`,
+    onkeydown: (e) => {
+      const i = tabs.findIndex(([id]) => id === state.tab);
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      select(agent.id, tabs[(next + tabs.length) % tabs.length][0]);
+      document.querySelector(".tab[aria-selected=true]")?.focus();
+    } }, tabs.map(([id, label]) =>
+    h("button", { class: "tab", role: "tab", id: `tab-${id}`, "aria-controls": "sheet-panel", tabindex: state.tab === id ? 0 : -1,
+      "aria-selected": String(state.tab === id), onclick: () => select(agent.id, id) }, label)));
 
   return h("aside", { class: "sheet frame", "aria-label": `Agent ${agent.name}` },
     h("div", { class: "sheet-inner" },
@@ -680,8 +713,8 @@ function renderLoadout(agent, draft) {
   const deployed = new Set(agent.deployedRepos);
   const allRepos = [...new Set([...draft.repos, ...agent.deployedRepos])].sort();
 
-  return h("div", { class: "sheet-body" },
-    agent.error ? h("div", { class: "banner", role: "alert", style: "border-color:var(--bad);background:#2a1716;color:#ffc4bd" }, agent.error) : null,
+  return h("div", { class: "sheet-body", id: "sheet-panel", role: "tabpanel", "aria-labelledby": "tab-loadout" },
+    agent.error ? h("div", { class: "banner bad", role: "alert" }, agent.error) : null,
     h("section", { class: "section" },
       h("header", null, h("h3", null, "Skills"), h("span", { class: "label num" }, `${draft.skills.length}/${skills.length} equipped`)),
       h("div", { class: "cartridges" }, skills.map((s) =>
@@ -738,7 +771,7 @@ function renderFoot(agent, c) {
       ? [`${state.draft.name.trim() || agent.name} `, parts.map(([a, b], i) => [i ? " · " : "", a, h("b", null, b)])]
       : agent.status === "ready" ? "Everything here is live." : "Ready to deploy as shown."),
     h("div", { class: "foot-row" },
-      h("button", { class: "btn go", disabled: busy || !c.any, onclick: () => deploy(agent.id) }, label),
+      h("button", { class: `btn go ${busy ? "loading" : ""}`, disabled: !busy && !c.any, "aria-disabled": busy ? "true" : null, onclick: () => deploy(agent.id) }, label),
       h("button", { class: "btn danger", disabled: busy, onclick: () => dismiss(agent.id) },
         state.dismissArm ? "Click again" : "Dismiss")),
     state.dismissArm ? h("p", { class: "hint" }, `Dismissing deletes ${agent.name}'s Agent Space, skills and chat history. This cannot be undone.`) : null,
@@ -964,6 +997,7 @@ async function onRecruit(event) {
 }
 
 async function deploy(agentId) {
+  if (state.deploying) return;
   const draft = state.draft;
   const agent = agentById(agentId);
   state.deploying = agentId;
@@ -1053,6 +1087,16 @@ function closeImport() {
 }
 
 window.addEventListener("keydown", (e) => {
+  const dialog = document.querySelector(".drawer");
+  if (e.key === "Tab" && dialog) {
+    // Keyboard focus stays inside an open dialog.
+    const items = [...dialog.querySelectorAll("button, input, textarea, a[href], [tabindex]:not([tabindex='-1'])")].filter((el) => !el.disabled && el.offsetParent);
+    const first = items[0], last = items.at(-1);
+    if (!dialog.contains(document.activeElement)) { e.preventDefault(); first?.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    return;
+  }
   if (e.key !== "Escape") return;
   if (ownerState.repo) closeOwner();
   else if (state.importOpen) closeImport();
@@ -1087,8 +1131,8 @@ function renderOwner() {
     await saveOwner(repo.name, ownerState.channel.trim(), ownerState.mention.trim());
   };
   return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) closeOwner(); } },
-    h("div", { class: "drawer frame owner-dialog", role: "dialog", "aria-modal": "true", "aria-label": `Who hears about ${repo.name}` },
-      h("header", null, h("h2", null, `Who hears about ${repo.name}?`), h("button", { class: "btn ghost small", onclick: closeOwner }, "Close")),
+    h("div", { class: "drawer frame owner-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "owner-title" },
+      h("header", null, h("h2", { id: "owner-title" }, `Who hears about ${repo.name}?`), h("button", { class: "btn ghost small", onclick: closeOwner }, "Close")),
       h("form", { class: "drawer-body", onsubmit: save },
         h("p", null, "When something goes wrong on this repository, we post in one Slack channel: when an agent starts on it, when it is fixed, and when a person has to act."),
         connected ? null : h("div", { class: "banner", role: "note" },
@@ -1105,7 +1149,7 @@ function renderOwner() {
             autocomplete: "off", spellcheck: "false", "data-keep": "owner-mention" })),
         ownerState.error ? h("p", { class: "error-text", role: "alert" }, ownerState.error) : null,
         h("div", { class: "foot-row" },
-          h("button", { class: "btn go", type: "submit", disabled: ownerState.busy || !connected }, ownerState.busy ? "Saving…" : "Save"),
+          h("button", { class: `btn go ${ownerState.busy ? "loading" : ""}`, type: "submit", disabled: !connected, "aria-disabled": ownerState.busy ? "true" : null }, ownerState.busy ? "Saving…" : "Save"),
           repo.slackChannel ? h("button", { class: "btn", type: "button", disabled: ownerState.busy, onclick: () => testOwner(repo.name) }, "Send test message") : null,
           repo.slackChannel ? h("button", { class: "btn ghost", type: "button", disabled: ownerState.busy, onclick: () => saveOwner(repo.name, "", "") }, "Tell nobody") : null))));
 }
@@ -1153,15 +1197,16 @@ function renderImport() {
       : h("button", { class: "btn small", onclick: (e) => importRepo({ name: r.name }, e.currentTarget) }, "Import")));
 
   return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) close(); } },
-    h("div", { class: "drawer frame", role: "dialog", "aria-modal": "true", "aria-label": "Import repositories" },
-      h("header", null, h("h2", null, `Import from ${state.board.github.owner}`), h("button", { class: "btn ghost small", onclick: close }, "Done")),
+    h("div", { class: "drawer frame", role: "dialog", "aria-modal": "true", "aria-labelledby": "import-title" },
+      h("header", null, h("h2", { id: "import-title" }, `Import from ${state.board.github.owner}`), h("button", { class: "btn ghost small", onclick: close }, "Done")),
       h("div", { class: "drawer-body" },
-        importState.loading ? h("p", { class: "hint" }, "Asking GitHub…") : null,
-        importState.error ? h("p", { class: "error-text" }, importState.error) : null,
+        importState.loading ? h("p", { class: "hint", role: "status" }, "Asking GitHub…") : null,
+        importState.error ? h("div", { class: "banner bad", role: "alert" }, h("p", null, importState.error),
+          h("button", { class: "btn small", type: "button", onclick: openImport }, "Try again")) : null,
         rows,
-        importState.repos && !rows.length ? h("p", { class: "hint" }, "No public repositories found.") : null),
+        importState.repos && !rows.length ? h("p", { class: "hint" }, `No repositories found in ${state.board.github.owner}. Add a private one by name below.`) : null),
       h("footer", null,
-        h("form", { class: "manual", style: "width:100%", onsubmit: (e) => {
+        h("form", { class: "manual", onsubmit: (e) => {
           e.preventDefault();
           const f = new FormData(e.target);
           importRepo({ name: String(f.get("name")).trim(), id: String(f.get("id")).trim() || undefined }, e.target.querySelector("button"), e.target);
@@ -1226,20 +1271,20 @@ function renderTalk(agent) {
   const dialog = h("div", { class: "dialog", id: "dialog" },
     lines.length ? lines.map((line) => renderLine(agent, line, chat)) : h("div", { class: "empty-talk" },
       agentSprite({ size: 72, eyes: deployed ? "square" : "hollow", seed: agent.id }),
-      h("p", null, deployed ? `${agent.name} is listening. Ask for anything: a review, an investigation, a plan.` : `Deploy ${agent.name} first; then you can talk.`)));
+      h("p", null, deployed ? `${agent.name} is listening. Ask for anything: a review, an investigation, a plan.` : `Deploy ${agent.name} first, then you can talk.`)));
 
-  return h("div", { class: "sheet-body" },
+  return h("div", { class: "sheet-body", id: "sheet-panel", role: "tabpanel", "aria-labelledby": "tab-talk" },
     dialog,
     deployed ? h("form", { class: "talk-form", onsubmit: (e) => {
       e.preventDefault();
       const field = e.target.elements.text;
-      if (field.value.trim()) { ask(field.value.trim()); field.value = ""; }
+      if (field.value.trim() && !agent.busy) { ask(field.value.trim()); field.value = ""; }
     } },
       lines.length ? null : h("div", { class: "quick" }, quick.map((q) => h("button", { type: "button", class: "btn ghost small", onclick: () => ask(q) }, q))),
       h("label", { class: "sr", for: "talk" }, `Message to ${agent.name}`),
       h("textarea", { id: "talk", class: "textarea", name: "text", maxlength: 8000, "data-keep": "talk", placeholder: `Tell ${agent.name} what to do…`, disabled: agent.busy,
         onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); } } }),
-      h("button", { class: "btn go", type: "submit", disabled: agent.busy }, agent.busy ? `${agent.name} is thinking…` : "Send")) : null,
+      h("button", { class: `btn go ${agent.busy ? "loading" : ""}`, type: "submit", "aria-disabled": agent.busy ? "true" : null }, agent.busy ? `${agent.name} is thinking…` : "Send")) : null,
   );
 }
 
@@ -1320,15 +1365,16 @@ function stopPolling() { clearInterval(boardTimer); clearTimeout(chatTimer); }
 // Ambient loops (stars, idle agents) rest while the tab is hidden.
 document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("asleep", document.hidden));
 
-(async function boot() {
+async function boot() {
   try {
     config = await (await fetch("/api/config")).json();
   } catch {
-    $app.replaceChildren(h("p", { class: "boot" }, "The crew room could not reach its server. Reload to try again."));
+    showBootError("Cannot reach the crew room", "Check your connection, then try again.", boot);
     return;
   }
   // Local demo server (scripts/crew_dev.py): no Cognito, simulated AWS.
   if (config.dev && !session.access) session.save({ AccessToken: "dev" }, "operator@example.com");
   if (session.access) await startRoom();
   else renderStart();
-})();
+}
+boot();
