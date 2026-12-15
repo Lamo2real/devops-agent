@@ -16,7 +16,7 @@
   --night-3: #22252d;
   --stone: #343843;
   --stone-hi: #4d5260;
-  --cloud: #9a958b;        /* quietest text: 5.4:1 on --night-2 */
+  --cloud: #9a958b;        /* quietest text: 5.7:1 on --night-2 */
   --bone: #f1ece3;
   --dim: #bab5aa;
   --agent: #ec7a47;
@@ -466,7 +466,6 @@ p { margin: 0; }
 /* --- loading and failure ------------------------------------------------------------ */
 
 /* The skeleton has the room's real geometry, so nothing moves when the board arrives. */
-.skeleton { --shine: var(--night-3); }
 .skeleton .hud { pointer-events: none; }
 .bone { background: var(--night-3); min-height: 14px; animation: pulse 1.2s steps(2) infinite; }
 .bone.t { width: 96px; height: 20px; }
@@ -481,6 +480,7 @@ p { margin: 0; }
 @media (max-width: 1280px) {
   .stage.with-sheet { grid-template-columns: 280px minmax(0, 1fr); }
   .stage.with-sheet .sheet { grid-column: 1 / -1; position: static; }
+  .stage.with-sheet .barracks { position: static; }
   .stage.with-sheet .sheet-inner { max-height: none; }
 }
 @media (max-width: 1100px) {
@@ -493,7 +493,8 @@ p { margin: 0; }
   .stage, .stage.with-sheet { grid-template-columns: 1fr; --s1: var(--sp-4); }
   .map-head { padding-top: 0; }
   .barracks, .sheet { position: static; }
-  .sheet-inner { max-height: none; }
+  .sheet-inner { max-height: none; overflow: visible; }
+  .sheet-foot { position: sticky; bottom: 0; z-index: 5; }
   .roster { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
   .hud { position: static; padding: var(--sp-3) var(--sp-4); }
   .who .email { display: none; }
