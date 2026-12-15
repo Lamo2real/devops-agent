@@ -5,8 +5,8 @@
 
 const GRID = 4; // every particle snaps to this pixel grid
 const ORANGE = ["#ec7a47", "#f59a6b", "#b9572c"];
-const CONFETTI = ["#ec7a47", "#f59a6b", "#efe8dc", "#86d38f", "#f2c14e"];
-const DUST = ["#444956", "#30343e", "#6a6f7c"];
+const CONFETTI = ["#ec7a47", "#f59a6b", "#ffd9b8", "#86d38f", "#f2c14e"];
+const DUST = ["#cdc2b0", "#e0d6c3", "#b9ad98"];
 
 export const still = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -115,7 +115,7 @@ export function trail(x, y) {
 /** Sparkles: plus-shaped twinkles around a box, as when an agent arrives. */
 export function sparkle(rect, n = 10) {
   emit(n, (i) => particle(rect.left + Math.random() * rect.width, rect.top + Math.random() * rect.height, {
-    vy: -14, life: 0.5 + Math.random() * 0.4, age: -i * 0.04, color: pick(["#efe8dc", "#f59a6b"]),
+    vy: -14, life: 0.5 + Math.random() * 0.4, age: -i * 0.04, color: pick(["#ffd9b8", "#f59a6b"]),
     shape: "plus", size: 2,
   }));
 }
@@ -206,7 +206,7 @@ function drawWipe(now) {
     if (!shown) continue;
     const x = (i % cols) * size;
     const y = Math.floor(i / cols) * size;
-    ctx.fillStyle = "#131418";
+    ctx.fillStyle = "#faf6f0";
     ctx.fillRect(x, y, size, size);
     // the leading edge of the sweep glows orange for one step
     const edge = t < 1 && Math.abs(at[i] - t) < 0.06; // only while the sweep moves
