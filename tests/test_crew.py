@@ -138,6 +138,24 @@ def test_effects_script_is_served_as_a_module(d):
     assert 'import * as fx from "./fx.js"' in app
 
 
+def test_fonts_are_served_by_the_app_itself(d):
+    for name in ("inter-latin", "silkscreen-400-latin", "silkscreen-700-latin"):
+        page = app.static(f"/fonts/{name}.woff2")
+        assert page["headers"]["Content-Type"].startswith("font/")
+        assert base64.b64decode(page["body"])[:4] == b"wOF2"
+
+
+def test_the_page_loads_nothing_from_another_host(d):
+    import re
+
+    status, html, headers = call("GET", "/", token=None)
+    csp = headers["Content-Security-Policy"]
+    assert "style-src 'self';" in csp and "font-src 'self';" in csp
+    assert not re.findall(r"https?://", csp.replace(f"https://cognito-idp.{app.os.environ.get('AWS_REGION', 'eu-north-1')}.amazonaws.com", ""))
+    _, css, _ = call("GET", "/styles.css", token=None)
+    assert not re.findall(r"""(?:src|href)=["']https?://""", html) and "url(http" not in css
+
+
 def test_static_files_cannot_escape_the_web_folder(d):
     status, html, _ = call("GET", "/../agents.py", token=None)
     assert status == 200 and "<!doctype html>" in html.lower()

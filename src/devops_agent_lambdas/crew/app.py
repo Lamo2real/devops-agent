@@ -59,8 +59,8 @@ def security_headers() -> dict[str, str]:
     region = os.environ.get("AWS_REGION", "eu-north-1")
     return {
         "Content-Security-Policy": (
-            "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
-            "font-src https://fonts.gstatic.com; img-src 'self' data:; "
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "font-src 'self'; img-src 'self' data:; "
             f"connect-src 'self' https://cognito-idp.{region}.amazonaws.com; "
             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         ),
