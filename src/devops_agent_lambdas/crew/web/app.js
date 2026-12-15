@@ -39,7 +39,7 @@ function svg(markup) {
 const ICON = {
   check: '<svg width="14" height="14" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="#111" d="M5 1h1v1H5zM4 2h1v1H4zM3 3h1v1H3zM1 3h1v1H1zM2 4h1v1H2z"/></svg>',
   x: '<svg width="12" height="12" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h1v1H0zM1 1h1v1H1zM2 2h1v1H2zM3 3h1v1H3zM4 4h1v1H4zM4 0h1v1H4zM3 1h1v1H3zM1 3h1v1H1zM0 4h1v1H0z"/></svg>',
-  lock: '<svg width="14" height="16" viewBox="0 0 7 8" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M2 0h3v1H2zM1 1h1v2H1zM5 1h1v2H5zM0 3h7v5H0z"/><path fill="#1b1d23" d="M3 5h1v2H3z"/></svg>',
+  lock: '<svg width="14" height="16" viewBox="0 0 7 8" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M2 0h3v1H2zM1 1h1v2H1zM5 1h1v2H5zM0 3h7v5H0z"/><path fill="#fff" d="M3 5h1v2H3z"/></svg>',
   bell: '<svg width="14" height="14" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M3 0h1v1H3zM2 1h3v1H2zM1 2h5v3H1zM0 5h7v1H0zM3 6h1v1H3z"/></svg>',
   sound: '<svg width="16" height="14" viewBox="0 0 8 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 2h2v3H0zM2 1h1v5H2zM3 0h1v7H3zM5 2h1v3H5zM6 1h1v1H6zM6 5h1v1H6zM7 2h1v3H7z"/></svg>',
   mute: '<svg width="16" height="14" viewBox="0 0 8 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 2h2v3H0zM2 1h1v5H2zM3 0h1v7H3zM5 2h1v1H5zM7 2h1v1H7zM6 3h1v1H6zM5 4h1v1H5zM7 4h1v1H7z"/></svg>',
@@ -109,10 +109,10 @@ function beat(seed) {
 }
 
 function agentSprite({ size = 64, eyes = "square", motion = "idle", ghost = false, seed = "" } = {}) {
-  const body = ghost ? "#2f323b" : "#ec7a47";
-  const hi = ghost ? "#3a3e48" : "#f59a6b";
-  const lo = ghost ? "#262931" : "#b9572c";
-  const eyeFill = ghost ? "#4a4e59" : "#111111";
+  const body = ghost ? "#e6ded0" : "#ec7a47";
+  const hi = ghost ? "#eee7da" : "#f59a6b";
+  const lo = ghost ? "#d9cfbd" : "#b9572c";
+  const eyeFill = ghost ? "#b9ad98" : "#111111";
   const height = Math.round((size * 26) / 32);
   const el = svg(`
     <svg class="agent-sprite ${motion}" width="${size}" height="${height}" viewBox="0 0 32 26" shape-rendering="crispEdges" aria-hidden="true">
