@@ -170,6 +170,23 @@ def test_every_script_module_is_served_and_its_imports_exist(d):
             assert target in modules, f"{name} imports missing {target}"
 
 
+def test_the_pointer_is_always_the_default_arrow(d):
+    """One pointer everywhere, by design: no other cursor value in the app's CSS, scripts or HTML."""
+    import re
+    from pathlib import Path
+
+    web = Path(app.__file__).parent / "web"
+    seen = {}
+    for path in [*web.glob("*.css"), *web.glob("*.js"), *web.glob("*.html")]:
+        text = path.read_text()
+        for value in re.findall(r"cursor\s*:\s*([^;}\s'\"]+)", text):
+            seen.setdefault(path.name, set()).add(value.lower())
+        assert not re.search(r"\.style\.cursor|setProperty\(\s*['\"]cursor", text), f"{path.name} sets a cursor from script"
+        assert "cursor: url" not in text and "cursor:url" not in text
+    assert all(values == {"default"} for values in seen.values()), seen
+    assert "*, *::before, *::after { box-sizing: border-box; cursor: default; }" in (web / "styles.css").read_text()
+
+
 def test_static_files_cannot_escape_the_web_folder(d):
     status, html, _ = call("GET", "/../agents.py", token=None)
     assert status == 200 and "<!doctype html>" in html.lower()

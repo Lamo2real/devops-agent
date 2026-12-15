@@ -68,7 +68,9 @@
   color-scheme: light;
 }
 
-* { box-sizing: border-box; }
+/* One pointer everywhere: the normal arrow. Clickable things say so with hover, focus and pressed
+   states instead (tests/test_crew.py fails if any other cursor appears). */
+*, *::before, *::after { box-sizing: border-box; cursor: default; }
 html, body { margin: 0; min-height: 100%; }
 html { -webkit-text-size-adjust: 100%; background: #faf6f0; }
 body {
@@ -120,13 +122,13 @@ p { margin: 0; }
   color: var(--text); background: var(--face);
   border: 1px solid var(--stone-hi); border-bottom-color: var(--edge);
   box-shadow: 0 var(--px) 0 var(--edge);
-  cursor: pointer; transition: transform 90ms var(--ease), box-shadow 90ms var(--ease), background 120ms;
+  transition: transform 90ms var(--ease), box-shadow 90ms var(--ease), background 120ms;
 }
 .btn:hover { background: var(--stone); }
 .btn:active { transform: translateY(var(--px)); box-shadow: 0 0 0 var(--edge); }
-.btn[disabled] { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: 0 var(--px) 0 var(--edge); background: var(--face); }
+.btn[disabled] { opacity: 0.5; transform: none; box-shadow: 0 var(--px) 0 var(--edge); background: var(--face); }
 /* loading: the label stays (no layout shift); a pixel bar marches under it */
-.btn.loading { cursor: progress; position: relative; overflow: hidden; }
+.btn.loading { position: relative; overflow: hidden; }
 .btn.loading::after { content: ""; position: absolute; left: 0; right: -16px; bottom: 0; height: 4px; background: repeating-linear-gradient(90deg, currentColor 0 8px, transparent 8px 16px); opacity: 0.5; animation: march-s 0.6s linear infinite; }
 .btn.go { --face: var(--agent); --edge: var(--agent-lo); --text: var(--ink); border-color: var(--agent-text); border-bottom-color: var(--agent-lo); }
 .btn.go:hover { background: var(--agent-hi); }
@@ -146,7 +148,7 @@ p { margin: 0; }
 .input:hover, .textarea:hover { border-color: var(--stone-hi); }
 .input:focus, .textarea:focus { border-color: var(--agent); outline: none; box-shadow: 0 0 0 2px var(--agent-lo); }
 .input[aria-invalid="true"] { border-color: var(--bad); }
-.input:disabled, .textarea:disabled { opacity: 0.55; cursor: not-allowed; }
+.input:disabled, .textarea:disabled { opacity: 0.55; }
 .textarea { resize: vertical; min-height: 96px; line-height: 1.45; }
 .hint { color: var(--dim); font-size: var(--t-sm); line-height: 1.45; }
 .error-text { color: var(--bad-ink); display: flex; gap: var(--sp-2); align-items: start; font-size: var(--t-sm); }
@@ -195,7 +197,7 @@ p { margin: 0; }
 .qr { justify-self: center; width: min(240px, 100%); background: #fff; padding: 0; line-height: 0; }
 .qr svg { width: 100%; height: auto; display: block; }
 .manual-key { display: grid; gap: 10px; color: var(--dim); }
-.manual-key summary { cursor: pointer; font-size: var(--t-sm); }
+.manual-key summary { font-size: var(--t-sm); }
 .manual-key[open] { gap: 10px; }
 .press-start { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.55; } }
@@ -237,7 +239,7 @@ p { margin: 0; }
 .recruit-slot {
   display: grid; justify-items: center; align-content: center; gap: 8px;
   border: 1px dashed var(--stone-hi); background: transparent; color: var(--dim);
-  cursor: pointer; font: 600 var(--t-xs)/1.2 var(--body); transition: color 120ms, border-color 120ms, background 120ms;
+  font: 600 var(--t-xs)/1.2 var(--body); transition: color 120ms, border-color 120ms, background 120ms;
 }
 .recruit-slot:hover { color: var(--agent-text); border-color: var(--agent); background: var(--agent-wash); }
 .recruit-slot:active { transform: translateY(2px); }
@@ -247,11 +249,10 @@ p { margin: 0; }
 .agent-card {
   position: relative; display: grid; justify-items: center; align-content: center; gap: 6px; padding: 14px 8px 10px;
   background: var(--night-3); border: 1px solid var(--stone);
-  cursor: grab; touch-action: none; user-select: none; color: var(--bone);
+  touch-action: none; user-select: none; color: var(--bone);
   transition: border-color 120ms, transform 160ms var(--ease-out);
 }
 .agent-card:hover { border-color: var(--agent); transform: translateY(-2px); }
-.agent-card:active { cursor: grabbing; }
 .agent-card.selected { border-color: var(--agent); background: var(--agent-wash); }
 .agent-card.lifted { opacity: 0.35; }
 .nametag {
@@ -327,7 +328,7 @@ p { margin: 0; }
 .island.drop-over { border-color: var(--agent); transform: translateY(-4px); box-shadow: 0 var(--px) 0 var(--agent-lo), 0 24px 40px rgb(0 0 0 / 0.45); }
 .island.drop-over .platform { border-bottom-color: var(--agent-lo); }
 .mini-agent {
-  display: grid; justify-items: center; gap: 2px; background: none; border: 0; padding: 0 2px; cursor: pointer;
+  display: grid; justify-items: center; gap: 2px; background: none; border: 0; padding: 0 2px;
   color: var(--bone);
 }
 .mini-agent .nametag { font-size: 11px; padding: 3px 5px; }
@@ -360,7 +361,7 @@ p { margin: 0; }
 .sheet-head .name-input:focus-visible { border-bottom-color: var(--agent); outline: none; }
 .tabs { display: flex; border-bottom: 1px solid var(--stone); }
 .tab {
-  flex: 1; min-height: var(--control-h); padding: 12px; background: none; border: 0; cursor: pointer; color: var(--dim);
+  flex: 1; min-height: var(--control-h); padding: 12px; background: none; border: 0; color: var(--dim);
   font: 600 var(--t-sm)/1 var(--body); border-bottom: 1px solid transparent; margin-bottom: calc(var(--px) * -1);
   transition: color 120ms, background 120ms;
 }
@@ -374,7 +375,7 @@ p { margin: 0; }
 .cartridges { display: grid; gap: 8px; }
 .cartridge {
   display: grid; grid-template-columns: 26px 1fr; gap: 12px; align-items: start; text-align: left;
-  padding: 12px; background: var(--night); border: 1px solid var(--stone); cursor: pointer; color: var(--bone);
+  padding: 12px; background: var(--night); border: 1px solid var(--stone); color: var(--bone);
   transition: border-color 120ms, background 120ms;
 }
 .cartridge:hover { border-color: var(--stone-hi); }
@@ -384,18 +385,17 @@ p { margin: 0; }
 .cartridge .slot svg { opacity: 0; }
 .cartridge[aria-pressed="true"] .slot svg { opacity: 1; }
 .cartridge strong { font: 600 var(--t-md)/1.3 var(--body); display: block; margin-bottom: 2px; }
-.cartridge strong::first-letter { }
 .cartridge span { color: var(--dim); font-size: var(--t-sm); line-height: 1.4; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border: 1px solid var(--stone-hi); background: var(--night); font-size: var(--t-sm); }
 .chip.adding { border-style: dashed; border-color: var(--agent); }
 .chip.removing { text-decoration: line-through; color: var(--dim); border-style: dashed; }
-.chip button { background: none; border: 0; cursor: pointer; color: var(--dim); padding: 6px 8px; min-width: 32px; min-height: 32px; font: 600 var(--t-xs) var(--body); display: grid; place-items: center; }
+.chip button { background: none; border: 0; color: var(--dim); padding: 6px 8px; min-width: 32px; min-height: 32px; font: 600 var(--t-xs) var(--body); display: grid; place-items: center; }
 .chip button:hover { color: var(--bad); }
 
-.switch { display: flex; gap: 12px; align-items: center; cursor: pointer; }
-.switch input { appearance: none; width: 48px; height: 26px; border: 1px solid var(--stone-hi); background: var(--night); position: relative; cursor: pointer; flex: none; margin: 0; }
+.switch { display: flex; gap: 12px; align-items: center; }
+.switch input { appearance: none; width: 48px; height: 26px; border: 1px solid var(--stone-hi); background: var(--night); position: relative; flex: none; margin: 0; }
 .switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; background: var(--cloud); transition: transform 120ms var(--ease); }
 .switch input:checked { border-color: var(--agent); }
 .switch input:checked::after { background: var(--agent); transform: translateX(22px); }
@@ -524,7 +524,7 @@ p { margin: 0; }
 /* Every move snaps in whole steps (steps()), like the sprites themselves. */
 
 .fx-layer { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 300; pointer-events: none; image-rendering: pixelated; }
-.fx-layer.blocking { pointer-events: auto; cursor: progress; }
+.fx-layer.blocking { pointer-events: auto; }
 
 /* the deploy beam: a striped column of light that drops in and narrows out */
 .beam {
@@ -703,7 +703,6 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 .btn.danger { --text: var(--bad-ink); }
 .btn.danger:hover { background: var(--bad-wash); }
 .more { font-size: var(--t-sm); color: var(--dim); }
-.more summary { cursor: pointer; }
 .more a { display: inline-block; margin-top: var(--sp-2); }
 .toast .btn { margin-left: auto; flex: none; }
 
@@ -714,6 +713,13 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 .toast.bad::before, .toast.good::before { content: none; }
 .taken-note { color: var(--dim); }
 .sheet-head .name-input:focus-visible { box-shadow: 0 2px 0 var(--agent); }
-.agent-card.pending { cursor: progress; }
 .agent-card.pending .agent-sprite { opacity: 0.7; }
 @media (max-width: 480px) { .start-hero .agent-sprite { width: 88px; height: auto; } }
+
+/* the arrow does not say "clickable": hover lifts or tints every interactive surface */
+.cartridge:hover, .repo-row:hover { border-color: var(--stone-hi); background: var(--night-3); }
+.cartridge[aria-pressed="true"]:hover { background: var(--agent-wash); border-color: var(--agent); }
+.switch:hover input:not(:checked) { border-color: var(--cloud); }
+.chip button:hover, .tab:hover, .more summary:hover, .manual-key summary:hover { color: var(--bone); }
+.agent-card:active { transform: scale(0.98); }
+.mini-agent:hover .nametag { background: var(--agent-wash); }
