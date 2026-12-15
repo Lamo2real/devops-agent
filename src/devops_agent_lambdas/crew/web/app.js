@@ -72,7 +72,7 @@ function skeleton() {
   const bones = (n, cls) => Array.from({ length: n }, () => h("div", { class: `bone ${cls}` }));
   return h("div", { class: "room skeleton", "aria-busy": "true" },
     h("header", { class: "hud" }, h("div", { class: "bone t" }), h("div", { class: "meters" }, bones(2, "m")), h("div")),
-    h("div", { class: "stage" },
+    h("main", { class: "stage", id: "content" },
       h("aside", { class: "barracks frame" }, h("div", { class: "roster" }, bones(2, "card"))),
       h("section", { class: "map" }, h("div", { class: "islands" }, bones(2, "island-bone")))),
     h("p", { class: "sr", role: "status" }, "Opening the crew room…"));
@@ -86,7 +86,7 @@ function stateCard({ title, text, action, eyes = "hollow", wide = false, tone = 
 }
 
 function showBootError(title, text, retry) {
-  $app.replaceChildren(h("div", { class: "boot-error" },
+  $app.replaceChildren(h("main", { class: "boot-error", id: "content" },
     stateCard({ title, text, eyes: "dizzy", tone: "bad", action: h("button", { class: "btn go", onclick: retry }, "Try again") })));
   $app.querySelector(".boot-error .btn")?.focus();
 }
@@ -178,6 +178,7 @@ function moodOf(agent) {
 }
 
 function statusText(agent) {
+  if (agent.pending) return ["deploying", "Getting ready…"];
   if (state.deploying === agent.id || agent.status === "deploying") return ["deploying", "Starting up…"];
   if (agent.status === "error") return ["error", "Needs a hand"];
   if (agent.busy) return ["busy", "Working on it…"];
@@ -322,7 +323,7 @@ function renderStart() {
   }
 
   const hero = agentSprite({ size: 112, eyes: s.step === "start" ? "square" : "happy", motion: s.step === "start" ? "idle wave" : "idle", seed: "hero" });
-  $app.replaceChildren(h("section", { class: "start" },
+  $app.replaceChildren(h("main", { class: "start", id: "content", tabindex: "-1" },
     h("div", { class: "start-card frame" },
       h("div", { class: "start-corner" }, soundToggle(renderStart)),
       h("div", { class: "start-hero" }, hero, h("h1", null, "Crew Room"),
@@ -398,7 +399,7 @@ function leaveRoom() {
   session.clear();
   stopPolling();
   cancelDrag();
-  Object.assign(state, { board: null, selected: null, draft: null, deploying: null, recruiting: false, recruitBusy: false, importOpen: false, chat: {} });
+  Object.assign(state, { board: null, selected: null, draft: null, deploying: null, recruiting: false, importOpen: false, chat: {} });
 }
 
 async function signOut() {
@@ -440,7 +441,7 @@ const state = {
   draft: null,      // loadout being edited for the selected agent
   deploying: null,  // agent id
   recruiting: false,
-  recruitBusy: false,
+  recruitName: "",
   chat: {},         // agent id -> {lines: Map(key -> line), busy}
   importOpen: false,
   confirm: null,    // agent id waiting for "Remove" to be confirmed
@@ -552,7 +553,7 @@ function renderRoom() {
   lastSheetKey = sheetKey;
   $app.replaceChildren(h("div", { class: `room ${state.entering ? "enter" : ""}` },
     renderHud(),
-    h("div", { class: `stage ${state.selected ? "with-sheet" : ""}` },
+    h("main", { id: "content", tabindex: "-1", class: `stage ${state.selected ? "with-sheet" : ""}` },
       renderBarracks(),
       renderMap(),
       state.selected ? renderSheet() : null,
@@ -603,12 +604,12 @@ function renderBarracks() {
     const [cls, text] = statusText(agent);
     const mood = moodOf(agent);
     return h("div", {
-      class: `agent-card ${state.selected === agent.id ? "selected" : ""} ${state.spawned === agent.id ? "spawn" : ""}`,
-      role: "button", tabindex: 0,
-      "aria-label": `${agent.name}, ${text}. Drag onto a project, or press Enter to open.`,
+      class: `agent-card ${state.selected === agent.id ? "selected" : ""} ${state.spawned === agent.id ? "spawn" : ""} ${agent.pending ? "pending" : ""}`,
+      role: "button", tabindex: 0, "aria-busy": agent.pending ? "true" : null, "aria-disabled": agent.pending ? "true" : null,
+      "aria-label": agent.pending ? `${agent.name}, ${text}` : `${agent.name}, ${text}. Drag onto a project, or press Enter to open.`,
       dataset: { agent: agent.id },
       onpointerdown: (e) => beginDrag(e, agent.id, null),
-      onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(agent.id, "loadout"); } },
+      onkeydown: (e) => { if (!agent.pending && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); select(agent.id, "loadout"); } },
     },
       agentSprite({ size: 72, ...mood, seed: agent.id }),
       h("span", { class: "nametag" }, agent.name),
@@ -619,9 +620,9 @@ function renderBarracks() {
     ? h("form", { class: "recruit-form agent-card", onsubmit: onRecruit },
         agentSprite({ size: 56, ghost: true }),
         h("label", { class: "sr", for: "recruit-name" }, "Helper name"),
-        h("input", { id: "recruit-name", class: "input", name: "name", placeholder: "Give your helper a name", maxlength: 24, required: true, autofocus: true, "data-keep": "recruit" }),
+        h("input", { id: "recruit-name", class: "input", name: "name", placeholder: "Give your helper a name", maxlength: 24, required: true, autofocus: true, value: state.recruitName, "data-keep": "recruit" }),
         h("div", { class: "foot-row" },
-          h("button", { class: `btn go small ${state.recruitBusy ? "loading" : ""}`, type: "submit", "aria-disabled": state.recruitBusy ? "true" : null }, state.recruitBusy ? "Adding…" : "Add"),
+          h("button", { class: "btn go small", type: "submit" }, "Add"),
           h("button", { class: "btn ghost small", type: "button", onclick: () => { state.recruiting = false; renderRoom(); } }, "Cancel")))
     : agents.length < 12 && h("button", { class: "recruit-slot", onclick: () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); } },
         agentSprite({ size: 56, ghost: true }), "Add a helper");
@@ -753,7 +754,7 @@ function renderSheet() {
     h("button", { class: "tab", role: "tab", id: `tab-${id}`, "aria-controls": "sheet-panel", tabindex: state.tab === id ? 0 : -1,
       "aria-selected": String(state.tab === id), onclick: () => select(agent.id, id) }, label)));
 
-  return h("aside", { class: "sheet frame", "aria-label": `Agent ${agent.name}` },
+  return h("aside", { class: "sheet frame", "aria-label": `Helper ${agent.name}` },
     h("div", { class: "sheet-inner" },
       h("div", { class: "sheet-head" },
         agentSprite({ size: 64, ...moodOf(agent), motion: state.deploying === agent.id ? "walk" : moodOf(agent).motion, seed: agent.id }),
@@ -857,7 +858,7 @@ function refreshFoot() {
 let drag = null;
 
 function beginDrag(event, agentId, fromRepo) {
-  if (event.button !== 0 || state.deploying === agentId) return;
+  if (event.button !== 0 || state.deploying === agentId || agentById(agentId)?.pending) return;
   event.preventDefault(); // no text selection or native image drag
   const origin = event.currentTarget;
   origin.focus({ preventScroll: true });
@@ -873,7 +874,14 @@ function beginDrag(event, agentId, fromRepo) {
 
 function onDragKey(event) { if (event.key === "Escape") cancelDrag(); }
 
+// Pointer moves arrive faster than frames: do the work once per frame, with the latest position.
 function onDragMove(event) {
+  if (!drag) return;
+  drag.latest = event;
+  if (!drag.frame) drag.frame = requestAnimationFrame(() => { if (!drag) return; drag.frame = 0; dragStep(drag.latest); });
+}
+
+function dragStep(event) {
   if (!drag) return;
   if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
   if (!drag.moved) {
@@ -906,9 +914,7 @@ function onDragMove(event) {
   drag.travel = (drag.travel || 0) + Math.hypot(dx, dy);
   // dust falls behind the agent, clear of the sprite itself
   if (drag.travel > 34) { drag.travel = 0; fx.trail(event.clientX - Math.sign(dx || 1) * 48, event.clientY + 18); }
-  drag.ghost.style.display = "none";
-  const under = document.elementFromPoint(event.clientX, event.clientY);
-  drag.ghost.style.display = "";
+  const under = document.elementFromPoint(event.clientX, event.clientY); // the ghost ignores the pointer
   const island = under?.closest(".island");
   const free = island && !holderOf(island.dataset.repo, drag.agentId);
   const target = free ? island.dataset.repo : island ? null : under?.closest("[data-drop='barracks']") ? "@barracks" : null;
@@ -949,14 +955,14 @@ function refuseDrop(d, repo) {
   const box = origin.getBoundingClientRect();
   const home = `translate(${box.left + box.width / 2 - 42}px, ${box.top + box.height / 2 - 50}px)`;
   const shake = [0, -10, 10, -8, 8, -4, 0].map((dx) => ({ transform: `${from} translateX(${dx}px)` }));
-  ghost.animate(shake, { duration: 420, easing: "steps(7)" }).finished
-    .then(() => ghost.animate([{ transform: from }, { transform: home, opacity: 0.2 }], { duration: 380, easing: "cubic-bezier(.2,.8,.2,1)" }).finished)
+  ghost.animate(shake, { duration: 420, easing: "ease-in-out" }).finished
+    .then(() => ghost.animate([{ transform: from }, { transform: home, opacity: 0.2 }], { duration: 420, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" }).finished)
     .catch(() => {})
     .finally(() => ghost.remove());
 }
 
 function onDragEnd(event) {
-  if (drag?.moved) onDragMove(event); // the release point decides the target
+  if (drag?.moved) dragStep(event); // the release point decides the target
   const d = drag;
   if (d) d.ending = true; // onDragEnd decides what happens to the ghost
   cancelDrag();
@@ -980,6 +986,7 @@ function cancelDrag() {
   window.removeEventListener("keydown", onDragKey);
   if (!drag) return;
   clearTimeout(drag.settle);
+  cancelAnimationFrame(drag.frame);
   drag.origin.classList.remove("lifted");
   if (drag.ghost && !drag.ending) drag.ghost.remove();
   document.querySelectorAll(".drop-ready, .drop-over, .drop-blocked, .deny-over").forEach((el) => el.classList.remove("drop-ready", "drop-over", "drop-blocked", "deny-over"));
@@ -1036,28 +1043,36 @@ function unassign(agentId, repo) {
 
 // --------------------------------------------------------------- actions
 
+// Adding a helper shows it at once in a "getting ready" state; if the server says no, it
+// disappears again and the name is put back so nothing is lost.
+let tempCount = 0;
 async function onRecruit(event) {
   event.preventDefault();
-  if (state.recruitBusy) return;
   const name = String(new FormData(event.target).get("name")).trim();
-  state.recruitBusy = true;
+  if (!name) return;
+  const temp = { id: `pending-${++tempCount}`, name, pending: true, status: "draft", skills: [], orders: "", codeReview: true,
+    repos: [], deployedRepos: [], deployedSkills: [], error: "", agentSpaceId: "", consoleUrl: "", busy: false };
+  state.recruiting = false;
+  state.board.agents.push(temp);
+  state.spawned = temp.id;
   renderRoom();
+  state.spawned = null;
+  fx.sound("recruit");
   try {
     const agent = await api("POST", "/api/agents", { name });
-    state.recruiting = false;
-    state.recruitBusy = false;
-    state.board.agents.push(agent);
-    state.spawned = agent.id;
+    const i = state.board.agents.findIndex((a) => a.id === temp.id);
+    if (i >= 0) state.board.agents[i] = agent; else state.board.agents.push(agent);
     select(agent.id, "loadout");
-    state.spawned = null;
-    fx.sound("recruit");
     const card = document.querySelector(`.agent-card[data-agent="${CSS.escape(agent.id)}"]`);
-    if (card) setTimeout(() => card.isConnected && fx.sparkle(card.getBoundingClientRect(), 14), 300);
+    if (card) setTimeout(() => card.isConnected && fx.sparkle(card.getBoundingClientRect(), 14), 100);
     toast(`${agent.name} joined your team. Drag them onto a project.`, "good");
   } catch (e) {
-    state.recruitBusy = false;
+    state.board.agents = state.board.agents.filter((a) => a.id !== temp.id);
+    state.recruiting = true;
+    state.recruitName = name;
     renderRoom();
-    if (e.message !== "signed out") toast(e.message, "bad");
+    document.getElementById("recruit-name")?.focus();
+    if (e.message !== "signed out") toast(`${name} couldn't join just now. ${plain(e.message)}`, "bad");
   }
 }
 
@@ -1444,6 +1459,7 @@ async function refreshBoard() {
     const board = await api("GET", "/api/board");
     if (!session.access) return;
     const typing = ["orders", "name"].includes(document.activeElement?.dataset?.keep);
+    board.agents.push(...state.board.agents.filter((a) => a.pending));
     state.board = board;
     if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
     if (!drag && !typing && !state.deploying) renderRoom();
@@ -1471,6 +1487,7 @@ async function boot() {
   }
   // Local demo server (scripts/crew_dev.py): no Cognito, simulated AWS.
   if (config.dev && !session.access) session.save({ AccessToken: "dev" }, "operator@example.com");
+  if (config.dev) window.crewDev = { signin, renderStart, state }; // lets the demo show every sign-in step
   if (session.access) await startRoom();
   else renderStart();
 }

@@ -5,9 +5,10 @@
    page order. Pixel type (Silkscreen) is for names, buttons and headings; everything
    a person reads for more than a glance is set in Inter. */
 
+@font-face { font-family: "Inter Fallback"; src: local("Arial"), local("Helvetica"); size-adjust: 107.4%; ascent-override: 90.2%; descent-override: 22.5%; line-gap-override: 0%; }
 @font-face { font-family: "Inter"; font-weight: 400 700; font-style: normal; font-display: swap; src: url("/fonts/inter-latin.woff2") format("woff2"); }
-@font-face { font-family: "Silkscreen"; font-weight: 400; font-style: normal; font-display: swap; src: url("/fonts/silkscreen-400-latin.woff2") format("woff2"); }
-@font-face { font-family: "Silkscreen"; font-weight: 700; font-style: normal; font-display: swap; src: url("/fonts/silkscreen-700-latin.woff2") format("woff2"); }
+@font-face { font-family: "Silkscreen"; font-weight: 400; font-style: normal; font-display: block; src: url("/fonts/silkscreen-400-latin.woff2") format("woff2"); }
+@font-face { font-family: "Silkscreen"; font-weight: 700; font-style: normal; font-display: block; src: url("/fonts/silkscreen-700-latin.woff2") format("woff2"); }
 
 :root {
   /* colour: surfaces step up in lightness; text steps down. Text on any surface is >= 4.5:1 */
@@ -39,7 +40,7 @@
   /* type scale (px): 12 / 13 / 15 / 17 / 20 / 24 / 32 */
   --t-xs: 12px; --t-sm: 13px; --t-md: 15px; --t-lg: 17px; --t-xl: 20px; --t-2xl: 24px; --t-3xl: 32px;
   --display: "Silkscreen", ui-sans-serif, sans-serif;
-  --body: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --body: "Inter", "Inter Fallback", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
   /* space: a 4px grid */
@@ -69,7 +70,7 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; background: #faf6f0; }
 body {
   background: var(--night);
   color: var(--bone);
@@ -126,7 +127,7 @@ p { margin: 0; }
 .btn[disabled] { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: 0 var(--px) 0 var(--edge); background: var(--face); }
 /* loading: the label stays (no layout shift); a pixel bar marches under it */
 .btn.loading { cursor: progress; position: relative; overflow: hidden; }
-.btn.loading::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: repeating-linear-gradient(90deg, currentColor 0 8px, transparent 8px 16px); opacity: 0.5; animation: march 0.6s linear infinite; }
+.btn.loading::after { content: ""; position: absolute; left: 0; right: -16px; bottom: 0; height: 4px; background: repeating-linear-gradient(90deg, currentColor 0 8px, transparent 8px 16px); opacity: 0.5; animation: march-s 0.6s linear infinite; }
 .btn.go { --face: var(--agent); --edge: var(--agent-lo); --text: var(--ink); border-color: var(--agent-text); border-bottom-color: var(--agent-lo); }
 .btn.go:hover { background: var(--agent-hi); }
 .btn.danger { --text: var(--bad); }
@@ -155,17 +156,17 @@ p { margin: 0; }
 
 .agent-sprite { display: block; image-rendering: pixelated; overflow: visible; }
 .agent-sprite .body-group { transform-box: fill-box; }
-.agent-sprite.idle .body-group { animation: bob 1.6s var(--ease) infinite; animation-delay: var(--beat, 0s); }
+.agent-sprite.idle .body-group { animation: bob 1.6s ease-in-out infinite; animation-delay: var(--beat, 0s); }
 .agent-sprite .eyes { transform-box: fill-box; transform-origin: center; animation: blink 5s ease-in-out infinite; animation-delay: var(--beat, 0s); }
 /* every few seconds the eyes glance left, then right: each agent on its own beat */
 .agent-sprite .look { animation: glance 9s ease-in-out infinite; animation-delay: var(--glance, 0s); }
 .agent-sprite.cheer .arm-l, .agent-sprite.cheer .arm-r { animation: arms-up 0.5s var(--ease) 3; }
-.agent-sprite.wave .arm-r { animation: wave 0.9s var(--ease) infinite; }
+.agent-sprite.wave .arm-r { animation: wave 0.9s ease-in-out infinite; }
 /* an agent on duty hops on its platform now and then */
 .agent-sprite.roam { animation: roam 11s ease-in-out infinite; animation-delay: var(--glance, 0s); transform-origin: 50% 100%; }
 .agent-sprite.walk .leg-a { animation: step 0.3s ease-in-out infinite; }
 .agent-sprite.walk .leg-b { animation: step 0.3s ease-in-out infinite reverse; }
-.agent-sprite.walk .body-group { animation: bob 0.3s var(--ease) infinite; }
+.agent-sprite.walk .body-group { animation: bob 0.3s ease-in-out infinite; }
 .agent-sprite.cheer .body-group { animation: hop 0.5s var(--ease) 3; }
 @keyframes bob { 50% { transform: translateY(-1px); } }
 @keyframes blink { 0%, 96% { transform: scaleY(1); } 97%, 99% { transform: scaleY(0.15); } }
@@ -196,7 +197,7 @@ p { margin: 0; }
 .manual-key { display: grid; gap: 10px; color: var(--dim); }
 .manual-key summary { cursor: pointer; font-size: var(--t-sm); }
 .manual-key[open] { gap: 10px; }
-.press-start { animation: pulse 1.2s var(--ease) infinite; }
+.press-start { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.55; } }
 
 /* --- room layout ------------------------------------------------------------------- */
@@ -261,9 +262,9 @@ p { margin: 0; }
 .status-pill { font-size: var(--t-xs); font-weight: 500; color: var(--dim); display: flex; align-items: center; gap: 6px; }
 .status-pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--cloud); }
 .status-pill.ready::before { background: var(--go); }
-.status-pill.deploying::before { background: var(--warn); animation: pulse 0.6s var(--ease) infinite; }
+.status-pill.deploying::before { background: var(--warn); animation: pulse 0.6s ease-in-out infinite; }
 .status-pill.error::before { background: var(--bad); }
-.status-pill.busy::before { background: var(--agent); animation: pulse 0.6s var(--ease) infinite; }
+.status-pill.busy::before { background: var(--agent); animation: pulse 0.6s ease-in-out infinite; }
 
 /* map */
 .map { display: grid; gap: 18px; }
@@ -301,7 +302,7 @@ p { margin: 0; }
 .island.drop-blocked > :not(.taken-stamp) { opacity: 0.4; }
 .island.deny-over { border-color: var(--bad); box-shadow: 0 var(--px) 0 var(--bad-lo), 0 24px 40px rgb(0 0 0 / 0.45); }
 .island.deny-over .platform { border-bottom-color: var(--bad-lo); }
-.island.deny-over .mini-agent .agent-sprite .body-group { animation: shake 0.45s var(--ease) infinite; }
+.island.deny-over .mini-agent .agent-sprite .body-group { animation: shake 0.45s ease-in-out infinite; }
 .taken-stamp {
   position: absolute; inset: 0; display: grid; align-content: start; justify-content: center; justify-items: center; gap: 4px;
   padding-top: var(--s3); pointer-events: none; color: var(--bad); text-align: center; z-index: 1;
@@ -319,7 +320,7 @@ p { margin: 0; }
   color: var(--ink); background: var(--bad); box-shadow: 0 3px 0 var(--bad-lo);
 }
 .ghost-sign[hidden] { display: none; }
-.agent-sprite.shake .body-group, .agent-sprite.shake-once .body-group { animation: shake 0.45s var(--ease) infinite; }
+.agent-sprite.shake .body-group, .agent-sprite.shake-once .body-group { animation: shake 0.45s ease-in-out infinite; }
 .agent-sprite.shake-once .body-group { animation-iteration-count: 2; }
 @keyframes shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-2px); } 40% { transform: translateX(2px); } 60% { transform: translateX(-2px); } 80% { transform: translateX(2px); } }
 @keyframes stamp { from { transform: rotate(-6deg) scale(1.4); } }
@@ -418,7 +419,7 @@ p { margin: 0; }
 .line.agent .bubble { border-color: var(--agent-lo); }
 .line.system .bubble { border-color: var(--bad); color: var(--bad-ink); }
 .operator-face { border: 1px solid var(--stone-hi); display: grid; place-items: center; font: 600 var(--t-md) var(--body); color: var(--dim); }
-.typing::after { content: ""; display: inline-block; width: 8px; height: 16px; margin-left: 4px; vertical-align: -2px; background: var(--agent); animation: pulse 0.6s var(--ease) infinite; }
+.typing::after { content: ""; display: inline-block; width: 8px; height: 16px; margin-left: 4px; vertical-align: -2px; background: var(--agent); animation: pulse 0.6s ease-in-out infinite; }
 .talk-form { display: grid; gap: 10px; }
 .talk-form .textarea { min-height: 72px; }
 .quick { display: grid; gap: 8px; justify-items: start; }
@@ -451,7 +452,7 @@ p { margin: 0; }
 
 /* The skeleton has the room's real geometry, so nothing moves when the board arrives. */
 .skeleton .hud { pointer-events: none; }
-.bone { background: var(--night-3); min-height: 14px; animation: pulse 1.2s var(--ease) infinite; }
+.bone { background: var(--night-3); min-height: 14px; animation: pulse 1.2s ease-in-out infinite; }
 .bone.t { width: 96px; height: 20px; }
 .bone.m { width: 200px; height: 34px; }
 .bone.card { min-height: var(--card-h); }
@@ -551,17 +552,17 @@ p { margin: 0; }
 /* deploy: the agent builds up from the top down inside the beam */
 .mini-agent.materialize .agent-sprite { animation: materialize 640ms var(--ease); }
 @keyframes materialize {
-  0% { clip-path: inset(0 0 100% 0); filter: brightness(3); }
-  60% { filter: brightness(1.8); }
-  100% { clip-path: inset(0 0 0 0); filter: none; }
+  0% { transform: translateY(-14px) scale(0.85); opacity: 0; }
+  60% { transform: translateY(2px) scale(1.04); opacity: 1; }
+  100% { transform: none; opacity: 1; }
 }
 /* a new recruit builds up from the floor */
 .agent-card.spawn .agent-sprite { animation: spawn 700ms var(--ease); }
 .agent-card.spawn .nametag, .agent-card.spawn .status-pill { animation: rise 300ms var(--ease) 500ms both; }
 @keyframes spawn {
-  0% { clip-path: inset(100% 0 0 0); filter: brightness(3); }
-  70% { filter: brightness(1.6); }
-  100% { clip-path: inset(0 0 0 0); filter: none; }
+  0% { transform: translateY(14px) scale(0.85); opacity: 0; }
+  60% { transform: translateY(-2px) scale(1.04); opacity: 1; }
+  100% { transform: none; opacity: 1; }
 }
 /* a freshly imported repository rises onto the map */
 .island.arrive { animation: rise 420ms var(--ease); }
@@ -571,17 +572,18 @@ p { margin: 0; }
 .island.drop-over .platform::before {
   content: ""; position: absolute; left: 50%; top: 2px; width: 20px; height: 12px; margin-left: -10px;
   background: var(--agent); clip-path: polygon(0 0, 100% 0, 100% 34%, 70% 34%, 70% 67%, 50% 100%, 30% 67%, 30% 34%, 0 34%);
-  animation: pad 0.5s var(--ease) infinite;
+  animation: pad 0.5s ease-in-out infinite;
 }
 @keyframes pad { 50% { transform: translateY(6px); } }
 
 /* deploying: hazard tape marches along the platform edge */
 .island.working .platform::after {
-  content: ""; position: absolute; left: 0; right: 0; bottom: -12px; height: 12px;
+  content: ""; position: absolute; left: 0; right: -24px; bottom: -12px; height: 12px;
   background: repeating-linear-gradient(90deg, var(--warn) 0 12px, #d9cfbd 12px 24px);
   animation: march 0.6s linear infinite;
 }
-@keyframes march { to { background-position: 24px 0; } } /* 4px a step: the tape travels */
+@keyframes march { to { transform: translateX(-24px); } }
+@keyframes march-s { to { transform: translateX(-16px); } }
 
 /* thinking: three dots in a speech bubble over the agent's head */
 .think {
@@ -609,7 +611,7 @@ p { margin: 0; }
 /* chat: a new line types itself out, a block at a time */
 .line.enter .bubble { animation: type-in 420ms var(--ease) both; }
 .line.enter > :first-child { animation: rise 240ms var(--ease) both; }
-@keyframes type-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes type-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* toasts: a face that matches the news, and a stepped exit */
 .toast { display: flex; align-items: center; gap: 12px; }
@@ -704,3 +706,14 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 .more summary { cursor: pointer; }
 .more a { display: inline-block; margin-top: var(--sp-2); }
 .toast .btn { margin-left: auto; flex: none; }
+
+/* --- polish from the verification pass ----------------------------------------------------- */
+
+.qr { border: 1px solid var(--stone); border-radius: var(--r-md); padding: var(--sp-2); }
+.toast.bad { background: var(--bad-wash); border-color: var(--bad); }
+.toast.bad::before, .toast.good::before { content: none; }
+.taken-note { color: var(--dim); }
+.sheet-head .name-input:focus-visible { box-shadow: 0 2px 0 var(--agent); }
+.agent-card.pending { cursor: progress; }
+.agent-card.pending .agent-sprite { opacity: 0.7; }
+@media (max-width: 480px) { .start-hero .agent-sprite { width: 88px; height: auto; } }
