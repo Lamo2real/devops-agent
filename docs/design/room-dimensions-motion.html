@@ -169,7 +169,7 @@ notes(30, 70, [
   [0, "   above the viewport bottom (MH)."],
   [3, "Board heading starts O1 = B + S2 lower, on the panel's"],
   [0, "   heading line."],
-  [4, "Roster cells share one row height H4 (agent = recruit)."],
+  [4, "Helper cells share one row height H4 (helper = add slot)."],
   [5, "Card title and link align on the first baseline."],
   [6, "Buttons and inputs share H2; small controls H3."],
   [7, "Chat face Z1 square, top at A1 = bubble top."],
@@ -188,20 +188,20 @@ rect(X(560), Y(20), 540 * k, 32 * k, "slot"); t(X(560) + 270 * k, Y(41), "METERS
 rect(X(1121), Y(19), 295 * k, 34 * k, "hug"); t(X(1121) + 147 * k, Y(41), "ACCOUNT · HUG", "sl");
 nb(X(1440) + 14, Y(36), 1);
 // columns
-rect(X(24), Y(96), 300 * k, 395 * k, "objf");                    // roster panel
-rect(X(24 + 4 + 18), Y(96 + 4 + 18), 256 * k, 23 * k, "slot"); t(X(170), Y(96 + 34), "HEADING SLOT", "sl");
-const cell = [[46, 159], [180, 159], [46, 321], [180, 321]];
+rect(X(24), Y(93), 300 * k, 395 * k, "objf");                    // helpers panel
+rect(X(24 + 1 + 18), Y(93 + 1 + 18), 256 * k, 23 * k, "slot"); t(X(170), Y(93 + 34), "HEADING SLOT", "sl");
+const cell = [[43, 157], [180, 157], [43, 319], [180, 319]];
 cell.forEach(([cx, cy], i) => { rect(X(cx), Y(cy), 122 * k, 150 * k, i === 3 ? "slot" : "inset"); if (i < 3) xbox(X(cx + 37), Y(cy + 18), 48 * k, 40 * k); });
 nb(X(24) + 300 * k + 10, Y(240), 4);
 // board
-rect(X(348), Y(96), 624 * k, 804 * k, "phantom");
+rect(X(348), Y(93), 624 * k, 804 * k, "phantom");
 rect(X(348), Y(118), 420 * k, 23 * k, "slot"); t(X(348) + 210 * k, Y(133), "HEADING SLOT", "sl");
 nb(X(348) + 420 * k + 12, Y(128), 3);
 rect(X(348), Y(150), 520 * k, 40 * k, "slot"); t(X(348) + 260 * k, Y(174), "INTRO SLOT · FLEX · WRAPS", "sl");
 rect(X(348), Y(200), 112 * k, 44 * k, "hug"); t(X(348) + 56 * k, Y(226), "ACTION · HUG", "sl");
-const isl = [[348, 266], [671, 266], [348, 612], [671, 612]];
+const isl = [[348, 275], [671, 275], [348, 655], [671, 655]];
 isl.forEach(([ix, iy]) => {
-  rect(X(ix), Y(iy), 301 * k, 324 * k, "objf");
+  rect(X(ix), Y(iy), 301 * k, 358 * k, "objf");
   rect(X(ix + 20), Y(iy + 20), 200 * k, 22 * k, "slot"); rect(X(ix + 226), Y(iy + 24), 55 * k, 13 * k, "hug");
   rect(X(ix + 20), Y(iy + 150), 261 * k, 104 * k, "inset");
   rect(X(ix + 20), Y(iy + 242), 261 * k, 12 * k, "hug");
@@ -210,7 +210,7 @@ isl.forEach(([ix, iy]) => {
 t(X(348) + 150 * k, Y(266 + 200), "PLATFORM · FILL", "sl");
 nb(X(671) + 301 * k + 10, Y(290), 5);
 // sheet
-rect(X(996), Y(96), 420 * k, 780 * k, "objf");
+rect(X(996), Y(93), 420 * k, 780 * k, "objf");
 rect(X(1000), Y(100), 412 * k, 92 * k, "inset"); t(X(1000) + 206 * k, Y(150), "SHEET HEAD · LEAD · TITLE FLEX · TRAIL", "sl");
 rect(X(1000), Y(192), 412 * k, 41 * k, "slot"); t(X(1000) + 206 * k, Y(218), "TABS · FILL", "sl");
 rect(X(1018), Y(251), 376 * k, 440 * k, "slot"); t(X(1000) + 206 * k, Y(470), "CONTENT SLOT · FILL · SCROLLS", "sl");
@@ -226,50 +226,50 @@ line(X(720), Y(0) - 10, X(720), Y(900) + 10, "cl");
 // top chain: S1 / W1 / S1 / W2 FLEX / S1 / W3 / S1
 const chainY = Y(0) - 22;
 dimH(X(0), X(24), chainY, Y(0), Y(0), "S1", { dy: -2, dx: -8 });
-dimH(X(24), X(324), chainY, Y(96), Y(96), "W1");
-dimH(X(324), X(348), chainY, Y(96), Y(96), "S1", { dx: 0 });
-dimH(X(348), X(972), chainY, Y(96), Y(96), "W2 · FLEX");
-dimH(X(972), X(996), chainY, Y(96), Y(96), "S1");
-dimH(X(996), X(1416), chainY, Y(96), Y(96), "W3");
-dimH(X(1416), X(1440), chainY, Y(96), Y(96), "S1", { dx: 8 });
+dimH(X(24), X(324), chainY, Y(93), Y(93), "W1");
+dimH(X(324), X(348), chainY, Y(93), Y(93), "S1", { dx: 0 });
+dimH(X(348), X(972), chainY, Y(93), Y(93), "W2 · FLEX");
+dimH(X(972), X(996), chainY, Y(93), Y(93), "S1");
+dimH(X(996), X(1416), chainY, Y(93), Y(93), "W3");
+dimH(X(1416), X(1440), chainY, Y(93), Y(93), "S1", { dx: 8 });
 // bottom: overall
 dimH(X(0), X(1440), Y(900) + 26, Y(900), Y(900), "VW = 4·S1 + W1 + W2 + W3  (REF 1440)", { below: true });
 // left region chain
 const lx = X(0) - 22;
-dimV(Y(0), Y(72), lx, X(0), X(0), "H1");
-dimV(Y(72), Y(96), lx, X(0), X(24), "S1", { side: "l" });
-dimV(Y(96), Y(876), lx, X(24), X(996), "MH");
+dimV(Y(0), Y(69), lx, X(0), X(0), "H1");
+dimV(Y(69), Y(93), lx, X(0), X(24), "S1", { side: "l" });
+dimV(Y(93), Y(876), lx, X(24), X(996), "MH");
 dimV(Y(876), Y(900), lx, X(996), X(0), "S1", { side: "l" });
-dimV(Y(0), Y(96), lx - 34, X(0), X(0), "T1", {});
+dimV(Y(0), Y(93), lx - 34, X(0), X(0), "T1", {});
 // right inner chain (sheet)
 const rx = X(1440) + 34;
-dimV(Y(96), Y(192), rx, X(1416), X(1416), "HEAD", { side: "r" });
+dimV(Y(93), Y(192), rx, X(1416), X(1416), "HEAD", { side: "r" });
 dimV(Y(192), Y(233), rx, X(1416), X(1416), "TABS", { side: "r" });
 dimV(Y(233), Y(754), rx, X(1416), X(1416), "BODY · FLEX", { side: "r" });
 dimV(Y(754), Y(876), rx, X(1416), X(1416), "FOOT · HUG", { side: "r" });
 // heading offset O1
-dimV(Y(96), Y(118), X(348) - 10, X(348), X(348), "O1", { side: "l" });
+dimV(Y(93), Y(118), X(348) - 10, X(348), X(348), "O1", { side: "l" });
 
 section("shadow", 7.5, 8.4, 0.4);
 const ex = 70, ey = 330;
-title(30, 300, "SHADOW ENVELOPE · BOARD CARD", "SCALE 0.6:1 · HARD EDGE + SOFT DROP");
+title(30, 300, "SHADOW ENVELOPE · PROJECT CARD", "SCALE 0.6:1 · TWO SOFT LAYERS, NO HARD EDGE");
 const cw = 301 * 0.6, ch = 200 * 0.6;
-const e1 = 12 * 0.6, e2 = 30 * 0.6, e3 = 48 * 0.6;
+const e1 = 20 * 0.6, e2 = 32 * 0.6, e3 = 44 * 0.6;
 rect(ex - e2, ey - e1, cw + 2 * e2, ch + e1 + e3, "env");
 el("rect", { x: ex, y: ey + ch, width: cw, height: 4 * 0.6 * 2, fill: `url(#${HT})`, stroke: "#000", "stroke-width": .6 });
 rect(ex, ey, cw, ch, "objf");
 dimV(ey - e1, ey, ex + cw + e2 + 16, ex + cw, ex + cw + e2, "E1", { side: "r" });
 dimH(ex - e2, ex, ey + ch / 2, ex - e2, ex, "E2", {});
 dimV(ey + ch, ey + ch + e3, ex + cw + e2 + 16, ex + cw, ex + cw + e2, "E3", { side: "r" });
-callout(ex + cw * 0.7, ey + ch + 4, ex + cw + 20, ey + ch + 60, "Y0 · HARD EDGE = B", 1);
+callout(ex + cw * 0.7, ey + ch + 4, ex + cw + 20, ey + ch + 60, "Y0 · NO HARD EDGE", 1);
 t(ex + cw / 2, ey + ch / 2 + 4, "CARD", "sl");
 
 section("exploded", 6.3, 7.0, 0.35);
 title(30, 560, "EXPLODED VIEW · LAYER STACK", "AXONOMETRIC · NOT TO SCALE");
 const layers = [
-  ["CANVAS · NIGHT FIELD", "inset", 0],
+  ["CANVAS · WARM CREAM FIELD", "inset", 0],
   ["STAGE · S1 PAD, 3 COLS", "phantom", 46],
-  ["PANEL FRAMES · B + SHADOW", "objf", 92],
+  ["PANEL FRAMES · HAIRLINE + SHADOW", "objf", 92],
   ["INSET SURFACES · CARDS", "inset", 138],
   ["SLOTS · H2 / H3", "hug", 184],
   ["HEADER BAR · STICKY", "objf", 230],
@@ -289,7 +289,7 @@ layers.forEach(([label, cls, z]) => {
 section("details", 7.7, 9.0, 0.35);
 // DETAIL B: board card at 0.9:1
 const bx = 470, by = 640, s = 0.9;
-title(bx, 600, "DETAIL B · BOARD CARD", "SCALE 0.9:1");
+title(bx, 600, "DETAIL B · PROJECT CARD", "SCALE 0.9:1");
 rect(bx, by, 301 * s, 324 * s, "objf");
 rect(bx + 20 * s, by + 20 * s, 190 * s, 44 * s, "slot"); t(bx + 115 * s, by + 46 * s, "TITLE · FLEX · WRAPS", "sl");
 rect(bx + 226 * s, by + 20 * s, 55 * s, 13 * s, "hug"); t(bx + 253 * s, by + 50 * s, "LINK · HUG", "sl");
@@ -311,9 +311,9 @@ dimV(by + 304 * s, by + 324 * s, bx + 301 * s + 16, bx + 281 * s, bx + 301 * s, 
 dimH(bx + 130 * s, bx + 183 * s, by + 324 * s + 18, by + 304 * s, by + 304 * s, "S4 MIN · FLEX", { below: true });
 dimV(by, by + 324 * s, bx - 16, bx, bx, "(REF 324) · ROW-MAX", {});
 
-// DETAIL C: roster cells at 0.9:1
+// DETAIL C: helper cells at 0.9:1
 const cx0 = 800, cy0 = 662, s2 = 0.8;
-title(cx0, 600, "DETAIL C · ROSTER CELLS", "SCALE 0.8:1 · EQUAL ROW HEIGHT");
+title(cx0, 600, "DETAIL C · HELPER CELLS", "SCALE 0.8:1 · EQUAL ROW HEIGHT");
 [[0, "inset"], [122 + 12, "slot"]].forEach(([dx, cls], i) => {
   rect(cx0 + dx * s2, cy0, 122 * s2, 150 * s2, cls);
   if (i === 0) {
@@ -359,43 +359,43 @@ ty = table(tx, ty, "SPACING", [
   ["S2", "panel inset", "18"],
   ["S3", "card inset", "16"],
   ["S4", "min gap flex↔hug", "8"],
-  ["S5", "roster gap", "12"],
+  ["S5", "helper gap", "12"],
   ["S6", "face ↔ bubble", "10"],
-  ["O1", "heading offset", "B + S2 = 22"],
+  ["O1", "heading offset", "B + S2 = 19"],
   ["A1", "face offset", "11 + 6 = 17"],
 ]);
 ty = table(tx, ty, "SIZE", [
-  ["H1", "hud-h (measured)", "2·P1 + H6 + B = 72"],
+  ["H1", "hud-h (measured)", "2·P1 + H6 + B = 69"],
   ["P1", "header pad block", "12"],
   ["H6", "header title block", "28 + 16 = 44"],
   ["H2", "control-h", "44"],
   ["H3", "control-sm", "34"],
-  ["H4", "card-h (roster)", "150"],
+  ["H4", "card-h (helpers)", "150"],
   ["H5", "platform min", "104"],
   ["G", "ground", "12"],
   ["Z1", "avatar", "40"],
-  ["B", "border = px", "4"],
-  ["W1", "roster column", "300 (≤1280: 260)"],
+  ["B", "hairline border", "1"],
+  ["W1", "helpers column", "300 (≤1280: 280)"],
   ["W2", "board column", "FLEX"],
   ["W3", "sheet column", "420"],
   ["W4", "board card min", "280 · auto-fill"],
 ]);
 ty = table(tx, ty, "VIEWPORT & STICKY", [
   ["VW", "viewport width", "4·S1+W1+W2+W3 (REF 1440)"],
-  ["T1", "sticky-top", "H1 + S1 = 96"],
+  ["T1", "sticky-top", "H1 + S1 = 93"],
   ["MH", "sheet-max (outer)", "100vh − H1 − 2·S1"],
   ["MW", "stage max", "1600"],
   ["V1", "viewport margin", "= S1"],
 ]);
 ty = table(tx, ty, "SHADOW · CARD", [
-  ["Y0", "hard edge", "0 B 0"],
-  ["Y", "soft offset", "18"],
-  ["BL", "blur", "30"],
-  ["E1", "top", "BL − Y = 12"],
-  ["E2", "side", "BL = 30"],
-  ["E3", "bottom", "BL + Y = 48"],
+  ["Y0", "near layer", "0 1 2 · 6%"],
+  ["Y1", "near layer 2", "0 2 8 · 6%"],
+  ["Y", "lift (hover)", "0 12 32 · 12%"],
+  ["E1", "top", "BL − Y = 20"],
+  ["E2", "side", "BL = 32"],
+  ["E3", "bottom", "BL + Y = 44"],
 ]);
-table(tx, ty, "RADIUS", [["R", "all corners", "0"]]);
+table(tx, ty, "RADIUS", [["R1", "frames, cards", "20"], ["R2", "tiles, banners", "12"], ["R3", "controls", "8"], ["R4", "pills, tags", "99"]]);
 
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));

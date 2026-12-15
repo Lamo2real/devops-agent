@@ -263,18 +263,21 @@ what filled the disk (skill `disk-space`). Nothing is ever deleted or shrunk.
 
 ## Crew room (web app)
 
-An optional app, hosted in the same AWS account, where operators manage a crew of
-agents like a game: recruit an agent, equip skills, drag it onto a GitHub
-repository, deploy, and talk to it. Turn it on with `CREW_ENABLED=true` and list
-the operators in `CREW_ADMIN_EMAILS`; the deploy output `crew_url` is the address.
+An optional app, hosted in the same AWS account, where people manage a team of helpers
+in plain words: add a helper, choose what it can do, drag it onto a project, press
+Start, and chat with it. (In AWS terms a helper is an agent, a project is a GitHub
+repository, "what it can do" is a skill, and Start is a deploy.) Turn it on with
+`CREW_ENABLED=true` and list the people in `CREW_ADMIN_EMAILS`; the deploy output
+`crew_url` is the address. The look is a warm light theme with plain language;
+the design system is described in [docs/design](docs/design/README.md).
 
-| You do | What happens in AWS |
+| Person does | What happens in AWS |
 | --- | --- |
-| Recruit an agent | A draft on the board (no AWS resources yet) |
-| Drag it onto a repository, pick skills, **Deploy** | A new Agent Space for this agent (tag `devops-agent-crew=<prefix>`), the monitoring account, its orders as AGENTS.md, one asset per skill, one GitHub association for its repository with pull request review on or off |
-| Change the loadout, **Deploy changes** | Only the difference is applied (skills added or removed, repository joined or left, review switched) |
-| **Talk** | A chat with that agent (AWS DevOps Agent chat API); the answer streams into the app |
-| **Dismiss** | The agent's Agent Space is deleted |
+| **Add a helper** | A draft on the board (no AWS resources yet); it shows at once and is removed again if the server refuses |
+| Drag it onto a project, choose what it can do, **Start** | A new Agent Space for this agent (tag `devops-agent-crew=<prefix>`), the monitoring account, its special instructions as AGENTS.md, one asset per skill, one GitHub association for its repository with pull request review on or off |
+| Change what it can do, **Save changes** | Only the difference is applied (skills added or removed, repository joined or left, review switched) |
+| **Chat** | A chat with that agent (AWS DevOps Agent chat API); the answer streams into the app |
+| **Remove** (after a confirmation) | The agent's Agent Space is deleted |
 
 - **One agent per Agent Space, one agent per repository.** Each agent works on exactly
   one repository and each repository takes exactly one agent. Dropping an agent on
