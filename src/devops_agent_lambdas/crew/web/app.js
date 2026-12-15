@@ -1,50 +1,20 @@
-// Crew Room: recruit AWS DevOps Agents, equip skills, drag them onto
-// repositories, deploy, and talk to them. No framework, no build step: the
-// Lambda serves these files as they are.
+// Crew Room: add helpers, choose what they can do, drag them onto projects, start
+// them and chat with them. No framework, no build step: the Lambda serves these
+// files as they are. Leaf modules: dom, sprite, copy, markdown, auth, fx, qr.
+// This file holds the room itself (state, rendering, drag and drop, dialogs).
 
 import { qrSvg } from "./qr.js";
 import * as fx from "./fx.js";
+import { h, svg, ICON } from "./dom.js";
+import { agentSprite } from "./sprite.js";
+import { skillTitle, skillText, plain, pct } from "./copy.js";
+import { renderMarkdownLite } from "./markdown.js";
+import { config, session, cognito, refreshTokens } from "./auth.js";
 
 const $app = document.getElementById("app");
 const $toasts = document.getElementById("toasts");
 
-// ---------------------------------------------------------------- helpers
-
-function h(tag, attrs = {}, ...children) {
-  const el = document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs || {})) {
-    if (value === false || value === null || value === undefined) continue;
-    if (key === "class") el.className = value;
-    else if (key === "dataset") Object.assign(el.dataset, value);
-    else if (key.startsWith("on")) el.addEventListener(key.slice(2).toLowerCase(), value);
-    else if (key === "value") el.value = value;
-    else if (key === "style") el.style.cssText = value; // CSSOM, allowed by the CSP
-    else if (key === "checked") el.checked = Boolean(value);
-    else el.setAttribute(key, value === true ? "" : value);
-  }
-  for (const child of children.flat(Infinity)) {
-    if (child === null || child === undefined || child === false) continue;
-    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
-  }
-  return el;
-}
-
-function svg(markup) {
-  // Only ever called with constant markup from this file.
-  const t = document.createElement("template");
-  t.innerHTML = markup.trim();
-  return t.content.firstElementChild;
-}
-
-const ICON = {
-  check: '<svg width="14" height="14" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="#111" d="M5 1h1v1H5zM4 2h1v1H4zM3 3h1v1H3zM1 3h1v1H1zM2 4h1v1H2z"/></svg>',
-  x: '<svg width="12" height="12" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 0h1v1H0zM1 1h1v1H1zM2 2h1v1H2zM3 3h1v1H3zM4 4h1v1H4zM4 0h1v1H4zM3 1h1v1H3zM1 3h1v1H1zM0 4h1v1H0z"/></svg>',
-  lock: '<svg width="14" height="16" viewBox="0 0 7 8" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M2 0h3v1H2zM1 1h1v2H1zM5 1h1v2H5zM0 3h7v5H0z"/><path fill="#fff" d="M3 5h1v2H3z"/></svg>',
-  bell: '<svg width="14" height="14" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M3 0h1v1H3zM2 1h3v1H2zM1 2h5v3H1zM0 5h7v1H0zM3 6h1v1H3z"/></svg>',
-  sound: '<svg width="16" height="14" viewBox="0 0 8 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 2h2v3H0zM2 1h1v5H2zM3 0h1v7H3zM5 2h1v3H5zM6 1h1v1H6zM6 5h1v1H6zM7 2h1v3H7z"/></svg>',
-  mute: '<svg width="16" height="14" viewBox="0 0 8 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M0 2h2v3H0zM2 1h1v5H2zM3 0h1v7H3zM5 2h1v1H5zM7 2h1v1H7zM6 3h1v1H6zM5 4h1v1H5zM7 4h1v1H7z"/></svg>',
-  plus: '<svg width="20" height="20" viewBox="0 0 5 5" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M2 0h1v5H2zM0 2h5v1H0z"/></svg>',
-};
+// ----------------------------------------------------------------- notices
 
 function toast(text, kind = "", action = null, ms = 0) {
   const face = agentSprite({ size: 28, eyes: kind === "bad" ? "dizzy" : kind === "good" ? "happy" : "square", motion: kind === "good" ? "cheer" : "" });
@@ -75,7 +45,7 @@ function skeleton() {
     h("main", { class: "stage", id: "content" },
       h("aside", { class: "barracks frame" }, h("div", { class: "roster" }, bones(2, "card"))),
       h("section", { class: "map" }, h("div", { class: "islands" }, bones(2, "island-bone")))),
-    h("p", { class: "sr", role: "status" }, "Opening the crew room…"));
+    h("p", { class: "sr", role: "status" }, "Opening your Crew Room…"));
 }
 
 // One shape for every empty or failed state: a faded agent, one sentence, one action.
@@ -91,82 +61,10 @@ function showBootError(title, text, retry) {
   $app.querySelector(".boot-error .btn")?.focus();
 }
 
-// The API speaks in technical terms; people see plain ones. The technical name stays in `details`.
-const SKILL_COPY = {
-  "disk-space": ["Fix full disks", "Notices when a server runs out of space and safely makes room, without deleting anything you haven't approved."],
-  "incident-investigation": ["Find out what went wrong", "When something breaks, looks into it step by step and explains what happened."],
-  "platform-context": ["Know your setup", "Learns how your apps and services fit together, so answers fit your situation."],
-  "pull-request-review": ["Check changes before they go live", "Reads each proposed change and tells you if it looks safe."],
-  "repo-maintenance": ["Keep projects tidy", "Takes care of routine upkeep, like updating parts that are getting old."],
-};
-const skillTitle = (s) => SKILL_COPY[s.name]?.[0] || s.name.replace(/-/g, " ").replace(/^./, (c) => c.toUpperCase());
-const skillText = (s) => SKILL_COPY[s.name]?.[1] || s.description;
 
-// Server messages that talk about repositories, deploys or settings files become plain sentences.
-function plain(message) {
-  const m = String(message || "");
-  const rules = [
-    [/rate limit/i, "GitHub is busy right now. Please try again in a few minutes."],
-    [/not found on GitHub/i, "We couldn't find that project. Private projects need their number too."],
-    [/could not be reached/i, "We couldn't reach GitHub. Please check your connection and try again."],
-    [/^name: 1 to 24/i, "Names can have letters, numbers, spaces, - and _ (up to 24 characters)."],
-    [/the crew is full/i, "Your team is full (12 helpers). Remove one to add another."],
-    [/could not be deployed/i, `${m.split(" could not")[0]} couldn't get started. Please try again. If it keeps happening, ask your admin.`],
-    [/could not be dismissed/i, `${m.split(" could not")[0]} couldn't be removed just now. Please try again.`],
-    [/is already being deployed|is being deployed/i, "That helper is still starting up. Give it a moment."],
-    [/is still answering/i, "This helper is still working on your last message."],
-    [/GITHUB_|project\.env|Terraform|Agent Space|ARN|SLACK_TEAM_ID/i, "This needs a quick change by your admin. Please let them know."],
-    [/something broke/i, "Something went wrong on our side. Please try again in a moment."],
-    [/^Request failed/i, "Something went wrong. Please try again."],
-  ];
-  return rules.find(([re]) => re.test(m))?.[1] || m;
-}
 
-function pct(used, limit) { return limit ? Math.min(100, Math.round((used / limit) * 100)) : 0; }
+// ------------------------------------------------------- how a helper looks
 
-// ------------------------------------------------------------ agent sprite
-
-const EYES = {
-  square: '<g class="eyes"><rect x="10" y="7" width="3" height="3"/><rect x="19" y="7" width="3" height="3"/></g>',
-  happy: '<g class="eyes-happy"><path d="M10 6h1v1h-1zM11 7h1v1h-1zM12 8h1v1h-1zM11 9h1v1h-1zM10 10h1v1h-1zM21 6h1v1h-1zM20 7h1v1h-1zM19 8h1v1h-1zM20 9h1v1h-1zM21 10h1v1h-1z"/></g>',
-  dizzy: '<g><path d="M10 7h1v1h-1zM12 7h1v1h-1zM11 8h1v1h-1zM10 9h1v1h-1zM12 9h1v1h-1zM19 7h1v1h-1zM21 7h1v1h-1zM20 8h1v1h-1zM19 9h1v1h-1zM21 9h1v1h-1z"/></g>',
-  hollow: '<g><path d="M10 7h3v1h-3zM10 9h3v1h-3zM10 8h1v1h-1zM12 8h1v1h-1zM19 7h3v1h-3zM19 9h3v1h-3zM19 8h1v1h-1zM21 8h1v1h-1z"/></g>',
-};
-
-// A stable number from a name, so each agent blinks and glances on its own beat.
-function beat(seed) {
-  let n = 7;
-  for (const ch of String(seed || "")) n = (n * 31 + ch.charCodeAt(0)) % 9973;
-  return n;
-}
-
-function agentSprite({ size = 64, eyes = "square", motion = "idle", ghost = false, seed = "" } = {}) {
-  const body = ghost ? "#e6ded0" : "#ec7a47";
-  const hi = ghost ? "#eee7da" : "#f59a6b";
-  const lo = ghost ? "#d9cfbd" : "#b9572c";
-  const eyeFill = ghost ? "#b9ad98" : "#111111";
-  const height = Math.round((size * 26) / 32);
-  const el = svg(`
-    <svg class="agent-sprite ${motion}" width="${size}" height="${height}" viewBox="0 0 32 26" shape-rendering="crispEdges" aria-hidden="true">
-      <g class="leg-a" fill="${body}"><rect x="8" y="17" width="2" height="7"/><rect x="19" y="17" width="2" height="7"/></g>
-      <g class="leg-b" fill="${body}"><rect x="11" y="17" width="2" height="7"/><rect x="22" y="17" width="2" height="7"/></g>
-      <g class="body-group">
-        <rect class="arm-l" x="2" y="8" width="4" height="4" fill="${body}"/>
-        <rect class="arm-r" x="26" y="8" width="4" height="4" fill="${body}"/>
-        <rect x="6" y="2" width="20" height="16" fill="${body}"/>
-        <rect x="6" y="2" width="20" height="1" fill="${hi}"/>
-        <rect x="6" y="17" width="20" height="1" fill="${lo}"/>
-        <g class="look" fill="${eyeFill}">${EYES[eyes] || EYES.square}</g>
-      </g>
-    </svg>`);
-  if (!ghost) {
-    // Own rhythm per agent: no two blink or glance at the same time.
-    const n = beat(seed);
-    el.style.setProperty("--beat", `-${(n % 50) / 10}s`);
-    el.style.setProperty("--glance", `-${(n % 90) / 10}s`);
-  }
-  return el;
-}
 
 function moodOf(agent) {
   if (!agent) return { eyes: "square", motion: "idle" };
@@ -188,66 +86,6 @@ function statusText(agent) {
 
 // ---------------------------------------------------------------- sign in
 
-const session = {
-  get access() { return sessionStorage.getItem("crew.access"); },
-  get refresh() { return sessionStorage.getItem("crew.refresh"); },
-  get email() { return sessionStorage.getItem("crew.email") || ""; },
-  save(result, email) {
-    sessionStorage.setItem("crew.access", result.AccessToken);
-    if (result.RefreshToken) sessionStorage.setItem("crew.refresh", result.RefreshToken);
-    if (email) sessionStorage.setItem("crew.email", email);
-  },
-  clear() { ["crew.access", "crew.refresh", "crew.email"].forEach((k) => sessionStorage.removeItem(k)); },
-};
-
-let config = null;
-
-async function cognito(action, body) {
-  const res = await fetch(`https://cognito-idp.${config.region}.amazonaws.com/`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": `AWSCognitoIdentityProviderService.${action}` },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const type = String(data.__type || "").split("#").pop();
-    const known = {
-      NotAuthorizedException: notAuthorized(data.message),
-      CodeMismatchException: "That code didn't match. Use the newest code from your app.",
-      EnableSoftwareTokenMFAException: "That code didn't match. Use the newest code from your app.",
-      InvalidPasswordException: data.message || "That password is too weak.",
-      ExpiredCodeException: "That code has expired. Use the newest one.",
-      TooManyRequestsException: "Too many tries. Wait a minute and try again.",
-      LimitExceededException: "Too many tries. Wait a minute and try again.",
-    };
-    const error = new Error(known[type] || data.message || "Sign-in failed.");
-    error.type = type;
-    throw error;
-  }
-  return data;
-}
-
-// Cognito answers NotAuthorizedException for several different problems.
-function notAuthorized(message = "") {
-  if (/temporary password has expired/i.test(message)) return "Your invitation has expired. Ask an admin to send a new one.";
-  if (/attempts exceeded/i.test(message)) return "Too many tries. Wait a few minutes and try again.";
-  if (/disabled/i.test(message)) return "This account is turned off. Ask an admin.";
-  if (/session/i.test(message)) return "Your sign-in timed out. Please enter your email and password again.";
-  return "That email or password isn't right.";
-}
-
-async function refreshTokens() {
-  if (!session.refresh) return false;
-  try {
-    const data = await cognito("InitiateAuth", {
-      AuthFlow: "REFRESH_TOKEN_AUTH", ClientId: config.clientId, AuthParameters: { REFRESH_TOKEN: session.refresh },
-    });
-    session.save(data.AuthenticationResult);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 const signin = { step: "start", email: "", session: "", secret: "", error: "", busy: false };
 
@@ -502,7 +340,7 @@ async function startRoom({ wipe = false } = {}) {
   try {
     state.board = await api("GET", "/api/board");
   } catch (e) {
-    if (e.message !== "signed out") showBootError("The crew room could not load", e.message, () => startRoom({ wipe }));
+    if (e.message !== "signed out") showBootError("We couldn't open your Crew Room", e.message, () => startRoom({ wipe }));
     return;
   }
   // After sign-in the pixel wipe is the entrance; on a reload the room drops in.
@@ -1354,25 +1192,6 @@ async function importRepo(body, button, form) {
 
 // ------------------------------------------------------------------ talk
 
-function renderMarkdownLite(text) {
-  const out = [];
-  const blocks = text.split(/```[a-zA-Z0-9_-]*\n?/);
-  blocks.forEach((block, i) => {
-    if (i % 2 === 1) { out.push(h("pre", null, block.replace(/\n$/, ""))); return; }
-    for (const para of block.split(/\n{2,}/)) {
-      if (!para.trim()) continue;
-      const p = h("p");
-      para.split(/(`[^`]+`|\*\*[^*]+\*\*)/).forEach((tok, j) => {
-        if (j % 2 === 0) { tok.split("\n").forEach((line, k) => { if (k) p.append(h("br")); p.append(line); }); }
-        else if (tok.startsWith("`")) p.append(h("code", null, tok.slice(1, -1)));
-        else p.append(h("strong", null, tok.slice(2, -2)));
-      });
-      out.push(p);
-    }
-  });
-  return out;
-}
-
 function renderTalk(agent) {
   const chat = state.chat[agent.id] || { lines: new Map(), busy: false, seen: new Set() };
   const lines = [...chat.lines.values()];
@@ -1480,9 +1299,9 @@ document.addEventListener("visibilitychange", () => document.documentElement.cla
 
 async function boot() {
   try {
-    config = await (await fetch("/api/config")).json();
+    Object.assign(config, await (await fetch("/api/config")).json());
   } catch {
-    showBootError("Cannot reach the crew room", "Check your connection, then try again.", boot);
+    showBootError("We can't reach your Crew Room", "Check your connection, then try again.", boot);
     return;
   }
   // Local demo server (scripts/crew_dev.py): no Cognito, simulated AWS.

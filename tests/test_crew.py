@@ -156,6 +156,20 @@ def test_the_page_loads_nothing_from_another_host(d):
     assert not re.findall(r"""(?:src|href)=["']https?://""", html) and "url(http" not in css
 
 
+def test_every_script_module_is_served_and_its_imports_exist(d):
+    import re
+    from pathlib import Path
+
+    web = Path(app.__file__).parent / "web"
+    modules = sorted(p.name for p in web.glob("*.js"))
+    assert {"app.js", "auth.js", "copy.js", "dom.js", "fx.js", "markdown.js", "qr.js", "sprite.js"} <= set(modules)
+    for name in modules:
+        status, js, headers = call("GET", f"/{name}", token=None)
+        assert status == 200 and headers["Content-Type"].startswith("text/javascript"), name
+        for target in re.findall(r'from "\./([a-z-]+\.js)"', js) + re.findall(r'import \* as \w+ from "\./([a-z-]+\.js)"', js):
+            assert target in modules, f"{name} imports missing {target}"
+
+
 def test_static_files_cannot_escape_the_web_folder(d):
     status, html, _ = call("GET", "/../agents.py", token=None)
     assert status == 200 and "<!doctype html>" in html.lower()
