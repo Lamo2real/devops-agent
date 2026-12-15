@@ -678,3 +678,29 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 @media (prefers-reduced-motion: no-preference) {
   .room.enter .hud, .room.enter .barracks, .room.enter .map-head, .room.enter .roster > *, .room.enter .islands > * { animation-timing-function: var(--ease); }
 }
+
+/* --- first-run guide, confirmation, small details ------------------------------------------ */
+
+.welcome { background: var(--night-2); border: 1px solid var(--stone); border-radius: var(--r-lg); box-shadow: var(--shadow-1); padding: var(--sp-5); display: grid; gap: var(--sp-4); }
+.welcome-head { display: flex; justify-content: space-between; align-items: start; gap: var(--sp-4); }
+.welcome-head p { color: var(--dim); margin-top: var(--sp-1); }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-3); }
+.step { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: var(--sp-3); align-items: start; padding: var(--sp-3); border-radius: var(--r-md); border: 1px solid transparent; transition: background var(--dur-2) var(--ease), border-color var(--dur-2) var(--ease); }
+.step.now { background: var(--agent-wash); border-color: #f6cdb4; }
+.step strong { font-weight: 600; }
+.step p { color: var(--dim); font-size: var(--t-sm); margin-top: 2px; }
+.step .btn { margin-top: var(--sp-3); }
+.step-dot { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: var(--t-sm); background: var(--night-3); color: var(--dim); }
+.step.now .step-dot { background: var(--agent); color: var(--ink); }
+.step.done .step-dot { background: var(--go); }
+.step.done .step-dot svg { filter: brightness(10); }
+.step.done strong { color: var(--dim); }
+.confirm-dialog { width: min(440px, 100%); }
+.confirm-dialog .drawer-body { justify-items: center; text-align: center; gap: var(--sp-3); padding: var(--sp-6) var(--sp-5); }
+.confirm-dialog .foot-row { display: flex; gap: var(--sp-3); flex-wrap: wrap; justify-content: center; margin-top: var(--sp-2); }
+.btn.danger { --text: var(--bad-ink); }
+.btn.danger:hover { background: var(--bad-wash); }
+.more { font-size: var(--t-sm); color: var(--dim); }
+.more summary { cursor: pointer; }
+.more a { display: inline-block; margin-top: var(--sp-2); }
+.toast .btn { margin-left: auto; flex: none; }
