@@ -139,6 +139,8 @@ def static(path: str) -> dict[str, Any]:
     kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
     if name.endswith(".js"):
         kind = "text/javascript"
+    elif name.endswith(".webmanifest"):
+        kind = "application/manifest+json"
     data = target.read_bytes()
     return {
         "statusCode": 200,

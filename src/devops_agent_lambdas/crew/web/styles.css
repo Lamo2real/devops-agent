@@ -209,6 +209,7 @@ p { margin: 0; }
   border-bottom: 1px solid var(--stone); backdrop-filter: blur(6px);
 }
 .brand { display: flex; align-items: center; gap: 12px; }
+.brand .mark { display: block; flex: none; }
 .brand h1 { line-height: 28px; white-space: nowrap; }  /* whole-pixel HUD height */
 .brand .label { color: var(--cloud); display: block; line-height: 16px; letter-spacing: 0.04em; }
 .meters { display: flex; gap: var(--sp-5); justify-content: flex-end; }
