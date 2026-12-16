@@ -519,6 +519,10 @@ run "code_fixes" {
     error_message = "The fixer runs inside the Lambda boundary."
   }
   assert {
+    condition     = aws_lambda_function.crew[0].environment[0].variables.CODE_FIXES == "true"
+    error_message = "The crew room must know code fixes are on, so it can promise pull requests."
+  }
+  assert {
     condition     = aws_secretsmanager_secret.github_fixer[0].name == "acme-orders-pilot-github-fixer"
     error_message = "Terraform makes the secret but never holds the GitHub key."
   }

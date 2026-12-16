@@ -47,6 +47,8 @@ DEV_ENV = {
     "SLACK_TEAM_ID": "T0DEVTEAM1",
     "SLACK_ROLE_ARN": "arn:aws:iam::123456789012:role/acme-pilot-fn-slack",
     "GITHUB_SECRET_ARN": "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-pilot-github-fixer",
+    "CODE_FIXES": "false",
+    "DISK_REMEDIATION": "true",
 }
 
 
@@ -333,7 +335,8 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     private_visible the code-fix secret holds a token, so private projects show."""
     os.environ.update(DEV_ENV)
     from devops_agent_lambdas.crew import app
-    from devops_agent_lambdas.crew.agents import Crew, available_skills
+    from devops_agent_lambdas.crew.agents import Crew
+    from devops_agent_lambdas.crew.skills import available_skills
 
     store = FakeStore()
     devops = FakeDevOpsAgent(delay=delay)
@@ -361,6 +364,16 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     return app._DEPS
 
 
+SAMPLE_PLAYBOOK = {
+    "name": "team-restart-stuck-workers", "title": "Restart stuck workers", "acts": "looks",
+    "when": "The orders queue is older than 10 minutes",
+    "steps": "1. Look at the age of the oldest message in the orders queue.\n"
+             "2. Check that the worker tasks are running and not restarting.\n"
+             "3. Say which worker is stuck, since when, and the command the on-call person should run.",
+    "tell": "The payments team in #orders-oncall", "createdBy": "operator@example.com", "updatedBy": "operator@example.com",
+}
+
+
 def dev_token() -> str:
     claims = {
         "iss": f"https://cognito-idp.{DEV_ENV['AWS_REGION']}.amazonaws.com/{DEV_ENV['USER_POOL_ID']}",
@@ -378,6 +391,9 @@ def main() -> None:
 
     # Background chat turns run in a thread, as the async Lambda invoke would.
     app._DEPS["invoke"] = lambda payload: threading.Thread(target=app.chat_task, args=(payload,), daemon=True).start()
+    # A playbook of the team's own, so the Setup tab shows one.
+    now = int(time.time() * 1000)
+    app._DEPS["store"].put("SKILL", SAMPLE_PLAYBOOK["name"], {**SAMPLE_PLAYBOOK, "createdAt": now, "updatedAt": now})
     token = dev_token()
 
     class Handler(BaseHTTPRequestHandler):
