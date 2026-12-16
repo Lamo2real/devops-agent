@@ -1,18 +1,24 @@
 name: upgrade
 
 # Weekdays: look for a newer AWS DevOps Agent release and open a pull request
-# that bumps VERSION, with the release notes.
+# that bumps VERSION and updates the starter files (Makefile, scripts,
+# workflows), with the release notes.
 #   patch, no bootstrap change   labelled auto-merge, merges itself once the
 #                                required "Verify release" check passes
-#   minor or major               labelled needs-review, waits for a person
+#   minor or major, replaces a   labelled needs-review, waits for a person
+#   file edited here, or leaves
+#   out workflow files
 #   bootstrap change (any level) labelled needs-bootstrap, never auto-merges;
 #                                its check fails until the AWS administrator
 #                                has run `make bootstrap` and removed the label
 # A pull request for a release that was closed unmerged is not opened again.
+# When a run fails, an issue "Upgrade check failed" is opened.
 #
-# Secret UPGRADE_PR_TOKEN (fine-grained token on this repository: contents and
-# pull requests read/write) is recommended: pull requests opened with the
-# default token do not start the checks, so nothing would ever auto-merge.
+# Secret UPGRADE_PR_TOKEN (fine-grained token on this repository: Contents,
+# Pull requests and Workflows read/write) is recommended: pull requests opened
+# with the default token do not start the checks, so nothing auto-merges, and
+# the default token cannot update workflow files (they are listed in the pull
+# request for a person to copy).
 on:
   schedule:
     - cron: "23 6 * * 1-5"
@@ -21,6 +27,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 concurrency:
   group: upgrade
@@ -33,62 +40,34 @@ jobs:
     env:
       DEVOPS_AGENT_RELEASE_TOKEN: ${{ secrets.DEVOPS_AGENT_RELEASE_TOKEN }}
       GH_TOKEN: ${{ secrets.UPGRADE_PR_TOKEN || github.token }}
+      HAS_PR_TOKEN: ${{ secrets.UPGRADE_PR_TOKEN != '' }}
       BASE: ${{ github.event.repository.default_branch }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Check UPGRADE_PR_TOKEN
+        if: ${{ env.HAS_PR_TOKEN == 'true' }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY" --silent || {
+            echo "::error::UPGRADE_PR_TOKEN is expired or has no access to this repository. Create a new fine-grained token (Contents, Pull requests and Workflows: read and write) and update the secret."
+            exit 1
+          }
+      - uses: actions/checkout@v7
         with:
           token: ${{ secrets.UPGRADE_PR_TOKEN || github.token }}
       - name: Look for a newer release
-        id: check
-        run: |
-          python3 scripts/release.py check --out .upgrade > plan.json
-          cat plan.json
-          echo "version=$(jq -r '.version // empty' plan.json)" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/release.py check --out .upgrade
       - name: Open the upgrade pull request
-        if: ${{ steps.check.outputs.version != '' }}
+        run: python3 scripts/release.py open-pr --out .upgrade
+      - name: Report the failure in an issue
+        if: ${{ failure() }}
         env:
-          HAS_PR_TOKEN: ${{ secrets.UPGRADE_PR_TOKEN != '' }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          branch="$(jq -r .branch plan.json)"
-          version="$(jq -r .version plan.json)"
-          if [ "$(gh pr list --head "$branch" --state all --json number --jq length)" != "0" ]; then
-            echo "a pull request for $version exists already (open, merged or declined): nothing to do"
-            exit 0
+          title="Upgrade check failed"
+          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body "Looking for a newer AWS DevOps Agent release failed: $RUN_URL. If the log says UPGRADE_PR_TOKEN is expired, create a new token and update the secret. Close this issue once a run passes."
           fi
-
-          gh label create upgrade --color 0e8a16 --description "AWS DevOps Agent release upgrade" --force
-          gh label create upgrade:patch --color c2e0c6 --force
-          gh label create upgrade:minor --color fbca04 --force
-          gh label create upgrade:major --color d93f0b --force
-          gh label create auto-merge --color 0e8a16 --description "Merges itself when the checks pass" --force
-          gh label create needs-review --color fbca04 --description "Waits for a review" --force
-          gh label create needs-bootstrap --color b60205 --description "AWS admin runs make bootstrap, then removes this label" --force
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          cp .upgrade/VERSION VERSION
-          git add VERSION
-          git commit -m "$(jq -r .title plan.json)"
-          git push --force origin "$branch"
-
-          labels="$(jq -r '.labels | join(",")' plan.json)"
-          url="$(gh pr create --base "$BASE" --head "$branch" --title "$(jq -r .title plan.json)" \
-                   --body-file .upgrade/pr-body.md --label "$labels")"
-          echo "opened $url"
-
-          if [ "$(jq -r .auto_merge plan.json)" = "true" ]; then
-            gh pr merge "$url" --auto --squash --delete-branch \
-              || echo "::warning::auto-merge could not be enabled (allow auto-merge in the repository settings, or run make github-setup)"
-          fi
-          if [ "$HAS_PR_TOKEN" != "true" ]; then
-            echo "::warning::opened with the default token: checks do not start by themselves. Add the UPGRADE_PR_TOKEN secret, or close and reopen the pull request."
-          fi
-
-          # Older upgrade pull requests are superseded by this one.
-          gh pr list --label upgrade --state open --json number,headRefName \
-            --jq ".[] | select(.headRefName != \"$branch\") | .number" |
-          while read -r n; do
-            gh pr close "$n" --delete-branch --comment "Superseded by $url"
-          done

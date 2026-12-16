@@ -26,7 +26,7 @@ by every workflow run and checked against the checksum pinned in `VERSION`:
 | --- | --- | --- |
 | `ci.yml` | Pull requests | Downloads and verifies the pinned release (`Verify release`, the required check), validates `project.env`, read-only plan |
 | `deploy.yml` | Merge to `main` | Deploys the pinned release |
-| `upgrade.yml` | Weekday mornings | Opens a pull request that bumps `VERSION` when a newer release exists ([upgrades](#upgrades)) |
+| `upgrade.yml` | Weekday mornings | Opens a pull request that bumps `VERSION` and updates the starter files when a newer release exists ([upgrades](#upgrades)) |
 
 The starter archive is attached to every release as `devops-agent-starter-vX.Y.Z.tar.gz`
 with `VERSION` already pinned to that release; its source is [`starter/`](../starter).
@@ -43,10 +43,19 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 2. **Fill in `project.env`** with the customer: `make project.env` creates it from the
    release's documented example. Set account, region, `DEPLOY_GITHUB_REPOSITORY` (the new
    repository) and the alert e-mails. Check it with `make config`. Optional features stay
-   off for now (step 7).
-3. **Bootstrap, as the AWS administrator.** From a clone of the customer repository, with
-   admin credentials for the customer account (SSO profiles work):
+   off for now (step 7). Then open a pull request that adds it, and leave it open until
+   step 6:
    ```bash
+   git switch -c settings && git add project.env && git commit -m "Add the settings"
+   git push -u origin settings && gh pr create --fill
+   ```
+   The file is committed, because the repository is private and it holds no secrets
+   (`make config` refuses values that look like keys or tokens).
+3. **Bootstrap, as the AWS administrator.** From a clone of the customer repository, on
+   the branch of that pull request, with admin credentials for the customer account (SSO
+   profiles work):
+   ```bash
+   git fetch && git checkout settings
    AWS_PROFILE=customer-admin make bootstrap
    ```
    This creates the Terraform state bucket, the permissions boundaries and the two
@@ -57,30 +66,66 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
    make github-setup
    ```
    This creates the deploy environment, makes `Verify release` a required check on
-   `main` and allows auto-merge.
+   `main`, allows auto-merge and stores `project.env` in the repository variable
+   `PROJECT_ENV` too (the workflows use it only when the file is not committed).
 5. **Let upgrades open pull requests:** add the repository secret `UPGRADE_PR_TOKEN`, a
-   fine-grained token on the customer repository with *Contents* and *Pull requests*
-   read/write. Without it the upgrade pull requests are opened with the default token,
-   their checks do not start, and nothing auto-merges.
-6. **First deploy:** merge `project.env` (or rely on the `PROJECT_ENV` variable that
-   `make github-setup` uploaded) to `main`. Check the run in the Actions tab, then run
-   `make smoke-test` once to prove an alarm starts an investigation.
-7. **Turn on the features the customer bought**, one pull request each:
+   fine-grained token on the customer repository with *Contents*, *Pull requests* and
+   *Workflows* read/write. Without it, upgrade pull requests are opened with the default
+   token: their checks do not start, nothing auto-merges, and changed workflow files are
+   left out for someone to copy by hand. The default token can only open them at all when *Settings, Actions, General,
+   Allow GitHub Actions to create and approve pull requests* is on. The token expires (a
+   year at most): the upgrade run then fails and opens the issue *Upgrade check failed*.
+   Create a new token and update the secret.
+6. **First deploy:** the pull request from step 2 is ready now. Its checks ran before
+   GitHub Actions was connected, so close and reopen it to run `Verify release` and the
+   read-only plan again; merging it deploys. Follow the run in the Actions tab. (If
+   `project.env` is already on `main`, start the first deploy by hand: *Actions*,
+   *deploy*, *Run workflow*.) Then run `make smoke-test` once, with credentials for the
+   customer account, to prove an alarm starts an investigation.
+7. **Turn on the features the customer bought**, one pull request each: change
+   `project.env`, check the plan on the pull request, merge to deploy.
 
    | Feature | Settings in `project.env` | Also needed |
    | --- | --- | --- |
    | Repositories and pull request reviews | `GITHUB_MODE=app`, `GITHUB_OWNER`, `GITHUB_REPOS`, `GITHUB_CODE_REVIEW=true` | GitHub App registered in the AWS console with **Read and write**, installed on the chosen repositories ([README](../README.md#github-access)) |
    | Crew room (web app) | `CREW_ENABLED=true`, `CREW_ADMIN_EMAILS` | Operators accept the invitation e-mail and set up an authenticator app |
    | Full-disk fix | `DISK_REMEDIATION_ENABLED=true`, `FIRST_CONTACT_EMAILS`, optional `OWNER_CONTACTS` | CloudWatch agent `disk_used_percent` alarms named `symptom-…`; tag volumes that may grow `devops-agent-disk-auto-grow=true` and servers `devops-agent-owner=<owner>`; contacts confirm the SNS e-mail |
-
-   | Owner messages in Slack | `SLACK_TEAM_ID` (crew room on) | The steps under [Slack](#slack) |
+   | Owner messages in Slack | `SLACK_TEAM_ID` (does nothing unless `CREW_ENABLED=true`) | The steps under [Slack](#slack) |
    | Code fixes as pull requests | `CODE_FIXES_ENABLED=true`, optional `CODE_FIX_AUTO_MERGE` (crew room on, `GITHUB_OWNER`) | The steps under [Code fixes](#code-fixes) |
 
-   If the customer was bootstrapped with an older release, check
-   [the bootstrap section](#when-the-admin-must-run-the-bootstrap-again) before merging these.
+   Check [the bootstrap section](#when-the-admin-must-run-the-bootstrap-again) first: some
+   features need the bootstrap run again, and some are not in a release yet.
 8. **Hand over:** show the team the crew room (or the operator web app), where alarms
    and owner messages arrive, how to add a repository (`GITHUB_REPOS` or the crew room),
    and the upgrade pull requests.
+
+## Crew room sign-in
+
+Operators are invited by e-mail with a temporary password, valid 7 days. On the first
+sign-in they choose a password and scan a picture with an authenticator app (MFA is
+required). The AWS administrator handles the rest with the AWS CLI, using the pool ID:
+
+```bash
+POOL=$(aws cognito-idp list-user-pools --max-results 60 \
+  --query "UserPools[?Name=='<name prefix>-crew'].Id" --output text)
+```
+
+- **Invitation expired or lost:** send it again (a new temporary password, valid 7 days):
+  ```bash
+  aws cognito-idp admin-create-user --user-pool-id "$POOL" --username <email> \
+    --message-action RESEND --desired-delivery-mediums EMAIL
+  ```
+- **Forgot the password:** *Forgot your password?* on the sign-in screen e-mails a code.
+  It needs a verified e-mail; invited operators have one.
+- **Lost or new phone** (the app says *Ask your admin to reset your sign-in code*):
+  delete and re-invite the user. They then sign in with the new temporary password and
+  scan a new picture. Keep the address in `CREW_ADMIN_EMAILS`.
+  ```bash
+  aws cognito-idp admin-delete-user --user-pool-id "$POOL" --username <email>
+  aws cognito-idp admin-create-user --user-pool-id "$POOL" --username <email> \
+    --user-attributes Name=email,Value=<email> Name=email_verified,Value=true \
+    --desired-delivery-mediums EMAIL
+  ```
 
 ## Slack
 
@@ -103,13 +148,22 @@ The Slack workspace admin does this once:
 3. **In each owner channel**, type `/invite @Amazon Q` (and invite the *AWS DevOps Agent*
    app if step 2 was done).
 
-Then, in the crew room, press **Set owner** on a repository, paste the channel ID (in
-Slack: click the channel name, it is at the bottom of *About*, like `C0123ABCD`) and,
-optionally, a member ID (in Slack: the person's profile, the ⋮ menu, *Copy member ID*).
-Press **Send test message**: it should be in the channel within a minute.
+Then, in the crew room, press **Choose who** on a project (**Change** once a channel is
+set), paste the channel ID (in Slack: click the channel name, it is at the bottom of
+*About*, like `C0123ABCD`) and, optionally, a member ID (in Slack: the person's profile,
+the ⋮ menu, *Copy member ID*). Press **Send a test message**: it should be in the channel
+within a minute.
 
 Alarms only reach a channel when the alarm, or the resource it watches, carries the tag
 `devops-agent-repo=<repository>` (see the README).
+
+When Slack set-up fails, the crew room tells the operator who to ask:
+
+| The crew room says | The admin does |
+| --- | --- |
+| *Ask whoever set up the crew room to connect your Slack workspace* | Step 1 above: `SLACK_TEAM_ID` in `project.env` (with `CREW_ENABLED=true`), merge to deploy |
+| *Ask your AWS administrator to update its permissions* | Runs the bootstrap again ([below](#when-the-admin-must-run-the-bootstrap-again)), then re-runs the deploy |
+| *We couldn't connect that channel. Check that @Amazon Q is in the channel* | Steps 1 and 3 above |
 
 ## Code fixes
 
@@ -195,17 +249,24 @@ Each repository's Terraform should tag what it deploys `devops-agent-repo=<repos
 ## Upgrades
 
 Nobody edits `VERSION` by hand. `upgrade.yml` opens one pull request for the newest
-release, with the notes of every release it skips:
+release, with the notes of every release it skips. It also updates, adds or deletes the
+starter files (`Makefile`, `scripts/release.py`, `.gitignore`, `README.md`, the workflows)
+that the new release changed, and lists them. A local edit to a file the release left
+alone stays as it is:
 
 | Release | Label | What happens |
 | --- | --- | --- |
 | Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes; the merge deploys it |
-| Minor or major | `needs-review` | The team lead reviews the notes and merges |
+| Minor or major, it replaces a starter file edited in this repository, or it could not include workflow files (no `UPGRADE_PR_TOKEN`) | `needs-review` | The team lead reviews the notes (carries over the edit, or makes the workflow changes the pull request lists at the top) and merges |
 | Changes the bootstrap stack (any level) | `needs-bootstrap` | **Never auto-merges.** The pull request says so at the top, and `Verify release` fails until the AWS administrator has run the bootstrap and removed the label |
 
 A newer release closes the older upgrade pull request. Closing one unmerged skips that
 release; the next release opens a new one. To roll back, revert the merged upgrade
 pull request: the deploy goes back to the previous release.
+
+Repositories created from the v1.0.0 starter only get `VERSION` bumped: their
+`scripts/release.py` predates starter updates. Copy the starter files of the next release
+over once, in a pull request; from then on upgrades keep them current.
 
 ## When the admin must run the bootstrap again
 
@@ -218,19 +279,25 @@ AWS_PROFILE=customer-admin make bootstrap
 ```
 
 Run it **before** merging the pull request that turns the feature on, or the upgrade pull
-request labelled `needs-bootstrap`: check out that pull request's branch, so the bootstrap
-of the new release is applied, then remove the label. Releases that need it say so in their
-notes; the release workflow detects any change to the bootstrap stack
-(`terraform/bootstrap`, `scripts/bootstrap.sh`) and the upgrade pull request carries it. So far:
+request labelled `needs-bootstrap`: check out that pull request's branch (`git fetch && git
+checkout <branch>`; `make pull-env` first if `project.env` is not committed), so the
+bootstrap of the new release is applied, then remove the label. Releases that need it say
+so in their notes; the release workflow detects any change to the bootstrap stack
+(`terraform/bootstrap`, `scripts/bootstrap.sh`, `scripts/lib.sh`, and what
+`scripts/config.py` renders for it from the example settings, in every GitHub mode and
+with an existing OIDC provider) and the upgrade pull request carries it. So far:
 
-| Release | Needs a new bootstrap for |
-| --- | --- |
-| Crew room | `CREW_ENABLED=true` (DynamoDB table, Cognito sign-in, agent management) |
-| Full-disk fix | `DISK_REMEDIATION_ENABLED=true` (SSM documents, snapshot and resize of tagged volumes) |
-| Alarms per project | Finding which repository an alarm belongs to (tag lookups) |
-| Owner messages in Slack | `SLACK_TEAM_ID` (SNS topics and Amazon Q channel configurations) |
-| Code fixes | `CODE_FIXES_ENABLED=true` (the secret for the GitHub App key) |
-| Crew room on CloudFront | `CREW_CDN_ENABLED=true` (a CloudFront distribution tagged `devops-agent-crew=<prefix>`) |
+| Feature | Needs a new bootstrap for | Released in |
+| --- | --- | --- |
+| Crew room | `CREW_ENABLED=true` (DynamoDB table, Cognito sign-in, agent management) | v1.0.0 |
+| Full-disk fix | `DISK_REMEDIATION_ENABLED=true` (SSM documents, snapshot and resize of tagged volumes) | v1.0.0 |
+| Alarms per project | Finding which repository an alarm belongs to (tag lookups) | Not released yet |
+| Owner messages in Slack | `SLACK_TEAM_ID` (SNS topics and Amazon Q channel configurations) | Not released yet |
+| Code fixes | `CODE_FIXES_ENABLED=true` (the secret for the GitHub App key) | Not released yet |
+| Crew room on CloudFront | `CREW_CDN_ENABLED=true` (a CloudFront distribution tagged `devops-agent-crew=<prefix>`) | Not released yet |
+
+A customer on a release can only turn on what that release has. The features marked *Not
+released yet* are on `main` and arrive with the next release.
 
 **Forgot it?** What already runs keeps working: the deploy fails with `AccessDenied`
 (for example on `cognito-idp:CreateUserPool` or `ssm:CreateDocument`) while creating the
@@ -240,11 +307,11 @@ deploy job in GitHub Actions; it finishes the rest.
 ## Checklist
 
 - [ ] Private repository created from the latest starter archive
-- [ ] `project.env` filled in, `make config` passes
+- [ ] `project.env` filled in, `make config` passes, pull request with it opened
 - [ ] `make bootstrap` run by the AWS administrator
 - [ ] `make github-setup` run, deploy environment approved
-- [ ] `UPGRADE_PR_TOKEN` secret added
-- [ ] First deploy green, `make smoke-test` passed
+- [ ] `UPGRADE_PR_TOKEN` secret added (Contents, Pull requests, Workflows), its expiry noted
+- [ ] That pull request merged, first deploy green, `make smoke-test` passed
 - [ ] GitHub App installed with Read and write on the chosen repositories
 - [ ] Optional features turned on (bootstrap re-run first if the release needs it)
 - [ ] Contacts confirmed their SNS subscription e-mails

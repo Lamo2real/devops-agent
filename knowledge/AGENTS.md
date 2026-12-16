@@ -1,7 +1,7 @@
 # Standing instructions for the AWS DevOps Agent
 
 These instructions are loaded at the start of every task. Edit them in your
-fork and redeploy; they are managed as code (asset type `agents_md`).
+repository and redeploy; they are managed as code (asset type `agents_md`).
 
 ## Ground rules
 

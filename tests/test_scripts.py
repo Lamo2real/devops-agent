@@ -1,0 +1,243 @@
+"""scripts/destroy.sh, github_setup.sh and bootstrap.sh, run for real against
+stub aws, terraform and gh commands that record every call."""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = "acme-ab/devops-agent"  # DEPLOY_GITHUB_REPOSITORY in project.env.example
+BASH_VERSION = subprocess.run(["bash", "-c", "echo ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"],
+                              capture_output=True, text=True).stdout.split(".")
+OLD_BASH = tuple(map(int, BASH_VERSION)) < (4, 4)
+
+STUB = f"""#!{sys.executable}
+import json, os, sys
+command = [os.path.basename(sys.argv[0]), *sys.argv[1:]]
+line = " ".join(command)
+# Like gh: only `--input -` and `variable set` without --body read stdin.
+reads_stdin = "--input" in command or (command[1:3] == ["variable", "set"] and "--body" not in command)
+with open(os.environ["STUB_LOG"], "a") as log:
+    log.write(json.dumps({{"command": line, "stdin": sys.stdin.read() if reads_stdin else ""}}) + "\\n")
+with open(os.environ["STUB_RESPONSES"]) as f:
+    for needle, out, code in json.load(f):
+        if needle in line:
+            sys.stdout.write(out)
+            sys.exit(code)
+"""
+
+
+@pytest.fixture(scope="session")
+def stub_bin(tmp_path_factory) -> Path:
+    """Stub aws, terraform and gh, made once (new executables are slow to start the first time)."""
+    bin_dir = tmp_path_factory.mktemp("bin")
+    for name in ("aws", "terraform", "gh"):
+        (bin_dir / name).write_text(STUB)
+        (bin_dir / name).chmod(0o755)
+    return bin_dir
+
+
+class Scripts:
+    """A copy of the scripts with project.env, and the stub commands' call log."""
+
+    def __init__(self, tmp_path: Path, stub_bin: Path, settings: dict[str, str] | None = None):
+        self.root = tmp_path / "repo"
+        shutil.copytree(ROOT / "scripts", self.root / "scripts")
+        (self.root / "build" / "lambda").mkdir(parents=True)
+        (self.root / "terraform" / "bootstrap").mkdir(parents=True)
+        env = (ROOT / "project.env.example").read_text()
+        for key, value in (settings or {}).items():
+            env = re.sub(rf"(?m)^{key}=.*$", f"{key}={value}", env)
+        (self.root / "project.env").write_text(env)
+        self.bin = stub_bin
+        self.log = tmp_path / "calls.jsonl"
+        self.responses = tmp_path / "responses.json"
+        self.respond([])
+
+    def respond(self, rules: list[tuple[str, str, int]]) -> None:
+        """First rule whose text appears in the command wins: (text, stdout, exit code)."""
+        self.responses.write_text(json.dumps([("sts get-caller-identity", "123456789012\n", 0), *rules]))
+
+    def run(self, script: str, answer: str = "", **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(self.root / "scripts" / script)],
+            capture_output=True, text=True, input=answer,
+            env={"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.root), "PYTHON": sys.executable,
+                 "STUB_LOG": str(self.log), "STUB_RESPONSES": str(self.responses), **env},
+        )
+
+    def calls(self) -> list[dict]:
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def commands(self, *needles: str) -> list[str]:
+        return [c["command"] for c in self.calls() if all(n in c["command"] for n in needles)]
+
+    def config(self, key: str) -> str:
+        return subprocess.run([sys.executable, str(self.root / "scripts" / "config.py"), "--env-file",
+                               str(self.root / "project.env"), "get", key],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+
+# --- destroy.sh ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def destroy(tmp_path, stub_bin):
+    return Scripts(tmp_path, stub_bin, {"CREW_ENABLED": "true", "CREW_ADMIN_EMAILS": "ops@example.com"})
+
+
+def test_destroy_deletes_only_this_projects_crew_agents_before_the_stack(destroy):
+    prefix = destroy.config("NAME_PREFIX")
+    destroy.respond([
+        ("list-agent-spaces", "s1\ts2\ts3\n", 0),
+        ("agentspace/s1", f"{prefix}\n", 0),
+        ("agentspace/s2", "another-project\n", 0),
+        ("agentspace/s3", "None\n", 0),
+    ])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    assert destroy.commands("delete-agent-space") == [
+        "aws devops-agent delete-agent-space --region eu-north-1 --agent-space-id s1"
+    ]
+    order = [c["command"] for c in destroy.calls()]
+    apply = next(i for i, c in enumerate(order) if c.startswith("terraform") and " apply " in c)
+    assert order.index(destroy.commands("delete-agent-space")[0]) < apply
+    assert "the crew room's 1 agent(s) are deleted too: s1" in run.stderr
+
+
+def test_destroy_stops_when_it_cannot_list_agents_and_the_crew_room_is_on(destroy):
+    destroy.respond([("list-agent-spaces", "", 254)])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0
+    assert "the crew's agents would be left behind" in run.stderr
+    assert not destroy.commands("terraform", "plan") and not destroy.commands("terraform", "apply")
+
+
+@pytest.mark.xfail(OLD_BASH, strict=True, reason="destroy.sh expands an empty array under set -u, "
+                   "which bash before 4.4 (the macOS /bin/bash) refuses")
+def test_destroy_goes_on_without_the_list_when_the_crew_room_is_off(tmp_path, stub_bin):
+    scripts = Scripts(tmp_path, stub_bin)
+    scripts.respond([("list-agent-spaces", "", 254)])
+    run = scripts.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    assert "skipping the crew room check" in run.stderr
+    assert scripts.commands("terraform", "apply") and not scripts.commands("delete-agent-space")
+
+
+def test_destroy_asks_first_and_deletes_nothing_without_yes(destroy):
+    prefix = destroy.config("NAME_PREFIX")
+    destroy.respond([("list-agent-spaces", "s1\n", 0), ("agentspace/s1", f"{prefix}\n", 0)])
+    run = destroy.run("destroy.sh", answer="no\n")
+    assert run.returncode != 0 and "nothing deleted" in run.stderr
+    assert not destroy.commands("delete-agent-space") and not destroy.commands("terraform", "apply")
+
+
+# --- github_setup.sh -------------------------------------------------------------------
+
+
+@pytest.fixture
+def setup(tmp_path, stub_bin):
+    return Scripts(tmp_path, stub_bin)
+
+
+def test_github_setup_keeps_only_the_deploy_branch_policy(setup):
+    policies = f"repos/{REPO}/environments/pilot/deployment-branch-policies"
+    setup.respond([
+        (f"api {policies} --jq", "11 main branch\n12 release/* branch\n13 main tag\n", 0),
+        ("rulesets --jq", "", 0),
+    ])
+    run = setup.run("github_setup.sh")
+    assert run.returncode == 0, run.stderr
+    assert setup.commands("-X DELETE") == [
+        f"gh api -X DELETE {policies}/12",
+        f"gh api -X DELETE {policies}/13",
+    ]
+    assert not setup.commands("-X POST", "deployment-branch-policies")
+
+
+def test_github_setup_adds_the_deploy_branch_policy_when_missing(setup):
+    setup.respond([("deployment-branch-policies --jq", "", 0), ("rulesets --jq", "", 0)])
+    assert setup.run("github_setup.sh").returncode == 0
+    assert setup.commands("-X POST", "deployment-branch-policies", "-f name=main", "-f type=branch")
+
+
+def test_github_setup_ruleset_requires_the_given_check(setup):
+    setup.respond([("deployment-branch-policies --jq", "", 0), ("rulesets --jq", "", 0)])
+    assert setup.run("github_setup.sh", REQUIRED_CHECK="Verify release").returncode == 0
+    (call,) = [c for c in setup.calls() if c["command"] == f"gh api -X POST repos/{REPO}/rulesets --input -"]
+    ruleset = json.loads(call["stdin"])
+    assert ruleset["conditions"]["ref_name"]["include"] == ["refs/heads/main"]
+    checks = next(r for r in ruleset["rules"] if r["type"] == "required_status_checks")
+    assert checks["parameters"]["required_status_checks"] == [{"context": "Verify release"}]
+
+
+def test_github_setup_updates_an_existing_ruleset_and_uploads_project_env(setup):
+    setup.respond([("deployment-branch-policies --jq", "", 0), ("rulesets --jq", "99\n", 0)])
+    assert setup.run("github_setup.sh").returncode == 0
+    (call,) = [c for c in setup.calls() if "rulesets/99" in c["command"]]
+    assert call["command"] == f"gh api -X PUT repos/{REPO}/rulesets/99 --input -"
+    assert json.loads(call["stdin"])["rules"][-1]["parameters"]["required_status_checks"] == [
+        {"context": "Tests (no AWS)"}
+    ]
+    (upload,) = [c for c in setup.calls() if c["command"].startswith("gh variable set PROJECT_ENV")]
+    assert upload["stdin"] == (setup.root / "project.env").read_text()
+
+
+# --- bootstrap.sh --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def bootstrap(tmp_path, stub_bin):
+    return Scripts(tmp_path, stub_bin)
+
+
+def tf_init(scripts: Scripts) -> list[str]:
+    return scripts.commands("terraform", " init ")
+
+
+def test_bootstrap_first_run_creates_the_bucket_then_moves_its_state_into_it(bootstrap):
+    bootstrap.respond([("s3api head-bucket", "", 254)])
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    first, second = tf_init(bootstrap)
+    assert first.endswith("init -input=false -reconfigure")
+    assert "-migrate-state -force-copy" in second and "-backend-config=bucket=" in second
+    assert bootstrap.commands("apply", "-var=manage_state_bucket=true")
+    assert (bootstrap.root / "terraform/bootstrap/backend_override.tf").is_file()
+
+
+def test_bootstrap_rerun_after_a_stopped_first_run_keeps_its_local_state(bootstrap):
+    state = bootstrap.root / "terraform/bootstrap/terraform.tfstate"
+    state.write_text("{}")
+    bootstrap.respond([("state list", "aws_s3_bucket.state[0]\n", 0)])
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    (init,) = tf_init(bootstrap)
+    assert "-migrate-state -force-copy" in init
+    assert not state.exists()
+    assert bootstrap.commands("apply", "-var=manage_state_bucket=true")
+
+
+def test_bootstrap_of_a_second_environment_leaves_the_shared_bucket_alone(bootstrap):
+    (bootstrap.root / "terraform/bootstrap/backend_override.tf").write_text("terraform {}\n")
+    bootstrap.respond([("state list", "aws_iam_role.deploy\n", 0)])
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    (init,) = tf_init(bootstrap)
+    assert "-reconfigure" in init and "-migrate-state" not in init
+    assert bootstrap.commands("apply", "-var=manage_state_bucket=false")
+
+
+def test_scripts_refuse_credentials_for_another_account(bootstrap):
+    bootstrap.responses.write_text(json.dumps([("sts get-caller-identity", "999999999999\n", 0)]))
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "credentials are for account 999999999999" in run.stderr
+    assert not bootstrap.commands("terraform")
+
