@@ -123,13 +123,14 @@ import {{ asksForNumber, numberCommand, addByNameHint, noProjectsText }} from ".
 import {{ plain }} from "./copy.mjs";
 const refused = (message, status = 400) => ({{ status, message: plain(message) }});
 assert.equal(plain({json.dumps(hidden)}), {json.dumps(hidden)});  // a name that looks like jargon stays
-assert.equal(asksForNumber(refused({json.dumps(hidden)}), false), true);
-assert.equal(asksForNumber(refused({json.dumps(unseen)}), true), false);  // the key sees private projects
-assert.equal(asksForNumber(refused("a b: repository names use letters, digits, ., - and _"), false), false);
-assert.equal(asksForNumber(refused({json.dumps(hidden)}, 0), false), false);
+assert.equal(asksForNumber(refused({json.dumps(hidden)})), true);
+assert.equal(asksForNumber(refused({json.dumps(unseen)})), false);  // the key sees private projects, a number won't help
+assert.equal(asksForNumber(refused("a b: repository names use letters, digits, ., - and _")), false);
+assert.equal(asksForNumber(refused({json.dumps(hidden)}, 0)), false);
 assert.equal(numberCommand("acme-ab", " billing "), "gh api repos/acme-ab/billing --jq .id");
 assert.equal(numberCommand("acme-ab", ""), "gh api repos/acme-ab/PROJECT-NAME --jq .id");
 assert.match(addByNameHint(true), /^Private projects are listed too/);
+assert.doesNotMatch(addByNameHint(null), /private/i);  // the list is still coming
 assert.match(addByNameHint(false), /you'll be asked for its number/);
 assert.match(noProjectsText(false), /public projects/);
 assert.doesNotMatch(noProjectsText(true), /public/);

@@ -15,8 +15,8 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
-from typing import Any, Callable
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterator
 
 from .. import github_app
 
@@ -119,34 +119,41 @@ class Reader:
     owner: str
     owner_type: str
     call: Call = http
-    token: str = ""
+    token: str = field(default="", repr=False)
     kind: str = "public"  # "public" (no credential), "token" or "app"
 
     @property
     def private_visible(self) -> bool:
         return self.kind != "public"
 
-    def _listing(self) -> str:
+    def _listings(self) -> list[tuple[str, bool]]:
+        """Where to list, and whether that listing holds other owners' repositories too."""
+        public = (f"{API}/{_owner_path(self.owner, self.owner_type)}/repos"
+                  f"?per_page={PAGE_SIZE}&sort=updated&type=public", False)
+        # The credential may see only some repositories; public ones are listed anyway.
         if self.kind == "app":
-            return f"{API}/installation/repositories?per_page={PAGE_SIZE}"
+            return [(f"{API}/installation/repositories?per_page={PAGE_SIZE}", False), public]
         if self.kind == "token":
-            return f"{API}/user/repos?per_page={PAGE_SIZE}&sort=updated&affiliation=owner,organization_member"
-        return f"{API}/{_owner_path(self.owner, self.owner_type)}/repos?per_page={PAGE_SIZE}&sort=updated&type=public"
+            return [(f"{API}/user/repos?per_page={PAGE_SIZE}&sort=updated&affiliation=owner,organization_member", True), public]
+        return [public]
 
-    def list_repos(self) -> list[dict[str, Any]]:
-        """Unarchived repositories, most recently updated first (up to PAGE_SIZE * MAX_PAGES;
-        the rest can still be imported by name)."""
-        base = self._listing()
-        found: list[dict[str, Any]] = []
+    def _pages(self, base: str) -> Iterator[dict[str, Any]]:
         for page in range(1, MAX_PAGES + 1):
             answer = self.call("GET", f"{base}&page={page}", self.token)
-            batch = answer["repositories"] if self.kind == "app" else answer
-            # A token also sees repositories of other owners it works on.
-            found.extend(r for r in batch if not r.get("archived") and (self.kind != "token" or _owned_by(r, self.owner)))
+            batch = answer["repositories"] if isinstance(answer, dict) else answer
+            yield from batch
             if len(batch) < PAGE_SIZE:
-                break
-        found.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
-        return [_repo(r) for r in found]
+                return
+
+    def list_repos(self) -> list[dict[str, Any]]:
+        """Unarchived repositories, most recently updated first (up to PAGE_SIZE * MAX_PAGES
+        per listing; the rest can still be imported by name)."""
+        found: dict[Any, dict[str, Any]] = {}
+        for base, mixed in self._listings():
+            for raw in self._pages(base):
+                if not raw.get("archived") and (not mixed or _owned_by(raw, self.owner)):
+                    found.setdefault(raw["id"], raw)
+        return [_repo(r) for r in sorted(found.values(), key=lambda r: r.get("updated_at") or "", reverse=True)]
 
     def get_repo(self, name: str) -> dict[str, Any]:
         if not NAME.match(name):

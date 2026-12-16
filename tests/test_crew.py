@@ -948,7 +948,7 @@ def test_listing_stops_after_the_last_page_allowed():
 
     def call(method, url, token=""):
         asked.append(url)
-        return [{"name": "r", "id": 1}] * github.PAGE_SIZE
+        return [{"name": f"r{len(asked)}-{i}", "id": f"{len(asked)}-{i}"} for i in range(github.PAGE_SIZE)]
     assert len(github.Reader("acme-ab", "user", call).list_repos()) == github.PAGE_SIZE * github.MAX_PAGES
     assert len(asked) == github.MAX_PAGES
 
@@ -1334,20 +1334,35 @@ def test_a_broken_app_key_is_a_github_error():
 
 
 def test_the_app_lists_every_page_of_its_installation_newest_first():
-    pages = [[repo_json(f"r{i}", updated_at=f"2026-01-{i % 28 + 1:02d}") for i in range(100)],
-             [repo_json("private-one", private=True, updated_at="2026-12-01"), repo_json("old", archived=True)]]
+    pages = [[repo_json(f"r{i}", id=i, updated_at=f"2026-01-{i % 28 + 1:02d}") for i in range(100)],
+             [repo_json("private-one", id=100, private=True, updated_at="2026-12-01"), repo_json("old", id=101, archived=True)]]
     answers = {f"/installation/repositories?per_page=100&page={n}": {"total_count": 102, "repositories": page}
                for n, page in enumerate(pages, 1)}
-    fake = FakeGitHub(answers)
+    fake = FakeGitHub({**answers, PUBLIC_LISTING: []})
     found = github.Reader("acme-ab", "organization", fake, "ghs_read", "app").list_repos()
-    assert len(fake.calls) == 2 and {c[2] for c in fake.calls} == {"ghs_read"}
+    assert len(fake.calls) == 3 and {c[2] for c in fake.calls} == {"ghs_read"}
     assert len(found) == 101 and "old" not in {r["name"] for r in found}
     assert found[0] == {**found[0], "name": "private-one", "private": True}
 
 
+PUBLIC_LISTING = "/orgs/acme-ab/repos?per_page=100&sort=updated&type=public&page=1"
+
+
+def test_an_app_on_select_repositories_still_lists_the_public_ones():
+    shared = repo_json("shop", id=3, updated_at="2026-11-01")
+    fake = FakeGitHub({
+        "/installation/repositories?per_page=100&page=1": {"total_count": 2, "repositories": [
+            repo_json("billing", id=2, private=True, updated_at="2026-12-01"), shared]},
+        PUBLIC_LISTING: [repo_json("docs", id=4, updated_at="2026-10-01"), shared],
+    })
+    found = github.Reader("acme-ab", "organization", fake, "ghs_read", "app").list_repos()
+    assert [r["name"] for r in found] == ["billing", "shop", "docs"]
+
+
 def test_a_token_lists_only_the_owners_repositories():
     fake = FakeGitHub({"/user/repos?per_page=100&sort=updated&affiliation=owner,organization_member&page=1": [
-        repo_json("mine", owner="ACME-AB", private=True), repo_json("elsewhere", owner="someone-else")]})
+        repo_json("mine", owner="ACME-AB", private=True), repo_json("elsewhere", id=2, owner="someone-else")],
+        PUBLIC_LISTING: []})
     reader = github.sign_in({"token": "github_pat_x"}, "acme-ab", "organization", fake)
     assert [r["name"] for r in reader.list_repos()] == ["mine"]
     assert fake.calls[0][2] == "github_pat_x"
@@ -1357,6 +1372,10 @@ def test_a_private_repository_is_found_by_name_with_the_credential():
     fake = FakeGitHub({"/repos/acme-ab/billing": repo_json("billing", private=True)})
     repo = github.Reader("acme-ab", "organization", fake, "ghs_read", "app").get_repo("billing")
     assert repo["private"] and fake.calls[0][2] == "ghs_read"
+
+
+def test_a_reader_never_shows_its_token():
+    assert "ghs_read" not in repr(github.Reader("acme-ab", "organization", github.http, "ghs_read", "app"))
 
 
 def with_secret(d, monkeypatch, value):
@@ -1383,7 +1402,7 @@ def test_with_the_credential_a_typed_number_is_not_trusted(d, monkeypatch):
     status, body, _ = call("POST", "/api/repos", {"name": "nowhere", "id": "42"})
     assert status == 400
     assert body["error"] == ("nowhere wasn't found on GitHub. Check the name; "
-                             "if it's private, the GitHub App for code fixes needs access to it.")
+                             "if it's private, ask your admin to let the GitHub key for code fixes see it.")
 
 
 @pytest.mark.parametrize("value", [None, "", "{}", "not json"])
@@ -1417,6 +1436,26 @@ def test_a_credential_github_refuses_falls_back_to_public(d, monkeypatch, no_sig
     with_secret(d, monkeypatch, json.dumps({"app_id": "12", "private_key": "PEM"}))
     status, data, _ = call("GET", "/api/github/repos")  # the fake knows no installation
     assert status == 200 and not data["privateVisible"]
+
+
+def test_a_token_github_turns_down_gives_way_to_the_public_api(d, monkeypatch):
+    with_secret(d, monkeypatch, json.dumps({"token": "github_pat_expired"}))
+    clock = [1000.0]
+    d["now_ms"] = lambda: int(clock[0] * 1000)
+
+    def expired(method, url, token="", body=None):
+        if token:
+            raise github.GitHubError("GitHub answered 401", 401)
+        return crew_dev.fake_github(method, url, token, body)
+    d["github_call"] = expired
+    status, data, _ = call("GET", "/api/github/repos")
+    assert status == 200 and not data["privateVisible"] and data["repos"]
+    status, body, _ = call("POST", "/api/repos", {"name": "billing-private"})
+    assert body["error"] == "billing-private wasn't found on GitHub. If it's private, add it with its number."
+    assert call("POST", "/api/repos", {"name": "billing-private", "id": "1201"})[0] == 201
+    d["github_call"] = crew_dev.fake_github  # the admin puts in a new token
+    clock[0] += app.GITHUB_RETRY + 1
+    assert call("GET", "/api/github/repos")[1]["privateVisible"] is True
 
 
 def test_without_a_credential_a_private_project_is_added_with_its_number(d):

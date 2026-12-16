@@ -268,15 +268,15 @@ auto-merge waits for it).
    ```
    The key never goes through Terraform, CI or this repository. A fine-grained token
    with the same two permissions also works: `{"token": "github_pat_..."}`.
+5. To let fixes merge by themselves, protect the default branch with required checks
+   and allow auto-merge in each repository, then set `CODE_FIX_AUTO_MERGE=true`.
 
 The crew room reads the same secret to list the repositories in **Add a project**.
 For that it asks the App for a token that can only read Metadata, never Contents or
-pull requests, so private repositories are listed and added by name, with no number to
+pull requests (a token is used as it is), so private repositories are listed and added by name, with no number to
 look up. Within five minutes of the key being put in, the crew room uses it. Until then,
 and without code fixes, it lists public repositories only and asks for the number of a
 private one GitHub cannot show it.
-5. To let fixes merge by themselves, protect the default branch with required checks
-   and allow auto-merge in each repository, then set `CODE_FIX_AUTO_MERGE=true`.
 
 Each repository's Terraform should tag what it deploys `devops-agent-repo=<repository>`
 (README), or its alarms never reach its agent.

@@ -47,7 +47,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
 import boto3
 from botocore.config import Config
@@ -255,6 +255,7 @@ def usage() -> dict[str, Any] | None:
 
 
 _GITHUB: dict[str, Any] = {}
+T = TypeVar("T")
 
 
 def github_owner() -> str:
@@ -267,7 +268,7 @@ def github_owner() -> str:
 def github_reader() -> github.Reader:
     """GitHub with the code-fix credential when the admin has put one in (private
     repositories show too), else the public API. When the secret cannot be read or the
-    credential does not work, the public API, and the credential is tried again soon."""
+    App can't sign in, the public API, and the credential is tried again soon."""
     d = deps()
     now = d["now_ms"]() / 1000
     if _GITHUB.get("until", 0) > now:
@@ -285,6 +286,22 @@ def github_reader() -> github.Reader:
     return reader
 
 
+def read_github(read: Callable[[github.Reader], T]) -> tuple[github.Reader, T]:
+    """`read` with the reader in use, and that reader. A credential GitHub turns down
+    (401: an expired or revoked token, the App uninstalled) gives way to the public API
+    until it is tried again."""
+    reader = github_reader()
+    try:
+        return reader, read(reader)
+    except github.GitHubError as exc:
+        if exc.status != 401 or not reader.private_visible:
+            raise
+    LOG.warning("GitHub turned down the credential for code fixes; reading public repositories only")
+    public = github.Reader(reader.owner, reader.owner_type, reader.call)
+    _GITHUB.update(until=deps()["now_ms"]() / 1000 + GITHUB_RETRY, value=public)
+    return public, read(public)
+
+
 def github_secret() -> dict[str, str] | None:
     """The code-fix credential, or None: code fixes off, or no credential in the secret yet."""
     arn = os.environ.get("GITHUB_SECRET_ARN", "")
@@ -293,9 +310,12 @@ def github_secret() -> dict[str, str] | None:
     try:
         raw = deps()["secrets"].get_secret_value(SecretId=arn).get("SecretString") or ""
     except ClientError as exc:
-        if exc.response["Error"]["Code"] not in ("ResourceNotFoundException", "InvalidRequestException"):
+        error = exc.response["Error"]
+        if error["Code"] != "ResourceNotFoundException":
             raise
-        return None  # made by Terraform, no value yet
+        # Usually made by Terraform with no value yet; the message says if the secret itself is gone.
+        LOG.info("no GitHub credential for code fixes: %s", error.get("Message", ""))
+        return None
     secret = github.credential(raw)
     if raw and secret is None:
         LOG.warning("the GitHub secret for code fixes holds neither a token nor app_id and private_key")
@@ -304,7 +324,7 @@ def github_secret() -> dict[str, str] | None:
 
 def not_found(name: str, private_visible: bool) -> str:
     if private_visible:
-        return f"{name} wasn't found on GitHub. Check the name; if it's private, the GitHub App for code fixes needs access to it."
+        return f"{name} wasn't found on GitHub. Check the name; if it's private, ask your admin to let the GitHub key for code fixes see it."
     return f"{name} wasn't found on GitHub. If it's private, add it with its number."
 
 
@@ -455,9 +475,8 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
 
     if path == "/api/github/repos" and method == "GET":
         owner = github_owner()
-        reader = github_reader()
         try:
-            found = reader.list_repos()
+            reader, found = read_github(lambda r: r.list_repos())
         except github.GitHubError as exc:
             raise HttpError(502, str(exc)) from exc
         imported = {r["name"] for r in store.list("REPO")}
@@ -495,9 +514,10 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
                     "url": f"https://github.com/{owner}/{name}", "defaultBranch": "main"}
         else:
             try:
-                repo = reader.get_repo(name)
+                repo = read_github(lambda r: r.get_repo(name))[1]
             except github.GitHubError as exc:
-                raise HttpError(400, not_found(name, reader.private_visible) if exc.status == 404 else f"{name}: {exc}") from exc
+                # Asked again: a credential GitHub turned down has given way to the public API.
+                raise HttpError(400, not_found(name, github_reader().private_visible) if exc.status == 404 else f"{name}: {exc}") from exc
         repo.update(owner=owner, importedAt=d["now_ms"](), importedBy=user)
         # Importing again refreshes the facts and never touches the "agent" lock.
         if not store.create("REPO", repo["name"], {**repo, "agent": ""}):

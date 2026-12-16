@@ -1102,13 +1102,13 @@ function keepRepo(name) {
 
 // ---------------------------------------------------------------- import
 
-// `privateVisible`: GitHub shows private projects too (see rules.addByNameHint).
+// `privateVisible`: GitHub shows private projects too, null until the list has come (see rules.addByNameHint).
 // `askNumber`: GitHub couldn't find the typed name, so the form asks for its number.
-const importState = { loading: false, repos: null, privateVisible: false, error: "", filter: "", name: "", number: "", askNumber: false };
+const importState = { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false };
 
 function openImport() {
   // Ask GitHub again each time: the list may have changed, or the last try failed.
-  Object.assign(importState, { loading: false, repos: null, privateVisible: false, error: "", filter: "", name: "", number: "", askNumber: false });
+  Object.assign(importState, { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false });
   state.importOpen = true;
   renderRoom();
   document.querySelector(".drawer button")?.focus();
@@ -1402,7 +1402,7 @@ function renderAddByName(owner) {
           if (command) command.textContent = rules.numberCommand(owner, importState.name);
         } }),
       ask ? h("input", { class: "input num", name: "id", placeholder: "Number", inputmode: "numeric", "aria-label": "Project number",
-        pattern: "[0-9]+", autocomplete: "off", value: importState.number, "data-keep": "import-id",
+        "aria-describedby": "add-by-name-hint", pattern: "[0-9]+", autocomplete: "off", value: importState.number, "data-keep": "import-id",
         oninput: (e) => { importState.number = e.target.value; } }) : null,
       h("button", { class: "btn", type: "submit" }, "Add")),
     ask ? h("details", { class: "more" },
@@ -1418,7 +1418,7 @@ async function addByName(e) {
   const asked = importState.askNumber;
   await importRepo(id ? { name, id } : { name }, e.currentTarget.querySelector("[type=submit]"), (error) => {
     if (!error) Object.assign(importState, { name: "", number: "", askNumber: false });
-    else if (rules.asksForNumber(error, importState.privateVisible)) importState.askNumber = true;
+    else if (rules.asksForNumber(error)) importState.askNumber = true;
   });
   if (importState.askNumber && !asked) $app.querySelector('[data-keep="import-id"]')?.focus();
 }

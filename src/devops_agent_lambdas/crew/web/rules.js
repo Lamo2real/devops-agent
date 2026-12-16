@@ -25,10 +25,12 @@ export const GITHUB_FIRST = "Projects can't be linked until your admin connects 
 
 // Adding a project by name. `privateVisible`: the server reads GitHub with the key for
 // code fixes, so private projects are listed and found by name too. Without it GitHub
-// shows public projects only, and a private one is added with its number.
+// shows public projects only, and a private one is added with its number. Null until
+// the list has come.
 export function addByNameHint(privateVisible) {
+  if (privateVisible == null) return "Type the project's name and press Add.";
   return privateVisible
-    ? "Private projects are listed too. Type its name and press Add."
+    ? "Private projects are listed too. Type a project's name and press Add."
     : "Private projects aren't listed. Type the name and press Add; if GitHub can't find it, you'll be asked for its number.";
 }
 
@@ -38,9 +40,10 @@ export function noProjectsText(privateVisible) {
     : "We didn't find any public projects. Private ones aren't listed: type the name below and press Add.";
 }
 
-// Only a project GitHub can't show needs its number, and only without the key.
-export function asksForNumber(error, privateVisible) {
-  return !privateVisible && error.status === 400 && /wasn't found on GitHub/.test(error.message);
+// Only the server knows whether it reads GitHub with the key, so only its answer for
+// a project it can't show (app.not_found without the key) asks for the number.
+export function asksForNumber(error) {
+  return error.status === 400 && /wasn't found on GitHub\. If it's private, add it with its number\.$/.test(error.message);
 }
 
 export function numberCommand(owner, name) {
