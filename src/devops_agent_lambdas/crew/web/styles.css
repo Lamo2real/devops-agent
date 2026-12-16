@@ -1,9 +1,9 @@
-/* Crew Room: a night-shift pixel world. Agents are the orange block creatures;
-   everything else stays in the dark so they carry the colour.
+/* Crew Room: a warm, light room of helpers. The helpers are the orange block creatures
+   (crisp pixel art); everything around them stays soft and quiet so they carry the colour.
 
-   Structure: fonts, tokens (colour, type, space, motion), base, then components in
-   page order. Pixel type (Silkscreen) is for names, buttons and headings; everything
-   a person reads for more than a glance is set in Inter. */
+   Structure: fonts, tokens (colour, type, space, motion), base, then components in page
+   order, then motion and the appearance layer. Inter sets all text; Silkscreen only the
+   logo and the start-screen title. See docs/design/README.md. */
 
 @font-face { font-family: "Inter Fallback"; src: local("Arial"), local("Helvetica"); size-adjust: 107.4%; ascent-override: 90.2%; descent-override: 22.5%; line-gap-override: 0%; }
 @font-face { font-family: "Inter"; font-weight: 400 700; font-style: normal; font-display: swap; src: url("/fonts/inter-latin.woff2") format("woff2"); }
@@ -101,11 +101,7 @@ body { background: radial-gradient(1200px 600px at 85% -10%, #ffe9d9 0, transpar
 
 /* --- pixel frames ------------------------------------------------------------------ */
 
-.frame {
-  background: var(--night-2);
-  border: 1px solid var(--stone);
-  box-shadow: 0 var(--px) 0 var(--edge), 0 14px 28px rgb(0 0 0 / 0.35);
-}
+.frame { background: var(--night-2); border: 1px solid var(--stone); border-radius: var(--r-lg); box-shadow: var(--shadow-1); }
 .label { font: 600 var(--t-xs)/1.3 var(--body); letter-spacing: 0.02em; color: var(--dim); }
 h1, h2, h3 { font-family: var(--body); font-weight: 700; letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
 .brand h1, .start-hero h1 { font-family: var(--display); text-transform: uppercase; letter-spacing: 0.01em; font-weight: 700; }
@@ -126,13 +122,12 @@ p { margin: 0; }
 }
 .btn:hover { background: var(--stone); }
 .btn:active { transform: translateY(var(--px)); box-shadow: 0 0 0 var(--edge); }
-.btn[disabled] { opacity: 0.5; transform: none; box-shadow: 0 var(--px) 0 var(--edge); background: var(--face); }
+.btn[disabled], .btn[aria-disabled="true"]:not(.loading) { opacity: 0.5; transform: none; box-shadow: 0 var(--px) 0 var(--edge); background: var(--face); }
 /* loading: the label stays (no layout shift); a pixel bar marches under it */
 .btn.loading { position: relative; overflow: hidden; }
 .btn.loading::after { content: ""; position: absolute; left: 0; right: -16px; bottom: 0; height: 4px; background: repeating-linear-gradient(90deg, currentColor 0 8px, transparent 8px 16px); opacity: 0.5; animation: march-s 0.6s linear infinite; }
 .btn.go { --face: var(--agent); --edge: var(--agent-lo); --text: var(--ink); border-color: var(--agent-text); border-bottom-color: var(--agent-lo); }
 .btn.go:hover { background: var(--agent-hi); }
-.btn.danger { --text: var(--bad); }
 .btn.ghost { background: transparent; box-shadow: none; border-color: var(--stone); }
 .btn.small { min-height: var(--control-sm); padding: 0 12px; font-size: var(--t-xs); }
 .btn svg { width: 16px; height: 16px; flex: none; }
@@ -199,8 +194,10 @@ p { margin: 0; }
 .manual-key { display: grid; gap: 10px; color: var(--dim); }
 .manual-key summary { font-size: var(--t-sm); }
 .manual-key[open] { gap: 10px; }
-.press-start { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.55; } }
+.start-links { display: grid; gap: var(--sp-2); justify-items: start; }
+.notice { color: var(--bone); display: flex; gap: var(--sp-2); align-items: start; font-size: var(--t-sm); }
+.notice::before { content: ""; flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--go); }
 
 /* --- room layout ------------------------------------------------------------------- */
 
@@ -215,7 +212,8 @@ p { margin: 0; }
 .brand h1 { line-height: 28px; white-space: nowrap; }  /* whole-pixel HUD height */
 .brand .label { color: var(--cloud); display: block; line-height: 16px; letter-spacing: 0.04em; }
 .meters { display: flex; gap: var(--sp-5); justify-content: flex-end; }
-.meter { display: grid; gap: 6px; width: 250px; min-width: 0; }
+.meter { display: grid; gap: 6px; width: 184px; min-width: 0; }
+.meters-note { color: var(--cloud); font-size: var(--t-sm); }
 .meter .bar { height: 10px; background: var(--night-3); border-radius: 99px; position: relative; overflow: hidden; }
 .meter .fill { position: absolute; inset: 0 auto 0 0; background: var(--agent); }
 .meter .fill.warn { background: var(--warn); }
@@ -279,8 +277,7 @@ p { margin: 0; }
 .islands { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 22px; }
 .island {
   position: relative; display: grid; grid-template-rows: auto 1fr auto auto; min-height: 250px;
-  background: var(--night-2); border: 1px solid var(--stone);
-  box-shadow: 0 var(--px) 0 var(--edge), 0 18px 30px rgb(0 0 0 / 0.35);
+  background: var(--night-2); border: 1px solid var(--stone); border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-1);
   transition: border-color 140ms, transform 200ms var(--ease-out), box-shadow 200ms var(--ease-out);
 }
 .island-top { padding: var(--s3) var(--s3) 10px; display: grid; gap: 6px; }
@@ -301,7 +298,7 @@ p { margin: 0; }
 /* one agent per repo: a taken repo says no while an agent is dragged */
 .island.drop-blocked { border-color: var(--bad-lo); }
 .island.drop-blocked > :not(.taken-stamp) { opacity: 0.4; }
-.island.deny-over { border-color: var(--bad); box-shadow: 0 var(--px) 0 var(--bad-lo), 0 24px 40px rgb(0 0 0 / 0.45); }
+.island.deny-over { border-color: var(--bad); box-shadow: var(--shadow-2); }
 .island.deny-over .platform { border-bottom-color: var(--bad-lo); }
 .island.deny-over .mini-agent .agent-sprite .body-group { animation: shake 0.45s ease-in-out infinite; }
 .taken-stamp {
@@ -314,7 +311,7 @@ p { margin: 0; }
 .taken-stamp small { font: 600 var(--t-sm)/1.2 var(--body); color: var(--bad-ink); }
 .island.deny-over .taken-stamp span { animation: stamp 0.25s var(--ease); }
 .tag.full { border-color: var(--stone-hi); color: var(--bone); }
-.taken-note { display: inline-flex; align-items: center; gap: 6px; color: var(--bad-ink); font-size: var(--t-sm); }
+.taken-note { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font-size: var(--t-sm); }
 .drag-ghost.denied .nametag { border-color: var(--bad); color: var(--bad-ink); }
 .ghost-sign {
   margin: 0 auto 6px; width: max-content; padding: 4px 8px; font: 600 var(--t-xs)/1 var(--body);
@@ -325,13 +322,13 @@ p { margin: 0; }
 .agent-sprite.shake-once .body-group { animation-iteration-count: 2; }
 @keyframes shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-2px); } 40% { transform: translateX(2px); } 60% { transform: translateX(-2px); } 80% { transform: translateX(2px); } }
 @keyframes stamp { from { transform: rotate(-6deg) scale(1.4); } }
-.island.drop-over { border-color: var(--agent); transform: translateY(-4px); box-shadow: 0 var(--px) 0 var(--agent-lo), 0 24px 40px rgb(0 0 0 / 0.45); }
+.island.drop-over { border-color: var(--agent); transform: translateY(-4px); box-shadow: var(--shadow-2); }
 .island.drop-over .platform { border-bottom-color: var(--agent-lo); }
 .mini-agent {
   display: grid; justify-items: center; gap: 2px; background: none; border: 0; padding: 0 2px;
   color: var(--bone);
 }
-.mini-agent .nametag { font-size: 11px; padding: 3px 5px; }
+.mini-agent .nametag { font-size: var(--t-xs); padding: 3px 5px; }
 .mini-agent.pending { opacity: 0.55; }
 .mini-agent.pending .nametag { border-style: dashed; border-color: var(--agent); }
 /* empty and error states share one shape: a faded agent, one sentence, one action */
@@ -437,12 +434,17 @@ p { margin: 0; }
 .repo-row strong { font: 600 var(--t-md)/1.3 var(--body); display: block; overflow-wrap: anywhere; }
 .repo-row span { color: var(--dim); font-size: var(--t-sm); }
 .manual { display: grid; grid-template-columns: 1fr 160px auto; gap: 8px; }
+.repo-list { display: grid; gap: var(--sp-2); }
+.drawer > footer.import-foot { display: grid; justify-content: stretch; align-items: start; gap: var(--sp-3); }
+.import-foot h3 { font-size: var(--t-md); }
+.import-foot .hint { margin-top: var(--sp-1); }
+.command { display: block; margin-top: var(--sp-2); padding: var(--sp-2) var(--sp-3); background: var(--night-3); border-radius: var(--r-sm);
+  font: var(--t-sm)/1.45 var(--mono); white-space: nowrap; overflow-x: auto; user-select: all; }
+.more p { margin-top: var(--sp-2); }
 
 /* toasts */
 #toasts { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; z-index: 200; width: min(520px, calc(100vw - 32px)); }
 .toast { padding: 12px 16px; background: var(--night-3); border: 1px solid var(--stone-hi); box-shadow: 0 var(--px) 0 var(--edge); animation: toast-in 260ms var(--ease-out); }
-.toast.bad { border-color: var(--bad); }
-.toast.good { border-color: var(--go); }
 @keyframes toast-in { from { transform: translateY(12px); opacity: 0; } }
 
 .boot { padding: 40vh 24px 0; text-align: center; font-family: var(--display); font-size: var(--t-sm); color: var(--dim); }
@@ -468,7 +470,7 @@ p { margin: 0; }
   .stage.with-sheet .barracks { position: static; }
   .stage.with-sheet .sheet-inner { max-height: none; }
 }
-@media (max-width: 1100px) {
+@media (max-width: 1360px) {
   .hud { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--sp-3); }
   .meters { grid-row: 2; grid-column: 1 / -1; justify-content: stretch; }
   .meter { flex: 1; width: auto; }
@@ -484,7 +486,7 @@ p { margin: 0; }
   .hud { position: static; padding: var(--sp-3) var(--sp-4); }
   .who .email { display: none; }
   .brand h1 { font-size: var(--t-lg); }
-    .manual { grid-template-columns: 1fr; }
+  .manual { grid-template-columns: 1fr; }
   .drawer-back { align-items: end; padding: 0; }
   .drawer { max-height: 92vh; }
 }
@@ -628,15 +630,10 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 
 /* --- appearance: soft shapes, gentle depth (overrides the structure above) ---------------- */
 
-.frame { border-radius: var(--r-lg); box-shadow: var(--shadow-1); }
-.island, .sheet.frame, .drawer.frame, .start-card.frame { box-shadow: var(--shadow-1); }
-.island { border-radius: var(--r-lg); overflow: hidden; }
-.island.drop-over { box-shadow: var(--shadow-2); border-color: var(--agent); }
-.island.deny-over { box-shadow: var(--shadow-2); }
 .btn { border-radius: var(--r-md); border: 1px solid var(--stone-hi); box-shadow: var(--shadow-1); font-size: var(--t-md); padding: 0 var(--sp-4); transition: transform var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease), background var(--dur-1) var(--ease); }
 .btn:hover { background: var(--night-3); box-shadow: var(--shadow-2); transform: translateY(-1px); }
 .btn:active { transform: translateY(0) scale(0.98); box-shadow: var(--shadow-1); }
-.btn[disabled] { box-shadow: none; transform: none; }
+.btn[disabled], .btn[aria-disabled="true"]:not(.loading) { box-shadow: none; transform: none; }
 .btn.go { border-color: transparent; }
 .btn.go:hover { background: var(--agent-hi); }
 .btn.ghost { background: transparent; box-shadow: none; }
@@ -656,7 +653,7 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 .operator-face { border-radius: 50%; }
 .toast { box-shadow: var(--shadow-2); background: var(--night-2); border-color: var(--stone); }
 .toast.good { border-color: #a9dcb8; }
-.toast.bad { border-color: #f0b3ab; }
+.toast.bad { background: var(--bad-wash); border-color: var(--bad); }
 .hud { backdrop-filter: blur(12px); border-bottom: 1px solid var(--stone); }
 .tabs { padding: 0 var(--sp-3); gap: var(--sp-2); }
 .tab { border-radius: var(--r-sm) var(--r-sm) 0 0; }
@@ -672,14 +669,9 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 .meter .fill { border-radius: var(--r-pill); }
 .skip-link { border-radius: var(--r-sm); }
 .taken-stamp span { border-radius: var(--r-sm); border-width: 2px; }
-.platform { border-radius: 0 0 6px 6px; }
 .bone { border-radius: var(--r-md); animation: shimmer 1.4s ease-in-out infinite; }
 @keyframes shimmer { 50% { opacity: 0.55; } }
-.mini-agent .nametag { font-size: var(--t-xs); }
 .island-foot, .owner-line { font-weight: 500; }
-@media (prefers-reduced-motion: no-preference) {
-  .room.enter .hud, .room.enter .barracks, .room.enter .map-head, .room.enter .roster > *, .room.enter .islands > * { animation-timing-function: var(--ease); }
-}
 
 /* --- first-run guide, confirmation, small details ------------------------------------------ */
 
@@ -709,9 +701,6 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 /* --- polish from the verification pass ----------------------------------------------------- */
 
 .qr { border: 1px solid var(--stone); border-radius: var(--r-md); padding: var(--sp-2); }
-.toast.bad { background: var(--bad-wash); border-color: var(--bad); }
-.toast.bad::before, .toast.good::before { content: none; }
-.taken-note { color: var(--dim); }
 .sheet-head .name-input:focus-visible { box-shadow: 0 2px 0 var(--agent); }
 .agent-card.pending .agent-sprite { opacity: 0.7; }
 @media (max-width: 480px) { .start-hero .agent-sprite { width: 88px; height: auto; } }

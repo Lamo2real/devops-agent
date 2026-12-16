@@ -1,0 +1,85 @@
+// What the room allows and what it may say, as pure functions of the board: who works
+// where, what a save would change, what a Slack save set up, how much time is left.
+// No DOM here, so tests/test_crew_web.py runs these in Node.
+
+export const GITHUB_FIRST = "Projects can't be linked until your admin connects GitHub.";
+
+// One helper per project: the other helper that wants or still holds this project.
+// `wants` gives a helper's projects as the map draws them (with any unsaved draft).
+export function holderOf(agents, repo, exceptId, wants) {
+  return agents.find((a) => a.id !== exceptId && (wants(a).includes(repo) || a.deployedRepos.includes(repo)));
+}
+
+export function takenMessage(holder, repo, wants) {
+  return wants(holder).includes(repo)
+    ? `${repo} already has ${holder.name}, and each project has one helper. To swap, drag ${holder.name} back to your helpers and press Save changes.`
+    : `${holder.name} is still moving away from ${repo}. Open ${holder.name}, press Save changes, then try again.`;
+}
+
+// Why this helper can't go to this project right now (a stamp for the map and a sentence
+// for a toast), or null when it can.
+export function refusal(board, repo, agentId, wants) {
+  if (!board.github.connected) return { stamp: "Not yet", note: "GitHub isn't connected", message: GITHUB_FIRST };
+  const holder = holderOf(board.agents, repo, agentId, wants);
+  return holder ? { stamp: "Taken", note: `${holder.name} is here`, message: takenMessage(holder, repo, wants) } : null;
+}
+
+// What pressing Start or Save changes would do, compared with what is running now.
+export function changes(agent, draft) {
+  const deployedRepos = new Set(agent.deployedRepos);
+  const deployedSkills = new Set(agent.deployedSkills);
+  const c = {
+    addRepos: draft.repos.filter((r) => !deployedRepos.has(r)),
+    dropRepos: agent.deployedRepos.filter((r) => !draft.repos.includes(r)),
+    addSkills: draft.skills.filter((s) => !deployedSkills.has(s)),
+    dropSkills: agent.deployedSkills.filter((s) => !draft.skills.includes(s)),
+    orders: draft.orders !== agent.orders,
+    review: draft.codeReview !== agent.codeReview,
+    name: draft.name.trim() !== agent.name,
+  };
+  c.any = agent.status !== "ready" || Boolean(c.addRepos.length || c.dropRepos.length || c.addSkills.length
+    || c.dropSkills.length || c.orders || c.review || c.name);
+  return c;
+}
+
+// The toast after saving who hears about a project. `agentSlack` is the server's word for
+// what the helper itself now does there; only that is promised.
+export function ownerNews(repo, channel, agentSlack, helper) {
+  const saved = channel
+    ? `Saved. Updates about ${repo} will go to your Slack channel.`
+    : `Saved. No one is notified about ${repo} any more.`;
+  const helperNews = channel
+    ? { linked: `${helper} posts there too.`,
+        later: `${helper} starts posting there after you next press Save changes on ${helper}.`,
+        unavailable: `${helper} can't post there itself until your admin finishes setting up Slack for helpers.` }
+    : { later: `${helper} stops posting there after you next press Save changes on ${helper}.` };
+  return [saved, helperNews[agentSlack]].filter(Boolean).join(" ");
+}
+
+// The started helper on a project that does not post in the project's channel yet.
+export function slackGap(repo, helper) {
+  if (!repo.slackChannel || !helper?.agentSpaceId || helper.slackChannel === repo.slackChannel) return "";
+  return `${helper.name} doesn't post in this channel yet. Messages from the Crew Room still arrive. `
+    + `Press Save changes on ${helper.name}; if it still doesn't post, ask your admin to finish setting up Slack for helpers.`;
+}
+
+// Monthly allowances, in the order the HUD shows them.
+export const ALLOWANCES = [
+  ["monthlyAccountOnDemandHours", "Chat time"],
+  ["monthlyAccountInvestigationHours", "Problem-solving"],
+  ["monthlyAccountEvaluationHours", "Prevention checks"],
+  ["monthlyAccountSystemLearningHours", "Learning your setup"],
+];
+
+export function pct(used, limit) { return limit ? Math.min(100, Math.round((used / limit) * 100)) : 0; }
+
+// Amounts as words; the exact hours stay one hover away.
+export function amountWords({ used, limit }) {
+  const p = pct(used, limit);
+  return p >= 100 ? "All used up" : p >= 80 ? "Running low" : p >= 50 ? "Getting lower" : "Plenty left";
+}
+
+// The meters to draw, or [] when AWS did not say (the HUD then says usage is unavailable).
+export function meters(usage) {
+  return ALLOWANCES.filter(([key]) => usage?.[key]).map(([key, label]) => ({ key, label, ...usage[key] }));
+}

@@ -1,0 +1,216 @@
+"""Crew room front end: the pure modules (rules, copy, auth) run in Node, and the page
+loads every module it uses. Skipped where Node is not installed."""
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from devops_agent_lambdas.crew import app
+
+WEB = Path(app.__file__).parent / "web"
+PURE = ("rules.js", "copy.js", "auth.js")  # no DOM and no imports, so Node runs them as they are
+NODE = shutil.which("node")
+needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
+
+
+def run_js(tmp_path: Path, code: str) -> None:
+    # .mjs copies: every Node version reads them as modules, whatever package.json says.
+    for name in PURE:
+        (tmp_path / name.replace(".js", ".mjs")).write_text((WEB / name).read_text())
+    script = tmp_path / "check.mjs"
+    script.write_text('import assert from "node:assert/strict";\n' + code)
+    result = subprocess.run([NODE, str(script)], capture_output=True, text=True, timeout=30, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+
+
+def test_the_page_preloads_every_module():
+    html = (WEB / "index.html").read_text()
+    for path in WEB.glob("*.js"):
+        assert f'<link rel="modulepreload" href="/{path.name}">' in html, path.name
+
+
+def test_pure_modules_touch_no_page():
+    for name in PURE:
+        js = (WEB / name).read_text()
+        assert not re.search(r"\bdocument\.\w|\bwindow\.\w|^import ", js, re.M), name
+
+
+BOARD = """
+import * as rules from "./rules.mjs";
+const agent = (id, repos = [], deployedRepos = [], extra = {}) => ({ id, name: id.toUpperCase(), repos, deployedRepos,
+  deployedSkills: [], skills: [], orders: "", codeReview: true, status: "ready", ...extra });
+const wants = (a) => a.repos;
+"""
+
+
+@needs_node
+def test_one_helper_per_project_counts_drafts_and_running_helpers(tmp_path):
+    run_js(tmp_path, BOARD + """
+const ann = agent("ann", ["shop"], ["shop"]);
+const bob = agent("bob", [], ["blog"]);           // leaving blog, not saved yet
+const board = { github: { connected: true }, agents: [ann, bob] };
+assert.equal(rules.holderOf(board.agents, "shop", "bob", wants), ann);
+assert.equal(rules.holderOf(board.agents, "blog", "ann", wants), bob);
+assert.equal(rules.holderOf(board.agents, "shop", "ann", wants), undefined);  // never blocked by itself
+assert.equal(rules.refusal(board, "docs", "bob", wants), null);
+const taken = rules.refusal(board, "shop", "bob", wants);
+assert.equal(taken.stamp, "Taken");
+assert.match(taken.message, /shop already has ANN/);
+assert.match(rules.refusal(board, "blog", "ann", wants).message, /BOB is still moving away from blog/);
+// a draft move counts: the map shows ANN on docs before Save changes
+const draftWants = (a) => (a.id === "ann" ? ["docs"] : a.repos);
+assert.equal(rules.holderOf(board.agents, "docs", "bob", draftWants), ann);
+""")
+
+
+@needs_node
+def test_without_github_no_project_takes_a_helper(tmp_path):
+    run_js(tmp_path, BOARD + """
+const board = { github: { connected: false }, agents: [agent("ann")] };
+const no = rules.refusal(board, "shop", "ann", wants);
+assert.equal(no.message, rules.GITHUB_FIRST);
+assert.doesNotMatch(no.message, /try again/i);
+""")
+
+
+@needs_node
+def test_changes_compare_the_draft_with_what_runs(tmp_path):
+    run_js(tmp_path, BOARD + """
+const running = agent("ann", ["shop"], ["shop"], { deployedSkills: ["disk-space"] });
+const same = { name: "ANN", repos: ["shop"], skills: ["disk-space"], orders: "", codeReview: true };
+assert.equal(rules.changes(running, same).any, false);
+const moved = rules.changes(running, { ...same, repos: ["blog"], skills: [] });
+assert.deepEqual([moved.addRepos, moved.dropRepos, moved.dropSkills], [["blog"], ["shop"], ["disk-space"]]);
+assert.equal(moved.any, true);
+assert.equal(rules.changes({ ...running, status: "error" }, same).any, true);  // Try again is always possible
+assert.equal(rules.changes(running, { ...same, name: " ANN " }).name, false);
+""")
+
+
+@needs_node
+def test_owner_news_promises_only_what_was_set_up(tmp_path):
+    run_js(tmp_path, """
+import { ownerNews, slackGap } from "./rules.mjs";
+assert.equal(ownerNews("shop", "C1", "none", "Ann"), "Saved. Updates about shop will go to your Slack channel.");
+assert.match(ownerNews("shop", "C1", "linked", "Ann"), /Ann posts there too\\.$/);
+assert.match(ownerNews("shop", "C1", "later", "Ann"), /after you next press Save changes on Ann/);
+assert.match(ownerNews("shop", "C1", "unavailable", "Ann"), /can't post there itself until your admin/);
+assert.doesNotMatch(ownerNews("shop", "C1", "unavailable", "Ann"), /posts there too/);
+assert.equal(ownerNews("shop", "", "linked", "Ann"), "Saved. No one is notified about shop any more.");
+assert.match(ownerNews("shop", "", "later", "Ann"), /Ann stops posting there/);
+
+const repo = { slackChannel: "C1" };
+assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "C1" }), "");
+assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "", slackChannel: "" }), "");  // not started yet
+assert.equal(slackGap({ slackChannel: "" }, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), "");
+assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), /^Ann doesn't post in this channel yet/);
+""")
+
+
+@needs_node
+def test_usage_meters_show_every_allowance_or_none(tmp_path):
+    run_js(tmp_path, """
+import { meters, amountWords } from "./rules.mjs";
+assert.deepEqual(meters(null), []);
+assert.deepEqual(meters({}), []);
+const all = meters({
+  monthlyAccountSystemLearningHours: { used: 1, limit: 10 },
+  monthlyAccountInvestigationHours: { used: 19, limit: 20 },
+  monthlyAccountOnDemandHours: { used: 3, limit: 20 },
+  monthlyAccountEvaluationHours: { used: 10, limit: 10 },
+});
+assert.deepEqual(all.map((m) => m.label), ["Chat time", "Problem-solving", "Prevention checks", "Learning your setup"]);
+assert.deepEqual(all.map(amountWords), ["Plenty left", "Running low", "All used up", "Plenty left"]);
+assert.equal(amountWords({ used: 5, limit: 0 }), "Plenty left");
+""")
+
+
+def server_messages() -> list[str]:
+    """Every error text the crew API can send, with placeholders filled in."""
+    crew = WEB.parent
+    sources = [crew / "app.py", crew / "agents.py", crew / "github.py", crew.parent / "slack.py"]
+    found = []
+    for path in sources:
+        for text in re.findall(r'(?:HttpError\(\d+,|Error\()\s*f?"([^"]+)"', path.read_text()):
+            text = re.sub(r"\{MAX_\w+\}", "60", text)
+            found.append(re.sub(r"\{[^}]*\}", "Ann", text))
+    return [m for m in found if m not in ("method not allowed", "not found")]
+
+
+JARGON = r"repositor|\bagent\b|deploy|project\.env|GITHUB_|SLACK_|Terraform|Agent Space|Exception|\bARN\b|numeric id|their id|docs/|skills"
+
+
+@needs_node
+def test_every_server_message_reads_plainly(tmp_path):
+    messages = server_messages()
+    assert len(messages) > 30  # the scan still finds the API's messages
+    run_js(tmp_path, f"""
+import {{ plain }} from "./copy.mjs";
+const jargon = new RegExp({json.dumps(JARGON)}, "i");
+const leaks = {json.dumps(messages)}.map((m) => [m, plain(m)]).filter(([, p]) => jargon.test(p));
+assert.deepEqual(leaks, []);
+""")
+
+
+@needs_node
+def test_plain_keeps_names_and_hides_aws_codes(tmp_path):
+    run_js(tmp_path, """
+import { plain } from "./copy.mjs";
+assert.equal(plain("Ann could not be deployed: ValidationException: bad"),
+  "Ann couldn't get started. Please try again. If it keeps happening, ask your admin.");
+assert.equal(plain("ValidationException: CreateAgentSpace refused"), "Something went wrong on our side. Please try again in a moment.");
+assert.equal(plain("deploy failed; see the logs"), "Something went wrong on our side. Please try again in a moment.");
+assert.equal(plain("at most 60 repositories"), "You can have up to 60 projects. Remove one to add another.");
+assert.equal(plain("Projects can't be linked until your admin connects GitHub."), "Projects can't be linked until your admin connects GitHub.");
+assert.equal(plain(""), "");
+""")
+
+
+AUTH = """
+import * as auth from "./auth.mjs";
+auth.config.region = "eu-north-1";
+auth.config.clientId = "client";
+const sent = [];
+const answer = (status, body) => { globalThis.fetch = async (url, init) => { sent.push({ url, init });
+  return { ok: status < 400, json: async () => body }; }; };
+const failure = async (fn) => { try { await fn(); } catch (e) { return e; } assert.fail("no error"); };
+"""
+
+
+@needs_node
+def test_cognito_errors_become_plain_sentences(tmp_path):
+    run_js(tmp_path, AUTH + """
+answer(400, { __type: "NotAuthorizedException", message: "Temporary password has expired and must be reset by an administrator." });
+assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /invitation has expired/);
+answer(400, { __type: "NotAuthorizedException", message: "User password cannot be reset in the current state." });
+assert.match((await failure(() => auth.sendResetCode("a@b.c"))).message, /temporary password from your invitation/);
+answer(400, { __type: "InvalidPasswordException", message: "Password does not conform to policy: Password must have uppercase characters" });
+assert.equal((await failure(() => auth.resetPassword("a@b.c", "1", "x"))).message, "Password must have uppercase characters.");
+answer(400, { __type: "InvalidParameterException", message: "Cannot reset password for the user as there is no registered/verified email or phone_number" });
+assert.match((await failure(() => auth.sendResetCode("a@b.c"))).message, /Ask your admin to reset it/);
+answer(400, { __type: "InvalidParameterException", message: "1 validation error detected: Value at 'password' failed" });
+const odd = await failure(() => auth.cognito("InitiateAuth", {}));
+assert.equal(odd.message, "That didn't work. Check what you typed and try again.");
+assert.equal(odd.type, "InvalidParameterException");
+globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
+assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /couldn't reach the sign-in service/);
+""")
+
+
+@needs_node
+def test_forgotten_password_calls_cognito_with_the_code_and_new_password(tmp_path):
+    run_js(tmp_path, AUTH + """
+answer(200, { CodeDeliveryDetails: { Destination: "a***@b***" } });
+await auth.sendResetCode("ann@example.com");
+await auth.resetPassword("ann@example.com", "123456", "A-new-password-1");
+assert.equal(sent[0].url, "https://cognito-idp.eu-north-1.amazonaws.com/");
+assert.equal(sent[0].init.headers["X-Amz-Target"], "AWSCognitoIdentityProviderService.ForgotPassword");
+assert.deepEqual(JSON.parse(sent[0].init.body), { ClientId: "client", Username: "ann@example.com" });
+assert.equal(sent[1].init.headers["X-Amz-Target"], "AWSCognitoIdentityProviderService.ConfirmForgotPassword");
+assert.deepEqual(JSON.parse(sent[1].init.body),
+  { ClientId: "client", Username: "ann@example.com", ConfirmationCode: "123456", Password: "A-new-password-1" });
+""")

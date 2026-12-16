@@ -16,11 +16,16 @@ export const session = {
 };
 
 export async function cognito(action, body) {
-  const res = await fetch(`https://cognito-idp.${config.region}.amazonaws.com/`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": `AWSCognitoIdentityProviderService.${action}` },
-    body: JSON.stringify(body),
-  });
+  let res;
+  try {
+    res = await fetch(`https://cognito-idp.${config.region}.amazonaws.com/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": `AWSCognitoIdentityProviderService.${action}` },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("We couldn't reach the sign-in service. Check your connection and try again.");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const type = String(data.__type || "").split("#").pop();
@@ -28,12 +33,15 @@ export async function cognito(action, body) {
       NotAuthorizedException: notAuthorized(data.message),
       CodeMismatchException: "That code didn't match. Use the newest code from your app.",
       EnableSoftwareTokenMFAException: "That code didn't match. Use the newest code from your app.",
-      InvalidPasswordException: data.message || "That password is too weak.",
+      InvalidPasswordException: passwordRule(data.message),
       ExpiredCodeException: "That code has expired. Use the newest one.",
       TooManyRequestsException: "Too many tries. Wait a minute and try again.",
       LimitExceededException: "Too many tries. Wait a minute and try again.",
+      CodeDeliveryFailureException: "We couldn't send the email just now. Please try again in a few minutes.",
+      InvalidParameterException: /verified email/i.test(data.message || "")
+        ? "This account can't reset its own password yet. Ask your admin to reset it for you." : null,
     };
-    const error = new Error(known[type] || data.message || "Sign-in failed.");
+    const error = new Error(known[type] || "That didn't work. Check what you typed and try again.");
     error.type = type;
     throw error;
   }
@@ -42,12 +50,27 @@ export async function cognito(action, body) {
 
 // Cognito answers NotAuthorizedException for several different problems.
 function notAuthorized(message = "") {
-  if (/temporary password has expired/i.test(message)) return "Your invitation has expired. Ask an admin to send a new one.";
+  if (/temporary password has expired/i.test(message)) return "Your invitation has expired. Ask your admin to send a new one.";
   if (/attempts exceeded/i.test(message)) return "Too many tries. Wait a few minutes and try again.";
-  if (/disabled/i.test(message)) return "This account is turned off. Ask an admin.";
+  if (/disabled/i.test(message)) return "This account is turned off. Ask your admin.";
   if (/session/i.test(message)) return "Your sign-in timed out. Please enter your email and password again.";
+  if (/cannot be reset in the current state/i.test(message)) return "You haven't chosen your own password yet. Sign in with the temporary password from your invitation email.";
   return "That email or password isn't right.";
 }
+
+// Cognito says "Password does not conform to policy: Password must have uppercase characters".
+function passwordRule(message = "") {
+  const rule = message.split(":").pop().trim();
+  return rule ? `${rule.replace(/\.$/, "")}.` : "That password is too weak.";
+}
+
+// A forgotten password: Cognito emails a code, then the code and a new password replace
+// the old one. The person signs in as usual afterwards, with their second step.
+export const sendResetCode = (email) => cognito("ForgotPassword", { ClientId: config.clientId, Username: email });
+
+export const resetPassword = (email, code, password) => cognito("ConfirmForgotPassword", {
+  ClientId: config.clientId, Username: email, ConfirmationCode: code, Password: password,
+});
 
 export async function refreshTokens() {
   if (!session.refresh) return false;
