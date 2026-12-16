@@ -73,11 +73,6 @@ data "aws_iam_policy_document" "fixer" {
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.fixer[0].arn}:*"]
   }
-  statement {
-    sid       = "DeadLetters"
-    actions   = ["sqs:SendMessage"]
-    resources = [aws_sqs_queue.dlq.arn]
-  }
 }
 
 resource "aws_iam_role_policy" "fixer" {
@@ -119,14 +114,11 @@ resource "aws_lambda_function" "fixer" {
     }
   }
 
-  dead_letter_config {
-    target_arn = aws_sqs_queue.dlq.arn
-  }
-
   depends_on = [aws_iam_role_policy.fixer, aws_cloudwatch_log_group.fixer]
 }
 
-# One try per event: a cut-off run is picked up by the hourly sweep, not run twice at once.
+# One try per event and no dead-letter queue: the hourly sweep picks up any failed or cut-off
+# run, and a failure shows on the fixer's own errors alarm, not on the automation one.
 resource "aws_lambda_function_event_invoke_config" "fixer" {
   count                        = local.fixes_count
   function_name                = aws_lambda_function.fixer[0].function_name
@@ -170,9 +162,11 @@ resource "aws_cloudwatch_event_rule" "fixer_sweep" {
 
 locals {
   fixer_rules = {
-    investigations = { name = one(aws_cloudwatch_event_rule.fixer_investigations[*].name), arn = one(aws_cloudwatch_event_rule.fixer_investigations[*].arn) }
-    alarm_ok       = { name = one(aws_cloudwatch_event_rule.fixer_alarm_ok[*].name), arn = one(aws_cloudwatch_event_rule.fixer_alarm_ok[*].arn) }
-    sweep          = { name = one(aws_cloudwatch_event_rule.fixer_sweep[*].name), arn = one(aws_cloudwatch_event_rule.fixer_sweep[*].arn) }
+    for key, rule in {
+      investigations = aws_cloudwatch_event_rule.fixer_investigations
+      alarm_ok       = aws_cloudwatch_event_rule.fixer_alarm_ok
+      sweep          = aws_cloudwatch_event_rule.fixer_sweep
+    } : key => { name = one(rule[*].name), arn = one(rule[*].arn) }
   }
 }
 

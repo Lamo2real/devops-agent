@@ -521,6 +521,10 @@ run "code_fixes" {
     condition     = aws_cloudwatch_metric_alarm.fixer_errors[0].alarm_name == "acme-orders-pilot-fixer-errors" && aws_cloudwatch_metric_alarm.fixer_errors[0].dimensions.FunctionName == aws_lambda_function.fixer[0].function_name && aws_cloudwatch_metric_alarm.fixer_errors[0].alarm_actions == toset([aws_sns_topic.alerts.arn])
     error_message = "A failed fixer run, or a sweep that could not handle every open fix, alerts the operators."
   }
+  assert {
+    condition     = length(aws_lambda_function.fixer[0].dead_letter_config) == 0
+    error_message = "A failed sweep must not park in the dead-letter queue, which would hold the automation-failures alarm in ALARM."
+  }
 }
 
 run "code_fixes_need_the_crew_room" {

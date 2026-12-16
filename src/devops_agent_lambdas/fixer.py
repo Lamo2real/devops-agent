@@ -40,6 +40,7 @@ ENDED = {
     "Investigation Timed Out": "TIMED_OUT",
     "Investigation Cancelled": "CANCELED",
 }
+DAY = 24 * 3600
 TERMINAL = {"COMPLETED", "FAILED", "TIMED_OUT", "CANCELED", "SKIPPED"}
 VERDICTS = {"FIX", "NO_CODE_FIX", "NEEDS_HUMAN"}
 
@@ -714,7 +715,6 @@ def give_up(incident: dict[str, Any], reason: str, headline: str) -> None:
 
 
 def sweep_one(incident: dict[str, Any], now: int) -> int:
-    older_than_a_day = int(incident.get("createdAt", now)) < now - 24 * 3600
     if incident["state"] == incidents.INVESTIGATING and int(incident.get("createdAt", now)) > now - 1800:
         return 0
     if incident["state"] == incidents.FIXING and int(incident.get("fixingSince", now)) > now - 1800:
@@ -728,17 +728,22 @@ def sweep_one(incident: dict[str, Any], now: int) -> int:
         if exc.response["Error"]["Code"] == "ResourceNotFoundException":
             give_up(incident, "investigation not found", "the investigation of this alarm is gone, so no fix was made.")
             return 0
-        if older_than_a_day:  # stop retrying it every hour; the error still fails this run
+        since = int(incident.get("unreadableSince", 0))
+        if not since:
+            incidents.update(incident["sk"], {"unreadableSince": now})
+        elif since < now - DAY:  # stop retrying it every hour; the error still fails this run
             give_up(incident, "investigation could not be read",
                     "we could not read the investigation of this alarm for a day, so no fix was made.")
         raise
+    if incident.get("unreadableSince"):
+        incidents.update(incident["sk"], {"unreadableSince": 0})
     status = task.get("status", "")
     if status == "LINKED":
         give_up(incident, "joined to another investigation",
                 "this alarm was joined to another investigation, so no separate fix was made.")
         return 0
     if status not in TERMINAL:
-        if older_than_a_day:
+        if int(incident.get("createdAt", now)) < now - DAY:
             give_up(incident, "investigation never finished", "the investigation did not finish within a day.")
         return 0
     if task.get("executionId") and not incident.get("executionId"):
