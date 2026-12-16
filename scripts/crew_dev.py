@@ -15,6 +15,7 @@ import itertools
 import json
 import os
 import sys
+import datetime
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -239,7 +240,8 @@ class FakeDevOpsAgent:
             "monthlyAccountOnDemandHours": {"usage": 3.4, "limit": 20},
             "monthlyAccountInvestigationHours": {"usage": 14.6, "limit": 20},
             "monthlyAccountEvaluationHours": {"usage": 1.2, "limit": 10},
-            "monthlyAccountSystemLearningHours": {"usage": 0.4, "limit": 10},
+            "monthlyAccountSystemLearningHours": {"usage": 0.4, "limit": -1},
+            "usagePeriodEndTime": datetime.datetime(2027, 1, 1, tzinfo=datetime.timezone.utc),
         }
 
 

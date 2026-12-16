@@ -189,6 +189,8 @@ def public_agent(agent: dict[str, Any]) -> dict[str, Any]:
         "repos": agent.get("repos", []),
         "status": status,
         "error": error,
+        # What went wrong in AWS's or Python's words, for the operator's Details and the admin.
+        "errorDetail": agent.get("errorDetail", "") if error and error != DEPLOY_INTERRUPTED else "",
         "deployedRepos": sorted((applied.get("repos") or {}).keys()),
         "deployedSkills": sorted((applied.get("skills") or {}).keys()),
         "agentSpaceId": space or "",
@@ -218,8 +220,10 @@ def usage() -> dict[str, Any] | None:
         return _USAGE["value"]
     try:
         raw = deps()["devops"].get_account_usage()
-        value = {key: {"used": round(float(raw[key]["usage"]), 1), "limit": raw[key]["limit"]}
+        value = {key: {"used": round(float(raw[key]["usage"]), 1), "limit": raw[key]["limit"]}  # limit -1: none
                  for key in USAGE_KEYS if key in raw}
+        if raw.get("usagePeriodEndTime"):
+            value["periodEnd"] = raw["usagePeriodEndTime"].isoformat()
     except Exception:  # usage is a nice-to-have on the HUD
         LOG.warning("account usage unavailable", exc_info=True)
         value = None
@@ -493,13 +497,14 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             # Read again under the lock: another deploy may have just finished.
             agent = {**get_agent(agent["id"]), **loadout}
             occupy(agent, agent.get("repos", []))
-            store.set_fields("AGENT", agent["id"], {**loadout, "status": "deploying", "error": "", "updatedBy": user})
+            store.set_fields("AGENT", agent["id"], {**loadout, "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
             try:
                 agent = d["crew"].apply(agent, repo_items, skills)
             except ApplyError as exc:
                 raise HttpError(502, f"{agent['name']} could not be deployed: {exc}") from exc
-            except Exception:
-                store.set_fields("AGENT", agent["id"], {"status": "error", "error": DEPLOY_BROKE})
+            except Exception as exc:
+                store.set_fields("AGENT", agent["id"], {"status": "error", "error": DEPLOY_BROKE,
+                                                        "errorDetail": f"{type(exc).__name__}: {exc}"[:500]})
                 raise
         finally:
             free(agent["id"])

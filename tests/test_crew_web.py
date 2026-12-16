@@ -115,20 +115,25 @@ assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "" }
 
 
 @needs_node
-def test_usage_meters_show_every_allowance_or_none(tmp_path):
+def test_usage_meters_show_hours_left_or_used_without_a_limit(tmp_path):
     run_js(tmp_path, """
-import { meters, amountWords } from "./rules.mjs";
+import { meters, resetWords } from "./rules.mjs";
 assert.deepEqual(meters(null), []);
-assert.deepEqual(meters({}), []);
+assert.deepEqual(meters({ periodEnd: "2027-01-01T00:00:00+00:00" }), []);
 const all = meters({
-  monthlyAccountSystemLearningHours: { used: 1, limit: 10 },
+  monthlyAccountSystemLearningHours: { used: 1.2, limit: -1 },
   monthlyAccountInvestigationHours: { used: 19, limit: 20 },
   monthlyAccountOnDemandHours: { used: 3, limit: 20 },
   monthlyAccountEvaluationHours: { used: 10, limit: 10 },
 });
-assert.deepEqual(all.map((m) => m.label), ["Chat time", "Problem-solving", "Prevention checks", "Learning your setup"]);
-assert.deepEqual(all.map(amountWords), ["Plenty left", "Running low", "All used up", "Plenty left"]);
-assert.equal(amountWords({ used: 5, limit: 0 }), "Plenty left");
+assert.deepEqual(all.map((m) => m.label), ["Chat", "Investigations", "Prevention", "Learning"]);
+assert.deepEqual(all.map((m) => m.amount), ["17 h left", "1 h left", "0 h left", "1.2 h used"]);
+assert.deepEqual(all.map((m) => m.left), [85, 5, 0, null]);
+assert.deepEqual(all.map((m) => m.level), ["", "bad", "bad", ""]);
+assert.equal(all[3].exact, "1.2 h used, no monthly limit");
+assert.equal(resetWords("2027-01-01T00:00:00+00:00"), "Resets 1 Jan");
+assert.equal(resetWords(undefined, new Date(2026, 11, 16)), "Resets 1 Jan");
+assert.equal(resetWords("not a date"), "");
 """)
 
 

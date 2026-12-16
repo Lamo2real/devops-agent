@@ -212,16 +212,21 @@ p { margin: 0; }
 .brand .mark { display: block; flex: none; }
 .brand h1 { line-height: 28px; white-space: nowrap; }  /* whole-pixel HUD height */
 .brand .label { color: var(--cloud); display: block; line-height: 16px; letter-spacing: 0.04em; }
-.meters { display: flex; gap: var(--sp-5); justify-content: flex-end; }
-.meter { display: grid; gap: 6px; width: 184px; min-width: 0; }
-.meters-note { color: var(--cloud); font-size: var(--t-sm); }
-.meter .bar { height: 10px; background: var(--night-3); border-radius: 99px; position: relative; overflow: hidden; }
+.allowance { display: grid; gap: 8px; justify-self: end; min-width: 0; }
+.allowance-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--sp-3); }
+.allowance-head h2 { font: 600 var(--t-xs)/1 var(--body); color: var(--dim); }
+.allowance-head span { font-size: var(--t-xs); color: var(--cloud); white-space: nowrap; }
+.meters { display: flex; gap: var(--sp-5); }
+.meter { display: grid; gap: 6px; width: 148px; min-width: 0; }
+.meters-note { color: var(--cloud); font-size: var(--t-sm); justify-self: end; }
+.meter .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: var(--t-sm); color: var(--dim); white-space: nowrap; }
+.meter .row .num { color: var(--bone); font-weight: 600; font-variant-numeric: tabular-nums; }
+.meter .bar { height: 6px; background: var(--night-3); border-radius: 99px; position: relative; overflow: hidden; }
+.meter .bar.open { background: repeating-linear-gradient(90deg, var(--stone) 0 6px, transparent 6px 10px); }
 .meter .fill { position: absolute; inset: 0 auto 0 0; background: var(--agent); }
-.meter .fill.warn { background: var(--warn); }
-.meter .fill.bad { background: var(--bad); }
-.meter .row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: var(--t-sm); color: var(--dim); }
-.meter .row .num { color: var(--bone); font-weight: 600; }
-.meter .num { white-space: nowrap; }
+.meter.warn .fill { background: var(--warn); }
+.meter.bad .fill { background: var(--bad); }
+.meter.bad .row .num { color: var(--bad-ink); }
 .who { display: flex; align-items: center; gap: var(--sp-3); color: var(--dim); font-size: var(--t-sm); min-width: 0; }
 .who .email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
 
@@ -462,6 +467,10 @@ p { margin: 0; }
 .chip-ask:hover { background: var(--agent-wash); border-color: var(--agent); }
 .empty-talk { color: var(--dim); text-align: center; margin: auto 0; padding: 24px 8px; display: grid; gap: 12px; justify-items: center; }
 
+.why { margin-top: var(--sp-2); font-size: var(--t-sm); }
+.why summary { color: var(--bad-ink); font-weight: 600; }
+.why code { display: block; margin-top: var(--sp-2); padding: var(--sp-2) 10px; font: var(--t-xs)/1.5 var(--mono); background: rgb(255 255 255 / 0.6); border-radius: 6px; overflow-wrap: anywhere; white-space: pre-wrap; user-select: all; }
+
 /* popover for import */
 .drawer-back { position: fixed; inset: 0; background: rgb(42 38 34 / 0.45); z-index: 40; display: grid; place-items: center; padding: 20px; }
 .drawer { width: min(640px, 100%); max-height: min(720px, 90vh); display: grid; grid-template-rows: auto 1fr auto; }
@@ -511,7 +520,7 @@ p { margin: 0; }
 }
 @media (max-width: 1360px) {
   .hud { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--sp-3); }
-  .meters { grid-row: 2; grid-column: 1 / -1; justify-content: stretch; }
+  .allowance { grid-row: 2; grid-column: 1 / -1; justify-self: stretch; }
   .meter { flex: 1; width: auto; }
   .who .email { max-width: 160px; }
 }
@@ -531,8 +540,7 @@ p { margin: 0; }
   .drawer { max-height: 92vh; }
 }
 @media (max-width: 480px) {
-  .meters { flex-direction: column; gap: var(--sp-3); }
-  .meter .row { flex-direction: row; }
+  .meters { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3) var(--sp-4); }
   .start-card { padding: var(--sp-5) var(--sp-4); }
   .start-hero h1 { font-size: var(--t-2xl); }
   .islands { grid-template-columns: 1fr; }
