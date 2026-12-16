@@ -1,6 +1,7 @@
 // What the room allows and what it may say, as pure functions: where a failed sign-in
-// step leads, who works where, what a save would change, what a Slack save set up, where
-// GitHub Actions failures go, how much time is left.
+// step leads, who works where, what a save would change, which playbooks to offer and
+// what to warn about, what a Slack save set up, where GitHub Actions failures go, how
+// much time is left.
 // No DOM here, so tests/test_crew_web.py runs these in Node.
 
 // The sign-in steps that answer a Cognito challenge; their session lasts a few minutes.
@@ -79,13 +80,92 @@ export function changes(agent, draft) {
     dropRepos: agent.deployedRepos.filter((r) => !draft.repos.includes(r)),
     addSkills: draft.skills.filter((s) => !deployedSkills.has(s)),
     dropSkills: agent.deployedSkills.filter((s) => !draft.skills.includes(s)),
+    updateSkills: agent.staleSkills.filter((s) => draft.skills.includes(s)),
     orders: draft.orders !== agent.orders,
     review: draft.codeReview !== agent.codeReview,
     name: draft.name.trim() !== agent.name,
   };
   c.any = agent.status !== "ready" || Boolean(c.addRepos.length || c.dropRepos.length || c.addSkills.length
-    || c.dropSkills.length || c.orders || c.review || c.name);
+    || c.dropSkills.length || c.updateSkills.length || c.orders || c.review || c.name);
   return c;
+}
+
+// ------------------------------------------------------------------ playbooks
+
+// The board lists playbooks in order (by group, then title); groups keep that order.
+export function groupSkills(skills) {
+  const groups = new Map();
+  for (const s of skills) groups.set(s.group, [...(groups.get(s.group) || []), s]);
+  return [...groups].map(([group, list]) => ({ group, skills: list }));
+}
+
+// Every word typed must appear in the playbook's title, summary or group.
+export function filterSkills(skills, needle) {
+  const words = needle.toLowerCase().split(/\s+/).filter(Boolean);
+  return skills.filter((s) => {
+    const text = `${s.title} ${s.summary} ${s.group}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+}
+
+// The recommended starting set added to what is picked; nothing picked is dropped.
+export function withRecommended(picked, skills) {
+  return [...picked, ...skills.filter((s) => s.recommended && !picked.includes(s.name)).map((s) => s.name)];
+}
+
+// What the operator should know about the playbooks picked, in plain sentences.
+export function setupWarnings(picked, skills, codeFixes) {
+  if (!picked.length) {
+    return ["No playbooks picked. This agent will only answer questions in chat, with no steps of its own to follow."];
+  }
+  const suggesting = skills.some((s) => picked.includes(s.name) && s.acts === "suggests");
+  return suggesting && !codeFixes
+    ? ["Code fixes are off, so the changes this agent suggests arrive as text for a person to make, not as pull requests. Your admin can turn code fixes on."]
+    : [];
+}
+
+// Who still has this playbook, so it can't be deleted yet ("" when no one).
+export function playbookInUse(agents, name) {
+  const user = agents.find((a) => !a.pending && (a.skills.includes(name) || a.deployedSkills.includes(name)));
+  return user ? `${user.name} uses this playbook. Turn it off for ${user.name} and press Save changes first.` : "";
+}
+
+// A team playbook's fields as the server keeps them: one line each, steps trimmed.
+export const PLAYBOOK_LIMITS = { title: 60, when: 300, steps: 4000, tell: 300 };
+const oneLine = (text) => String(text || "").split(/\s+/).filter(Boolean).join(" ");
+
+export function playbookFields(p) {
+  return { title: oneLine(p.title), when: oneLine(p.when), steps: String(p.steps || "").replace(/\r\n/g, "\n").trim(),
+    tell: oneLine(p.tell), acts: p.acts };
+}
+
+// What is missing or too long, by field, before anything is sent.
+export function playbookProblems(fields) {
+  const problems = {};
+  if (!/[a-z0-9]/i.test(fields.title.normalize("NFKD"))) problems.title = "Give it a name, like Restart stuck workers.";
+  else if (fields.title.length > PLAYBOOK_LIMITS.title) problems.title = `Keep the name to ${PLAYBOOK_LIMITS.title} characters.`;
+  if (!fields.when) problems.when = "Say when the agent should use it.";
+  else if (fields.when.length > PLAYBOOK_LIMITS.when) problems.when = `Keep this to ${PLAYBOOK_LIMITS.when} characters.`;
+  if (!fields.steps) problems.steps = "Write what the agent should check and do.";
+  else if (fields.steps.length > PLAYBOOK_LIMITS.steps) problems.steps = `Keep this to ${PLAYBOOK_LIMITS.steps} characters.`;
+  if (fields.tell.length > PLAYBOOK_LIMITS.tell) problems.tell = `Keep this to ${PLAYBOOK_LIMITS.tell} characters.`;
+  return problems;
+}
+
+// What the agent reads: the same text as playbook_body in crew/skills.py.
+export function playbookBody(p) {
+  const act = p.acts === "suggests"
+    ? "When a change would fix the cause, name the exact file, its current value and the new value."
+    : "Explain what you found and what a person should do next. Do not propose code changes for this playbook.";
+  return [
+    `# ${p.title}`, "", "A playbook written by the operations team.", "",
+    "## When to use it", "", p.when, "",
+    "## What to check and do", "", p.steps, "",
+    "## Who to tell", "", p.tell || "The owner of the affected project, in your findings.", "",
+    "## Limits", "",
+    "- You have read access. Do not change, restart or delete anything yourself; say what a person should do.",
+    `- ${act}`, "",
+  ].join("\n");
 }
 
 // The toast after saving who hears about a project. `agentSlack` is the server's word for

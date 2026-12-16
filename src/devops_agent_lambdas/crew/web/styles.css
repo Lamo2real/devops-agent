@@ -27,6 +27,7 @@
   --agent-wash: #fff1e8;
   --ink: #111111;
   --go: #2f9e4f;
+  --go-ink: #1f6b35;       /* green as text: 6.6:1 on white */
   --warn: #e0a526;
   --warn-wash: #fff6dc;
   --warn-ink: #6b4a00;
@@ -382,13 +383,48 @@ p { margin: 0; }
   transition: border-color 120ms, background 120ms;
 }
 .cartridge:hover { border-color: var(--stone-hi); }
-.cartridge[aria-pressed="true"] { border-color: var(--agent); background: var(--agent-wash); }
+.cartridge:has(input:checked) { border-color: var(--agent); background: var(--agent-wash); }
+.cartridge:has(input:focus-visible) { outline: 3px solid var(--agent-hi); outline-offset: 3px; }
 .cartridge .slot { width: 26px; height: 26px; border: 1px solid var(--stone-hi); display: grid; place-items: center; }
-.cartridge[aria-pressed="true"] .slot { border-color: var(--agent); background: var(--agent); }
+.cartridge:has(input:checked) .slot { border-color: var(--agent); background: var(--agent); }
 .cartridge .slot svg { opacity: 0; }
-.cartridge[aria-pressed="true"] .slot svg { opacity: 1; }
-.cartridge strong { font: 600 var(--t-md)/1.3 var(--body); display: block; margin-bottom: 2px; }
-.cartridge span { color: var(--dim); font-size: var(--t-sm); line-height: 1.4; }
+.cartridge:has(input:checked) .slot svg { opacity: 1; }
+.cartridge strong { font: 600 var(--t-md)/1.3 var(--body); display: block; margin-bottom: 2px; overflow-wrap: anywhere; }
+.cartridge .about { display: block; color: var(--dim); font-size: var(--t-sm); line-height: 1.4; }
+.cartridge .marks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--sp-2); }
+.mark { font: 500 var(--t-xs)/1.3 var(--body); color: var(--dim); border: 1px solid var(--stone); border-radius: var(--r-pill); padding: 2px 8px; }
+.mark.fixes { color: var(--go-ink); border-color: #a9dcb8; }
+.mark.team { color: var(--agent-text); border-color: #f6cdb4; }
+
+/* playbooks on the Setup tab */
+.skill-tools { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.skill-tools .input { flex: 1 1 240px; min-width: 0; }
+.skill-notes { display: grid; gap: var(--sp-2); }
+.skill-notes:empty { display: none; }
+.skill-groups { display: grid; gap: var(--sp-4); }
+.skill-group { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: var(--sp-2); }
+.skill-group legend { font: 600 var(--t-xs)/1.3 var(--body); letter-spacing: 0.02em; color: var(--dim); padding: 0; margin-bottom: var(--sp-2); }
+.skill-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-2); align-items: start; }
+.skill-row > .btn { margin-top: 10px; }
+.legend { display: grid; gap: 2px; font-size: var(--t-xs); }
+.legend b { font-weight: 600; color: var(--bone); }
+
+/* writing a team playbook */
+.playbook-dialog .field strong, .playbook-dialog legend strong { font: 600 var(--t-md)/1.3 var(--body); }
+.playbook-dialog .drawer-body { gap: var(--sp-4); }
+.playbook-dialog .error-text[hidden] { display: none; }
+.choices { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: var(--sp-2); }
+.choices legend { padding: 0; margin-bottom: var(--sp-2); }
+.choice { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: var(--sp-3); align-items: start; padding: var(--sp-3); border: 1px solid var(--stone); border-radius: var(--r-md); background: var(--night); }
+.choice:has(input:checked) { border-color: var(--agent); background: var(--agent-wash); }
+.choice input { margin: 3px 0 0; accent-color: var(--agent); }
+.choice .hint { display: block; margin-top: 2px; }
+.preview-text { margin: var(--sp-2) 0 0; padding: var(--sp-3); max-height: 280px; overflow: auto; background: var(--night-3); border-radius: var(--r-sm);
+  font: var(--t-xs)/1.5 var(--mono); color: var(--bone); white-space: pre-wrap; overflow-wrap: anywhere; }
+.playbook-dialog > footer { display: grid; gap: var(--sp-3); }
+.playbook-dialog .foot-row { flex-wrap: wrap; }
+.playbook-dialog .foot-row .btn.ghost.danger { margin-left: auto; }
+.confirm-row { display: grid; gap: var(--sp-3); }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border: 1px solid var(--stone-hi); background: var(--night); font-size: var(--t-sm); }
@@ -767,7 +803,8 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 
 /* the arrow does not say "clickable": hover lifts or tints every interactive surface */
 .cartridge:hover, .repo-row:hover { border-color: var(--stone-hi); background: var(--night-3); }
-.cartridge[aria-pressed="true"]:hover { background: var(--agent-wash); border-color: var(--agent); }
+.cartridge:has(input:checked):hover { background: var(--agent-wash); border-color: var(--agent); }
+.choice:hover { border-color: var(--stone-hi); }
 .switch:hover input:not(:checked) { border-color: var(--cloud); }
 .chip button:hover, .tab:hover, .more summary:hover, .manual-key summary:hover { color: var(--bone); }
 .agent-card:active { transform: scale(0.98); }
