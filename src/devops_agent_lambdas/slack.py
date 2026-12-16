@@ -6,11 +6,13 @@ chat applications (formerly AWS Chatbot): the project publishes a "custom
 notification" to an SNS topic per Slack channel, and Amazon Q posts it. No Slack
 token is stored anywhere.
 
-Every message is one of three kinds, so it is clear at a glance:
+Every message says at a glance which kind it is (HEADS):
 
-    🔍 WORKING    something went wrong, the agent is on it, nothing to do yet
-    ✅ FIXED      what was wrong and what was done; nothing to do
-    ⚠️ NEEDS YOU  what is wrong, why it was not fixed, and what to do now
+    WORKING     something went wrong, the agent is on it, nothing to do yet
+    FIXED       what was wrong and what was done; anything left to tidy up
+    NEEDS_YOU   what is wrong, why it was not fixed, and what to do now
+    PR_READY    a fix is ready as a pull request; check and merge it
+    TEST        the crew room's test message for a new owner channel
 
 One-time setup by the customer's Slack admin (docs/ONBOARDING.md): authorize the
 Slack workspace in Amazon Q Developer in chat applications, and /invite
@@ -19,6 +21,7 @@ Slack workspace in Amazon Q Developer in chat applications, and /invite
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -89,7 +92,6 @@ def owner_of(repo: str) -> dict[str, str] | None:
 def thread_for(region: str, account: str, alarm_name: str, since: str) -> str:
     """One thread per time an alarm goes off ('since' is CloudWatch's state timestamp,
     the same in every rule's copy of the event): 'we're on it' and 'fixed' read as one story."""
-    import hashlib
     return "alarm-" + hashlib.sha256(f"{region}|{account}|{alarm_name}|{since}".encode()).hexdigest()[:32]
 
 
@@ -108,15 +110,18 @@ def plain_reason(reason: str, reason_data: str = "", metric: str = "") -> str:
         return f"{what} is {value:g}, past the limit of {float(limit):g}."
     return reason or "the alarm went off."
 
+
 def message(kind: str, repo: str, headline: str, what: list[str], todo: list[str] | None = None,
             mention: str = "", thread: str = "", waiting: str = "") -> dict[str, Any]:
     """A custom notification in Amazon Q's format. `what` explains, `todo` lists the
-    steps the owner must take (only for NEEDS_YOU; for the rest it says so)."""
+    steps the owner must take: always for NEEDS_YOU and PR_READY, and for FIXED when
+    something is left to tidy up (for the rest it says there is nothing to do)."""
     emoji, label = HEADS[kind]
     lines = [f"*{label}* on *{repo}*: {headline}", ""]
     lines += what
     lines.append("")
-    if kind in (NEEDS_YOU, PR_READY):
+    asks = kind in (NEEDS_YOU, PR_READY) or (kind == FIXED and bool(todo))
+    if asks:
         lines.append("*What you need to do:*" + (f" <@{mention}>" if mention else ""))
     elif kind == WORKING:
         lines.append("*What you need to do:* nothing yet." + (f" {waiting}" if waiting else ""))
@@ -127,7 +132,7 @@ def message(kind: str, repo: str, headline: str, what: list[str], todo: list[str
         "title": f"{emoji} {label}: {repo}"[:250],
         "description": "\n".join(lines)[:8000],
     }
-    if kind in (NEEDS_YOU, PR_READY):
+    if asks:
         content["nextSteps"] = [step[:350] for step in (todo or ["Look at it and decide what to do."])][:10]
     msg: dict[str, Any] = {"version": "1.0", "source": "custom", "content": content,
                            "metadata": {"enableCustomActions": False, "summary": f"{label}: {repo}"[:250]}}

@@ -44,6 +44,14 @@ def test_three_kinds_read_plainly():
     assert "nextSteps" not in fixed["content"]
 
 
+def test_a_fix_with_something_left_to_tidy_up_lists_it():
+    msg = slack.message(slack.FIXED, "orders-service", "made it bigger.", ["*What we did:* y"],
+                        ["Set the disk size to 150 GB in Terraform."], mention="U0456EFGH7")
+    assert msg["content"]["title"].startswith(":white_check_mark: Fixed")
+    assert "nothing." not in msg["content"]["description"] and "<@U0456EFGH7>" in msg["content"]["description"]
+    assert msg["content"]["nextSteps"] == ["Set the disk size to 150 GB in Terraform."]
+
+
 def test_limits_are_respected():
     msg = slack.message(slack.NEEDS_YOU, "r" * 300, "h", ["x" * 9000], ["s" * 500] * 20)
     assert len(msg["content"]["title"]) <= 250 and len(msg["content"]["description"]) <= 8000
