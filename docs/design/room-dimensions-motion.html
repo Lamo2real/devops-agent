@@ -169,7 +169,7 @@ notes(30, 70, [
   [0, "   above the viewport bottom (MH)."],
   [3, "Board heading starts O1 = B + S2 lower, on the panel's"],
   [0, "   heading line."],
-  [4, "Helper cells share one row height H4 (helper = add slot)."],
+  [4, "Agent cells share one row height H4 (agent = add slot)."],
   [5, "Card title and link align on the first baseline."],
   [6, "Buttons and inputs share H2; small controls H3."],
   [7, "Chat face Z1 square, top at A1 = bubble top."],
@@ -188,7 +188,7 @@ rect(X(560), Y(20), 540 * k, 32 * k, "slot"); t(X(560) + 270 * k, Y(41), "METERS
 rect(X(1121), Y(19), 295 * k, 34 * k, "hug"); t(X(1121) + 147 * k, Y(41), "ACCOUNT · HUG", "sl");
 nb(X(1440) + 14, Y(36), 1);
 // columns
-rect(X(24), Y(93), 300 * k, 395 * k, "objf");                    // helpers panel
+rect(X(24), Y(93), 300 * k, 395 * k, "objf");                    // agents panel
 rect(X(24 + 1 + 18), Y(93 + 1 + 18), 256 * k, 23 * k, "slot"); t(X(170), Y(93 + 34), "HEADING SLOT", "sl");
 const cell = [[43, 157], [180, 157], [43, 319], [180, 319]];
 cell.forEach(([cx, cy], i) => { rect(X(cx), Y(cy), 122 * k, 150 * k, i === 3 ? "slot" : "inset"); if (i < 3) xbox(X(cx + 37), Y(cy + 18), 48 * k, 40 * k); });
@@ -311,9 +311,9 @@ dimV(by + 304 * s, by + 324 * s, bx + 301 * s + 16, bx + 281 * s, bx + 301 * s, 
 dimH(bx + 130 * s, bx + 183 * s, by + 324 * s + 18, by + 304 * s, by + 304 * s, "S4 MIN · FLEX", { below: true });
 dimV(by, by + 324 * s, bx - 16, bx, bx, "(REF 324) · ROW-MAX", {});
 
-// DETAIL C: helper cells at 0.9:1
+// DETAIL C: agent cells at 0.9:1
 const cx0 = 800, cy0 = 662, s2 = 0.8;
-title(cx0, 600, "DETAIL C · HELPER CELLS", "SCALE 0.8:1 · EQUAL ROW HEIGHT");
+title(cx0, 600, "DETAIL C · AGENT CELLS", "SCALE 0.8:1 · EQUAL ROW HEIGHT");
 [[0, "inset"], [122 + 12, "slot"]].forEach(([dx, cls], i) => {
   rect(cx0 + dx * s2, cy0, 122 * s2, 150 * s2, cls);
   if (i === 0) {
@@ -359,7 +359,7 @@ ty = table(tx, ty, "SPACING", [
   ["S2", "panel inset", "18"],
   ["S3", "card inset", "16"],
   ["S4", "min gap flex↔hug", "8"],
-  ["S5", "helper gap", "12"],
+  ["S5", "agent gap", "12"],
   ["S6", "face ↔ bubble", "10"],
   ["O1", "heading offset", "B + S2 = 19"],
   ["A1", "face offset", "11 + 6 = 17"],
@@ -370,12 +370,12 @@ ty = table(tx, ty, "SIZE", [
   ["H6", "header title block", "28 + 16 = 44"],
   ["H2", "control-h", "44"],
   ["H3", "control-sm", "34"],
-  ["H4", "card-h (helpers)", "150"],
+  ["H4", "card-h (agents)", "150"],
   ["H5", "platform min", "104"],
   ["G", "ground", "12"],
   ["Z1", "avatar", "40"],
   ["B", "hairline border", "1"],
-  ["W1", "helpers column", "300 (≤1280: 280)"],
+  ["W1", "agents column", "300 (≤1280: 280)"],
   ["W2", "board column", "FLEX"],
   ["W3", "sheet column", "420"],
   ["W4", "board card min", "280 · auto-fill"],

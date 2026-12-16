@@ -301,7 +301,7 @@ def test_repos_need_github_connected(d, monkeypatch):
     assert status == 409 and body["error"] == GITHUB_NOT_CONNECTED
     assert d["devops"].calls == []
     assert call("GET", "/api/board")[1]["agents"][0]["status"] == "draft"
-    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": []})[0] == 200  # helpers without a project still start
+    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": []})[0] == 200  # agents without a project still start
 
 
 def test_an_interrupted_deploy_is_shown_as_failed(d):
@@ -498,6 +498,7 @@ def test_chat_turn_streams_the_answer_without_hidden_reasoning(d):
     answer = data["messages"][1]
     assert answer["done"] and "leaderboard bucket" in answer["text"]
     assert "internal reasoning" not in answer["text"]
+    assert answer["text"].count("leaderboard bucket") == 1 and "Repository health check" not in answer["text"]
     assert data["busy"] is False
     sent = [c for n, c in d["devops"].calls if n == "send_message"][0]
     assert sent["content"] == "Health check please"
@@ -820,7 +821,7 @@ def test_without_slack_in_devops_agent_the_owner_still_gets_plain_messages(d):
     call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
     status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
     assert status == 200 and not [c for n, c in d["devops"].calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
-    assert repo["agentSlack"] == "unavailable"  # the helper itself cannot post there
+    assert repo["agentSlack"] == "unavailable"  # the agent itself cannot post there
     assert call("GET", "/api/board")[1]["agents"][0]["slackChannel"] == ""
 
 
