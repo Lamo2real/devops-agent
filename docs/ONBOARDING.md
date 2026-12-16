@@ -92,6 +92,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
    | Full-disk fix | `DISK_REMEDIATION_ENABLED=true`, `FIRST_CONTACT_EMAILS`, optional `OWNER_CONTACTS` | CloudWatch agent `disk_used_percent` alarms named `symptom-…`; tag volumes that may grow `devops-agent-disk-auto-grow=true` and servers `devops-agent-owner=<owner>`; contacts confirm the SNS e-mail |
    | Owner messages in Slack | `SLACK_TEAM_ID` (does nothing unless `CREW_ENABLED=true`) | The steps under [Slack](#slack) |
    | Code fixes as pull requests | `CODE_FIXES_ENABLED=true`, optional `CODE_FIX_AUTO_MERGE` (crew room on, `GITHUB_OWNER`) | The steps under [Code fixes](#code-fixes) |
+   | Failed GitHub Actions runs to the project's agent | None (crew room on, `GITHUB_OWNER`) | The steps under [GitHub Actions failures](#github-actions-failures) |
 
    Check [the bootstrap section](#when-the-admin-must-run-the-bootstrap-again) first: some
    features need the bootstrap run again, and some are not in a release yet.
@@ -165,6 +166,31 @@ When Slack set-up fails, the crew room tells the operator who to ask:
 | *Ask your AWS administrator to update its permissions* | Runs the bootstrap again ([below](#when-the-admin-must-run-the-bootstrap-again)), then re-runs the deploy |
 | *We couldn't connect that channel. Check that @Amazon Q is in the channel* | Steps 1 and 3 above |
 
+## GitHub Actions failures
+
+With the crew room on, a failed workflow run goes to the agent on its repository, which
+starts finding out what went wrong. GitHub sends the runs to the crew room through the
+webhook of a GitHub App in the organization: the code fixes App
+([below](#code-fixes)) or a new one with only the permission below. A GitHub
+organization owner does this once:
+
+1. In the crew room, press **Connect GitHub Actions** (above the projects). It shows the
+   **Webhook URL**; press **Create secret** and keep the page open (the secret is shown
+   once; **Replace secret** makes a new one, and alerts stop until GitHub has it).
+2. In GitHub: the organization's *Settings, Developer settings, GitHub Apps*, the App,
+   *Edit*. Under *Webhook*, tick *Active*, paste the Webhook URL and the secret.
+3. Under *Permissions*, set **Repository permissions: Actions: Read-only**. Under
+   *Subscribe to events*, tick **Workflow runs**. Save, then accept the new permission
+   where the App is installed (*Settings, GitHub Apps, Configure*). The App must be
+   installed on the repositories whose runs should arrive.
+
+GitHub then pings the crew room, and the dialog says *Connected*. From then on a run that
+fails, times out or cannot start goes to the project's agent, as an incident with the
+run's link, commit and who started it (high priority on the default branch, medium on
+others). Runs on projects without a started agent are ignored. GitHub lists every
+delivery and its answer under the App's *Advanced* tab; one AWS refused is marked failed
+there and can be sent again with *Redeliver*.
+
 ## Code fixes
 
 With code fixes on, an alarm of a project ends in a fix, not just a finding:
@@ -221,7 +247,7 @@ auto-merge waits for it).
 **Set up once, as a GitHub organization owner:**
 
 1. Create a GitHub App in the organization (*Settings, Developer settings, GitHub Apps,
-   New GitHub App*): any name, no webhook, **Repository permissions: Contents: Read and
+   New GitHub App*): any name, no webhook yet ([GitHub Actions failures](#github-actions-failures) adds one), **Repository permissions: Contents: Read and
    write, Pull requests: Read and write** (Metadata: Read is added by GitHub). Nothing else.
 2. Install it. Two choices, both safe:
    - *All repositories*: operators then pick repositories themselves in the crew room,
@@ -295,6 +321,7 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | Owner messages in Slack | `SLACK_TEAM_ID` (SNS topics and Amazon Q channel configurations) | Not released yet |
 | Code fixes | `CODE_FIXES_ENABLED=true` (the secret for the GitHub App key) | Not released yet |
 | Crew room on CloudFront | `CREW_CDN_ENABLED=true` (a CloudFront distribution tagged `devops-agent-crew=<prefix>`) | Not released yet |
+| GitHub Actions failures | Crew room on (the webhook secrets the app keeps in Secrets Manager, `<prefix>-crew-*`) | Not released yet |
 
 A customer on a release can only turn on what that release has. The features marked *Not
 released yet* are on `main` and arrive with the next release.

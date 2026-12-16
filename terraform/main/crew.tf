@@ -10,7 +10,8 @@
 #
 # Agents are created live by the app through the AWS API, not by Terraform.
 # Every Agent Space it creates carries the tag devops-agent-crew=<prefix> and
-# scripts/destroy.sh removes them before the stack is destroyed.
+# scripts/destroy.sh removes them before the stack is destroyed, together with
+# the webhook secrets the app makes (<prefix>-crew-*, same tag).
 # -----------------------------------------------------------------------------
 
 locals {
@@ -20,6 +21,8 @@ locals {
   slack_topic_glob   = "arn:${local.partition}:sns:${var.aws_region}:${local.account_id}:${local.name_prefix}-slack-*"
   crew_function_name = "${local.name_prefix}-crew"
   crew_function_arn  = "arn:${local.partition}:lambda:${var.aws_region}:${local.account_id}:function:${local.crew_function_name}"
+  # Webhook secrets the crew app makes itself, one per agent and one for GitHub.
+  crew_secret_glob = "arn:${local.partition}:secretsmanager:${var.aws_region}:${local.account_id}:secret:${local.name_prefix}-crew-*"
 }
 
 # --- Board storage ------------------------------------------------------------------
@@ -282,6 +285,23 @@ data "aws_iam_policy_document" "crew" {
         values   = ["chatbot.amazonaws.com"]
       }
     }
+  }
+  # Failed GitHub Actions runs: GitHub signs its deliveries with one secret, and the
+  # app signs what it passes on with each agent's webhook secret.
+  statement {
+    sid       = "CreateCrewSecrets"
+    actions   = ["secretsmanager:CreateSecret", "secretsmanager:TagResource"]
+    resources = [local.crew_secret_glob]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
+  statement {
+    sid       = "UseCrewSecrets"
+    actions   = ["secretsmanager:PutSecretValue", "secretsmanager:GetSecretValue", "secretsmanager:DeleteSecret"]
+    resources = [local.crew_secret_glob]
   }
   statement {
     sid       = "RunChatsInTheBackground"

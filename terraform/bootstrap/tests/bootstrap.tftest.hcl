@@ -40,6 +40,14 @@ run "creates_provider_and_roles" {
     condition     = aws_iam_policy.lambda_boundary.name == "acme-orders-pilot-lambda-boundary" && aws_iam_policy.agent_boundary.name == "acme-orders-pilot-agent-boundary"
     error_message = "Boundary names must match what the main stack computes."
   }
+  assert {
+    condition = anytrue([
+      for st in data.aws_iam_policy_document.lambda_boundary.statement :
+      st.sid == "CrewSecrets" && contains(st.actions, "secretsmanager:PutSecretValue")
+      && one(st.resources) == "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-*"
+    ])
+    error_message = "The Lambda boundary lets the crew app keep its own webhook secrets, and no others."
+  }
 }
 
 run "second_environment_shares_bucket" {

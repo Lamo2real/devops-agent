@@ -303,6 +303,15 @@ data "aws_iam_policy_document" "lambda_boundary" {
     actions   = ["secretsmanager:GetSecretValue"]
     resources = ["arn:${local.partition}:secretsmanager:${var.aws_region}:${local.account}:secret:${local.name_prefix}-*"]
   }
+  # Crew app: the webhook secrets it makes itself, for failed GitHub Actions runs.
+  statement {
+    sid = "CrewSecrets"
+    actions = [
+      "secretsmanager:CreateSecret", "secretsmanager:TagResource", "secretsmanager:PutSecretValue",
+      "secretsmanager:GetSecretValue", "secretsmanager:DeleteSecret",
+    ]
+    resources = ["arn:${local.partition}:secretsmanager:${var.aws_region}:${local.account}:secret:${local.name_prefix}-crew-*"]
+  }
   statement {
     sid       = "CrewSelfInvoke"
     actions   = ["lambda:InvokeFunction"]
