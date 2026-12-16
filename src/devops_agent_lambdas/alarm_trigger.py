@@ -12,10 +12,12 @@ Design notes (from the Norway lab, 30 Oct 2026):
   still start the investigation: a duplicate is cheaper than a missed incident.
 
 Projects (crew room on, CREW_TABLE_NAME set): every alarm is considered, of any
-kind, but only one that belongs to a project (projects.py: tagged
-devops-agent-repo, on the alarm or on what it watches) goes anywhere: to the
-one agent on that repository, in its own Agent Space. Alarms outside every
-project, or on a repository without a deployed agent, are ignored.
+kind. One that belongs to a project (projects.py: tagged devops-agent-repo, on
+the alarm or on what it watches) goes to the one agent on that repository, in
+its own Agent Space. Any other alarm, or one on a repository without a deployed
+agent, is handled as without the crew room: it starts an investigation in the
+main Agent Space when its name starts with one of ALARM_NAME_PREFIXES, and is
+ignored otherwise.
 """
 
 from __future__ import annotations
@@ -258,6 +260,19 @@ def tell_working(alarm: dict[str, Any], project: dict[str, Any], prefixes: list[
         LOG.warning("could not tell the owner of %s", project.get("repo"), exc_info=True)
 
 
+def find_project(alarm: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """(the project and its agent, or None; what to log and return when there is none)."""
+    if is_managed(alarm):
+        return None, {"status": "ignored", "why": "managed by AWS"}
+    repo, how = projects.project_of(alarm)
+    if not repo:
+        return None, {"status": "not-in-project", "why": how}
+    agent = projects.agent_for(repo)
+    if not agent:
+        return None, {"status": "no-agent", "repo": repo}
+    return {"repo": repo, "how": how, "agent": agent}, {}
+
+
 def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     settings = _settings()
     alarm = parse_alarm_event(event)
@@ -265,23 +280,17 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
         return {"status": "ignored"}
     project = None
     own = os.environ.get("OWN_ALARM_PREFIX", "")
-    if settings["projects"] and own and alarm["name"].startswith(own):
-        pass  # this stack's own alarms (the smoke test) stay with the main Agent Space
-    elif settings["projects"]:
-        if is_managed(alarm):
-            LOG.info(json.dumps({"msg": "alarm managed by AWS (scaling), ignored", "alarm": alarm["name"]}))
-            return {"status": "ignored", "alarm": alarm["name"], "why": "managed by AWS"}
-        repo, how = projects.project_of(alarm)
-        if not repo:
-            LOG.info(json.dumps({"msg": "alarm is not in any project, ignored", "alarm": alarm["name"], "why": how}))
-            return {"status": "not-in-project", "alarm": alarm["name"], "why": how}
-        agent = projects.agent_for(repo)
-        if not agent:
-            LOG.info(json.dumps({"msg": "project has no deployed agent, ignored", "alarm": alarm["name"], "repo": repo}))
-            return {"status": "no-agent", "alarm": alarm["name"], "repo": repo}
-        project = {"repo": repo, "how": how, "agent": agent}
-        settings = {**settings, "agent_space_id": agent["agentSpaceId"],
-                    "association_id": agent["associationId"]}
+    # This stack's own alarms (the smoke test) always stay with the main Agent Space.
+    if settings["projects"] and not (own and alarm["name"].startswith(own)):
+        project, outside = find_project(alarm)
+        if project:
+            settings = {**settings, "agent_space_id": project["agent"]["agentSpaceId"],
+                        "association_id": project["agent"]["associationId"]}
+        elif outside["status"] == "ignored" or not any(alarm["name"].startswith(p) for p in settings["prefixes"]):
+            LOG.info(json.dumps({"msg": "alarm ignored", "alarm": alarm["name"], **outside}))
+            return {**outside, "alarm": alarm["name"]}
+        else:
+            LOG.info(json.dumps({"msg": "alarm goes to the main Agent Space", "alarm": alarm["name"], **outside}))
     elif settings["prefixes"] and not any(alarm["name"].startswith(p) for p in settings["prefixes"]):
         LOG.info("alarm %s does not match ALARM_NAME_PREFIXES, ignored", alarm["name"])
         return {"status": "ignored", "alarm": alarm["name"]}
