@@ -102,7 +102,7 @@ def available_skills() -> dict[str, dict[str, Any]]:
 # --- a team's playbooks -------------------------------------------------------------------
 
 def team_name(title: str) -> str:
-    """"Restart stuck workers" -> "team-restart-stuck-workers"; "" when the title has no letters or digits."""
+    """"Find stuck order workers" -> "team-find-stuck-order-workers"; "" when the title has no letters or digits."""
     ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
     slug = re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")
     return (TEAM_PREFIX + slug)[:64].rstrip("-") if slug else ""
@@ -139,7 +139,14 @@ def playbook_body(p: dict[str, Any]) -> str:
 
 
 def team_description(p: dict[str, Any]) -> str:
-    return f"{p['title']}, a playbook from the operations team. Use it when {p['when']}"[:DESCRIPTION_MAX]
+    """What AWS reads to pick the playbook: one sentence, whatever case and stop were typed."""
+    when = p["when"]
+    first = when.split(" ", 1)[0]
+    if not first.isupper():
+        when = when[:1].lower() + when[1:]
+    if not when.endswith((".", "!", "?")):
+        when += "."
+    return f"{p['title']}, a playbook from the operations team. Use it when {when}"[:DESCRIPTION_MAX]
 
 
 def _quoted(value: str) -> str:

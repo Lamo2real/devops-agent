@@ -211,7 +211,7 @@ def public_skill(skill: dict[str, Any]) -> dict[str, Any]:
     acts = skill["acts"]
     if acts == "fixes" and os.environ.get(AUTOMATIONS[skill["name"]]) != "true":
         acts = "suggests"  # its automation is not deployed here: the playbook recommends the fix
-    shown = {k: skill[k] for k in ("name", "title", "summary", "group", "recommended", "custom")}
+    shown = {k: skill[k] for k in ("name", "title", "summary", "description", "group", "recommended", "custom")}
     if skill["custom"]:
         shown.update({k: skill[k] for k in ("when", "steps", "tell", "updatedBy", "updatedAt")})
     return {**shown, "acts": acts, "fix": skill["fix"] if acts == "fixes" else ""}
@@ -453,6 +453,12 @@ def same_title(title: str, known: dict[str, dict[str, Any]], other_than: str = "
                  and (team_name(s["title"]) == key or s["name"] == key)), None)
 
 
+def clash_message(title: str, clash: dict[str, Any]) -> str:
+    if team_name(clash["title"]) == team_name(title):
+        return f"a playbook called {clash['title']} already exists"
+    return f"{clash['title']} was first saved under this name and keeps it. Pick another title."
+
+
 def _has_skill(agent: dict[str, Any], name: str) -> bool:
     """The agent wants this playbook or still runs it in AWS."""
     return name in agent.get("skills", []) or name in ((agent.get("applied") or {}).get("skills") or {})
@@ -652,8 +658,10 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         clash = same_title(playbook["title"], known)
         now = d["now_ms"]()
         item = {**playbook, "name": name, "createdBy": user, "createdAt": now, "updatedBy": user, "updatedAt": now}
-        if clash or not store.create("SKILL", name, item):
-            raise HttpError(409, f"a playbook called {(clash or item)['title']} already exists")
+        if clash:
+            raise HttpError(409, clash_message(playbook["title"], clash))
+        if not store.create("SKILL", name, item):
+            raise HttpError(409, f"a playbook called {item['title']} already exists")
         return respond(201, public_skill(skills()[name]))
 
     match = re.fullmatch(r"/api/skills/([a-z0-9-]{1,64})", path)
@@ -667,8 +675,13 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             playbook = validate_playbook(_body(event))
             clash = same_title(playbook["title"], skills(), other_than=name)
             if clash:
-                raise HttpError(409, f"a playbook called {clash['title']} already exists")
-            store.set_fields("SKILL", name, {**playbook, "updatedBy": user, "updatedAt": d["now_ms"]()})
+                raise HttpError(409, clash_message(playbook["title"], clash))
+            try:
+                store.set_fields("SKILL", name, {**playbook, "updatedBy": user, "updatedAt": d["now_ms"]()})
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                    raise
+                raise HttpError(404, "no such playbook") from exc
             return respond(200, public_skill(skills()[name]))
         users = [a["name"] for a in store.list("AGENT") if _has_skill(a, name)]
         if users:
@@ -709,8 +722,8 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
     if match and method == "PUT":
         agent = get_agent(match.group(1))
         repo_items = {r["name"]: r for r in store.list("REPO")}
-        known = skills()
-        loadout = validate_loadout(_body(event), set(repo_items), set(known), partial=True)
+        # A playbook the agent already has may be deleted since; Save drops it below.
+        loadout = validate_loadout(_body(event), set(repo_items), set(skills()) | set(agent.get("skills", [])), partial=True)
         if loadout.get("repos", agent.get("repos")) and not os.environ.get("GITHUB_SERVICE_ID"):
             raise HttpError(409, GITHUB_NOT_CONNECTED)
         if not store.claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
@@ -718,8 +731,10 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         try:
             # Read again under the lock: another deploy may have just finished.
             agent = {**get_agent(agent["id"]), **loadout}
+            known = skills()
+            agent["skills"] = [s for s in agent.get("skills", []) if s in known]
             occupy(agent, agent.get("repos", []))
-            store.set_fields("AGENT", agent["id"], {**loadout, "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
+            store.set_fields("AGENT", agent["id"], {**loadout, "skills": agent["skills"], "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
             try:
                 agent = d["crew"].apply(agent, repo_items, known)
             except ApplyError as exc:

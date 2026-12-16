@@ -70,7 +70,7 @@ def test_the_board_lists_every_playbook_by_group_with_what_it_does(d, monkeypatc
     assert groups == sorted(groups, key=skills.GROUPS.index)
     disk = next(s for s in listed if s["name"] == "disk-space")
     assert (disk["acts"], disk["fix"]) == ("fixes", "grows tagged disks after taking a snapshot")
-    assert "content" not in disk and "description" not in disk
+    assert "content" not in disk and "RAM" in next(s for s in listed if s["name"] == "memory-pressure")["description"]
     assert board["codeFixes"] is False
 
     monkeypatch.setenv("DISK_REMEDIATION", "false")  # not deployed here: promise no fix
@@ -155,7 +155,8 @@ def test_a_team_playbook_is_edited_but_keeps_its_name(d):
     name = write()[1]["name"]
     status, edited, _ = call("PUT", f"/api/skills/{name}", {**PLAYBOOK, "title": "Unstick workers", "acts": "suggests"})
     assert status == 200 and (edited["name"], edited["title"], edited["acts"]) == (name, "Unstick workers", "suggests")
-    assert write(title="Restart stuck workers")[0] == 409  # the name is still taken
+    status, body, _ = write(title="Restart stuck workers")  # the name is still taken
+    assert (status, body["error"]) == (409, "Unstick workers was first saved under this name and keeps it. Pick another title.")
     assert write(title="Other")[0] == 201
     assert call("PUT", f"/api/skills/{name}", {**PLAYBOOK, "title": "Other"})[0] == 409
     assert call("PUT", f"/api/skills/{name}", {**PLAYBOOK, "steps": ""})[0] == 400
@@ -199,6 +200,31 @@ def test_editing_a_playbook_marks_its_agents_for_save_and_save_uploads_it(d):
     assert len(uploads) == 2 and "worker logs first" in uploads[1]["content"]["file"]["body"]["text"]
     assert d["devops"].names()[-1] == "delete_asset"  # the old text is retired
     assert call("GET", "/api/board")[1]["agents"][0]["staleSkills"] == []
+
+
+def test_a_playbook_deleted_under_an_agent_is_dropped_on_its_next_save(d):
+    name = write()[1]["name"]
+    agent = recruit()
+    d["store"].set_fields("AGENT", agent["id"], {"skills": [name, "disk-space"]})  # picked while it was deleted
+    d["store"].delete("SKILL", name)
+    status, saved, _ = call("PUT", f"/api/agents/{agent['id']}", {"skills": [name, "disk-space"]})
+    assert status == 200 and saved["skills"] == ["disk-space"]
+    assert call("PUT", f"/api/agents/{agent['id']}", {"skills": [name]})[1]["error"] == f"unknown skills: {name}"
+
+
+def test_editing_a_playbook_deleted_meanwhile_is_not_found(d, monkeypatch):
+    name = write()[1]["name"]
+    store = d["store"]
+    real = store.get
+    monkeypatch.setattr(store, "get", lambda pk, sk: (item := real(pk, sk)) and (store.delete(pk, sk) or item))
+    status, body, _ = call("PUT", f"/api/skills/{name}", PLAYBOOK)
+    assert (status, body["error"]) == (404, "no such playbook")
+
+
+def test_the_description_reads_as_one_sentence():
+    assert skills.team_description({"title": "Find stuck workers", "when": "The orders queue is older than 10 minutes"}) == (
+        "Find stuck workers, a playbook from the operations team. Use it when the orders queue is older than 10 minutes.")
+    assert skills.team_description({"title": "Q", "when": "SQS age is high."}).endswith("Use it when SQS age is high.")
 
 
 def test_agents_deployed_before_hashes_count_as_stale(d):

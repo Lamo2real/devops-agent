@@ -72,8 +72,9 @@ class FakeStore:
         self.items[(pk, sk)] = json.loads(json.dumps({**item, "pk": pk, "sk": sk}))
 
     def set_fields(self, pk: str, sk: str, fields: dict[str, Any]) -> None:
-        if (pk, sk) in self.items:
-            self.items[(pk, sk)].update(json.loads(json.dumps(fields)))
+        if (pk, sk) not in self.items:  # the real store's condition: the item exists
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException", "Message": "gone"}}, "UpdateItem")
+        self.items[(pk, sk)].update(json.loads(json.dumps(fields)))
 
     def upsert(self, pk: str, sk: str, fields: dict[str, Any]) -> None:
         self.items.setdefault((pk, sk), {"pk": pk, "sk": sk}).update(json.loads(json.dumps(fields)))
@@ -365,7 +366,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
 
 
 SAMPLE_PLAYBOOK = {
-    "name": "team-restart-stuck-workers", "title": "Restart stuck workers", "acts": "looks",
+    "name": "team-find-stuck-order-workers", "title": "Find stuck order workers", "acts": "looks",
     "when": "The orders queue is older than 10 minutes",
     "steps": "1. Look at the age of the oldest message in the orders queue.\n"
              "2. Check that the worker tasks are running and not restarting.\n"
