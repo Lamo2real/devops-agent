@@ -165,7 +165,7 @@ def test_success_message_says_what_was_done(aws, sent):
     owner, subject, body = sent[0]
     assert owner == "" and subject.startswith("Disk grown")
     assert "100 -> 150 GiB" in body and "62% used" in body and "still being copied" in body
-    assert "set its size to 150 GB" in body and "volume_size" in body  # the owner's Terraform must follow
+    assert "set its size to 150 GiB" in body and "volume_size" in body  # the owner's Terraform must follow
 
 
 def test_untagged_volume_is_left_alone_and_owner_told(aws, sent):
@@ -213,7 +213,9 @@ def test_grow_document_failure_after_resize_says_what_is_left(aws, sent):
     owner, subject, body = sent[0]
     assert "resized, file system not grown" in subject
     assert "resized to 150 GiB" in body and "snap-1" in body and "xfs_growfs -d /data" in body
-    assert "tag it" not in body and "set its size to 150 GB" in body
+    assert "tag it" not in body and "set its size to 150 GiB" in body
+    todo = body.split("What to do now:\n", 1)[1]
+    assert todo.startswith("- Finish on the server:\n    sudo xfs_growfs -d /data\n- If this disk is defined in Terraform")
 
 
 def test_unchanged_size_is_not_reported_as_grown(aws, sent):
