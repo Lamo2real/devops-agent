@@ -16,9 +16,13 @@ acts: suggests
    - ALB `HTTPCode_Target_5XX_Count`: the application answered 5xx; read its logs.
    - ALB `HTTPCode_ELB_5XX_Count`: the load balancer did. 502 is a target closing
      the connection (keep-alive shorter than the ALB idle timeout, a crash),
-     503 is no healthy target, 504 is a target slower than the idle timeout.
+     503 is a target group with no registered targets (or none in an enabled
+     zone), 504 is a target slower than the idle timeout. When every target is
+     unhealthy the ALB fails open and still sends them traffic, so a deploy that
+     left the target group empty shows as 503, not as failed health checks.
    - API Gateway: `IntegrationLatency` close to `Latency` means the backend is
-     slow; 504 at 29 seconds is the integration timeout.
+     slow; a 504 at the integration timeout (29 seconds by default on REST APIs,
+     where it can be raised; 30 seconds on HTTP APIs) is the backend too slow.
 3. **Narrow it down.** One target, one availability zone, one route or all of
    them? Split the metrics by target group, zone and path in the access logs if
    they are on. Traces (X-Ray or Application Signals), where enabled, show the

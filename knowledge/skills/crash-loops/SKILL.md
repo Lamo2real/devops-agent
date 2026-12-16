@@ -14,8 +14,11 @@ acts: suggests
    - ECS: stopped tasks, their `stoppedReason`, the container `exitCode` and
      `reason`. "Task failed ELB health checks" means the app ran but did not
      answer; `CannotPullContainerError` is the image or its access;
-     `ResourceInitializationError` is often a secret or network; exit code 137 is
-     killed (memory), 1 is the application. Service events show placement
+     `ResourceInitializationError` is often a secret or network; 1 is the
+     application. Exit code 137 is SIGKILL: memory only when the stopped reason
+     says `OutOfMemoryError: Container killed due to memory usage`, otherwise
+     usually a container that ignored SIGTERM past `stopTimeout`, often after a
+     failed health check. Service events show placement
      problems and a circuit breaker rollback.
    - EKS: pod events and last state. `CrashLoopBackOff` with the exit code,
      `ImagePullBackOff`, `CreateContainerConfigError` (a missing ConfigMap or

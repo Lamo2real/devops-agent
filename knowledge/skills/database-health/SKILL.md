@@ -15,7 +15,8 @@ acts: suggests
    - `FreeableMemory`, `FreeStorageSpace` (and whether storage autoscaling is
      on), `DiskQueueDepth`, `ReadLatency` and `WriteLatency`, `BurstBalance` on gp2.
    - `ReplicaLag` or `AuroraReplicaLag` when readers serve stale data.
-2. **What drives it?** Performance Insights, where enabled: the top SQL by load
+2. **What drives it?** CloudWatch Database Insights or Performance Insights,
+   where enabled: the top SQL by load
    and the wait events (`Lock` waits for blocking, `IO` waits for reads that miss
    memory, `CPU`). Slow query or error logs, if exported to CloudWatch Logs.
    For PostgreSQL also long transactions and `MaximumUsedTransactionIDs`

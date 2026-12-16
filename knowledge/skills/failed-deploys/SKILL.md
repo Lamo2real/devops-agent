@@ -20,7 +20,8 @@ acts: suggests
      (`ApplicationStart`, `ValidateService`, ...), and the alarm that started an
      automatic rollback.
    - ECS: service events and a deployment circuit breaker rollback; then use the
-     restart playbook for the tasks.
+     crash-loops playbook if you have it; otherwise read the stopped tasks and
+     their stopped reasons.
    - GitHub Actions, for a linked project: the failed job and its first failing
      step.
    - CloudFormation: the first `CREATE_FAILED` or `UPDATE_FAILED` event and its

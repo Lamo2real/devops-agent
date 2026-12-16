@@ -1,6 +1,6 @@
 ---
 name: memory-pressure
-description: Playbook for memory running out (mem_used_percent or MemoryUtilization alarms, OOM kills, exit code 137, OOMKilled pods, Lambda out of memory, JVM or Node heap errors). Tell a leak from too little memory and recommend the fix.
+description: Playbook for memory (RAM) running out (mem_used_percent or MemoryUtilization alarms, OOM kills, exit code 137, OOMKilled pods, Lambda out of memory, JVM or Node heap errors). Tell a leak from too little memory and recommend the fix.
 title: Look into memory running out
 summary: When servers, containers or functions run low on memory or get killed, finds out whether it is a leak or too little memory.
 group: Servers and containers
@@ -16,7 +16,10 @@ acts: suggests
      as "Out of memory: Killed process" in the system log if it is shipped to
      CloudWatch Logs.
    - ECS: service `MemoryUtilization`, and stopped tasks whose reason says
-     `OutOfMemoryError` or whose container exited with code 137.
+     `OutOfMemoryError`. Exit code 137 alone is any SIGKILL: count it as memory
+     only with that reason or with memory at the task's hard limit. Otherwise
+     it is a crash or a slow shutdown; use the crash-loops playbook if you have
+     it, or read the stopped reason and the health checks.
    - EKS: pods whose last state is `OOMKilled`, and Container Insights
      `pod_memory_utilization_over_pod_limit`.
    - Lambda: `Max Memory Used` against the configured memory in the `REPORT`

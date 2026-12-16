@@ -13,8 +13,8 @@ acts: looks
    monitoring account and its workload accounts, and the tags the backup plans
    select by.
 2. **Is it covered?** Per resource, the newest restorable point:
-   - AWS Backup: the plans and their selections, jobs that `FAILED` or
-     `EXPIRED` in the last 30 days, retention, copies to another region or
+   - AWS Backup: the plans and their selections, jobs that ended
+     `FAILED`, `ABORTED`, `EXPIRED` or `PARTIAL` in the last 30 days, retention, copies to another region or
      account, and whether the vault is locked.
    - RDS and Aurora: backup retention (0 means none) and the latest restorable
      time.

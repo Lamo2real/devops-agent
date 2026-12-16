@@ -23,8 +23,10 @@ acts: suggests
    timeout), or one bad message failing a whole batch (partial batch responses
    are off).
 4. **Dead letter queue.** Its depth, when the first message arrived, and
-   `maxReceiveCount`. Read a few messages' attributes and the consumer's error
-   for them; do not quote personal data from the bodies.
+   `maxReceiveCount`, from the queue attributes and metrics, and the consumer's
+   error logs for the failing message IDs. Do not receive messages to look at
+   them: receiving hides them and counts as a delivery attempt. Looking at a
+   message needs a person, and do not quote personal data from the bodies.
 5. **Kinesis.** `GetRecords.IteratorAgeMilliseconds` or the Lambda `IteratorAge`,
    `ReadProvisionedThroughputExceeded` and `WriteProvisionedThroughputExceeded`.
    One shard far behind usually holds a record that fails every retry.

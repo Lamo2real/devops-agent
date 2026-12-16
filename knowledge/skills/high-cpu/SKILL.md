@@ -10,9 +10,12 @@ acts: suggests
 # High CPU and throttling
 
 1. **Busy or held back?** Both look slow from outside.
-   - EC2: `CPUUtilization`. On T instances check `CPUCreditBalance`: at zero the
-     instance runs at its baseline only (a flat line, for example 20% on t3.small)
-     unless unlimited mode is on, which shows as `CPUSurplusCreditsCharged`.
+   - EC2: `CPUUtilization`. On T instances check the credit specification
+     first. In standard mode a `CPUCreditBalance` of zero pins the instance to
+     its baseline (a flat line, for example 20% on t3.small). In unlimited mode,
+     the default for t3, t3a and t4g, it keeps bursting and is billed instead:
+     `CPUSurplusCreditsCharged` shows the extra cost. RDS db.t3 and db.t4g work
+     the same way.
      `cpu_usage_steal` from the CloudWatch agent shows a noisy host.
    - ECS: service `CPUUtilization` against the task's CPU units. A container at
      its hard CPU limit is throttled even when the host is idle.
@@ -27,7 +30,8 @@ acts: suggests
      regular expression, a query per item). Name the commit.
    - Retries: a failing dependency makes clients retry and multiplies work.
    - Memory: garbage collection under memory pressure shows up as CPU. Use the
-     memory playbook.
+     memory-pressure playbook if you have it; otherwise check memory use and
+     garbage collection logs.
    - Unknown processes or outbound traffic nobody expects can be crypto mining:
      stop and escalate as a security incident.
 3. **Do not resize, restart or scale anything yourself.** Recommend: scale out or
