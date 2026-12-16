@@ -4,6 +4,8 @@
                                                   "agent" = id of the one agent on it
     pk = "AGENT"           sk = agent id          agents, desired and applied state
     pk = "CHAT#<agent id>" sk = "<ms>-<n>"        chat lines (expire after 30 days)
+    pk = "HOOK"            sk = "github"          the GitHub Actions webhook: when its
+                                                  secret was made, its last delivery
 """
 
 from __future__ import annotations
@@ -66,6 +68,13 @@ class Store:
     def set_fields(self, pk: str, sk: str, fields: dict[str, Any]) -> None:
         """Update only these attributes of an existing item, so concurrent
         writers (apply, chat worker) never overwrite each other's fields."""
+        self._update(pk, sk, fields, ConditionExpression=Attr("pk").exists())
+
+    def upsert(self, pk: str, sk: str, fields: dict[str, Any]) -> None:
+        """Update only these attributes, creating the item if it does not exist."""
+        self._update(pk, sk, fields)
+
+    def _update(self, pk: str, sk: str, fields: dict[str, Any], **condition: Any) -> None:
         if not fields:
             return
         names = {f"#a{i}": k for i, k in enumerate(fields)}
@@ -73,9 +82,9 @@ class Store:
         self.table.update_item(
             Key={"pk": pk, "sk": sk},
             UpdateExpression="SET " + ", ".join(f"#a{i} = :v{i}" for i in range(len(fields))),
-            ConditionExpression=Attr("pk").exists(),
             ExpressionAttributeNames=names,
             ExpressionAttributeValues=values,
+            **condition,
         )
 
     def delete(self, pk: str, sk: str) -> None:

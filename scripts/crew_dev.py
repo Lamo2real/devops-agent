@@ -71,6 +71,9 @@ class FakeStore:
         if (pk, sk) in self.items:
             self.items[(pk, sk)].update(json.loads(json.dumps(fields)))
 
+    def upsert(self, pk: str, sk: str, fields: dict[str, Any]) -> None:
+        self.items.setdefault((pk, sk), {"pk": pk, "sk": sk}).update(json.loads(json.dumps(fields)))
+
     def delete(self, pk: str, sk: str) -> None:
         self.items.pop((pk, sk), None)
 
@@ -132,6 +135,7 @@ class FakeDevOpsAgent:
         self.slack_channels: list[str] = []      # channels set up for owner messages
         self.slack_messages: list[tuple[str, dict[str, Any]]] = []  # (channel, message) sent
         self.ended_chats: set[str] = set()       # conversations AWS has expired
+        self.alerts: list[tuple[str, bytes, dict[str, str]]] = []  # (url, body, headers) posted to webhooks
 
     def _call(self, name: str, kwargs: dict[str, Any]) -> None:
         self.calls.append((name, kwargs))
@@ -157,8 +161,17 @@ class FakeDevOpsAgent:
         self._call("associate_service", kw)
         assoc = {"associationId": f"assoc-{next(self.ids)}", "serviceId": kw["serviceId"],
                  "configuration": kw["configuration"], "agentSpaceId": kw["agentSpaceId"]}
+        if kw["serviceId"] == "event_channel" and any(
+                a["serviceId"] == "event_channel" and a["agentSpaceId"] == kw["agentSpaceId"] for a in self.associations):
+            raise ClientError({"Error": {"Code": "ConflictException", "Message": "event_channel already registered"}},
+                              "AssociateService")
         self.associations.append(assoc)
-        return {"association": assoc}
+        if kw["serviceId"] != "event_channel":
+            return {"association": assoc}
+        hook = next(self.ids)
+        return {"association": assoc, "webhook": {
+            "webhookUrl": f"https://event-ai.eu-north-1.api.aws/webhook/generic/hook-{hook}",
+            "webhookId": f"hook-{hook}", "webhookType": "hmac", "webhookSecret": f"secret-{hook}"}}
 
     def list_services(self, **kw: Any) -> dict[str, Any]:
         self._call("list_services", kw)
@@ -245,6 +258,48 @@ class FakeDevOpsAgent:
         }
 
 
+class FakeSecretsManager:
+    """Secrets by name, answering like AWS Secrets Manager."""
+
+    def __init__(self) -> None:
+        self.secrets: dict[str, dict[str, Any]] = {}
+        self.fail = False  # every call is refused, as without permission
+
+    def _check(self, name: str) -> None:
+        if self.fail:
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "not allowed (simulated)"}}, name)
+
+    def _missing(self, op: str, name: str) -> ClientError:
+        return ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": f"{name} not found"}}, op)
+
+    def create_secret(self, **kw: Any) -> dict[str, Any]:
+        self._check("CreateSecret")
+        if kw["Name"] in self.secrets:
+            raise ClientError({"Error": {"Code": "ResourceExistsException", "Message": "exists"}}, "CreateSecret")
+        self.secrets[kw["Name"]] = {"value": kw["SecretString"], "tags": kw.get("Tags", [])}
+        return {"Name": kw["Name"]}
+
+    def put_secret_value(self, **kw: Any) -> dict[str, Any]:
+        self._check("PutSecretValue")
+        if kw["SecretId"] not in self.secrets:
+            raise self._missing("PutSecretValue", kw["SecretId"])
+        self.secrets[kw["SecretId"]]["value"] = kw["SecretString"]
+        return {"Name": kw["SecretId"]}
+
+    def get_secret_value(self, **kw: Any) -> dict[str, Any]:
+        self._check("GetSecretValue")
+        if kw["SecretId"] not in self.secrets:
+            raise self._missing("GetSecretValue", kw["SecretId"])
+        return {"Name": kw["SecretId"], "SecretString": self.secrets[kw["SecretId"]]["value"]}
+
+    def delete_secret(self, **kw: Any) -> dict[str, Any]:
+        self._check("DeleteSecret")
+        if kw["SecretId"] not in self.secrets:
+            raise self._missing("DeleteSecret", kw["SecretId"])
+        del self.secrets[kw["SecretId"]]
+        return {"Name": kw["SecretId"]}
+
+
 SAMPLE_REPOS = [
     {"name": "devops-agent-demo-app", "id": 1101, "description": "Starfall Dodge: arcade game and leaderboard API on AWS", "language": "Python", "html_url": "https://github.com/acme-ab/devops-agent-demo-app", "owner": {"login": "acme-ab"}},
     {"name": "orders-service", "id": 1102, "description": "Order intake, payment events and fulfilment queue", "language": "Go", "html_url": "https://github.com/acme-ab/orders-service", "owner": {"login": "acme-ab"}},
@@ -272,11 +327,14 @@ def wire(delay: float = 0.0) -> dict[str, Any]:
 
     store = FakeStore()
     devops = FakeDevOpsAgent(delay=delay)
+    secrets = FakeSecretsManager()
     app._DEPS.clear()
     app._DEPS.update({
         "store": store,
         "devops": devops,
-        "crew": Crew(devops, store, dict(os.environ)),
+        "secrets": secrets,
+        "webhook_post": lambda url, body, headers: devops.alerts.append((url, body, headers)),
+        "crew": Crew(devops, store, dict(os.environ), secrets=secrets),
         "get_user": lambda token: {"Username": "dev", "UserAttributes": [
             {"Name": "email", "Value": "operator@example.com"}, {"Name": "email_verified", "Value": "true"}]},
         "check_signature": lambda *args: True,  # the dev token is unsigned

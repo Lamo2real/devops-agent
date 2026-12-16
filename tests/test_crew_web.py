@@ -137,10 +137,40 @@ assert.equal(resetWords("not a date"), "");
 """)
 
 
+@needs_node
+def test_github_actions_news_says_where_failures_go(tmp_path):
+    run_js(tmp_path, BOARD + """
+const ann = agent("ann", ["shop"], ["shop"], { webhook: true });
+const bob = agent("bob", ["blog"], ["blog"], { webhook: false });
+const cid = agent("cid", ["docs"], [], { webhook: true });  // on its way, not started there yet
+const board = { github: { actionsHook: true }, agents: [ann, bob, cid] };
+assert.equal(rules.actionsLine(board, "shop"), "GitHub Actions failures go to ANN");
+assert.equal(rules.actionsLine(board, "blog"), "");
+assert.equal(rules.actionsLine(board, "docs"), "");
+assert.equal(rules.actionsLine({ ...board, github: { actionsHook: false } }, "shop"), "");  // GitHub sends nothing yet
+
+const now = Date.UTC(2026, 11, 16, 12, 0);
+const min = 60000;
+assert.deepEqual([10e3, 3 * min, 59 * min, 90 * min, 30 * 60 * min, 72 * 60 * min].map((t) => rules.ago(now - t, now)),
+  ["just now", "3 min ago", "59 min ago", "2 h ago", "yesterday", "3 days ago"]);
+assert.equal(rules.ago(now + min, now), "just now");  // a clock a little ahead
+const never = rules.lastDelivery(null, now);
+assert.equal(never.tone, "quiet");
+assert.match(never.text, /^Not connected yet/);
+assert.deepEqual(rules.lastDelivery({ at: now - 3 * min, alert: null }, now),
+  { tone: "good", text: "Connected. GitHub last checked in 3 min ago. No failed runs so far." });
+const alert = { at: now - 3 * min, repo: "shop", agent: "Ann", forwarded: true };
+assert.deepEqual(rules.lastDelivery({ at: now, alert }, now), { tone: "good", text: "Last alert: 3 min ago, forwarded to Ann." });
+const refused = rules.lastDelivery({ at: now, alert: { ...alert, forwarded: false } }, now);
+assert.equal(refused.tone, "bad");  // not drawn with the green dot of a delivered alert
+assert.match(refused.text, /from shop\\. It couldn't be passed to Ann/);
+""")
+
+
 def server_messages() -> list[str]:
     """Every error text the crew API can send, with placeholders filled in."""
     crew = WEB.parent
-    sources = [crew / "app.py", crew / "agents.py", crew / "github.py", crew.parent / "slack.py"]
+    sources = [crew / "app.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew.parent / "slack.py"]
     found = []
     for path in sources:
         for text in re.findall(r'(?:HttpError\(\d+,|Error\()\s*f?"([^"]+)"', path.read_text()):

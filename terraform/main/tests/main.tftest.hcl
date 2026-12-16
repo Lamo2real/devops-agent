@@ -476,6 +476,22 @@ run "crew_sign_in_pool_is_valid" {
     ])
     error_message = "The crew role must be allowed to update and remove associations without a tag condition."
   }
+  assert {
+    condition = length([
+      for st in data.aws_iam_policy_document.crew[0].statement : st
+      if contains(["CreateCrewSecrets", "UseCrewSecrets"], st.sid)
+      && one(st.resources) == "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-*"
+    ]) == 2
+    error_message = "The crew role may only make and use its own webhook secrets."
+  }
+  assert {
+    condition = anytrue([
+      for st in data.aws_iam_policy_document.crew[0].statement :
+      st.sid == "CreateCrewSecrets" && contains(st.actions, "secretsmanager:CreateSecret")
+      && one(st.condition).variable == "aws:RequestTag/devops-agent-crew" && one(one(st.condition).values) == "acme-orders-pilot"
+    ])
+    error_message = "Every secret the crew app makes carries the crew tag."
+  }
 }
 
 run "code_fixes" {

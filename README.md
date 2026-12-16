@@ -341,10 +341,10 @@ the design system is described in [docs/design](docs/design/README.md).
 | Person does | What happens in AWS |
 | --- | --- |
 | **Add an agent** | A draft on the board (no AWS resources yet); it shows at once and is removed again if the server refuses |
-| Drag it onto a project, choose what it can do, **Start** | A new Agent Space for this agent (tag `devops-agent-crew=<prefix>`), the monitoring account, its special instructions as AGENTS.md, one asset per skill, one GitHub association for its repository with pull request review on or off |
+| Drag it onto a project, choose what it can do, **Start** | A new Agent Space for this agent (tag `devops-agent-crew=<prefix>`), the monitoring account, its special instructions as AGENTS.md, one asset per skill, one GitHub association for its repository with pull request review on or off, and a webhook for failed GitHub Actions runs (its secret in Secrets Manager) |
 | Change what it can do, **Save changes** | Only the difference is applied (skills added or removed, repository joined or left, review switched) |
 | **Chat** | A chat with that agent (AWS DevOps Agent chat API); the answer streams into the app |
-| **Remove** (after a confirmation) | The agent's Agent Space is deleted |
+| **Remove** (after a confirmation) | The agent's Agent Space is deleted, then its webhook secret |
 
 - **One agent per Agent Space, one agent per repository.** Each agent works on exactly
   one repository and each repository takes exactly one agent. Dropping an agent on
@@ -391,6 +391,16 @@ the design system is described in [docs/design](docs/design/README.md).
   `later` (being deployed, follows on its next deploy), `failed` (AWS refused or could
   not be reached; saving again retries) or `unavailable` (Slack is not registered in AWS
   DevOps Agent; the plain messages still arrive).
+- **Failed GitHub Actions runs go to the agent of their project.** Each started agent
+  gets its own AWS DevOps Agent webhook (an event channel); its secret, which AWS shows
+  only once, is kept in Secrets Manager as `<prefix>-crew-webhook-<agent id>`. GitHub
+  sends `workflow_run` events to the app's public `POST /hooks/github`, signed with the
+  secret `<prefix>-crew-github-webhook` that the app makes (**Connect GitHub Actions**,
+  above the projects). A run that ends in `failure`, `timed_out` or `startup_failure` on
+  a repository with a started agent becomes an incident for that agent: priority high
+  on the default branch, medium elsewhere. Everything else is answered and ignored. A
+  webhook problem never stops an agent from starting; its next **Save changes** tries
+  again, which is also how an agent started before this release gets its webhook. Setup: [onboarding guide](docs/ONBOARDING.md#github-actions-failures).
 - **Skills** are the folders in `knowledge/skills`; adding a folder makes it
   available in the app after the next deploy.
 - **Sign-in:** a Cognito user pool with invited operators only, their own password
@@ -404,8 +414,8 @@ the design system is described in [docs/design](docs/design/README.md).
   Lambda boundary the rights the app needs. An environment bootstrapped before the
   crew room needs the bootstrap run again by its AWS administrator first
   ([onboarding](docs/ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again)).
-- `scripts/destroy.sh` deletes the crew's Agent Spaces, Slack topics and Amazon Q
-  channel configurations before the stack ([Remove](#remove)).
+- `scripts/destroy.sh` deletes the crew's Agent Spaces, webhook secrets, Slack topics and
+  Amazon Q channel configurations before the stack ([Remove](#remove)).
 
 ## Knowledge as code
 
@@ -450,8 +460,8 @@ make destroy
 ```
 
 This deletes the Agent Space with its investigations, plus everything else in the main
-stack, and first what the crew room made itself: its agents' Agent Spaces, its Slack
-topics and its Amazon Q channel configurations. Anything whose tags it cannot read is
+stack, and first what the crew room made itself: its agents' Agent Spaces, its webhook
+secrets, its Slack topics and its Amazon Q channel configurations. Anything whose tags it cannot read is
 listed before the confirmation and left in place, for the operator to remove by hand.
 The bootstrap stack (state bucket, boundaries, CI roles) stays. Its state is in the
 bucket under `bootstrap/<prefix>.tfstate`; destroy it with Terraform from

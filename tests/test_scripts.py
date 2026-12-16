@@ -126,12 +126,41 @@ def test_destroy_goes_on_without_the_list_when_the_crew_room_is_off(tmp_path, st
     assert scripts.commands("terraform", "apply") and not scripts.commands("delete-agent-space")
 
 
+def test_destroy_deletes_the_crew_rooms_own_webhook_secrets(destroy):
+    prefix = destroy.config("NAME_PREFIX")
+    destroy.respond([
+        ("list-agent-spaces", "", 0),
+        ("list-secrets", f"{prefix}-crew-webhook-a1\t{prefix}\n{prefix}-crew-github-webhook\t{prefix}\n"
+                         f"{prefix}-crew-copied\tNone\n{prefix}-crew-x\t{prefix}-crew\n", 0),
+    ])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    (listed,) = destroy.commands("list-secrets")
+    assert f"--filters Key=name,Values={prefix}-crew- " in listed
+    assert destroy.commands("delete-secret") == [
+        f"aws secretsmanager delete-secret --region eu-north-1 --secret-id {prefix}-crew-webhook-a1 --force-delete-without-recovery",
+        f"aws secretsmanager delete-secret --region eu-north-1 --secret-id {prefix}-crew-github-webhook --force-delete-without-recovery",
+    ]
+    order = [c["command"] for c in destroy.calls()]
+    apply = next(i for i, c in enumerate(order) if c.startswith("terraform") and " apply " in c)
+    assert order.index(destroy.commands("delete-secret")[-1]) < apply
+    assert "the crew room's 2 webhook secret(s) are deleted too" in run.stderr
+
+
+def test_destroy_stops_when_it_cannot_list_the_crew_secrets(destroy):
+    destroy.respond([("list-agent-spaces", "", 0), ("list-secrets", "", 254)])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "webhook secrets would be left behind" in run.stderr
+    assert not destroy.commands("terraform", "apply")
+
+
 def test_destroy_asks_first_and_deletes_nothing_without_yes(destroy):
     prefix = destroy.config("NAME_PREFIX")
     destroy.respond([("list-agent-spaces", "s1\n", 0), ("agentspace/s1", f"{prefix}\n", 0)])
     run = destroy.run("destroy.sh", answer="no\n")
     assert run.returncode != 0 and "nothing deleted" in run.stderr
     assert not destroy.commands("delete-agent-space") and not destroy.commands("terraform", "apply")
+    assert not destroy.commands("delete-secret")
 
 
 # --- github_setup.sh -------------------------------------------------------------------

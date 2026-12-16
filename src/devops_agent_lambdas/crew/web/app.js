@@ -437,6 +437,7 @@ function renderRoom() {
     ),
     state.importOpen ? renderImport() : null,
     ownerState.repo ? renderOwner() : null,
+    actionsState.open ? renderActions() : null,
     state.confirm ? renderConfirm() : null,
   ));
   watchHud();
@@ -573,6 +574,7 @@ function renderMap() {
         h("span", { class: "nametag" }, agent.name)));
     }
     const reviewed = agents.some((a) => a.deployedRepos.includes(repo.name) && a.codeReview);
+    const actions = rules.actionsLine(state.board, repo.name);
     const holder = holderOf(repo.name);
     const working = agents.some((a) => isDeploying(a) && (a.deployedRepos.includes(repo.name) || wantsOf(a).includes(repo.name)));
     return h("article", { class: `island ${working ? "working" : ""} ${state.arrived === repo.name ? "arrive" : ""}`, dataset: { repo: repo.name }, "aria-label": `Project ${repo.name}` },
@@ -593,6 +595,7 @@ function renderMap() {
         h("button", { class: "btn ghost small", onclick: () => openOwner(repo.name),
           "aria-label": `${repo.slackChannel ? "Change" : "Choose"} who is notified about ${repo.name}` },
           repo.slackChannel ? "Change" : "Choose who")),
+      actions ? h("p", { class: "actions-line" }, actions) : null,
       h("div", { class: "island-foot" },
         sendHere(selected, repo.name),
         h("button", { class: "btn ghost small", "aria-label": `Remove ${repo.name}`, "aria-disabled": holder ? "true" : null,
@@ -605,7 +608,9 @@ function renderMap() {
     h("div", { class: "map-head" },
       h("div", null, h("h2", null, "Your projects"),
         h("p", null, github.owner ? "Each project gets one agent. Drag an agent onto a project, choose what it can do, then press Start." : "Your admin needs to finish connecting GitHub before you can add projects.")),
-      github.owner ? h("button", { class: "btn", onclick: openImport }, svg(ICON.plus), "Add a project") : null),
+      github.owner ? h("div", { class: "map-actions" },
+        h("button", { class: "btn ghost", dataset: { opens: "actions" }, onclick: openActions }, "Connect GitHub Actions"),
+        h("button", { class: "btn", dataset: { opens: "import" }, onclick: openImport }, svg(ICON.plus), "Add a project")) : null),
     github.connected ? null : h("div", { class: "banner", role: "note" },
       h("p", null, "GitHub isn't connected yet. Your agents can still answer questions about your cloud account, but they can only work on your projects once your admin finishes connecting GitHub.")),
     welcome ? renderWelcome() : null,
@@ -1110,7 +1115,7 @@ function openImport() {
 function closeImport() {
   state.importOpen = false;
   renderRoom();
-  document.querySelector(".map-head .btn")?.focus();
+  document.querySelector('.map-head [data-opens="import"]')?.focus();
 }
 
 window.addEventListener("keydown", (e) => {
@@ -1127,6 +1132,7 @@ window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (state.confirm) closeConfirm();
   else if (ownerState.repo) closeOwner();
+  else if (actionsState.open) closeActions();
   else if (state.importOpen) closeImport();
 });
 
@@ -1213,6 +1219,117 @@ async function testOwner(name) {
   ownerState.busy = false;
   renderRoom();
   focusOwner();
+}
+
+// ------------------------------------------------ alerts from GitHub Actions
+
+// The secret is kept only here, and only while the dialog is open: the server never shows it again.
+const actionsState = { open: false, loading: false, loadError: "", saveError: "", url: "", configured: false, last: null,
+  secret: "", busy: false, replacing: false };
+
+function openActions() {
+  Object.assign(actionsState, { open: true, loading: true, loadError: "", saveError: "", secret: "", busy: false, replacing: false });
+  renderRoom();
+  document.querySelector(".actions-dialog button")?.focus();
+  loadActions();
+}
+
+async function loadActions() {
+  try {
+    const hook = await api("GET", "/api/github/webhook");
+    Object.assign(actionsState, { url: hook.url, configured: hook.configured, last: hook.lastDelivery });
+  } catch (e) { if (!e.signedOut) actionsState.loadError = e.message; }
+  actionsState.loading = false;
+  if (actionsState.open) renderRoom();
+}
+
+function closeActions() {
+  if (actionsState.busy) return; // the secret on its way belongs to this dialog
+  Object.assign(actionsState, { open: false, secret: "" });
+  renderRoom();
+  document.querySelector('.map-head [data-opens="actions"]')?.focus();
+}
+
+// A replaced secret stops alerts until it is pasted in GitHub, so replacing asks first.
+function askToReplace(replacing) {
+  actionsState.replacing = replacing;
+  renderRoom();
+  document.querySelector(".actions-dialog .make-secret")?.focus();
+}
+
+async function makeSecret() {
+  if (actionsState.busy) return;
+  Object.assign(actionsState, { busy: true, saveError: "", replacing: false });
+  renderRoom();
+  try {
+    const made = await api("POST", "/api/github/webhook");
+    Object.assign(actionsState, { url: made.url, secret: made.secret, configured: true });
+    state.board.github.actionsHook = true;
+  } catch (e) { if (!e.signedOut) actionsState.saveError = e.message; }
+  actionsState.busy = false;
+  renderRoom();
+  document.querySelector(actionsState.secret ? ".actions-dialog .copy-secret" : ".actions-dialog .make-secret")?.focus();
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied", "good");
+  } catch { toast("That couldn't be copied. Select the text and copy it yourself.", "bad"); }
+}
+
+function copyRow(text, label, kind = "") {
+  return h("div", { class: "copy-row" }, h("code", { class: "command" }, text),
+    h("button", { class: `btn small ${kind}`, type: "button", "aria-label": label, onclick: () => copy(text) }, "Copy"));
+}
+
+function secretStep(s) {
+  if (s.secret) {
+    return [h("span", { class: "hint" }, "Paste this as the Webhook secret, then press Save changes in GitHub. It won't be shown again."),
+      copyRow(s.secret, "Copy the webhook secret", "copy-secret")];
+  }
+  if (s.replacing) {
+    return [h("span", { class: "hint", id: "replace-text" }, "Replace the secret? Alerts stop until you paste the new one in GitHub."),
+      h("div", { class: "foot-row" },
+        h("button", { class: "btn", type: "button", onclick: () => askToReplace(false) }, "Keep it"),
+        h("button", { class: "btn make-secret", type: "button", "aria-describedby": "replace-text", onclick: makeSecret }, "Replace secret"))];
+  }
+  return [h("span", { class: "hint" }, s.configured
+    ? "A secret is already set. Replace it only if it was lost."
+    : "GitHub also needs a secret, so that only GitHub can send alerts here."),
+  h("div", null, h("button", { class: `btn make-secret ${s.busy ? "loading" : ""}`, type: "button", "aria-disabled": s.busy ? "true" : null,
+    onclick: s.configured ? () => askToReplace(true) : makeSecret },
+  s.busy ? "Making it…" : s.configured ? "Replace secret" : "Create secret")),
+  s.saveError ? h("p", { class: "error-text", role: "alert" }, s.saveError) : null];
+}
+
+const DELIVERY_CLASS = { quiet: "hint", good: "notice", bad: "error-text" };
+
+function renderActions() {
+  const s = actionsState;
+  const ready = !s.loading && !s.loadError;
+  const last = rules.lastDelivery(s.last);
+  // A click beside the dialog must not throw away a secret that is shown only once.
+  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget && !s.secret) closeActions(); } },
+    h("div", { class: "drawer frame actions-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "actions-title" },
+      h("header", null, h("h2", { id: "actions-title" }, "Alerts from GitHub Actions"), h("button", { class: "btn ghost small", onclick: closeActions }, "Close")),
+      h("div", { class: "drawer-body", "aria-busy": s.loading ? "true" : null },
+        h("p", null, "When a workflow run fails on one of your projects, GitHub tells that project's agent, and it starts finding out what went wrong."),
+        s.loading ? h("p", { class: "hint", role: "status" }, "Looking up the connection…") : null,
+        s.loadError ? h("p", { class: "error-text", role: "alert" }, s.loadError) : null,
+        ready ? h("div", { class: "steps" },
+          h("div", null,
+            h("strong", null, "1. Turn on your GitHub App's webhook"),
+            h("span", { class: "hint" }, "In GitHub, open Settings (your organization's, or your own if the app is yours), then Developer settings, GitHub Apps, your app, and Edit. Under Webhook, tick Active and paste this Webhook URL:"),
+            copyRow(s.url, "Copy the webhook URL"),
+            secretStep(s)),
+          h("div", null,
+            h("strong", null, "2. Let it see workflow runs"),
+            h("span", { class: "hint" }, "Under Permissions, set Actions to Read-only. Under Subscribe to events, tick Workflow runs. Save, then accept the new permission where the app is installed.")),
+          h("div", null,
+            h("strong", null, "3. That's all"),
+            h("span", { class: "hint" }, "From now on, a failed run on a project goes to that project's agent. Projects without a started agent are skipped. An agent started before this was set up gets its webhook the next time you save a change to it. Reopen this dialog to see GitHub's first check-in."))) : null,
+        ready ? h("p", { class: DELIVERY_CLASS[last.tone] }, last.text) : null)));
 }
 
 // The list is long for big GitHub accounts; past a screenful a filter narrows it.
