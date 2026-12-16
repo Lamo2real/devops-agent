@@ -142,6 +142,23 @@ def test_fonts_are_served_by_the_app_itself(d):
         assert base64.b64decode(page["body"])[:4] == b"wOF2"
 
 
+def test_the_app_icon_and_install_manifest_are_served(d):
+    import json
+
+    manifest = app.static("/manifest.webmanifest")
+    assert manifest["headers"]["Content-Type"] == "application/manifest+json"
+    data = json.loads(base64.b64decode(manifest["body"]))
+    assert data["display"] == "standalone" and {"any", "maskable"} == {i["purpose"] for i in data["icons"]}
+    for icon in data["icons"]:
+        page = app.static(icon["src"])
+        assert page["headers"]["Content-Type"] == "image/png"
+        assert base64.b64decode(page["body"])[:8] == b"\x89PNG\r\n\x1a\n"
+    assert app.static("/icons/logo.svg")["headers"]["Content-Type"] == "image/svg+xml"
+    status, html, _ = call("GET", "/", token=None)
+    for href in ("/icons/logo.svg", "/icons/apple-touch-icon.png", "/manifest.webmanifest"):
+        assert f'href="{href}"' in html
+
+
 def test_the_page_loads_nothing_from_another_host(d):
     import re
 

@@ -465,7 +465,7 @@ function renderHud() {
   };
 
   return h("header", { class: "hud" },
-    h("div", { class: "brand" }, agentSprite({ size: 36, seed: "brand" }),
+    h("div", { class: "brand" }, h("img", { class: "mark", src: "/icons/logo.svg", alt: "", width: 32, height: 32 }),
       h("div", null, h("h1", null, "Crew Room"), h("span", { class: "label" }, config.project))),
     h("div", { class: "meters", role: "group", "aria-label": "Time left this month" },
       shown.length ? shown.map(meter) : h("p", { class: "meters-note" }, "Usage isn't available right now")),
