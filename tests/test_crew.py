@@ -7,8 +7,7 @@ import time
 import pytest
 
 import crew_dev
-from devops_agent_lambdas.crew import app, auth
-from devops_agent_lambdas.crew import github
+from devops_agent_lambdas.crew import app, auth, github
 from devops_agent_lambdas.crew.agents import GITHUB_NOT_CONNECTED, REVIEW
 
 
@@ -19,7 +18,6 @@ def d():
     deps = crew_dev.wire()
     yield deps
     app._DEPS.clear()
-
 
 
 def call(method, path, body=None, token="valid", query=None):
@@ -526,6 +524,17 @@ def test_an_expired_conversation_is_replaced_and_the_message_still_answered(d):
     assert sent == [expired, expired, fresh] and fresh != expired
 
 
+def test_a_refused_message_keeps_the_conversation(d):
+    agent = deployed()
+    call("POST", f"/api/agents/{agent['id']}/messages", {"text": "one"})
+    kept = d["store"].get("AGENT", agent["id"])["chatExecutionId"]
+    d["devops"].fail_on = "send_message"  # a ValidationException about the message, not the conversation
+    call("POST", f"/api/agents/{agent['id']}/messages", {"text": "two"})
+    assert d["store"].get("AGENT", agent["id"])["chatExecutionId"] == kept
+    assert d["devops"].names().count("create_chat") == 1
+    assert messages(agent)["messages"][-1]["role"] == "system"
+
+
 def test_a_new_conversation_that_fails_is_not_sent_again(d):
     agent = deployed()
     d["devops"].fail_on = "send_message"
@@ -825,9 +834,21 @@ def test_a_slack_problem_never_fails_the_agents_deploy(d):
             raise ClientError({"Error": {"Code": "ValidationException", "Message": "channel not found"}}, "AssociateService")
         return real(**kw)
     fake.associate_service = refuse_slack
-    assert call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})[0] == 200
+    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    assert status == 200 and repo["agentSlack"] == "failed"
     saved = d["store"].get("AGENT", agent["id"])
     assert saved["status"] == "ready" and "slack" not in saved["applied"]
+
+
+def test_moving_the_slack_link_leaves_the_rest_of_the_deploy_alone(d, monkeypatch):
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    monkeypatch.setitem(d["crew"].env, "GITHUB_SERVICE_ID", "")  # a full deploy would now fail
+    d["devops"].calls.clear()
+    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    assert status == 200 and repo["agentSlack"] == "linked"
+    assert d["store"].get("AGENT", agent["id"])["status"] == "ready"
+    assert set(d["devops"].names()) <= {"list_services", "list_associations", "associate_service"}
 
 
 def test_slack_registered_later_is_found_without_a_restart(d):
@@ -858,9 +879,9 @@ def test_slack_link_removed_outside_the_app_is_made_again(d):
 
 # --- usage and GitHub listing -------------------------------------------------------------------
 
-def test_usage_shows_every_billed_kind_and_a_failure_is_retried_soon(d, monkeypatch):
+def test_usage_shows_every_billed_kind_and_a_failure_is_retried_soon(d):
     clock = [1000.0]
-    monkeypatch.setattr(app.time, "time", lambda: clock[0])
+    d["now_ms"] = lambda: int(clock[0] * 1000)
     working = d["devops"].get_account_usage
 
     def down(**kw):

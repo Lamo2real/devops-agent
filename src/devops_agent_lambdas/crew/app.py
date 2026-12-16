@@ -41,6 +41,7 @@ from typing import Any
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import slack
 from . import auth, github
@@ -209,7 +210,8 @@ _USAGE: dict[str, Any] = {}
 def usage() -> dict[str, Any] | None:
     """Hours used this month, or None when AWS did not say (the HUD says so).
     A failed lookup is retried sooner than a good one is kept."""
-    if _USAGE.get("until", 0) > time.time():
+    now = deps()["now_ms"]() / 1000
+    if _USAGE.get("until", 0) > now:
         return _USAGE["value"]
     try:
         raw = deps()["devops"].get_account_usage()
@@ -218,7 +220,7 @@ def usage() -> dict[str, Any] | None:
     except Exception:  # usage is a nice-to-have on the HUD
         LOG.warning("account usage unavailable", exc_info=True)
         value = None
-    _USAGE.update(until=time.time() + (USAGE_TTL if value is not None else USAGE_RETRY), value=value)
+    _USAGE.update(until=now + (USAGE_TTL if value is not None else USAGE_RETRY), value=value)
     return value
 
 
@@ -328,15 +330,15 @@ def free(agent_id: str) -> None:
 
 
 def relink_agent(repo: str) -> str:
-    """Apply the agent on this repository again, so its own Slack posts follow the
-    owner channel. Returns what the agent itself now does:
+    """Move the Slack link of the agent on this repository to the owner channel.
+    Returns what the agent itself now does:
 
         "none"         no started agent works on the repository
         "linked"       it posts in the owner channel (or, with no channel, nowhere)
-        "later"        it is being deployed, or this apply failed: it follows on
-                       its next successful deploy
-        "unavailable"  it cannot post: Slack is not registered in AWS DevOps Agent,
-                       or Slack refused the link. Plain messages still arrive.
+        "later"        it is being deployed: it follows on its next deploy
+        "failed"       AWS refused the move or could not be reached; saving again retries
+        "unavailable"  it cannot post: Slack is not registered in AWS DevOps Agent.
+                       Plain messages still arrive.
     """
     d = deps()
     store = d["store"]
@@ -348,13 +350,12 @@ def relink_agent(repo: str) -> str:
         return "later"
     repos = {r["name"]: r for r in store.list("REPO")}
     try:
-        applied = d["crew"].apply(_clean(store.get("AGENT", agent_id)), repos, d["skills"]())["applied"]
-    except Exception:  # noqa: BLE001 - the agent shows the error; the owner is saved anyway
-        LOG.warning("could not relink %s to its new Slack channel", agent.get("name"), exc_info=True)
-        return "later"
+        posts_in = d["crew"].relink_slack(_clean(store.get("AGENT", agent_id)), repos)
+    except (ClientError, BotoCoreError):
+        LOG.warning("could not move %s to its new Slack channel", agent.get("name"), exc_info=True)
+        return "failed"
     finally:
         store.release("AGENT", agent_id, "applying")
-    posts_in = (applied.get("slack") or {}).get("channel", "")
     return "linked" if posts_in == repos[repo].get("slackChannel", "") else "unavailable"
 
 
@@ -530,7 +531,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             lines = store.list(pk, since=after, limit=200)
         else:
             lines = list(reversed(store.list(pk, limit=200, newest_first=True)))
-        busy = public_agent(agent)["busy"]
+        busy = _held(agent, "chatting", CHAT_STALE_MS)
         live = f"{agent['chatting']:013d}-1" if busy else None
         lines = [settle(_clean(m) | {"key": m["sk"]}, live) for m in lines]
         return respond(200, {"messages": lines, "busy": busy})

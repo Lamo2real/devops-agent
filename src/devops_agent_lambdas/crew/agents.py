@@ -23,9 +23,6 @@ LOG = logging.getLogger(__name__)
 CREW_TAG = "devops-agent-crew"
 REVIEW = "RELEASE_READINESS_REVIEW"
 HIDDEN_BLOCKS = {"thinking", "reasoning", "redacted_thinking", "tool_use", "tool_result"}
-# How send_message refuses a conversation AWS expired or deleted. The message was
-# not read, so it can be sent once more in a new conversation.
-CHAT_GONE = {"ResourceNotFoundException", "ValidationException"}
 
 
 def knowledge_dir() -> Path:
@@ -129,13 +126,7 @@ class Crew:
                 applied["operatorApp"] = True
                 save()
 
-            def existing(service: str, match: Callable[[dict[str, Any]], bool]) -> str | None:
-                if "all" not in found:
-                    found["all"] = self._list_associations(space)
-                for assoc in found["all"]:
-                    if assoc.get("serviceId") == service and match(assoc.get("configuration") or {}):
-                        return assoc["associationId"]
-                return None
+            existing = self._finder(space, found)
 
             if not applied.get("monitorAssociationId"):
                 config = {"aws": {
@@ -240,6 +231,31 @@ class Crew:
         applied["gen"] = applied.get("gen", 0) + 1
         save(status="ready", error="")
         return {**agent, "applied": applied, "status": "ready", "error": ""}
+
+    def relink_slack(self, agent: dict[str, Any], repos: dict[str, dict[str, Any]]) -> str:
+        """Move only the agent's own Slack link to its repository's owner channel,
+        leaving the rest of its deploy and its status alone. Returns the channel it
+        now posts in ("" for none); raises ClientError or BotoCoreError."""
+        applied: dict[str, Any] = dict(agent.get("applied") or {})
+        space = applied["agentSpaceId"]
+
+        def save() -> None:
+            self.store.set_fields("AGENT", agent["id"], {"applied": applied})
+
+        wanted_repos = [r for r in agent.get("repos", []) if r in repos]
+        self._link_slack(space, agent, applied, repos, wanted_repos, self._finder(space, {}), save)
+        return (applied.get("slack") or {}).get("channel", "")
+
+    def _finder(self, space: str, found: dict[str, list[dict[str, Any]]]) -> Callable[..., str | None]:
+        """Looks up an association of the space, listing them once (into found["all"])."""
+        def existing(service: str, match: Callable[[dict[str, Any]], bool]) -> str | None:
+            if "all" not in found:
+                found["all"] = self._list_associations(space)
+            for assoc in found["all"]:
+                if assoc.get("serviceId") == service and match(assoc.get("configuration") or {}):
+                    return assoc["associationId"]
+            return None
+        return existing
 
     def _create_space(self, agent: dict[str, Any]) -> str:
         prefix = self.env["NAME_PREFIX"]
@@ -380,15 +396,19 @@ class Crew:
         if not space:
             raise ApplyError("Start this helper first, then you can chat.")
         stored = agent.get("chatExecutionId")
-        execution = stored or self._open_chat(agent["id"], space)
+        execution = stored or self._open_chat(space)
         try:
             response = self.chat_client.send_message(agentSpaceId=space, executionId=execution, content=text)
         except ClientError as exc:
-            if not stored or exc.response["Error"]["Code"] not in CHAT_GONE:
+            if not stored or exc.response["Error"]["Code"] != "ResourceNotFoundException":
                 raise
+            # AWS expired or deleted the conversation before reading the message,
+            # so it is safe to send once more in a new one.
             LOG.info("agent %s: conversation %s is gone (%s), starting a new one", agent["id"], stored, _error(exc))
-            execution = self._open_chat(agent["id"], space)
+            execution = self._open_chat(space)
             response = self.chat_client.send_message(agentSpaceId=space, executionId=execution, content=text)
+        if execution != stored:
+            self.store.set_fields("AGENT", agent["id"], {"chatExecutionId": execution})
         blocks: dict[int, str] = {}
         shown: dict[int, bool] = {}
         last_flush = 0.0
@@ -419,7 +439,5 @@ class Crew:
                 raise ChatFailed(failed.get("errorMessage") or failed.get("errorCode") or "responseFailed")
         write(answer() or NO_ANSWER, True)
 
-    def _open_chat(self, agent_id: str, space: str) -> str:
-        execution = self.chat_client.create_chat(agentSpaceId=space, userType="IAM")["executionId"]
-        self.store.set_fields("AGENT", agent_id, {"chatExecutionId": execution})
-        return execution
+    def _open_chat(self, space: str) -> str:
+        return self.chat_client.create_chat(agentSpaceId=space, userType="IAM")["executionId"]

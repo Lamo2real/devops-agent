@@ -10,7 +10,7 @@ import { agentSprite } from "./sprite.js";
 import { skillTitle, skillText, plain } from "./copy.js";
 import * as rules from "./rules.js";
 import { renderMarkdownLite } from "./markdown.js";
-import { config, session, cognito, refreshTokens, sendResetCode, resetPassword } from "./auth.js";
+import { config, session, cognito, callApi, sendResetCode, resetPassword } from "./auth.js";
 
 const $app = document.getElementById("app");
 const $toasts = document.getElementById("toasts");
@@ -86,9 +86,8 @@ function statusText(agent) {
 
 // ---------------------------------------------------------------- sign in
 
-const signin = { step: "start", email: "", session: "", secret: "", error: "", notice: "", busy: false };
+const signin = { step: "start", email: "", code: "", session: "", secret: "", error: "", notice: "", busy: false };
 // Steps inside one Cognito sign-in; each expires after a while (15 minutes).
-const CHALLENGE_STEPS = ["newpw", "mfasetup", "mfa"];
 
 // Sound effects on or off, remembered in this browser.
 function soundToggle(rerender) {
@@ -104,9 +103,8 @@ async function runStep(fn) {
   if (s.busy) return;
   s.busy = true; s.error = ""; s.notice = ""; renderStart();
   try { await fn(); } catch (e) {
-    if (CHALLENGE_STEPS.includes(s.step) && e.type === "NotAuthorizedException") {
-      s.step = "signin"; s.session = ""; s.error = "Your sign-in timed out. Please enter your email and password again.";
-    } else s.error = e.message;
+    Object.assign(s, rules.signInFailure(s.step, e));
+    if (s.step === "signin") s.session = "";
   }
   s.busy = false;
   if (!session.access) renderStart();
@@ -123,8 +121,8 @@ function submitButton(label, busyLabel = "One moment…") {
 const emailField = () => h("label", { class: "field" }, h("span", { class: "label" }, "Email"),
   h("input", { class: "input", name: "email", type: "email", autocomplete: "username", required: true, value: signin.email, autofocus: true }));
 
-const codeField = (label, autofocus = true) => h("label", { class: "field" }, h("span", { class: "label" }, label),
-  h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus }));
+const codeField = (label, autofocus = true, value = "") => h("label", { class: "field" }, h("span", { class: "label" }, label),
+  h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus, value }));
 
 const newPasswordField = (autofocus) => h("label", { class: "field" }, h("span", { class: "label" }, "New password"),
   h("input", { class: "input", name: "password", type: "password", autocomplete: "new-password", minlength: 12, required: true, autofocus }));
@@ -160,8 +158,8 @@ function signInSteps() {
   if (s.step === "reset") {
     return h("form", { onsubmit: submit(onReset) },
       h("p", null, `If ${s.email} has an account, a code is on its way. It can take a minute to arrive.`),
-      codeField("Code from the email"),
-      newPasswordField(false),
+      codeField("Code from the email", !s.code, s.code),
+      newPasswordField(Boolean(s.code)),
       h("p", { class: "hint" }, PASSWORD_RULES),
       submitButton("Save new password", "Saving…"),
       h("div", { class: "foot-row" },
@@ -251,30 +249,22 @@ async function onSignIn(form) {
 
 async function onForgot(form) {
   signin.email = String(form.get("email")).trim();
+  signin.code = "";
   await sendResetCode(signin.email);
   signin.step = "reset";
 }
 
 async function onResendCode() {
+  signin.code = "";
   await sendResetCode(signin.email);
   signin.notice = "We sent a new code. Use the newest one.";
 }
 
-// The account is not named in errors (Cognito hides whether it exists), so a wrong
-// email shows up as a code that does not match.
-const RESET_ERRORS = {
-  CodeMismatchException: "That code didn't match. Use the newest code we emailed, and check that the email address is right.",
-  ExpiredCodeException: "That code has expired. Press Send a new code.",
-};
-
 async function onReset(form) {
   const password = String(form.get("password"));
-  try {
-    await resetPassword(signin.email, String(form.get("code")).trim(), password);
-  } catch (e) {
-    throw RESET_ERRORS[e.type] ? Object.assign(new Error(RESET_ERRORS[e.type]), { type: e.type }) : e;
-  }
-  Object.assign(signin, { step: "signin", notice: "Your new password is saved." });
+  signin.code = String(form.get("code")).trim(); // a failed try keeps it, so only the password is typed again
+  await resetPassword(signin.email, signin.code, password);
+  Object.assign(signin, { step: "signin", code: "", notice: "Your new password is saved." });
   await handleChallenge(await passwordSignIn(password));
 }
 
@@ -322,33 +312,13 @@ async function signOut() {
 
 // ------------------------------------------------------------------- API
 
-// `signedOut`: the sign-in screen already says so. `slow`: still running, not a failure.
-class ApiError extends Error {
-  constructor(message, { slow = false, signedOut = false } = {}) { super(message); this.slow = slow; this.signedOut = signedOut; }
-}
-
 async function api(method, path, body) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let res;
-    try {
-      res = await fetch(path, {
-        method,
-        headers: { Authorization: `Bearer ${session.access}`, ...(body ? { "Content-Type": "application/json" } : {}) },
-        body: body ? JSON.stringify(body) : undefined,
-      });
-    } catch {
-      throw new ApiError("We couldn't reach your Crew Room. Check your connection and try again.");
-    }
-    if (res.status === 401 && attempt === 0 && (await refreshTokens())) continue;
-    if (res.status === 401) {
-      leaveRoom(); Object.assign(signin, { step: "signin", error: "Your session ended. Sign in again." }); renderStart();
-      throw new ApiError("Signed out", { signedOut: true });
-    }
-    // The CloudFront address stops waiting after a minute; the work goes on in AWS.
-    if (res.status === 504) throw new ApiError("This is taking longer than usual. It keeps going, and the room updates when it's done.", { slow: true });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new ApiError(plain(data.error || `Request failed (${res.status})`));
-    return data;
+  try {
+    return await callApi(method, path, body);
+  } catch (e) {
+    if (e.signedOut) { leaveRoom(); Object.assign(signin, { step: "signin", error: e.message }); renderStart(); }
+    if (e.status) e.message = plain(e.message);
+    throw e;
   }
 }
 
@@ -757,7 +727,8 @@ function renderFoot(agent, c) {
       : agent.status === "ready" ? "All saved. Nothing to do." : "Ready to start."),
     h("div", { class: "foot-row" },
       h("button", { class: `btn go ${busy ? "loading" : ""}`, disabled: !busy && !c.any, "aria-disabled": busy ? "true" : null, onclick: () => deploy(agent.id) }, label),
-      h("button", { class: "btn ghost danger", disabled: busy, onclick: () => askToRemove(agent.id) }, "Remove")),
+      h("button", { class: "btn ghost danger", "aria-disabled": busy ? "true" : null,
+        onclick: () => busy ? toast(`${agent.name} is still starting up. You can remove it once it's done.`) : askToRemove(agent.id) }, "Remove")),
   );
 }
 
@@ -1065,7 +1036,7 @@ function renderConfirm() {
         h("div", { class: "foot-row" },
           h("button", { class: "btn", type: "button", disabled: busy, onclick: closeConfirm }, `Keep ${agent.name}`),
           h("button", { class: `btn danger ${busy ? "loading" : ""}`, type: "button", "aria-disabled": busy ? "true" : null,
-            onclick: () => dismiss(agent.id) }, busy ? "Removing…" : `Remove ${agent.name}`)))));
+            "data-keep": "confirm-remove", onclick: () => dismiss(agent.id) }, busy ? "Removing…" : `Remove ${agent.name}`)))));
 }
 
 // One removal per confirmation: the dialog stays, busy, until the server answers.
@@ -1211,7 +1182,7 @@ async function saveOwner(name, channel, mention) {
     Object.assign(ownerState, { channel: saved.slackChannel || "", mention: saved.slackMention || "" });
     const helper = agentById(saved.agent);
     if (helper && agentSlack === "linked") helper.slackChannel = saved.slackChannel || "";
-    toast(rules.ownerNews(name, channel, agentSlack, helper?.name || "Your helper"), "good");
+    toast(rules.ownerNews(name, channel, agentSlack, helper?.name || "Your helper"), agentSlack === "failed" ? "" : "good");
   } catch (e) { if (!e.signedOut) ownerState.error = e.message; }
   ownerState.busy = false;
   renderRoom();
@@ -1310,7 +1281,7 @@ async function importRepo(body, button, form) {
 // ------------------------------------------------------------------ talk
 
 const chatOf = (agentId) => state.chat[agentId]
-  || (state.chat[agentId] = { lines: new Map(), seen: new Set(), ready: false, sending: false, clearing: false });
+  || (state.chat[agentId] = { lines: new Map(), seen: new Set(), ready: false, sending: false, clearing: false, pollFailed: false });
 
 function renderTalk(agent) {
   const chat = chatOf(agent.id);
@@ -1335,13 +1306,13 @@ function renderTalk(agent) {
       lines.length ? null : h("div", { class: "quick" }, quick.map((q) => h("button", { type: "button", class: "btn ghost small", onclick: () => ask(q) }, q))),
       h("label", { class: "sr", for: "talk" }, `Your message to ${agent.name}`),
       h("textarea", { id: "talk", class: "textarea", name: "text", maxlength: 8000, "data-keep": "talk", placeholder: `Ask ${agent.name} anything…`,
-        disabled: waiting || chat.clearing,
+        readonly: waiting || chat.clearing, "aria-busy": waiting || chat.clearing ? "true" : null,
         onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); } } }),
       h("div", { class: "foot-row" },
-        h("button", { class: `btn go ${waiting ? "loading" : ""}`, type: "submit", "aria-disabled": waiting ? "true" : null },
+        h("button", { class: `btn go ${waiting ? "loading" : ""}`, type: "submit", "aria-disabled": waiting ? "true" : null, "data-keep": "send" },
           chat.sending ? "Sending…" : agent.busy ? `${agent.name} is working on it…` : "Send"),
         lines.length ? h("button", { class: `btn ghost ${chat.clearing ? "loading" : ""}`, type: "button",
-          "aria-disabled": waiting || chat.clearing ? "true" : null, title: "Clears this chat and starts over",
+          "aria-disabled": waiting || chat.clearing ? "true" : null, title: "Clears this chat and starts over", "data-keep": "new-chat",
           onclick: () => newConversation(agent.id) }, chat.clearing ? "Starting over…" : "New conversation") : null)) : null,
   );
 }
@@ -1376,15 +1347,27 @@ async function loadChat(agentId) {
     }
     for (const key of chat.lines.keys()) chat.seen.add(key);
     chat.ready = true;
-    clearTimeout(chatTimer);
-    if (data.busy && state.selected === agentId && state.tab === "talk") chatTimer = setTimeout(() => loadChat(agentId), 1500);
-  } catch (e) { report(e); }
+    chat.pollFailed = false;
+    pollChat(agentId, data.busy, 1500);
+  } catch (e) {
+    if (e.signedOut) return;
+    const chat = chatOf(agentId);
+    if (!chat.pollFailed) report(e); // once per outage; polling goes on quietly
+    chat.pollFailed = true;
+    pollChat(agentId, agentById(agentId)?.busy, 3000);
+  }
+}
+
+function pollChat(agentId, busy, ms) {
+  clearTimeout(chatTimer);
+  if (busy && state.selected === agentId && state.tab === "talk") chatTimer = setTimeout(() => loadChat(agentId), ms);
 }
 
 async function sendMessage(agentId, text) {
   const agent = agentById(agentId);
   const chat = chatOf(agentId);
-  if (!agent || agent.busy || chat.sending || chat.clearing) return;
+  if (!agent || chat.sending || chat.clearing) return;
+  if (agent.busy) { toast(`Wait for ${agent.name} to finish answering, then send your next message.`); return; }
   chat.sending = true;
   renderRoom();
   fx.sound("send");
@@ -1399,7 +1382,7 @@ async function sendMessage(agentId, text) {
     chat.sending = false;
   }
   if (agent.busy) await loadChat(agentId);
-  else renderRoom();
+  renderRoom();
 }
 
 async function newConversation(agentId) {

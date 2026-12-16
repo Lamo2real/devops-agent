@@ -1,6 +1,25 @@
-// What the room allows and what it may say, as pure functions of the board: who works
-// where, what a save would change, what a Slack save set up, how much time is left.
+// What the room allows and what it may say, as pure functions: where a failed sign-in
+// step leads, who works where, what a save would change, what a Slack save set up, how
+// much time is left.
 // No DOM here, so tests/test_crew_web.py runs these in Node.
+
+// The sign-in steps that answer a Cognito challenge; their session lasts a few minutes.
+const CHALLENGE_STEPS = ["newpw", "mfasetup", "mfa"];
+
+// The account is not named in reset errors (Cognito hides whether it exists), so a
+// wrong email shows up as a code that does not match.
+const RESET_ERRORS = {
+  CodeMismatchException: "That code didn't match. Use the newest code we emailed, and check that the email address is right.",
+  ExpiredCodeException: "That code has expired. Press Send a new code.",
+};
+
+// Where a failed sign-in step leaves the person, and what it tells them.
+export function signInFailure(step, error) {
+  if (CHALLENGE_STEPS.includes(step) && error.type === "NotAuthorizedException") {
+    return { step: "signin", error: "Your sign-in timed out. Please enter your email and password again." };
+  }
+  return { step, error: (step === "reset" && RESET_ERRORS[error.type]) || error.message };
+}
 
 export const GITHUB_FIRST = "Projects can't be linked until your admin connects GitHub.";
 
@@ -51,8 +70,10 @@ export function ownerNews(repo, channel, agentSlack, helper) {
   const helperNews = channel
     ? { linked: `${helper} posts there too.`,
         later: `${helper} starts posting there after you next press Save changes on ${helper}.`,
+        failed: `${helper} couldn't be moved to that channel just now. Press Save again to try once more.`,
         unavailable: `${helper} can't post there itself until your admin finishes setting up Slack for helpers.` }
-    : { later: `${helper} stops posting there after you next press Save changes on ${helper}.` };
+    : { later: `${helper} stops posting there after you next press Save changes on ${helper}.`,
+        failed: `${helper} couldn't be taken off its channel just now. Press Save again to try once more.` };
   return [saved, helperNews[agentSlack]].filter(Boolean).join(" ");
 }
 

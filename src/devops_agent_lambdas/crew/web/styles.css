@@ -197,7 +197,7 @@ p { margin: 0; }
 @keyframes pulse { 50% { opacity: 0.55; } }
 .start-links { display: grid; gap: var(--sp-2); justify-items: start; }
 .notice { color: var(--bone); display: flex; gap: var(--sp-2); align-items: start; font-size: var(--t-sm); }
-.notice::before { content: ""; flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--go); }
+.notice::before { content: ""; flex: none; width: 8px; height: 8px; margin-top: calc((1lh - 8px) / 2); border-radius: 50%; background: var(--go); }
 
 /* --- room layout ------------------------------------------------------------------- */
 
@@ -638,6 +638,7 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 .btn.go:hover { background: var(--agent-hi); }
 .btn.ghost { background: transparent; box-shadow: none; }
 .btn.ghost:hover { background: var(--night-3); box-shadow: none; transform: none; }
+.btn.ghost[disabled], .btn.ghost[aria-disabled="true"]:not(.loading) { background: transparent; }
 .btn.small { font-size: var(--t-sm); border-radius: var(--r-sm); }
 .btn.loading::after { border-radius: 0; opacity: 0.35; }
 .input, .textarea { border-radius: var(--r-md); border-width: 1px; background: var(--night-2); }

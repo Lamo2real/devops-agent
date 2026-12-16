@@ -102,6 +102,9 @@ assert.match(ownerNews("shop", "C1", "unavailable", "Ann"), /can't post there it
 assert.doesNotMatch(ownerNews("shop", "C1", "unavailable", "Ann"), /posts there too/);
 assert.equal(ownerNews("shop", "", "linked", "Ann"), "Saved. No one is notified about shop any more.");
 assert.match(ownerNews("shop", "", "later", "Ann"), /Ann stops posting there/);
+assert.match(ownerNews("shop", "C1", "failed", "Ann"), /Press Save again/);
+assert.doesNotMatch(ownerNews("shop", "C1", "failed", "Ann"), /Save changes on Ann/);
+assert.match(ownerNews("shop", "", "failed", "Ann"), /Press Save again/);
 
 const repo = { slackChannel: "C1" };
 assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "C1" }), "");
@@ -213,4 +216,79 @@ assert.deepEqual(JSON.parse(sent[0].init.body), { ClientId: "client", Username: 
 assert.equal(sent[1].init.headers["X-Amz-Target"], "AWSCognitoIdentityProviderService.ConfirmForgotPassword");
 assert.deepEqual(JSON.parse(sent[1].init.body),
   { ClientId: "client", Username: "ann@example.com", ConfirmationCode: "123456", Password: "A-new-password-1" });
+""")
+
+
+@needs_node
+def test_a_failed_sign_in_step_says_where_it_leaves_the_person(tmp_path):
+    run_js(tmp_path, """
+import { signInFailure } from "./rules.mjs";
+const err = (type, message = "As Cognito said it.") => Object.assign(new Error(message), { type });
+for (const step of ["newpw", "mfasetup", "mfa"]) {
+  const back = signInFailure(step, err("NotAuthorizedException"));
+  assert.equal(back.step, "signin");
+  assert.match(back.error, /timed out/);
+}
+assert.deepEqual(signInFailure("signin", err("NotAuthorizedException", "That email or password isn't right.")),
+  { step: "signin", error: "That email or password isn't right." });
+assert.equal(signInFailure("mfa", err("CodeMismatchException", "That code didn't match.")).step, "mfa");
+assert.match(signInFailure("reset", err("CodeMismatchException")).error, /newest code we emailed/);
+assert.match(signInFailure("reset", err("ExpiredCodeException")).error, /Press Send a new code/);
+assert.deepEqual(signInFailure("reset", err("InvalidPasswordException", "Password must have uppercase characters.")),
+  { step: "reset", error: "Password must have uppercase characters." });
+""")
+
+
+API = AUTH + """
+const store = new Map([["crew.access", "old"], ["crew.refresh", "refresh"]]);
+globalThis.sessionStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+// The crew API answers from `room` in order; Cognito (the token refresh) from `refresh`.
+const reply = (status, body = {}) => ({ ok: status < 400, status, json: async () => body });
+const serve = (room, refresh) => { globalThis.fetch = async (url, init) => {
+  sent.push({ url, init });
+  return url.startsWith("https://cognito-idp.") ? refresh : room.shift(); }; };
+"""
+
+
+@needs_node
+def test_an_expired_token_is_refreshed_once_then_the_call_is_made_again(tmp_path):
+    run_js(tmp_path, API + """
+serve([reply(401), reply(200, { agents: [] })], reply(200, { AuthenticationResult: { AccessToken: "new" } }));
+assert.deepEqual(await auth.callApi("GET", "/api/board"), { agents: [] });
+const calls = sent.filter((s) => s.url === "/api/board").map((s) => s.init.headers.Authorization);
+assert.deepEqual(calls, ["Bearer old", "Bearer new"]);
+""")
+
+
+@needs_node
+def test_a_token_that_cannot_be_refreshed_signs_out(tmp_path):
+    run_js(tmp_path, API + """
+serve([reply(401)], reply(400, { __type: "NotAuthorizedException", message: "Refresh Token has expired" }));
+const refused = await failure(() => auth.callApi("GET", "/api/board"));
+assert.equal(refused.signedOut, true);
+assert.equal(sent.filter((s) => s.url === "/api/board").length, 1);
+
+sent.length = 0;  // refreshed, but the API still says no: no loop
+serve([reply(401), reply(401)], reply(200, { AuthenticationResult: { AccessToken: "new" } }));
+assert.equal((await failure(() => auth.callApi("GET", "/api/board"))).signedOut, true);
+assert.equal(sent.filter((s) => s.url === "/api/board").length, 2);
+""")
+
+
+@needs_node
+def test_api_failures_say_what_kind_they_are(tmp_path):
+    run_js(tmp_path, API + """
+serve([reply(504)]);
+const slow = await failure(() => auth.callApi("PUT", "/api/agents/a1", { repos: [] }));
+assert.equal(slow.slow, true);
+assert.equal(JSON.parse(sent[0].init.body).repos.length, 0);
+serve([reply(409, { error: "Pixel is still answering" })]);
+const refused = await failure(() => auth.callApi("POST", "/api/agents/a1/messages", { text: "hi" }));
+assert.deepEqual([refused.status, refused.message, refused.slow], [409, "Pixel is still answering", false]);
+serve([reply(500)]);
+assert.equal((await failure(() => auth.callApi("GET", "/api/board"))).message, "Request failed (500)");
+globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
+const offline = await failure(() => auth.callApi("GET", "/api/board"));
+assert.match(offline.message, /couldn't reach your Crew Room/);
+assert.equal(offline.status, 0);
 """)

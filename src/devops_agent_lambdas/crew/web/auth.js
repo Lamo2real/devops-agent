@@ -84,3 +84,35 @@ export async function refreshTokens() {
     return false;
   }
 }
+
+// `signedOut`: the tokens could not be refreshed. `slow`: still running, not a failure.
+// `status`: the server refused, and the message is its own words.
+export class ApiError extends Error {
+  constructor(message, { slow = false, signedOut = false, status = 0 } = {}) {
+    super(message);
+    Object.assign(this, { slow, signedOut, status });
+  }
+}
+
+// Calls the Crew Room API. A 401 refreshes the tokens and tries once more.
+export async function callApi(method, path, body) {
+  for (let attempt = 0; ; attempt++) {
+    let res;
+    try {
+      res = await fetch(path, {
+        method,
+        headers: { Authorization: `Bearer ${session.access}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch {
+      throw new ApiError("We couldn't reach your Crew Room. Check your connection and try again.");
+    }
+    if (res.status === 401 && attempt === 0 && (await refreshTokens())) continue;
+    if (res.status === 401) throw new ApiError("Your session ended. Sign in again.", { signedOut: true });
+    // The CloudFront address stops waiting after a minute; the work goes on in AWS.
+    if (res.status === 504) throw new ApiError("This is taking longer than usual. It keeps going, and the room updates when it's done.", { slow: true });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, { status: res.status });
+    return data;
+  }
+}
