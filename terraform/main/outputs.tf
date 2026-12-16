@@ -59,6 +59,13 @@ output "skills" {
 }
 
 output "crew_url" {
-  description = "Crew room web app (sign in with an address from CREW_ADMIN_EMAILS)."
+  description = "Crew room web app (sign in with an address from CREW_ADMIN_EMAILS): the CloudFront address when CREW_CDN_ENABLED, else the function URL."
+  value = (var.crew_enabled ? (local.crew_cdn_count == 1
+    ? "https://${aws_cloudfront_distribution.crew[0].domain_name}/"
+  : aws_lambda_function_url.crew[0].function_url) : null)
+}
+
+output "crew_function_url" {
+  description = "The crew room's direct Lambda function URL (works with or without CloudFront)."
   value       = var.crew_enabled ? aws_lambda_function_url.crew[0].function_url : null
 }

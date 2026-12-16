@@ -158,6 +158,7 @@ SCHEMA: list[Var] = [
     Var("SKILLS_ENABLED", kind="bool", default="true"),
     Var("WEEKLY_REPORT_ENABLED", kind="bool", default="false"),
     Var("CREW_ENABLED", kind="bool", default="false"),
+    Var("CREW_CDN_ENABLED", kind="bool", default="false"),
     Var("CREW_ADMIN_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+"),
     Var("SLACK_TEAM_ID", default="", pattern=r"T[A-Z0-9]{8,12}"),
     Var("CODE_FIXES_ENABLED", kind="bool", default="false"),
@@ -274,6 +275,8 @@ def load(env: dict[str, str]) -> Config:
         warnings.append("GITHUB_SERVICE_ID is ignored unless GITHUB_MODE=app")
     if values["CREW_ENABLED"] and not values["CREW_ADMIN_EMAILS"]:
         errors.append("CREW_ADMIN_EMAILS: list at least one operator when CREW_ENABLED=true (nobody could sign in)")
+    if values["CREW_CDN_ENABLED"] and not values["CREW_ENABLED"]:
+        errors.append("CREW_CDN_ENABLED: needs CREW_ENABLED=true (CloudFront serves the crew room)")
     if values["CODE_FIXES_ENABLED"] and not values["CREW_ENABLED"]:
         errors.append("CODE_FIXES_ENABLED: needs CREW_ENABLED=true (fixes are made by the agent on each repository)")
     if values["CODE_FIXES_ENABLED"] and not values["GITHUB_OWNER"]:
@@ -507,6 +510,7 @@ def render_tfvars(
         "skills_enabled": cfg["SKILLS_ENABLED"],
         "weekly_report_enabled": cfg["WEEKLY_REPORT_ENABLED"],
         "crew_enabled": cfg["CREW_ENABLED"],
+        "crew_cdn_enabled": cfg["CREW_CDN_ENABLED"],
         "crew_admin_emails": cfg["CREW_ADMIN_EMAILS"],
         "slack_team_id": cfg["SLACK_TEAM_ID"],
         "code_fixes_enabled": cfg["CODE_FIXES_ENABLED"],

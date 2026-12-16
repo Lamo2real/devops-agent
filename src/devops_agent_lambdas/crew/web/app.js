@@ -250,7 +250,9 @@ async function signOut() {
 
 // ------------------------------------------------------------------- API
 
-class ApiError extends Error {}
+class ApiError extends Error {
+  constructor(message, slow = false) { super(message); this.slow = slow; }
+}
 
 async function api(method, path, body) {
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -264,6 +266,8 @@ async function api(method, path, body) {
       leaveRoom(); signin.step = "signin"; signin.error = "Your session ended. Sign in again."; renderStart();
       throw new ApiError("signed out");
     }
+    // The CloudFront address stops waiting after a minute; the work goes on in AWS.
+    if (res.status === 504) throw new ApiError("This is taking longer than usual. It keeps going, and the room updates when it's done.", true);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new ApiError(plain(data.error || `Request failed (${res.status})`));
     return data;
@@ -935,7 +939,7 @@ async function deploy(agentId) {
     celebrateDeploy(updated);
   } catch (e) {
     state.deploying = null;
-    if (e.message !== "signed out") toast(e.message, "bad");
+    if (e.message !== "signed out") toast(e.message, e.slow ? "" : "bad");
     await refreshBoard();
   }
 }

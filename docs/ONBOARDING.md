@@ -230,6 +230,7 @@ notes; the release workflow detects any change to the bootstrap stack
 | Alarms per project | Finding which repository an alarm belongs to (tag lookups) |
 | Owner messages in Slack | `SLACK_TEAM_ID` (SNS topics and Amazon Q channel configurations) |
 | Code fixes | `CODE_FIXES_ENABLED=true` (the secret for the GitHub App key) |
+| Crew room on CloudFront | `CREW_CDN_ENABLED=true` (a CloudFront distribution tagged `devops-agent-crew=<prefix>`) |
 
 **Forgot it?** What already runs keeps working: the deploy fails with `AccessDenied`
 (for example on `cognito-idp:CreateUserPool` or `ssm:CreateDocument`) while creating the
