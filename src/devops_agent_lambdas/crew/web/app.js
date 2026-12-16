@@ -1224,10 +1224,11 @@ async function testOwner(name) {
 // ------------------------------------------------ alerts from GitHub Actions
 
 // The secret is kept only here, and only while the dialog is open: the server never shows it again.
-const actionsState = { open: false, loading: false, error: "", url: "", configured: false, last: null, secret: "", busy: false };
+const actionsState = { open: false, loading: false, loadError: "", saveError: "", url: "", configured: false, last: null,
+  secret: "", busy: false, replacing: false };
 
 function openActions() {
-  Object.assign(actionsState, { open: true, loading: true, error: "", secret: "", busy: false });
+  Object.assign(actionsState, { open: true, loading: true, loadError: "", saveError: "", secret: "", busy: false, replacing: false });
   renderRoom();
   document.querySelector(".actions-dialog button")?.focus();
   loadActions();
@@ -1237,7 +1238,7 @@ async function loadActions() {
   try {
     const hook = await api("GET", "/api/github/webhook");
     Object.assign(actionsState, { url: hook.url, configured: hook.configured, last: hook.lastDelivery });
-  } catch (e) { if (!e.signedOut) actionsState.error = e.message; }
+  } catch (e) { if (!e.signedOut) actionsState.loadError = e.message; }
   actionsState.loading = false;
   if (actionsState.open) renderRoom();
 }
@@ -1249,17 +1250,25 @@ function closeActions() {
   document.querySelector('.map-head [data-opens="actions"]')?.focus();
 }
 
+// A replaced secret stops alerts until it is pasted in GitHub, so replacing asks first.
+function askToReplace(replacing) {
+  actionsState.replacing = replacing;
+  renderRoom();
+  document.querySelector(".actions-dialog .make-secret")?.focus();
+}
+
 async function makeSecret() {
   if (actionsState.busy) return;
-  actionsState.busy = true; actionsState.error = ""; renderRoom();
+  Object.assign(actionsState, { busy: true, saveError: "", replacing: false });
+  renderRoom();
   try {
     const made = await api("POST", "/api/github/webhook");
     Object.assign(actionsState, { url: made.url, secret: made.secret, configured: true });
     state.board.github.actionsHook = true;
-  } catch (e) { if (!e.signedOut) actionsState.error = e.message; }
+  } catch (e) { if (!e.signedOut) actionsState.saveError = e.message; }
   actionsState.busy = false;
   renderRoom();
-  document.querySelector(".actions-dialog .copy-secret")?.focus();
+  document.querySelector(actionsState.secret ? ".actions-dialog .copy-secret" : ".actions-dialog .make-secret")?.focus();
 }
 
 async function copy(text) {
@@ -1279,23 +1288,35 @@ function secretStep(s) {
     return [h("span", { class: "hint" }, "Paste this as the Webhook secret, then press Save changes in GitHub. It won't be shown again."),
       copyRow(s.secret, "Copy the webhook secret", "copy-secret")];
   }
+  if (s.replacing) {
+    return [h("span", { class: "hint", id: "replace-text" }, "Replace the secret? Alerts stop until you paste the new one in GitHub."),
+      h("div", { class: "foot-row" },
+        h("button", { class: "btn", type: "button", onclick: () => askToReplace(false) }, "Keep it"),
+        h("button", { class: "btn make-secret", type: "button", "aria-describedby": "replace-text", onclick: makeSecret }, "Replace secret"))];
+  }
   return [h("span", { class: "hint" }, s.configured
-    ? "A secret is already set. Replace it only if it was lost: alerts stop until you paste the new one in GitHub."
+    ? "A secret is already set. Replace it only if it was lost."
     : "GitHub also needs a secret, so that only GitHub can send alerts here."),
-  h("div", null, h("button", { class: `btn ${s.busy ? "loading" : ""}`, type: "button", "aria-disabled": s.busy ? "true" : null, onclick: makeSecret },
-    s.busy ? "Making it…" : s.configured ? "Replace secret" : "Create secret"))];
+  h("div", null, h("button", { class: `btn make-secret ${s.busy ? "loading" : ""}`, type: "button", "aria-disabled": s.busy ? "true" : null,
+    onclick: s.configured ? () => askToReplace(true) : makeSecret },
+  s.busy ? "Making it…" : s.configured ? "Replace secret" : "Create secret")),
+  s.saveError ? h("p", { class: "error-text", role: "alert" }, s.saveError) : null];
 }
+
+const DELIVERY_CLASS = { quiet: "hint", good: "notice", bad: "error-text" };
 
 function renderActions() {
   const s = actionsState;
-  const ready = !s.loading && !s.error;
-  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) closeActions(); } },
+  const ready = !s.loading && !s.loadError;
+  const last = rules.lastDelivery(s.last);
+  // A click beside the dialog must not throw away a secret that is shown only once.
+  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget && !s.secret) closeActions(); } },
     h("div", { class: "drawer frame actions-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "actions-title" },
       h("header", null, h("h2", { id: "actions-title" }, "Alerts from GitHub Actions"), h("button", { class: "btn ghost small", onclick: closeActions }, "Close")),
       h("div", { class: "drawer-body", "aria-busy": s.loading ? "true" : null },
         h("p", null, "When a workflow run fails on one of your projects, GitHub tells that project's agent, and it starts finding out what went wrong."),
         s.loading ? h("p", { class: "hint", role: "status" }, "Looking up the connection…") : null,
-        s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,
+        s.loadError ? h("p", { class: "error-text", role: "alert" }, s.loadError) : null,
         ready ? h("div", { class: "steps" },
           h("div", null,
             h("strong", null, "1. Turn on your GitHub App's webhook"),
@@ -1307,8 +1328,8 @@ function renderActions() {
             h("span", { class: "hint" }, "Under Permissions, set Actions to Read-only. Under Subscribe to events, tick Workflow runs. Save, then accept the new permission where the app is installed.")),
           h("div", null,
             h("strong", null, "3. That's all"),
-            h("span", { class: "hint" }, "From now on, a failed run on a project goes to that project's agent. Projects without a started agent are skipped."))) : null,
-        ready ? h("p", { class: "notice", role: "status" }, rules.lastDelivery(s.last)) : null)));
+            h("span", { class: "hint" }, "From now on, a failed run on a project goes to that project's agent. Projects without a started agent are skipped. An agent started before this was set up gets its webhook the next time you save a change to it. Reopen this dialog to see GitHub's first check-in."))) : null,
+        ready ? h("p", { class: DELIVERY_CLASS[last.tone] }, last.text) : null)));
 }
 
 // The list is long for big GitHub accounts; past a screenful a filter narrows it.

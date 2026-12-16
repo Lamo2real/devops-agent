@@ -400,7 +400,7 @@ the design system is described in [docs/design](docs/design/README.md).
   a repository with a started agent becomes an incident for that agent: priority high
   on the default branch, medium elsewhere. Everything else is answered and ignored. A
   webhook problem never stops an agent from starting; its next **Save changes** tries
-  again. Setup: [onboarding guide](docs/ONBOARDING.md#github-actions-failures).
+  again, which is also how an agent started before this release gets its webhook. Setup: [onboarding guide](docs/ONBOARDING.md#github-actions-failures).
 - **Skills** are the folders in `knowledge/skills`; adding a folder makes it
   available in the app after the next deploy.
 - **Sign-in:** a Cognito user pool with invited operators only, their own password

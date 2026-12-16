@@ -184,10 +184,12 @@ organization owner does this once:
    where the App is installed (*Settings, GitHub Apps, Configure*). The App must be
    installed on the repositories whose runs should arrive.
 
-GitHub then pings the crew room, and the dialog says *Connected*. From then on a run that
-fails, times out or cannot start goes to the project's agent, as an incident with the
-run's link, commit and who started it (high priority on the default branch, medium on
-others). Runs on projects without a started agent are ignored. GitHub lists every
+GitHub then pings the crew room; reopen the dialog and it says *Connected*. From then on
+a run that fails, times out or cannot start goes to the project's agent, as an incident
+with the run's link, commit and who started it (high priority on the default branch,
+medium on others). Runs on projects without a started agent are ignored. An agent started
+before this release gets its webhook the next time a change to it is saved; until then
+its project card has no *GitHub Actions failures go to* line. GitHub lists every
 delivery and its answer under the App's *Advanced* tab; one AWS refused is marked failed
 there and can be sent again with *Redeliver*.
 

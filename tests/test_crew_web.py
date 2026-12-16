@@ -154,11 +154,16 @@ const min = 60000;
 assert.deepEqual([10e3, 3 * min, 59 * min, 90 * min, 30 * 60 * min, 72 * 60 * min].map((t) => rules.ago(now - t, now)),
   ["just now", "3 min ago", "59 min ago", "2 h ago", "yesterday", "3 days ago"]);
 assert.equal(rules.ago(now + min, now), "just now");  // a clock a little ahead
-assert.match(rules.lastDelivery(null, now), /^Not connected yet/);
-assert.equal(rules.lastDelivery({ at: now - 3 * min, alert: null }, now), "Connected. GitHub last checked in 3 min ago. No failed runs so far.");
+const never = rules.lastDelivery(null, now);
+assert.equal(never.tone, "quiet");
+assert.match(never.text, /^Not connected yet/);
+assert.deepEqual(rules.lastDelivery({ at: now - 3 * min, alert: null }, now),
+  { tone: "good", text: "Connected. GitHub last checked in 3 min ago. No failed runs so far." });
 const alert = { at: now - 3 * min, repo: "shop", agent: "Ann", forwarded: true };
-assert.equal(rules.lastDelivery({ at: now, alert }, now), "Last alert: 3 min ago, forwarded to Ann.");
-assert.match(rules.lastDelivery({ at: now, alert: { ...alert, forwarded: false } }, now), /from shop\\. It couldn't be passed to Ann/);
+assert.deepEqual(rules.lastDelivery({ at: now, alert }, now), { tone: "good", text: "Last alert: 3 min ago, forwarded to Ann." });
+const refused = rules.lastDelivery({ at: now, alert: { ...alert, forwarded: false } }, now);
+assert.equal(refused.tone, "bad");  // not drawn with the green dot of a delivered alert
+assert.match(refused.text, /from shop\\. It couldn't be passed to Ann/);
 """)
 
 

@@ -103,13 +103,14 @@ export function ago(at, now = Date.now()) {
 }
 
 // What GitHub last sent, as the server noted it (null: nothing yet).
+// What the dialog says about the last delivery, and its tone: quiet, good or bad.
 export function lastDelivery(last, now = Date.now()) {
-  if (!last) return "Not connected yet. GitHub hasn't sent anything here.";
+  if (!last) return { tone: "quiet", text: "Not connected yet. GitHub hasn't sent anything here." };
   const { alert } = last;
-  if (!alert) return `Connected. GitHub last checked in ${ago(last.at, now)}. No failed runs so far.`;
+  if (!alert) return { tone: "good", text: `Connected. GitHub last checked in ${ago(last.at, now)}. No failed runs so far.` };
   return alert.forwarded
-    ? `Last alert: ${ago(alert.at, now)}, forwarded to ${alert.agent}.`
-    : `Last alert: ${ago(alert.at, now)}, from ${alert.repo}. It couldn't be passed to ${alert.agent}, so GitHub shows it as failed and can send it again.`;
+    ? { tone: "good", text: `Last alert: ${ago(alert.at, now)}, forwarded to ${alert.agent}.` }
+    : { tone: "bad", text: `Last alert: ${ago(alert.at, now)}, from ${alert.repo}. It couldn't be passed to ${alert.agent}, so GitHub shows it as failed and can send it again.` };
 }
 
 // Monthly agent hours AWS bills per account, in the order the HUD shows them.
