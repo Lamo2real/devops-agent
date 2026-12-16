@@ -153,7 +153,7 @@ def tell_owner(repo: str, kind: str, headline: str, what: list[str], todo: list[
         body = message(kind, repo, headline, what, todo, owner["mention"], thread, waiting)
         client("sns").publish(TopicArn=topic_arn(owner["channel"]), Message=json.dumps(body))
         return True
-    except Exception:  # noqa: BLE001 - reported in the logs and by the caller's alarm
+    except Exception:  # noqa: BLE001 - logged only; Slack is a courtesy and must not stop the fix
         LOG.exception("could not tell the owner of %s in Slack", repo)
         return False
 
@@ -161,7 +161,7 @@ def tell_owner(repo: str, kind: str, headline: str, what: list[str], todo: list[
 # --- setting a channel up (crew app) --------------------------------------------------------
 
 class SlackSetupError(Exception):
-    pass
+    """Why a channel could not be set up, in words the crew room shows as they are."""
 
 
 def ensure_channel(channel: str, env: dict[str, str] | None = None) -> str:
@@ -170,7 +170,8 @@ def ensure_channel(channel: str, env: dict[str, str] | None = None) -> str:
     env = env if env is not None else dict(os.environ)
     team = env.get("SLACK_TEAM_ID", "")
     if not TEAM_ID.match(team):
-        raise SlackSetupError("Slack is not connected yet: set SLACK_TEAM_ID in project.env (see docs/ONBOARDING.md)")
+        raise SlackSetupError("Slack is not connected to this crew room yet. "
+                              "Ask whoever set up the crew room to connect your Slack workspace.")
     prefix = env["NAME_PREFIX"]
     name = f"{prefix}-{channel}"[:128]
     try:
@@ -196,17 +197,17 @@ def ensure_channel(channel: str, env: dict[str, str] | None = None) -> str:
                 SlackTeamId=team, SlackChannelId=channel, ConfigurationName=name, IamRoleArn=env["SLACK_ROLE_ARN"],
                 SnsTopicArns=[arn], LoggingLevel="ERROR", Tags=[{"TagKey": "devops-agent-crew", "TagValue": prefix}])
     except ClientError as exc:
-        err = exc.response.get("Error", {})
-        if "AccessDenied" in str(err.get("Code")) or "Authoriz" in str(err.get("Code")):
-            raise SlackSetupError(
-                f"This crew room may not set up Slack yet ({err.get('Code')}). Your AWS administrator runs the "
-                "bootstrap again (docs/ONBOARDING.md, 'When the admin must run the bootstrap again').") from exc
-        raise SlackSetupError(
-            f"Slack could not be set up for this channel ({err.get('Code')}: {err.get('Message', '')}). "
-            "Check that your Slack admin authorized the workspace in Amazon Q Developer in chat "
-            "applications and that @Amazon Q was invited to the channel.") from exc
+        code = str(exc.response.get("Error", {}).get("Code", ""))
+        LOG.warning("could not set up Slack channel %s", channel, exc_info=True)
+        if "AccessDenied" in code or "Authoriz" in code:
+            raise SlackSetupError("This crew room is not allowed to set up Slack yet. "
+                                  "Ask your AWS administrator to update its permissions.") from exc
+        raise SlackSetupError("Slack could not be set up for this channel. Check that your Slack admin connected "
+                              "the workspace to Amazon Q and that @Amazon Q was invited to the channel, "
+                              "then try again.") from exc
     except BotoCoreError as exc:
-        raise SlackSetupError(f"Slack could not be set up for this channel right now ({exc}). Try again in a minute.") from exc
+        LOG.warning("could not reach AWS to set up Slack channel %s", channel, exc_info=True)
+        raise SlackSetupError("Slack could not be set up for this channel right now. Try again in a minute.") from exc
     return arn
 
 

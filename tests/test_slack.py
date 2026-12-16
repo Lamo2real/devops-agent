@@ -145,12 +145,20 @@ def test_existing_channel_configuration_is_reused(setup_clients):
 def test_setup_failure_explains_what_to_check(setup_clients):
     setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": []}, {})
     setup_clients.add_client_error("create_slack_channel_configuration", "InvalidRequestException", "workspace not authorized")
-    with pytest.raises(slack.SlackSetupError, match="authorized the workspace"):
+    with pytest.raises(slack.SlackSetupError, match="connected the workspace to Amazon Q"):
         slack.ensure_channel("C0123ABCD9", ENV)
 
 
+def test_setup_errors_leave_aws_codes_out_of_the_message(setup_clients):
+    setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": []}, {})
+    setup_clients.add_client_error("create_slack_channel_configuration", "InvalidRequestException", "workspace not authorized")
+    with pytest.raises(slack.SlackSetupError) as exc:
+        slack.ensure_channel("C0123ABCD9", ENV)
+    assert "InvalidRequestException" not in str(exc.value) and "not authorized" not in str(exc.value)
+
+
 def test_no_workspace_id_means_slack_is_not_connected():
-    with pytest.raises(slack.SlackSetupError, match="SLACK_TEAM_ID"):
+    with pytest.raises(slack.SlackSetupError, match="not connected to this crew room yet"):
         slack.ensure_channel("C0123ABCD9", {**ENV, "SLACK_TEAM_ID": ""})
 
 
@@ -159,7 +167,7 @@ def test_missing_bootstrap_rights_are_explained(monkeypatch):
     monkeypatch.setattr(slack, "_CLIENTS", {"sns": sns})
     with Stubber(sns) as s:
         s.add_client_error("create_topic", "AuthorizationError", "not allowed")
-        with pytest.raises(slack.SlackSetupError, match="bootstrap again"):
+        with pytest.raises(slack.SlackSetupError, match="not allowed to set up Slack yet"):
             slack.ensure_channel("C0123ABCD9", ENV)
 
 
