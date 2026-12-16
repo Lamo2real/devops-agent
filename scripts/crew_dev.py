@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from botocore.exceptions import ClientError
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
@@ -102,6 +104,12 @@ class FakeStore:
         item[field] = owner
         return True
 
+    def delete_unless_held(self, pk: str, sk: str, field: str) -> bool:
+        if (self.items.get((pk, sk)) or {}).get(field):
+            return False
+        self.items.pop((pk, sk), None)
+        return True
+
     def give_back(self, pk: str, sk: str, field: str, owner: str) -> None:
         item = self.items.get((pk, sk))
         if item is not None and item.get(field) == owner:
@@ -122,13 +130,13 @@ class FakeDevOpsAgent:
         self.slack_registered = True
         self.slack_channels: list[str] = []      # channels set up for owner messages
         self.slack_messages: list[tuple[str, dict[str, Any]]] = []  # (channel, message) sent
+        self.ended_chats: set[str] = set()       # conversations AWS has expired
 
     def _call(self, name: str, kwargs: dict[str, Any]) -> None:
         self.calls.append((name, kwargs))
         if self.delay:
             time.sleep(self.delay)
         if self.fail_on == name:
-            from botocore.exceptions import ClientError
             raise ClientError({"Error": {"Code": "ValidationException", "Message": f"{name} refused (simulated)"}}, name)
 
     def names(self) -> list[str]:
@@ -193,6 +201,8 @@ class FakeDevOpsAgent:
 
     def send_message(self, **kw: Any) -> dict[str, Any]:
         self._call("send_message", kw)
+        if kw["executionId"] in self.ended_chats:
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "execution expired"}}, "SendMessage")
         answer = (
             "On it. Here is what I see in **your repositories**:\n\n"
             "1. CI on `main` is green; the last deploy was 3 hours ago.\n"
@@ -219,6 +229,8 @@ class FakeDevOpsAgent:
         return {
             "monthlyAccountOnDemandHours": {"usage": 3.4, "limit": 20},
             "monthlyAccountInvestigationHours": {"usage": 14.6, "limit": 20},
+            "monthlyAccountEvaluationHours": {"usage": 1.2, "limit": 10},
+            "monthlyAccountSystemLearningHours": {"usage": 0.4, "limit": 10},
         }
 
 

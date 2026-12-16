@@ -16,6 +16,8 @@ from typing import Any, Callable
 
 API = "https://api.github.com"
 NAME = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+PAGE_SIZE = 100
+MAX_PAGES = 10
 
 HttpGet = Callable[[str], Any]
 
@@ -56,9 +58,17 @@ def _repo(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def list_repos(owner: str, owner_type: str, get: HttpGet = http_get) -> list[dict[str, Any]]:
+    """Public, unarchived repositories, most recently updated first (up to
+    PAGE_SIZE * MAX_PAGES; the rest can still be imported by name)."""
     kind = "orgs" if owner_type == "organization" else "users"
-    url = f"{API}/{kind}/{urllib.parse.quote(owner)}/repos?per_page=100&sort=updated&type=public"
-    return [_repo(r) for r in get(url) if not r.get("archived")]
+    base = f"{API}/{kind}/{urllib.parse.quote(owner)}/repos?per_page={PAGE_SIZE}&sort=updated&type=public"
+    found: list[dict[str, Any]] = []
+    for page in range(1, MAX_PAGES + 1):
+        batch = get(f"{base}&page={page}")
+        found.extend(_repo(r) for r in batch if not r.get("archived"))
+        if len(batch) < PAGE_SIZE:
+            break
+    return found
 
 
 def get_repo(owner: str, name: str, get: HttpGet = http_get) -> dict[str, Any]:

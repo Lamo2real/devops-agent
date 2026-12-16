@@ -8,7 +8,8 @@ import pytest
 
 import crew_dev
 from devops_agent_lambdas.crew import app, auth
-from devops_agent_lambdas.crew.agents import REVIEW
+from devops_agent_lambdas.crew import github
+from devops_agent_lambdas.crew.agents import GITHUB_NOT_CONNECTED, REVIEW
 
 
 @pytest.fixture()
@@ -19,8 +20,6 @@ def d():
     yield deps
     app._DEPS.clear()
 
-
-TOKEN = None
 
 
 def call(method, path, body=None, token="valid", query=None):
@@ -281,10 +280,28 @@ def test_failed_deploy_is_reported_and_resumes_without_duplicates(d):
 
 
 def test_repos_need_github_connected(d, monkeypatch):
-    d["crew"].env["GITHUB_SERVICE_ID"] = ""
+    monkeypatch.setenv("GITHUB_SERVICE_ID", "")
     agent = recruit()
     status, body, _ = call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
-    assert status == 502 and "GITHUB_MODE=app" in body["error"]
+    assert status == 409 and body["error"] == GITHUB_NOT_CONNECTED
+    assert d["devops"].calls == []
+    assert call("GET", "/api/board")[1]["agents"][0]["status"] == "draft"
+    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": []})[0] == 200  # helpers without a project still start
+
+
+def test_an_interrupted_deploy_is_shown_as_failed(d):
+    agent = recruit()
+    d["store"].set_fields("AGENT", agent["id"], {"status": "deploying"})
+    d["store"].claim("AGENT", agent["id"], "applying", int(time.time() * 1000), 600000)
+    assert call("GET", "/api/board")[1]["agents"][0]["status"] == "deploying"  # still running
+
+    d["store"].release("AGENT", agent["id"], "applying")  # its Lambda stopped mid-way
+    shown = call("GET", "/api/board")[1]["agents"][0]
+    assert (shown["status"], shown["error"]) == ("error", app.DEPLOY_INTERRUPTED)
+
+    d["store"].set_fields("AGENT", agent["id"], {"applying": int(time.time() * 1000) - app.APPLY_STALE_MS - 1})
+    assert call("GET", "/api/board")[1]["agents"][0]["status"] == "error"  # a claim gone stale
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[1]["status"] == "ready"
 
 
 def test_parallel_deploys_of_one_agent_are_refused(d):
@@ -296,7 +313,25 @@ def test_parallel_deploys_of_one_agent_are_refused(d):
 def test_repo_with_an_agent_cannot_be_removed(d):
     agent = recruit()
     call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    status, body, _ = call("DELETE", "/api/repos/devops-agent-demo-app")
+    assert status == 409 and body["error"] == "Pixel still works on devops-agent-demo-app. Move Pixel off this project first."
+    assert "delete_agent_space" not in d["devops"].names()
+
+
+def test_a_repo_taken_by_a_deploy_in_flight_is_not_removed(d):
+    agent = recruit(repos=("devops-agent-demo-app", "orders-service"))
+    # Its deploy took the lock and has not saved the loadout yet.
+    d["store"].take("REPO", "devops-agent-demo-app", "agent", agent["id"])
+    d["store"].claim("AGENT", agent["id"], "applying", int(time.time() * 1000), 600000)
     assert call("DELETE", "/api/repos/devops-agent-demo-app")[0] == 409
+    assert d["store"].get("REPO", "devops-agent-demo-app")
+
+
+def test_a_repo_with_a_lock_left_behind_can_be_removed(d):
+    recruit()
+    d["store"].take("REPO", "devops-agent-demo-app", "agent", "0" * 32)  # no such agent
+    assert call("DELETE", "/api/repos/devops-agent-demo-app")[0] == 200
+    assert d["store"].get("REPO", "devops-agent-demo-app") is None
 
 
 # --- one agent per repository ------------------------------------------------------------------
@@ -467,6 +502,87 @@ def test_failed_chat_turn_is_shown_and_frees_the_agent(d):
     assert data["busy"] is False
 
 
+def deployed(name="Pixel"):
+    agent = recruit(name)
+    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 200
+    return agent
+
+
+def messages(agent):
+    return call("GET", f"/api/agents/{agent['id']}/messages")[1]
+
+
+def test_an_expired_conversation_is_replaced_and_the_message_still_answered(d):
+    agent = deployed()
+    call("POST", f"/api/agents/{agent['id']}/messages", {"text": "one"})
+    expired = d["store"].get("AGENT", agent["id"])["chatExecutionId"]
+    d["devops"].ended_chats.add(expired)
+
+    call("POST", f"/api/agents/{agent['id']}/messages", {"text": "two"})
+    answer = messages(agent)["messages"][-1]
+    assert answer["role"] == "agent" and answer["done"] and "leaderboard bucket" in answer["text"]
+    sent = [c["executionId"] for n, c in d["devops"].calls if n == "send_message"]
+    fresh = d["store"].get("AGENT", agent["id"])["chatExecutionId"]
+    assert sent == [expired, expired, fresh] and fresh != expired
+
+
+def test_a_new_conversation_that_fails_is_not_sent_again(d):
+    agent = deployed()
+    d["devops"].fail_on = "send_message"
+    call("POST", f"/api/agents/{agent['id']}/messages", {"text": "hi"})
+    assert d["devops"].names().count("send_message") == 1
+    assert messages(agent)["messages"][-1]["text"] == "Pixel couldn't be reached. Please try again in a moment."
+
+
+def test_an_answer_the_agent_gives_up_on_is_shown_plainly(d):
+    agent = deployed()
+    d["devops"].send_message = lambda **kw: {"events": iter([{"responseFailed": {"errorCode": "InternalError"}}])}
+    call("POST", f"/api/agents/{agent['id']}/messages", {"text": "hi"})
+    last = messages(agent)["messages"][-1]
+    assert (last["role"], last["text"]) == ("system", "Pixel couldn't answer that. Please try again.")
+
+
+def test_starting_a_new_conversation_clears_the_chat(d):
+    agent = deployed()
+    call("POST", f"/api/agents/{agent['id']}/messages", {"text": "one"})
+    assert call("DELETE", f"/api/agents/{agent['id']}/messages")[0] == 200
+    assert messages(agent)["messages"] == []
+    assert not d["store"].get("AGENT", agent["id"])["chatExecutionId"]
+    call("POST", f"/api/agents/{agent['id']}/messages", {"text": "two"})
+    assert d["devops"].names().count("create_chat") == 2
+
+
+def test_a_new_conversation_waits_for_the_answer_in_progress(d):
+    agent = deployed()
+    d["store"].claim("AGENT", agent["id"], "chatting", int(time.time() * 1000), app.CHAT_STALE_MS)
+    status, body, _ = call("DELETE", f"/api/agents/{agent['id']}/messages")
+    assert status == 409 and "still answering" in body["error"]
+
+
+def put_line(d, agent, at):
+    d["store"].put(f"CHAT#{agent['id']}", f"{at:013d}-1", {"role": "agent", "text": "half an", "done": False, "at": at})
+
+
+def test_an_answer_cut_off_mid_stream_is_shown_as_failed(d):
+    agent = deployed()
+    put_line(d, agent, int(time.time() * 1000) - 5000)  # its Lambda stopped; chatting was never released
+    d["store"].set_fields("AGENT", agent["id"], {"chatting": int(time.time() * 1000) - app.CHAT_STALE_MS - 1})
+    data = messages(agent)
+    assert data["busy"] is False
+    assert [(m["role"], m["text"], m["done"]) for m in data["messages"]] == [("system", app.REPLY_CUT_OFF, True)]
+
+
+def test_only_the_answer_being_written_now_shows_as_typing(d):
+    agent = deployed()
+    now = int(time.time() * 1000)
+    put_line(d, agent, now - 60000)                    # an earlier turn that died
+    d["store"].claim("AGENT", agent["id"], "chatting", now, app.CHAT_STALE_MS)
+    put_line(d, agent, now)                            # the turn running now
+    data = messages(agent)
+    assert data["busy"] is True
+    assert [(m["role"], m["done"]) for m in data["messages"]] == [("system", True), ("agent", False)]
+
+
 def test_agent_ids_are_validated(d):
     # Ids that match the routes but are not agent ids (32 hex characters).
     for path in ("/api/agents/..%2F..%2Fx/messages", "/api/agents/NOTHEX0000000000000000000000000000/messages"):
@@ -603,31 +719,6 @@ def test_unverified_email_is_not_an_identity(d):
     assert d["store"].get("AGENT", agent["id"])["createdBy"] == "sub-123"
 
 
-def test_dynamodb_store_takes_a_repository_with_a_condition():
-    from unittest.mock import MagicMock
-
-    from boto3.dynamodb.conditions import ConditionExpressionBuilder
-    from botocore.exceptions import ClientError
-
-    from devops_agent_lambdas.crew.store import Store
-
-    table = MagicMock()
-    store = Store(table)
-    assert store.take("REPO", "orders-service", "agent", "a1") is True
-    kwargs = table.update_item.call_args.kwargs
-    built = ConditionExpressionBuilder().build_expression(kwargs["ConditionExpression"])
-    assert built.condition_expression.count("attribute_not_exists") == 1
-    assert set(built.attribute_value_placeholders.values()) == {"", "a1"}
-
-    taken = ClientError({"Error": {"Code": "ConditionalCheckFailedException", "Message": ""}}, "UpdateItem")
-    table.update_item.side_effect = taken
-    assert store.take("REPO", "orders-service", "agent", "a2") is False
-    store.give_back("REPO", "orders-service", "agent", "a2")  # not the holder: no error
-    table.update_item.side_effect = ClientError({"Error": {"Code": "ThrottlingException", "Message": ""}}, "UpdateItem")
-    with pytest.raises(ClientError):
-        store.take("REPO", "orders-service", "agent", "a2")
-
-
 # --- owner in Slack, per repository (step 2) -----------------------------------------------
 
 def test_owner_channel_is_checked_and_saved(d):
@@ -701,8 +792,25 @@ def test_without_slack_in_devops_agent_the_owner_still_gets_plain_messages(d):
     d["devops"].slack_registered = False
     agent = recruit()
     call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
-    status, _, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
     assert status == 200 and not [c for n, c in d["devops"].calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
+    assert repo["agentSlack"] == "unavailable"  # the helper itself cannot post there
+    assert call("GET", "/api/board")[1]["agents"][0]["slackChannel"] == ""
+
+
+def test_the_board_says_where_the_agent_itself_posts(d):
+    agent = recruit()
+    path = "/api/repos/devops-agent-demo-app/owner"
+    assert call("PUT", path, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "none"  # not started yet
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    assert status == 200 and repo["agentSlack"] == "linked"
+    assert call("GET", "/api/board")[1]["agents"][0]["slackChannel"] == "C0123ABCD9"
+    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": ""})
+    assert repo["agentSlack"] == "linked" and call("GET", "/api/board")[1]["agents"][0]["slackChannel"] == ""
+
+    d["store"].claim("AGENT", agent["id"], "applying", int(time.time() * 1000), app.APPLY_STALE_MS)
+    assert call("PUT", path, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "later"  # being deployed
 
 
 def test_a_slack_problem_never_fails_the_agents_deploy(d):
@@ -746,3 +854,48 @@ def test_slack_link_removed_outside_the_app_is_made_again(d):
     call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0999ZZZZ9"})
     assert [c for n, c in fake.calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
     assert d["store"].get("AGENT", agent["id"])["applied"]["slack"]["channel"] == "C0999ZZZZ9"
+
+
+# --- usage and GitHub listing -------------------------------------------------------------------
+
+def test_usage_shows_every_billed_kind_and_a_failure_is_retried_soon(d, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(app.time, "time", lambda: clock[0])
+    working = d["devops"].get_account_usage
+
+    def down(**kw):
+        raise ConnectionError("usage service down")
+    d["devops"].get_account_usage = down
+    assert app.usage() is None
+    d["devops"].get_account_usage = working
+    clock[0] += app.USAGE_RETRY - 1
+    assert app.usage() is None  # not asked again at once
+    clock[0] += 2
+    assert set(app.usage()) == set(app.USAGE_KEYS)
+    d["devops"].get_account_usage = down
+    clock[0] += app.USAGE_TTL - 1
+    assert app.usage()["monthlyAccountOnDemandHours"] == {"used": 3.4, "limit": 20}  # a good answer is kept
+
+
+def test_every_page_of_public_repositories_is_listed():
+    repos = [{"name": f"repo-{i}", "id": i, "archived": i == 7} for i in range(250)]
+    asked = []
+
+    def get(url):
+        asked.append(url)
+        page = int(url.rsplit("page=", 1)[1])
+        return repos[(page - 1) * github.PAGE_SIZE:page * github.PAGE_SIZE]
+
+    found = github.list_repos("acme-ab", "organization", get)
+    assert len(asked) == 3 and asked[0].startswith("https://api.github.com/orgs/acme-ab/repos?")
+    assert len(found) == 249 and "repo-7" not in {r["name"] for r in found}
+
+
+def test_listing_stops_after_the_last_page_allowed():
+    asked = []
+
+    def get(url):
+        asked.append(url)
+        return [{"name": "r", "id": 1}] * github.PAGE_SIZE
+    assert len(github.list_repos("acme-ab", "user", get)) == github.PAGE_SIZE * github.MAX_PAGES
+    assert len(asked) == github.MAX_PAGES

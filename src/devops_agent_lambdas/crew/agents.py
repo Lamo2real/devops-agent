@@ -23,6 +23,9 @@ LOG = logging.getLogger(__name__)
 CREW_TAG = "devops-agent-crew"
 REVIEW = "RELEASE_READINESS_REVIEW"
 HIDDEN_BLOCKS = {"thinking", "reasoning", "redacted_thinking", "tool_use", "tool_result"}
+# How send_message refuses a conversation AWS expired or deleted. The message was
+# not read, so it can be sent once more in a new conversation.
+CHAT_GONE = {"ResourceNotFoundException", "ValidationException"}
 
 
 def knowledge_dir() -> Path:
@@ -59,6 +62,14 @@ def space_name(prefix: str, agent: dict[str, Any]) -> str:
 
 class ApplyError(Exception):
     pass
+
+
+class ChatFailed(Exception):
+    """The agent took the message but could not answer it."""
+
+
+GITHUB_NOT_CONNECTED = "Projects can't be linked until your admin connects GitHub."
+NO_ANSWER = "No answer this time. Try asking another way."
 
 
 def _error(exc: Exception) -> str:
@@ -114,10 +125,9 @@ class Crew:
                 applied["agentSpaceId"] = space
                 found["all"] = []  # a new space has no associations to look up
                 save()
-            if not applied.get("operatorApp"):
-                if self._enable_operator_app(space):
-                    applied["operatorApp"] = True
-                    save()
+            if not applied.get("operatorApp") and self._enable_operator_app(space):
+                applied["operatorApp"] = True
+                save()
 
             def existing(service: str, match: Callable[[dict[str, Any]], bool]) -> str | None:
                 if "all" not in found:
@@ -181,7 +191,7 @@ class Crew:
             review = bool(agent.get("codeReview", True))
             github_service = self.env.get("GITHUB_SERVICE_ID")
             if wanted_repos and not github_service:
-                raise ApplyError("GitHub is not connected: set GITHUB_MODE=app in project.env and finish the GitHub App registration")
+                raise ApplyError(GITHUB_NOT_CONNECTED)
             for name in wanted_repos:
                 link = applied["repos"].get(name)
                 repo_id = str(repos[name]["id"])
@@ -368,13 +378,17 @@ class Crew:
         applied = agent.get("applied") or {}
         space = applied.get("agentSpaceId")
         if not space:
-            raise ApplyError("deploy this agent before talking to it")
-        execution = agent.get("chatExecutionId")
-        if not execution:
-            execution = self.chat_client.create_chat(agentSpaceId=space, userType="IAM")["executionId"]
-            self.store.set_fields("AGENT", agent["id"], {"chatExecutionId": execution})
-
-        response = self.chat_client.send_message(agentSpaceId=space, executionId=execution, content=text)
+            raise ApplyError("Start this helper first, then you can chat.")
+        stored = agent.get("chatExecutionId")
+        execution = stored or self._open_chat(agent["id"], space)
+        try:
+            response = self.chat_client.send_message(agentSpaceId=space, executionId=execution, content=text)
+        except ClientError as exc:
+            if not stored or exc.response["Error"]["Code"] not in CHAT_GONE:
+                raise
+            LOG.info("agent %s: conversation %s is gone (%s), starting a new one", agent["id"], stored, _error(exc))
+            execution = self._open_chat(agent["id"], space)
+            response = self.chat_client.send_message(agentSpaceId=space, executionId=execution, content=text)
         blocks: dict[int, str] = {}
         shown: dict[int, bool] = {}
         last_flush = 0.0
@@ -402,5 +416,10 @@ class Crew:
                     blocks[index] = stop["text"]
             elif "responseFailed" in event:
                 failed = event["responseFailed"]
-                raise ApplyError(failed.get("errorMessage") or failed.get("errorCode") or "the agent could not answer")
-        write(answer() or "(no answer)", True)
+                raise ChatFailed(failed.get("errorMessage") or failed.get("errorCode") or "responseFailed")
+        write(answer() or NO_ANSWER, True)
+
+    def _open_chat(self, agent_id: str, space: str) -> str:
+        execution = self.chat_client.create_chat(agentSpaceId=space, userType="IAM")["executionId"]
+        self.store.set_fields("AGENT", agent_id, {"chatExecutionId": execution})
+        return execution
