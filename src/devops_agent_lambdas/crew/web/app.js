@@ -460,22 +460,23 @@ function renderRoom() {
 
 function renderHud() {
   const shown = rules.meters(state.board.usage);
-  const meter = (m) => {
-    const p = rules.pct(m.used, m.limit);
-    const words = rules.amountWords(m);
-    const exact = `${m.used} of ${m.limit} hours used this month`;
-    return h("div", { class: "meter", title: exact },
-      h("div", { class: "row" }, h("span", { class: "label" }, m.label), h("span", { class: "num" }, words)),
-      h("div", { class: "bar", role: "meter", "aria-valuemin": 0, "aria-valuenow": m.used, "aria-valuemax": m.limit,
-        "aria-valuetext": `${words}. ${exact}`, "aria-label": `${m.label} this month` },
-        h("div", { class: `fill ${p > 90 ? "bad" : p > 70 ? "warn" : ""} ${state.entering ? "grow" : ""}`, style: `width:${p}%` })));
-  };
+  const meter = (m) => h("div", { class: `meter ${m.level}`, title: `${m.about}. ${m.exact}.` },
+    h("div", { class: "row" }, h("span", { class: "label" }, m.label), h("span", { class: "num" }, m.amount)),
+    h("div", { class: `bar ${m.unlimited ? "open" : ""}`, role: m.unlimited ? null : "meter", "aria-valuemin": 0, "aria-valuemax": 100,
+      "aria-valuenow": m.unlimited ? null : m.left, "aria-valuetext": `${m.amount}. ${m.exact}`, "aria-label": `${m.label} hours left this month` },
+      m.unlimited ? null : h("div", { class: `fill ${state.entering ? "grow" : ""}`, style: `width:${m.left}%` })),
+    h("span", { class: "sr" }, m.about));
+  const allowance = shown.length
+    ? h("section", { class: "allowance", "aria-labelledby": "allowance-title" },
+      h("div", { class: "allowance-head" }, h("h2", { id: "allowance-title" }, "Agent hours this month"),
+        h("span", null, rules.resetWords(state.board.usage.periodEnd))),
+      h("div", { class: "meters" }, shown.map(meter)))
+    : h("p", { class: "meters-note" }, "Agent hours aren't available right now");
 
   return h("header", { class: "hud" },
     h("div", { class: "brand" }, h("img", { class: "mark", src: "/icons/logo.svg", alt: "", width: 32, height: 32 }),
       h("div", null, h("h1", null, "Crew Room"), h("span", { class: "label" }, config.project))),
-    h("div", { class: "meters", role: "group", "aria-label": "Time left this month" },
-      shown.length ? shown.map(meter) : h("p", { class: "meters-note" }, "Usage isn't available right now")),
+    allowance,
     h("div", { class: "who" }, h("span", { class: "email", title: session.email }, session.email),
       soundToggle(renderRoom),
       h("button", { class: "btn ghost small", type: "button", onclick: signOut }, "Sign out")),
@@ -676,7 +677,7 @@ function renderLoadout(agent, draft) {
   const allRepos = [...new Set([...draft.repos, ...agent.deployedRepos])].sort();
 
   return h("div", { class: "sheet-body", id: "sheet-panel", role: "tabpanel", "aria-labelledby": "tab-loadout" },
-    agent.error ? h("div", { class: "banner bad", role: "alert" }, plain(agent.error)) : null,
+    agent.error ? errorBanner(agent) : null,
     h("section", { class: "section" },
       h("header", null, h("h3", null, "What it can do"), h("span", { class: "label num" }, `${draft.skills.length} of ${skills.length} turned on`)),
       h("div", { class: "cartridges" }, skills.map((s) =>
@@ -1289,6 +1290,15 @@ async function importRepo(body, button, form) {
 
 const chatOf = (agentId) => state.chat[agentId]
   || (state.chat[agentId] = { lines: new Map(), seen: new Set(), ready: false, sending: false, clearing: false, pollFailed: false });
+
+// The plain sentence, and what AWS or the server actually said one click away, so an
+// operator can pass it on (or fix it) without opening the logs.
+function errorBanner(agent) {
+  const said = plain(agent.error);
+  const detail = agent.errorDetail || (said !== agent.error ? agent.error : "");
+  return h("div", { class: "banner bad", role: "alert" }, h("p", null, said),
+    detail ? h("details", { class: "why" }, h("summary", null, "Details"), h("code", null, detail)) : null);
+}
 
 function renderTalk(agent) {
   const chat = chatOf(agent.id);

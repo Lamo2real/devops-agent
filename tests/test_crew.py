@@ -675,6 +675,13 @@ def test_unexpected_error_marks_the_agent_failed_and_frees_it(d):
     assert call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 500
     record = d["store"].get("AGENT", agent["id"])
     assert record["status"] == "error" and not record["applying"]
+    shown = call("GET", "/api/board")[1]["agents"][0]
+    assert (shown["error"], shown["errorDetail"]) == (app.DEPLOY_BROKE, "KeyError: 'surprise'")  # for Details
+
+    d["devops"].create_agent_space = lambda **kw: (_ for _ in ()).throw(KeyError("again"))
+    d["store"].set_fields("AGENT", agent["id"], {"errorDetail": "stale"})
+    call("PUT", f"/api/agents/{agent['id']}", {})
+    assert call("GET", "/api/board")[1]["agents"][0]["errorDetail"] == "KeyError: 'again'"  # never an older one
 
 
 def test_operator_app_validation_error_is_retried_later(d):
@@ -910,10 +917,11 @@ def test_usage_shows_every_billed_kind_and_a_failure_is_retried_soon(d):
     clock[0] += app.USAGE_RETRY - 1
     assert app.usage() is None  # not asked again at once
     clock[0] += 2
-    assert set(app.usage()) == set(app.USAGE_KEYS)
+    assert set(app.usage()) == {*app.USAGE_KEYS, "periodEnd"}
     d["devops"].get_account_usage = down
     clock[0] += app.USAGE_TTL - 1
     assert app.usage()["monthlyAccountOnDemandHours"] == {"used": 3.4, "limit": 20}  # a good answer is kept
+    assert app.usage()["periodEnd"] == "2027-01-01T00:00:00+00:00"  # the HUD says when the hours reset
 
 
 def test_every_page_of_public_repositories_is_listed():

@@ -44,6 +44,7 @@ Fonts are served by the Lambda from `web/fonts/` (see its README).
 
 ## Wording
 
-People see agents, projects, "what it can do", Start and Save changes, and amounts as words ("Plenty left"), never
-agents, repositories, skills, deploy or hour counters. The API's technical names stay behind "Technical details",
-and `copy.js` translates server messages into plain sentences.
+People see agents, projects, "what it can do", Start and Save changes, never repositories, skills or deploys. The
+top bar shows the month's agent hours as hours left (or hours used where AWS sets no limit) with the reset date; each
+meter's hover says what the hours pay for. `copy.js` translates server messages into plain sentences, and an error
+keeps what AWS or the server said under "Details".

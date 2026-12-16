@@ -84,23 +84,36 @@ export function slackGap(repo, agent) {
     + `Press Save changes on ${agent.name}; if it still doesn't post, ask your admin to finish setting up Slack for agents.`;
 }
 
-// Monthly allowances, in the order the HUD shows them.
+// Monthly agent hours AWS bills per account, in the order the HUD shows them.
 export const ALLOWANCES = [
-  ["monthlyAccountOnDemandHours", "Chat time"],
-  ["monthlyAccountInvestigationHours", "Problem-solving"],
-  ["monthlyAccountEvaluationHours", "Prevention checks"],
-  ["monthlyAccountSystemLearningHours", "Learning your setup"],
+  ["monthlyAccountOnDemandHours", "Chat", "Time agents spend answering you in chat"],
+  ["monthlyAccountInvestigationHours", "Investigations", "Time agents spend finding out what went wrong after an alarm"],
+  ["monthlyAccountEvaluationHours", "Prevention", "Time agents spend checking changes and your setup for problems before they happen"],
+  ["monthlyAccountSystemLearningHours", "Learning", "Time agents spend learning how your apps and services fit together"],
 ];
 
-export function pct(used, limit) { return limit ? Math.min(100, Math.round((used / limit) * 100)) : 0; }
+export function pct(used, limit) { return limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0; }
 
-// Amounts as words; the exact hours stay one hover away.
-export function amountWords({ used, limit }) {
-  const p = pct(used, limit);
-  return p >= 100 ? "All used up" : p >= 80 ? "Running low" : p >= 50 ? "Getting lower" : "Plenty left";
-}
+const hours = (n) => `${Number(Math.max(0, n).toFixed(1))} h`;
 
 // The meters to draw, or [] when AWS did not say (the HUD then says usage is unavailable).
+// A limit of -1 means AWS sets none: the meter then counts hours used instead of left.
 export function meters(usage) {
-  return ALLOWANCES.filter(([key]) => usage?.[key]).map(([key, label]) => ({ key, label, ...usage[key] }));
+  return ALLOWANCES.filter(([key]) => usage?.[key]).map(([key, label, about]) => {
+    const { used, limit } = usage[key];
+    const unlimited = limit < 0;
+    const left = unlimited ? null : 100 - pct(used, limit);
+    return {
+      key, label, about, used, limit, unlimited, left,
+      amount: unlimited ? `${hours(used)} used` : `${hours(limit - used)} left`,
+      exact: unlimited ? `${hours(used)} used, no monthly limit` : `${hours(used)} of ${hours(limit)} used`,
+      level: unlimited ? "" : left <= 10 ? "bad" : left <= 30 ? "warn" : "",
+    };
+  });
+}
+
+// "Resets 1 Jan": from the end of AWS's usage period, else the first of next month.
+export function resetWords(periodEnd, now = new Date()) {
+  const end = periodEnd ? new Date(periodEnd) : new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  return Number.isNaN(end.getTime()) ? "" : `Resets ${new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(end)}`;
 }
