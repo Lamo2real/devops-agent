@@ -43,12 +43,19 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 2. **Fill in `project.env`** with the customer: `make project.env` creates it from the
    release's documented example. Set account, region, `DEPLOY_GITHUB_REPOSITORY` (the new
    repository) and the alert e-mails. Check it with `make config`. Optional features stay
-   off for now (step 7). Keep it on your machine for now: it goes to `main` through a pull
-   request in step 6. It is committed, because the repository is private and the file holds
-   no secrets (`make config` refuses values that look like keys or tokens).
-3. **Bootstrap, as the AWS administrator.** From a clone of the customer repository, with
-   admin credentials for the customer account (SSO profiles work):
+   off for now (step 7). Then open a pull request that adds it, and leave it open until
+   step 6:
    ```bash
+   git switch -c settings && git add project.env && git commit -m "Add the settings"
+   git push -u origin settings && gh pr create --fill
+   ```
+   The file is committed, because the repository is private and it holds no secrets
+   (`make config` refuses values that look like keys or tokens).
+3. **Bootstrap, as the AWS administrator.** From a clone of the customer repository, on
+   the branch of that pull request, with admin credentials for the customer account (SSO
+   profiles work):
+   ```bash
+   git fetch && git checkout settings
    AWS_PROFILE=customer-admin make bootstrap
    ```
    This creates the Terraform state bucket, the permissions boundaries and the two
@@ -64,13 +71,14 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 5. **Let upgrades open pull requests:** add the repository secret `UPGRADE_PR_TOKEN`, a
    fine-grained token on the customer repository with *Contents*, *Pull requests* and
    *Workflows* read/write. Without it, upgrade pull requests are opened with the default
-   token: their checks do not start, nothing auto-merges and changed workflow files are
-   left out. The default token can only open them at all when *Settings, Actions, General,
+   token: their checks do not start, nothing auto-merges, and changed workflow files are
+   left out for someone to copy by hand. The default token can only open them at all when *Settings, Actions, General,
    Allow GitHub Actions to create and approve pull requests* is on. The token expires (a
    year at most): the upgrade run then fails and opens the issue *Upgrade check failed*.
    Create a new token and update the secret.
-6. **First deploy:** open a pull request that adds `project.env`. `Verify release` and the
-   read-only plan run on it; merging it deploys. Follow the run in the Actions tab. (If
+6. **First deploy:** the pull request from step 2 is ready now. Its checks ran before
+   GitHub Actions was connected, so close and reopen it to run `Verify release` and the
+   read-only plan again; merging it deploys. Follow the run in the Actions tab. (If
    `project.env` is already on `main`, start the first deploy by hand: *Actions*,
    *deploy*, *Run workflow*.) Then run `make smoke-test` once, with credentials for the
    customer account, to prove an alarm starts an investigation.
@@ -205,14 +213,15 @@ Each repository's Terraform should tag what it deploys `devops-agent-repo=<repos
 ## Upgrades
 
 Nobody edits `VERSION` by hand. `upgrade.yml` opens one pull request for the newest
-release, with the notes of every release it skips. It also updates the starter files
-(`Makefile`, `scripts/release.py`, `.gitignore`, `README.md`, the workflows) that differ
-from the new release's starter, and lists them:
+release, with the notes of every release it skips. It also updates, adds or deletes the
+starter files (`Makefile`, `scripts/release.py`, `.gitignore`, `README.md`, the workflows)
+that the new release changed, and lists them. A local edit to a file the release left
+alone stays as it is:
 
 | Release | Label | What happens |
 | --- | --- | --- |
 | Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes; the merge deploys it |
-| Minor or major, or it replaces a starter file edited in this repository | `needs-review` | The team lead reviews the notes (and carries over the edit, if still needed) and merges |
+| Minor or major, it replaces a starter file edited in this repository, or it could not include workflow files (no `UPGRADE_PR_TOKEN`) | `needs-review` | The team lead reviews the notes (carries over the edit, or makes the workflow changes the pull request lists at the top) and merges |
 | Changes the bootstrap stack (any level) | `needs-bootstrap` | **Never auto-merges.** The pull request says so at the top, and `Verify release` fails until the AWS administrator has run the bootstrap and removed the label |
 
 A newer release closes the older upgrade pull request. Closing one unmerged skips that
@@ -239,7 +248,8 @@ checkout <branch>`; `make pull-env` first if `project.env` is not committed), so
 bootstrap of the new release is applied, then remove the label. Releases that need it say
 so in their notes; the release workflow detects any change to the bootstrap stack
 (`terraform/bootstrap`, `scripts/bootstrap.sh`, `scripts/lib.sh`, and what
-`scripts/config.py` renders for it) and the upgrade pull request carries it. So far:
+`scripts/config.py` renders for it from the example settings, in every GitHub mode and
+with an existing OIDC provider) and the upgrade pull request carries it. So far:
 
 | Feature | Needs a new bootstrap for | Released in |
 | --- | --- | --- |
@@ -261,11 +271,11 @@ deploy job in GitHub Actions; it finishes the rest.
 ## Checklist
 
 - [ ] Private repository created from the latest starter archive
-- [ ] `project.env` filled in, `make config` passes
+- [ ] `project.env` filled in, `make config` passes, pull request with it opened
 - [ ] `make bootstrap` run by the AWS administrator
 - [ ] `make github-setup` run, deploy environment approved
 - [ ] `UPGRADE_PR_TOKEN` secret added (Contents, Pull requests, Workflows), its expiry noted
-- [ ] Pull request with `project.env` merged, first deploy green, `make smoke-test` passed
+- [ ] That pull request merged, first deploy green, `make smoke-test` passed
 - [ ] GitHub App installed with Read and write on the chosen repositories
 - [ ] Optional features turned on (bootstrap re-run first if the release needs it)
 - [ ] Contacts confirmed their SNS subscription e-mails

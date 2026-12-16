@@ -24,15 +24,17 @@ release (`.release/docs/ONBOARDING.md` after `make fetch`). In short:
 1. Create a **private** repository from this starter (the starter archive attached to
    every release already pins that release in `VERSION`).
 2. `make project.env`, fill it in (`DEPLOY_GITHUB_REPOSITORY` is this repository), then
-   `make config`.
-3. The AWS administrator runs `AWS_PROFILE=customer-admin make bootstrap` once.
+   `make config`. Open a pull request that adds `project.env` and leave it open.
+3. The AWS administrator checks out that pull request's branch and runs
+   `AWS_PROFILE=customer-admin make bootstrap` once.
 4. `make github-setup` connects GitHub Actions, makes the `Verify release` check required
    on `main` and allows auto-merge.
 5. Add the secret `UPGRADE_PR_TOKEN` (fine-grained token on this repository with
    Contents, Pull requests and Workflows read/write). Upgrade pull requests opened with it
    start the checks, so patch releases can merge themselves.
-6. Open a pull request that adds `project.env` and merge it: the deploy workflow deploys
-   the pinned release. Every later settings change is a pull request too.
+6. Close and reopen the pull request from step 2 so its checks run, then merge it: the
+   deploy workflow deploys the pinned release. Every later settings change is a pull
+   request too.
 
 To keep `project.env` out of the repository instead, add it to `.gitignore`: the workflows
 then use the `PROJECT_ENV` variable that `make github-setup` uploads. Rerun it after each
@@ -45,13 +47,13 @@ If the release repository is private, also add the secret `DEVOPS_AGENT_RELEASE_
 ## Upgrades
 
 `upgrade.yml` looks for a newer release every weekday morning (or run it by hand) and
-opens one pull request that changes `VERSION` and the starter files that differ from the
-new release's starter, with the release notes:
+opens one pull request that changes `VERSION` and the starter files the new release
+changed (an edit here to a file the release left alone stays), with the release notes:
 
 | Release | Label | What happens |
 | --- | --- | --- |
 | Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes, then deploys |
-| Minor or major, or it replaces a file edited here | `needs-review` | Waits for someone to review and merge |
+| Minor or major, it replaces a file edited here, or it could not include workflow files (no `UPGRADE_PR_TOKEN`) | `needs-review` | Waits for someone to review and merge; the workflow changes to make by hand are listed at the top |
 | Changes the bootstrap stack (any level) | `needs-bootstrap` | Never auto-merges. `Verify release` fails until the AWS administrator has run `make bootstrap` on the pull request's branch and removed the label |
 
 A newer release closes the older upgrade pull request. Closing one unmerged skips that

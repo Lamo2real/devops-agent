@@ -34,10 +34,12 @@ STARTER = {
 
 
 def make_source(
-    tmp_path: Path, bootstrap_tf: str = "# bootstrap v1\n", starter: dict[str, str] | None = None
+    tmp_path: Path, bootstrap_tf: str = "# bootstrap v1\n", starter: dict[str, str | None] | None = None
 ) -> tuple[Path, list[str], Path]:
     """A minimal product checkout (with the real config.py, which renders the
-    bootstrap inputs) and a built Lambda package. `starter` changes starter files."""
+    bootstrap inputs) and a built Lambda package. `starter` changes starter
+    files; None removes one."""
+    starter_files = {path: text for path, text in {**STARTER, **(starter or {})}.items() if text is not None}
     src = tmp_path / "src-root"
     files = {
         "Makefile": "all:\n",
@@ -59,7 +61,7 @@ def make_source(
         "knowledge/skills/disk-space/SKILL.md": "skill\n",
         "tests/test_x.py": "test\n",
         "starter/VERSION": f"# pinned\nrepository={REPO}\nversion=v1.0.0\nsha256=\n",
-        **{f"starter/{path}": text for path, text in {**STARTER, **(starter or {})}.items()},
+        **{f"starter/{path}": text for path, text in starter_files.items()},
     }
     for path, text in files.items():
         p = src / path
@@ -191,9 +193,14 @@ def test_bootstrap_digest_follows_what_config_py_renders_for_the_bootstrap():
     renamed_tag = config.replace('"ManagedBy": "terraform"', '"ManagedBy": "tf"')
     token_mode = config.replace('"github_token_mode": cfg["GITHUB_MODE"] == "token"',
                                 '"github_token_mode": cfg["GITHUB_MODE"] in ("token", "app")')
-    assert renamed_tag != config and token_mode != config
-    assert pkg.bootstrap_digest({**base, "scripts/config.py": renamed_tag.encode()}) != d
-    assert pkg.bootstrap_digest({**base, "scripts/config.py": token_mode.encode()}) != d
+    always_create = config.replace('"create_github_oidc_provider": cfg["CREATE_GITHUB_OIDC_PROVIDER"]',
+                                   '"create_github_oidc_provider": True')
+    sub_prefix = config.replace('"github_oidc_sub_prefix": cfg["DEPLOY_GITHUB_OIDC_SUB_PREFIX"]',
+                                '"github_oidc_sub_prefix": cfg["DEPLOY_GITHUB_OIDC_SUB_PREFIX"].split("@")[0]')
+    variants = (renamed_tag, token_mode, always_create, sub_prefix)
+    assert config not in variants
+    for changed in variants:
+        assert pkg.bootstrap_digest({**base, "scripts/config.py": changed.encode()}) != d
 
 
 def test_bootstrap_digest_refuses_an_example_config_py_cannot_render():
@@ -496,7 +503,7 @@ def test_upgrade_updates_the_starter_files_that_changed(tmp_path):
     assert plan["starter_files"] == ["Makefile"] and plan["edited_files"] == []
     assert files == {"Makefile": (b"fetch:\nnew-target:\n", 0o644)}
     assert plan["auto_merge"] is True
-    assert "## Starter files" in body and "- `Makefile`\n" in body
+    assert "## Starter files" in body and "- `Makefile` (updated)\n" in body
 
 
 def test_upgrade_that_replaces_a_local_edit_waits_for_review(tmp_path):
@@ -508,7 +515,61 @@ def test_upgrade_that_replaces_a_local_edit_waits_for_review(tmp_path):
     plan, body, _, _ = rel.check_upgrade(root, gh)
     assert plan["edited_files"] == ["Makefile"]
     assert plan["auto_merge"] is False and "needs-review" in plan["labels"]
-    assert "`Makefile` (edited here" in body
+    assert "`Makefile` (updated, edited here" in body
+
+
+def test_upgrade_keeps_an_edit_to_a_file_the_release_did_not_change(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", starter={"scripts/release.py": "#!/usr/bin/env python3\n# v1.0.1\n"})
+    root = customer_repo(tmp_path)
+    (root / "Makefile").write_text("fetch:\nour-own-target:\n")
+    plan, _, _, files = rel.check_upgrade(root, gh)
+    assert plan["starter_files"] == ["scripts/release.py"] and "Makefile" not in files
+    assert plan["edited_files"] == [] and plan["auto_merge"] is True
+
+
+def test_upgrade_removes_a_starter_file_the_release_dropped(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", starter={".github/workflows/upgrade.yml": None})
+    root = customer_repo(tmp_path)
+    plan, _, _, files = rel.check_upgrade(root, gh)
+    assert plan["removed_files"] == [".github/workflows/upgrade.yml"] and files == {}
+    assert plan["auto_merge"] is True
+
+    (root / ".github/workflows/upgrade.yml").write_text("name: ours\n")
+    plan, body, _, _ = rel.check_upgrade(root, gh)
+    assert plan["edited_files"] == [".github/workflows/upgrade.yml"] and plan["auto_merge"] is False
+    assert "`.github/workflows/upgrade.yml` (removed, edited here" in body
+
+
+def test_upgrade_without_the_pr_token_leaves_workflow_files_for_a_person(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0", starter={".github/workflows/ci.yml": "name: ci\n"})
+    gh.add_built(tmp_path, "v1.0.1", starter={".github/workflows/upgrade.yml": "name: new\n",
+                                              ".github/workflows/ci.yml": None})
+    root = customer_repo(tmp_path)
+    (root / ".github/workflows/ci.yml").write_text("name: ci\n")
+    plan, body, _, _ = rel.check_upgrade(root, gh, has_pr_token=False)
+    assert plan["left_out_files"] == [".github/workflows/ci.yml", ".github/workflows/upgrade.yml"]
+    assert plan["auto_merge"] is False and "needs-review" in plan["labels"]
+    assert "> - `.github/workflows/ci.yml`: delete it" in body
+
+
+def test_a_workflow_file_an_earlier_upgrade_left_out_counts_as_outdated_not_edited(tmp_path):
+    """v1.0.1 was merged without its workflow change: the copy here is still
+    v1.0.0's, which is no edit to keep."""
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", starter={".github/workflows/upgrade.yml": "name: v1.0.1\n"})
+    gh.add_built(tmp_path, "v1.0.2", starter={".github/workflows/upgrade.yml": "name: v1.0.2\n"})
+    root = customer_repo(tmp_path, version="v1.0.1")
+    plan, body, _, _ = rel.check_upgrade(root, gh)
+    assert plan["starter_files"] == [".github/workflows/upgrade.yml"]
+    assert plan["outdated_files"] == [".github/workflows/upgrade.yml"] and plan["edited_files"] == []
+    assert plan["auto_merge"] is True
+    assert "the copy here was from an older release" in body
 
 
 def test_upgrade_to_a_release_without_a_starter_archive_changes_only_version(tmp_path):
@@ -536,9 +597,9 @@ def test_fetch_drops_a_project_env_left_from_an_earlier_checkout(tmp_path):
 def test_cli_check_writes_the_starter_files_with_their_mode(tmp_path, monkeypatch, capsys):
     gh = FakeGitHub()
     gh.add_built(tmp_path, "v1.0.0")
-    gh.add_built(tmp_path, "v1.0.1", starter={"Makefile": "fetch:\nnew-target:\n"})
+    gh.add_built(tmp_path, "v1.0.1", starter={"Makefile": "fetch:\nnew-target:\n",
+                                              "scripts/release.py": "#!/usr/bin/env python3\n# v1.0.1\n"})
     root = customer_repo(tmp_path)
-    (root / "scripts" / "release.py").write_text("# edited\n")
     monkeypatch.setattr(rel, "ROOT", root)
     monkeypatch.setattr(rel, "http_fetcher", lambda tok: gh)
     monkeypatch.setattr(rel, "token", lambda: None)
@@ -577,13 +638,14 @@ class FakeGh:
         return [c for c in self.commands if c[: len(prefix)] == list(prefix)]
 
 
-def planned_upgrade(tmp_path: Path, starter: dict[str, str] | None = None) -> tuple[Path, Path]:
+def planned_upgrade(tmp_path: Path, starter: dict[str, str | None] | None = None,
+                    has_pr_token: bool = True) -> tuple[Path, Path]:
     gh = FakeGitHub()
     gh.add_built(tmp_path, "v1.0.0")
     gh.add_built(tmp_path, "v1.0.1", starter=starter)
     root = customer_repo(tmp_path)
     out = tmp_path / "up"
-    rel.write_plan(out, *rel.check_upgrade(root, gh))
+    rel.write_plan(out, *rel.check_upgrade(root, gh, has_pr_token))
     return root, out
 
 
@@ -596,7 +658,7 @@ def test_open_pr_commits_version_and_starter_files_and_closes_older_upgrades(tmp
     assert "version=v1.0.1" in (root / "VERSION").read_text()
     assert (root / "Makefile").read_text() == "fetch:\nnew-target:\n"
     assert (root / ".github/workflows/upgrade.yml").read_text() == "name: new\n"
-    assert gh.ran("git", "add") == [["git", "add", "--", "VERSION", ".github/workflows/upgrade.yml", "Makefile"]]
+    assert gh.ran("git", "add") == [["git", "add", "--all", "--", "VERSION", ".github/workflows/upgrade.yml", "Makefile"]]
     assert gh.ran("git", "switch") == [["git", "switch", "-c", "upgrade/devops-agent-v1.0.1"]]
     assert len(gh.ran("gh", "label", "create")) == len(rel.LABELS)
     (create,) = gh.ran("gh", "pr", "create")
@@ -621,16 +683,35 @@ def test_open_pr_does_nothing_when_up_to_date(tmp_path):
     assert gh.commands == []
 
 
-def test_open_pr_with_the_default_token_leaves_workflow_files_out(tmp_path, capsys):
-    root, out = planned_upgrade(tmp_path, {".github/workflows/upgrade.yml": "name: new\n"})
-    gh = FakeGh(merge_fails=True)
+def test_open_pr_with_the_default_token_leaves_workflow_files_out_and_waits_for_review(tmp_path, capsys):
+    root, out = planned_upgrade(tmp_path, {".github/workflows/upgrade.yml": "name: new\n"}, has_pr_token=False)
+    gh = FakeGh()
     rel.open_pr(root, out, "main", has_pr_token=False, run=gh)
     assert (root / ".github/workflows/upgrade.yml").read_text() == "name: upgrade\n"
-    assert gh.ran("git", "add") == [["git", "add", "--", "VERSION"]]
+    assert gh.ran("git", "add") == [["git", "add", "--all", "--", "VERSION"]]
+    (create,) = gh.ran("gh", "pr", "create")
+    assert create[create.index("--label") + 1] == "upgrade,upgrade:patch,needs-review"
+    assert gh.ran("gh", "pr", "merge") == []
     body = (out / "pr-body.md").read_text()
-    assert "Not included" in body and "> - `.github/workflows/upgrade.yml`" in body
-    err = capsys.readouterr().err
-    assert "auto-merge could not be enabled" in err and "default token" in err
+    warning = body.index("[!WARNING]")
+    assert warning < body.index("## Release notes")
+    assert body.index("> - `.github/workflows/upgrade.yml`: copy it", warning) < body.index("## Starter files")
+    assert "default token" in capsys.readouterr().err
+
+
+def test_open_pr_reports_a_failure_to_enable_auto_merge(tmp_path, capsys):
+    root, out = planned_upgrade(tmp_path)
+    rel.open_pr(root, out, "main", has_pr_token=True, run=FakeGh(merge_fails=True))
+    assert "auto-merge could not be enabled" in capsys.readouterr().err
+
+
+def test_open_pr_deletes_the_starter_files_the_release_removed(tmp_path):
+    root, out = planned_upgrade(tmp_path, {".github/workflows/upgrade.yml": None})
+    gh = FakeGh()
+    rel.open_pr(root, out, "main", has_pr_token=True, run=gh)
+    assert not (root / ".github/workflows/upgrade.yml").exists()
+    assert gh.ran("git", "add") == [["git", "add", "--all", "--", "VERSION", ".github/workflows/upgrade.yml"]]
+    assert "- `.github/workflows/upgrade.yml` (removed)" in (out / "pr-body.md").read_text()
 
 
 # --- a real bundle, run like a customer -------------------------------------------------
@@ -655,7 +736,8 @@ def test_scripts_run_from_a_real_bundle_fetched_by_the_starter(tmp_path):
     gh = FakeGitHub()
     name = "devops-agent-v9.9.9.tar.gz"
     gh.add("v9.9.9", {name: (out / name).read_bytes(), name + ".sha256": (out / (name + ".sha256")).read_bytes()})
-    (root / "VERSION").write_text((root / "VERSION").read_text().replace("repository=Lamo2real/devops-agent", f"repository={REPO}"))
+    version = root / "VERSION"
+    version.write_text(re.sub(r"(?m)^repository=.*$", f"repository={REPO}", version.read_text()))
     dest = root / ".release"
     rel.fetch_release(root, dest, gh)
     assert not (dest / "src" / "devops_agent_lambdas").exists()

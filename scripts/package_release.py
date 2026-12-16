@@ -57,7 +57,7 @@ BUNDLE_FILES = (
     "docs/ONBOARDING.md",
 )
 # The bootstrap stack: what the AWS administrator applies with `make bootstrap`,
-# and the code that renders its inputs (config.py, run on the example settings).
+# and the code that renders its inputs (config.py, run on BOOTSTRAP_VARIANTS).
 BOOTSTRAP_PREFIXES = ("terraform/bootstrap/",)
 BOOTSTRAP_FILES = ("scripts/bootstrap.sh", "scripts/lib.sh")
 BOOTSTRAP_INPUT_SOURCES = ("scripts/config.py", "project.env.example")
@@ -89,23 +89,43 @@ def is_bootstrap_file(path: str) -> bool:
     return path in BOOTSTRAP_FILES or (path.startswith(BOOTSTRAP_PREFIXES) and "/tests/" not in path)
 
 
+# Settings render_bootstrap_tfvars branches on, each rendered on top of the
+# example: every GITHUB_MODE, and an existing OIDC provider with a set subject prefix.
+BOOTSTRAP_VARIANTS = (
+    {"GITHUB_MODE": "off"},
+    {"GITHUB_MODE": "app"},
+    {"GITHUB_MODE": "token"},
+    {"CREATE_GITHUB_OIDC_PROVIDER": "false", "DEPLOY_GITHUB_OIDC_SUB_PREFIX": "repo:acme-ab@1/devops-agent@2"},
+)
+
+
+def with_settings(env: str, settings: dict[str, str]) -> str:
+    for key, value in settings.items():
+        env, found = re.subn(rf"(?m)^{key}=.*$", f"{key}={value}", env)
+        if not found:
+            raise ReleaseError(f"project.env.example has no {key}= line")
+    return env
+
+
 @functools.cache
 def bootstrap_inputs(config_py: bytes, example_env: bytes) -> bytes:
-    """What `config.py bootstrap` renders from the example settings in every
-    GITHUB_MODE. A change elsewhere in config.py leaves it as it is."""
+    """What `config.py bootstrap` renders from the example settings in each
+    of BOOTSTRAP_VARIANTS. A change elsewhere in config.py leaves it as it is."""
     example = example_env.decode()
     rendered = []
     with tempfile.TemporaryDirectory() as tmp:
         config = Path(tmp) / "config.py"
         config.write_bytes(config_py)
-        for mode in ("off", "app", "token"):
-            env = Path(tmp) / f"{mode}.env"
-            env.write_text(re.sub(r"(?m)^GITHUB_MODE=.*$", f"GITHUB_MODE={mode}", example))
+        env = Path(tmp) / "project.env"
+        for settings in BOOTSTRAP_VARIANTS:
+            env.write_text(with_settings(example, settings))
             run = subprocess.run(
                 [sys.executable, str(config), "--env-file", str(env), "bootstrap"], capture_output=True
             )
             if run.returncode:
-                raise ReleaseError(f"config.py bootstrap failed on project.env.example:\n{run.stderr.decode()}")
+                raise ReleaseError(
+                    f"config.py bootstrap failed on project.env.example with {settings}:\n{run.stderr.decode()}"
+                )
             rendered.append(run.stdout)
     return b"".join(rendered)
 

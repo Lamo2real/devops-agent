@@ -266,7 +266,7 @@ Customers deploy a **release**, not this repository. Pushing a tag `vX.Y.Z` on `
 | `devops-agent-vX.Y.Z.tar.gz` | Terraform, scripts, skills, `Makefile`, the prebuilt `lambda.zip` and `release.json` |
 | `devops-agent-vX.Y.Z.tar.gz.sha256` | Its checksum |
 | `devops-agent-starter-vX.Y.Z.tar.gz` | The customer starter ([`starter/`](starter)), its `VERSION` pinned to this release and the bundle's sha256 |
-| `release.json` | Version and the bootstrap digest (fingerprint of `terraform/bootstrap`, `scripts/bootstrap.sh`, `scripts/lib.sh` and the bootstrap inputs `scripts/config.py` renders) |
+| `release.json` | Version and the bootstrap digest (fingerprint of `terraform/bootstrap`, `scripts/bootstrap.sh`, `scripts/lib.sh` and the bootstrap inputs `scripts/config.py` renders from the example settings, in every GitHub mode and with an existing OIDC provider) |
 
 Archives are reproducible. `scripts/build_lambda.sh` unpacks `lambda.zip` when it runs
 inside a release, so customers deploy exactly the code that was tested. Run the workflow by

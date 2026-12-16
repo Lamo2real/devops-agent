@@ -5,8 +5,9 @@ name: upgrade
 # workflows), with the release notes.
 #   patch, no bootstrap change   labelled auto-merge, merges itself once the
 #                                required "Verify release" check passes
-#   minor or major, or replaces  labelled needs-review, waits for a person
-#   a file edited here
+#   minor or major, replaces a   labelled needs-review, waits for a person
+#   file edited here, or leaves
+#   out workflow files
 #   bootstrap change (any level) labelled needs-bootstrap, never auto-merges;
 #                                its check fails until the AWS administrator
 #                                has run `make bootstrap` and removed the label
@@ -16,7 +17,8 @@ name: upgrade
 # Secret UPGRADE_PR_TOKEN (fine-grained token on this repository: Contents,
 # Pull requests and Workflows read/write) is recommended: pull requests opened
 # with the default token do not start the checks, so nothing auto-merges, and
-# the default token cannot update workflow files.
+# the default token cannot update workflow files (they are listed in the pull
+# request for a person to copy).
 on:
   schedule:
     - cron: "23 6 * * 1-5"

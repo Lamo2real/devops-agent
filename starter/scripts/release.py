@@ -9,9 +9,11 @@
     python3 scripts/release.py check [--out .upgrade]
         Look for a newer release. Prints the plan as JSON (empty object when up
         to date) and writes it to --out/plan.json, with --out/pr-body.md,
-        --out/VERSION and the starter files that changed under --out/starter/:
+        --out/VERSION and the starter files to write under --out/starter/:
           version, level (patch|minor|major), bootstrap_required, auto_merge,
-          labels, branch, title, starter_files, edited_files
+          labels, branch, title, starter_files, removed_files, edited_files,
+          outdated_files, left_out_files
+        HAS_PR_TOKEN=true says the pull request may change workflow files.
 
     python3 scripts/release.py open-pr [--out .upgrade]
         Open the upgrade pull request that `check` planned (git and gh CLI).
@@ -45,7 +47,7 @@ import tarfile
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
@@ -303,28 +305,55 @@ def starter_archive(fetch: Fetcher, release: dict) -> Files | None:
     return files
 
 
-def starter_changes(root: Path, target: Files, pinned: Files | None) -> tuple[Files, list[str]]:
-    """Starter files of the target release that differ from this repository,
-    and which of those were edited here (they differ from the pinned
-    release's starter, so the upgrade would undo the edit)."""
-    changed = {}
-    for path, (data, mode) in target.items():
-        here = root / path
-        if not here.is_file() or here.read_bytes() != data:
-            changed[path] = (data, mode)
+def read_local(root: Path, path: str) -> bytes | None:
+    here = root / path
+    return here.read_bytes() if here.is_file() else None
+
+
+def starter_changes(root: Path, target: Files, pinned: Files | None) -> tuple[Files, list[str], list[str]]:
+    """What the upgrade changes in this repository's starter files:
+    (files to write, files to delete, which of those differ here from the
+    pinned release's starter).
+
+    With the pinned starter known, only files the release changed are
+    touched, so an edit to a file the release left alone stays. Without it,
+    every file that differs from the target starter is written."""
     if pinned is None:
-        return changed, []
+        changed = {path: f for path, f in target.items() if read_local(root, path) != f[0]}
+        return changed, [], []
+    changed = {
+        path: (data, mode) for path, (data, mode) in target.items()
+        if (path not in pinned or pinned[path][0] != data) and read_local(root, path) != data
+    }
+    removed = sorted(path for path in pinned if path not in target and read_local(root, path) is not None)
 
-    def edited_here(path: str) -> bool:
-        here = root / path
-        return here.is_file() and (path not in pinned or here.read_bytes() != pinned[path][0])
+    def differs_here(path: str) -> bool:
+        local = read_local(root, path)
+        return local is not None and (path not in pinned or local != pinned[path][0])
 
-    return changed, sorted(filter(edited_here, changed))
+    return changed, removed, sorted(filter(differs_here, [*changed, *removed]))
 
 
-def check_upgrade(root: Path, fetch: Fetcher) -> tuple[dict, str, str, Files]:
-    """Return (plan, pr body, new VERSION text, starter files to update);
-    plan is {} when up to date."""
+def outdated_copies(root: Path, paths: list[str], older: Iterable[Files | None]) -> list[str]:
+    """Those of paths whose copy here is an older release's starter file
+    (an earlier upgrade left it out), rather than an edit made here.
+    `older` yields starters newest first."""
+    left = {path: read_local(root, path) for path in paths}
+    found = []
+    for starter in older:
+        if not left:
+            break
+        for path, local in list(left.items()):
+            if starter and path in starter and starter[path][0] == local:
+                found.append(path)
+                del left[path]
+    return sorted(found)
+
+
+def check_upgrade(root: Path, fetch: Fetcher, has_pr_token: bool = True) -> tuple[dict, str, str, Files]:
+    """Return (plan, pr body, new VERSION text, starter files to write);
+    plan is {} when up to date. Without has_pr_token the pull request cannot
+    change workflow files: they are left out and listed for a person to copy."""
     version_text = (root / "VERSION").read_text()
     pinned = read_version_file(root / "VERSION")
     current, repo = pinned["version"], pinned["repository"]
@@ -357,10 +386,17 @@ def check_upgrade(root: Path, fetch: Fetcher) -> tuple[dict, str, str, Files]:
         reasons.append("release notes of " + ", ".join(sorted(changed_in, key=parse)) + " say so")
     bootstrap = bool(reasons)
 
+    changed, removed, differs, outdated = {}, [], [], []
     target_starter = starter_archive(fetch, target)
-    pinned_starter = starter_archive(fetch, current_release) if current_release else None
-    changed, edited = starter_changes(root, target_starter, pinned_starter) if target_starter else ({}, [])
-    auto_merge = lvl == "patch" and not bootstrap and not edited
+    if target_starter:
+        pinned_starter = starter_archive(fetch, current_release) if current_release else None
+        changed, removed, differs = starter_changes(root, target_starter, pinned_starter)
+        if differs:
+            older = (starter_archive(fetch, r) for r in releases if parse(r["tag_name"]) < parse(current))
+            outdated = outdated_copies(root, differs, older)
+    edited = [path for path in differs if path not in outdated]
+    left_out = [] if has_pr_token else sorted(p for p in [*changed, *removed] if p.startswith(WORKFLOWS))
+    auto_merge = lvl == "patch" and not bootstrap and not edited and not left_out
 
     labels = ["upgrade", f"upgrade:{lvl}"]
     labels.append("needs-bootstrap" if bootstrap else ("auto-merge" if auto_merge else "needs-review"))
@@ -375,7 +411,10 @@ def check_upgrade(root: Path, fetch: Fetcher) -> tuple[dict, str, str, Files]:
         "title": f"Upgrade AWS DevOps Agent to {new} ({lvl})"
         + (" — run the bootstrap first" if bootstrap else ""),
         "starter_files": sorted(changed),
+        "removed_files": removed,
         "edited_files": edited,
+        "outdated_files": outdated,
+        "left_out_files": left_out,
     }
     return plan, pr_body(plan, repo, newer, reasons), pin(version_text, new, sha256), changed
 
@@ -383,6 +422,17 @@ def check_upgrade(root: Path, fetch: Fetcher) -> tuple[dict, str, str, Files]:
 def pr_body(plan: dict, repo: str, newer: list[dict], reasons: list[str]) -> str:
     cur, new = plan["current"], plan["version"]
     lines = [f"Upgrades the deployed release from **{cur}** to **{new}** ({plan['level']}).", ""]
+    if plan["left_out_files"]:
+        lines += [
+            "> [!WARNING]",
+            "> **Some workflow files are not part of this pull request.** Changing them needs the",
+            "> `UPGRADE_PR_TOKEN` secret (with *Workflows: read and write*). Before merging, make these",
+            f"> changes on this branch from `{starter_name(new)}` of the release:",
+            ">",
+            *(f"> - `{p}`: " + ("delete it" if p in plan["removed_files"] else "copy it from the archive")
+              for p in plan["left_out_files"]),
+            "",
+        ]
     if plan["bootstrap_required"]:
         lines += [
             "> [!IMPORTANT]",
@@ -402,18 +452,22 @@ def pr_body(plan: dict, repo: str, newer: list[dict], reasons: list[str]) -> str
         ]
     elif plan["auto_merge"]:
         lines += ["Patch release without bootstrap changes: merges by itself once the checks pass.", ""]
+    elif plan["left_out_files"]:
+        lines += ["Waits for review: make the workflow changes listed above, then merge.", ""]
     elif plan["edited_files"]:
         lines += ["This pull request replaces files that were edited in this repository: review it, then merge.", ""]
     else:
         lines += [f"{plan['level'].capitalize()} release: review the notes below, then merge to deploy.", ""]
     lines += [f"Merging deploys {new} through the deploy workflow. To go back, revert this pull request.", ""]
-    if plan["starter_files"]:
-        lines += ["## Starter files", "", f"These files of the {new} starter differ from this repository and are updated:", ""]
-        lines += [
-            f"- `{path}`" + (" (edited here: the edit is replaced, carry it over if you still need it)"
-                             if path in plan["edited_files"] else "")
-            for path in plan["starter_files"]
-        ]
+    if plan["starter_files"] or plan["removed_files"]:
+        lines += ["## Starter files", "", f"The {new} starter changed these files:", ""]
+        for path in sorted([*plan["starter_files"], *plan["removed_files"]]):
+            note = "removed" if path in plan["removed_files"] else "updated"
+            if path in plan["edited_files"]:
+                note += ", edited here: the edit is lost, carry it over if you still need it"
+            elif path in plan["outdated_files"]:
+                note += ", the copy here was from an older release"
+            lines.append(f"- `{path}` ({note})")
         lines.append("")
     lines += ["## Release notes", ""]
     for r in newer:
@@ -465,29 +519,19 @@ def open_pr(root: Path, out: Path, base: str, has_pr_token: bool, run: Runner) -
     for name, (color, description) in LABELS.items():
         run(["gh", "label", "create", name, "--color", color, "--description", description, "--force"])
 
-    starter = plan["starter_files"]
-    # The default token may not change workflow files; GitHub rejects the push.
-    left_out = [] if has_pr_token else [p for p in starter if p.startswith(WORKFLOWS)]
-    body = (out / "pr-body.md").read_text()
-    if left_out:
-        body += "\n".join([
-            "", "> [!WARNING]",
-            "> Not included, because changing workflow files needs the `UPGRADE_PR_TOKEN` secret",
-            "> (with *Workflows: read and write*). Copy them from the starter archive of this release:",
-            *(f"> - `{p}`" for p in left_out), "",
-        ])
-        (out / "pr-body.md").write_text(body)
-
     run(["git", "switch", "-c", branch])
     shutil.copyfile(out / "VERSION", root / "VERSION")
-    files = ["VERSION"]
-    for path in starter:
-        if path in left_out:
-            continue
-        (root / path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(out / "starter" / path, root / path)
-        files.append(path)
-    run(["git", "add", "--", *files])
+    paths = ["VERSION"]
+    for path in plan["starter_files"]:
+        if path not in plan["left_out_files"]:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(out / "starter" / path, root / path)
+            paths.append(path)
+    for path in plan["removed_files"]:
+        if path not in plan["left_out_files"]:
+            (root / path).unlink()
+            paths.append(path)
+    run(["git", "add", "--all", "--", *paths])
     run(["git", "-c", f"user.name={BOT[0]}", "-c", f"user.email={BOT[1]}", "commit", "-m", plan["title"]])
     run(["git", "push", "--force", "origin", branch])
     url = run([
@@ -524,16 +568,16 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("check", "open-pr"):
         sub.add_parser(name).add_argument("--out", default=str(ROOT / ".upgrade"))
     args = ap.parse_args(argv)
+    has_pr_token = os.environ.get("HAS_PR_TOKEN") == "true"
     try:
         if args.cmd == "open-pr":
-            base = os.environ.get("BASE", "main")
-            open_pr(ROOT, Path(args.out), base, os.environ.get("HAS_PR_TOKEN") == "true", run_command)
+            open_pr(ROOT, Path(args.out), os.environ.get("BASE", "main"), has_pr_token, run_command)
             return 0
         fetch = http_fetcher(token())
         if args.cmd == "fetch":
             print(fetch_release(ROOT, Path(args.dest), fetch))
             return 0
-        plan, body, version_text, files = check_upgrade(ROOT, fetch)
+        plan, body, version_text, files = check_upgrade(ROOT, fetch, has_pr_token)
         write_plan(Path(args.out), plan, body, version_text, files)
         print(json.dumps(plan))
         return 0
