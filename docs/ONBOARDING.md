@@ -128,6 +128,36 @@ POOL=$(aws cognito-idp list-user-pools --max-results 60 \
     --desired-delivery-mediums EMAIL
   ```
 
+## Playbooks
+
+Playbooks are what an agent can do. Operators pick them per agent on its Setup tab;
+*Use recommended* picks the starting set. A team adds its own in two ways:
+
+- **In the app** (no deploy): *Add your own playbook* on any agent's Setup tab. Give it
+  a name, when to use it (the alarm or symptom), what to check and do, and who to tell,
+  and choose *Looks and explains* or *Suggests a change*. *What the agent reads* shows
+  the exact text. Agents get it once it is picked and saved; after an edit, the agents
+  using it show *Save changes*.
+- **As a file** (for every customer, through a pull request): a folder
+  `knowledge/skills/<name>/SKILL.md` with this frontmatter, then the steps in Markdown:
+
+  ```markdown
+  ---
+  name: stuck-workers
+  description: Playbook for stuck queue workers (orders queue older than 10 minutes). Find the stuck worker and why.
+  title: Find stuck workers
+  summary: When the orders queue backs up, finds which worker is stuck and why.
+  group: Data and queues
+  acts: looks
+  ---
+  ```
+
+  Keep the values on one line without `: ` or ` #`. `make test` refuses an unknown
+  group or `acts`, and a description over 1024 characters.
+
+Agents investigate with read access. No playbook lets them run commands on servers;
+they say what a person should do, or propose a change for a person to approve.
+
 ## Slack
 
 Each repository in the crew room gets one Slack channel, and optionally one person to tag.
