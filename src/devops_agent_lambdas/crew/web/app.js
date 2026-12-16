@@ -423,7 +423,10 @@ function renderRoom() {
   const selection = focused && "selectionStart" in focused ? [focused.selectionStart, focused.selectionEnd] : null;
   // Keep the sheet's scroll position only while the same agent and tab stay open.
   const sheetKey = `${state.selected}:${state.tab}`;
-  const keepScroll = sheetKey === lastSheetKey ? document.querySelector(".sheet-body")?.scrollTop : undefined;
+  const scroller = document.querySelector(".sheet-body.talk .dialog") || document.querySelector(".sheet-body");
+  const sameSheet = sheetKey === lastSheetKey;
+  const keepScroll = sameSheet ? scroller?.scrollTop : undefined;
+  const atBottom = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
   lastSheetKey = sheetKey;
   $app.replaceChildren(h("div", { class: `room ${state.entering ? "enter" : ""}` },
     renderHud(),
@@ -437,11 +440,15 @@ function renderRoom() {
     state.confirm ? renderConfirm() : null,
   ));
   watchHud();
-  if (keepScroll !== undefined) { const body = document.querySelector(".sheet-body"); if (body) body.scrollTop = keepScroll; }
+  const dialog = document.querySelector(".sheet-body.talk .dialog");
+  if (dialog && (!sameSheet || atBottom)) dialog.scrollTop = dialog.scrollHeight; // a chat opens at, and follows, its newest line
+  else if (keepScroll !== undefined) { const body = dialog || document.querySelector(".sheet-body"); if (body) body.scrollTop = keepScroll; }
   for (const [key, value] of Object.entries(typed)) {
     const el = $app.querySelector(`[data-keep="${key}"]`);
     if (el && !el.value) el.value = value;
   }
+  const composer = document.getElementById("talk");
+  if (composer?.value) fitComposer(composer);
   if (focus) {
     const again = [...$app.querySelectorAll("button, input, textarea, a, [tabindex]")].find((el) => focusKey(el) === focus);
     if (again) {
@@ -642,7 +649,7 @@ function renderSheet() {
       "aria-selected": String(state.tab === id), onclick: () => select(agent.id, id) }, label)));
 
   return h("aside", { class: "sheet frame", "aria-label": `Agent ${agent.name}` },
-    h("div", { class: "sheet-inner" },
+    h("div", { class: `sheet-inner ${state.tab === "talk" ? "talking" : ""}` },
       h("div", { class: "sheet-head" },
         agentSprite({ size: 64, ...moodOf(agent), seed: agent.id }),
         h("div", null,
@@ -1291,41 +1298,63 @@ function renderTalk(agent) {
   const ask = (text) => sendMessage(agent.id, text);
   const quick = ["How are my projects doing?", "What changed since yesterday?", "Take a look at the newest change waiting for review"];
 
+  const runs = lines.map((line, i) => ({ first: lines[i - 1]?.role !== line.role, last: lines[i + 1]?.role !== line.role }));
   const dialog = h("div", { class: "dialog", id: "dialog" },
-    lines.length ? lines.map((line) => renderLine(agent, line, chat)) : h("div", { class: "empty-talk" },
+    lines.length ? lines.map((line, i) => renderLine(agent, line, chat, runs[i])) : h("div", { class: "empty-talk" },
       agentSprite({ size: 72, eyes: deployed ? "square" : "hollow", seed: agent.id }),
       h("p", null, deployed ? `${agent.name} is ready to chat. Ask anything: how things are going, what went wrong, what to do next.` : `Start ${agent.name} first (on the Setup tab), then you can chat.`)));
 
-  return h("div", { class: "sheet-body", id: "sheet-panel", role: "tabpanel", "aria-labelledby": "tab-talk" },
+  const status = chat.clearing ? "Starting over…" : chat.sending ? "Sending…" : agent.busy ? `${agent.name} is answering…` : "";
+  return h("div", { class: "sheet-body talk", id: "sheet-panel", role: "tabpanel", "aria-labelledby": "tab-talk" },
     dialog,
-    deployed ? h("form", { class: "talk-form", onsubmit: (e) => {
+    deployed ? h("form", { class: "composer", onsubmit: (e) => {
       e.preventDefault();
       const text = e.target.elements.text.value.trim();
       if (text) ask(text);
     } },
-      lines.length ? null : h("div", { class: "quick" }, quick.map((q) => h("button", { type: "button", class: "btn ghost small", onclick: () => ask(q) }, q))),
-      h("label", { class: "sr", for: "talk" }, `Your message to ${agent.name}`),
-      h("textarea", { id: "talk", class: "textarea", name: "text", maxlength: 8000, "data-keep": "talk", placeholder: `Ask ${agent.name} anything…`,
-        readonly: waiting || chat.clearing, "aria-busy": waiting || chat.clearing ? "true" : null,
-        onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); } } }),
-      h("div", { class: "foot-row" },
-        h("button", { class: `btn go ${waiting ? "loading" : ""}`, type: "submit", "aria-disabled": waiting ? "true" : null, "data-keep": "send" },
-          chat.sending ? "Sending…" : agent.busy ? `${agent.name} is working on it…` : "Send"),
-        lines.length ? h("button", { class: `btn ghost ${chat.clearing ? "loading" : ""}`, type: "button",
-          "aria-disabled": waiting || chat.clearing ? "true" : null, title: "Clears this chat and starts over", "data-keep": "new-chat",
-          onclick: () => newConversation(agent.id) }, chat.clearing ? "Starting over…" : "New conversation") : null)) : null,
+      lines.length ? null : h("div", { class: "quick" }, quick.map((q) => h("button", { type: "button", class: "chip-ask", onclick: () => ask(q) }, q))),
+      h("div", { class: "composer-box" },
+        h("label", { class: "sr", for: "talk" }, `Your message to ${agent.name}`),
+        h("textarea", { id: "talk", name: "text", rows: 1, maxlength: 8000, "data-keep": "talk", placeholder: `Message ${agent.name}`,
+          readonly: waiting || chat.clearing, "aria-busy": waiting || chat.clearing ? "true" : null, "aria-describedby": "talk-status",
+          oninput: (e) => fitComposer(e.target),
+          // On a phone Enter is a new line and the button sends, as in other messaging apps.
+          onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !touchScreen()) { e.preventDefault(); e.target.form.requestSubmit(); } } }),
+        h("button", { class: `send ${waiting ? "loading" : ""}`, type: "submit", "aria-disabled": waiting ? "true" : null, "data-keep": "send",
+          "aria-label": waiting ? status : `Send to ${agent.name}` }, svg(ICON.send))),
+      h("div", { class: "composer-meta" },
+        h("span", { id: "talk-status", role: "status" }, status || h("span", { class: "kbd-hint" }, "Enter to send, Shift+Enter for a new line")),
+        lines.length ? h("button", { class: "link-btn", type: "button", "aria-disabled": waiting || chat.clearing ? "true" : null,
+          title: "Clears this chat and starts over", "data-keep": "new-chat", onclick: () => newConversation(agent.id) }, "New conversation") : null)) : null,
   );
 }
 
-function renderLine(agent, line, chat) {
-  const face = line.role === "operator"
-    ? h("div", { class: "operator-face", "aria-hidden": "true" }, (line.by || session.email || "?").slice(0, 1).toUpperCase())
-    : agentSprite({ size: 40, eyes: line.role === "system" ? "dizzy" : line.done ? "square" : "happy", seed: agent.id });
-  const who = line.role === "operator" ? "You" : line.role === "system" ? "Crew Room" : agent.name;
-  const bubble = h("div", { class: `bubble ${line.role === "agent" && !line.done ? "typing" : ""}` },
-    line.text ? renderMarkdownLite(line.text) : line.role === "agent" ? h("span", { class: "hint" }, "Working on it") : "");
+const touchScreen = () => matchMedia("(pointer: coarse)").matches;
+
+// The message box grows with what is typed, up to a few lines, then scrolls.
+function fitComposer(field) {
+  field.style.height = "auto";
+  field.style.height = `${Math.min(field.scrollHeight, 168)}px`;
+}
+
+const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+
+// Messaging-app lines: yours on the right, the agent's on the left with its face on the
+// last bubble of a run, Crew Room notices in the middle.
+function renderLine(agent, line, chat, run) {
   const fresh = chat.ready && !chat.seen.has(line.key); // arrived since the chat opened
-  return h("div", { class: `line ${line.role} ${fresh ? "enter" : ""}`, dataset: { key: line.key } }, face, h("div", null, h("div", { class: "who-tag" }, who), bubble));
+  const base = { class: `line ${line.role} ${run.first ? "first" : ""} ${run.last ? "last" : ""} ${fresh ? "enter" : ""}`, dataset: { key: line.key } };
+  if (line.role === "system") return h("div", base, h("p", { class: "notice-line", role: "note" }, line.text));
+  const time = run.last && line.at ? h("time", { class: "stamp", datetime: new Date(line.at).toISOString() }, clock.format(line.at)) : null;
+  if (line.role === "operator") {
+    return h("div", base, h("div", { class: "col" }, h("div", { class: "bubble" }, h("span", { class: "sr" }, "You: "), renderMarkdownLite(line.text)), time));
+  }
+  const working = !line.done;
+  const face = run.last ? agentSprite({ size: 32, eyes: working ? "happy" : "square", seed: agent.id }) : h("span", { class: "face-gap", "aria-hidden": "true" });
+  const bubble = line.text
+    ? h("div", { class: `bubble ${working ? "typing" : ""}` }, h("span", { class: "sr" }, `${agent.name}: `), renderMarkdownLite(line.text))
+    : h("div", { class: "bubble dots", role: "status" }, h("span", { class: "sr" }, `${agent.name} is working on it`), h("i"), h("i"), h("i"));
+  return h("div", base, face, h("div", { class: "col" }, run.first ? h("div", { class: "who-tag", "aria-hidden": "true" }, agent.name) : null, bubble, time));
 }
 
 let chatTimer = null;
@@ -1375,7 +1404,7 @@ async function sendMessage(agentId, text) {
     await api("POST", `/api/agents/${agentId}/messages`, { text });
     agent.busy = true;
     const field = document.getElementById("talk");
-    if (field) field.value = ""; // kept until it was sent, so a failure loses nothing
+    if (field) { field.value = ""; fitComposer(field); } // kept until it was sent, so a failure loses nothing
   } catch (e) {
     report(e);
   } finally {
