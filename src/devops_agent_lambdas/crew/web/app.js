@@ -1320,7 +1320,7 @@ function renderActions() {
         ready ? h("div", { class: "steps" },
           h("div", null,
             h("strong", null, "1. Turn on your GitHub App's webhook"),
-            h("span", { class: "hint" }, "In GitHub, open your organization's Settings, then Developer settings, GitHub Apps, your app, and Edit. Under Webhook, tick Active and paste this Webhook URL:"),
+            h("span", { class: "hint" }, "In GitHub, open Settings (your organization's, or your own if the app is yours), then Developer settings, GitHub Apps, your app, and Edit. Under Webhook, tick Active and paste this Webhook URL:"),
             copyRow(s.url, "Copy the webhook URL"),
             secretStep(s)),
           h("div", null,
