@@ -40,6 +40,7 @@ ENDED = {
     "Investigation Timed Out": "TIMED_OUT",
     "Investigation Cancelled": "CANCELED",
 }
+DAY = 24 * 3600
 TERMINAL = {"COMPLETED", "FAILED", "TIMED_OUT", "CANCELED", "SKIPPED"}
 VERDICTS = {"FIX", "NO_CODE_FIX", "NEEDS_HUMAN"}
 
@@ -70,18 +71,19 @@ SAFE_TO_RAISE: dict[str, set[str]] = {
 SIZE_KEYS = {"instance_type", "instance_class", "node_type"}
 SIZE_VALUE = re.compile(r'^"(?P<family>(db\.|cache\.)?[a-z][a-z0-9-]*)\.(?P<size>nano|micro|small|medium|large|(?P<n>\d*)xlarge)"$')
 SIZE_RANK = {"nano": 1, "micro": 2, "small": 4, "medium": 8, "large": 16}
-
-
-def size_rank(match: "re.Match[str]") -> int:
-    if match["size"] in SIZE_RANK:
-        return SIZE_RANK[match["size"]]
-    return 32 * int(match["n"] or 1)
 NUMBER = re.compile(r'^("?)([1-9]\d{0,8})\1$')  # plain or quoted whole number, no leading zero
 SETTING = re.compile(r'^(?P<indent>[ \t]*)(?P<key>[a-z_][a-z0-9_]*)(?P<eq>[ \t]*=[ \t]*)'
                      r'(?P<value>(?:(?!//)[^#\n])*?)(?P<tail>[ \t]*(#.*|//.*)?)$')
 RESOURCE = re.compile(r'^resource\s+"([a-z0-9_]+)"\s+"[^"]*"\s*\{$')
 NESTED = re.compile(r'^([a-z_][a-z0-9_]*)\s*\{$')
 HAND_FIX = ["Read the change the agent suggests in the investigation and make it by hand."]
+
+
+def size_rank(match: "re.Match[str]") -> int:
+    if match["size"] in SIZE_RANK:
+        return SIZE_RANK[match["size"]]
+    return 32 * int(match["n"] or 1)
+
 
 _CLIENTS: dict[str, Any] = {}
 
@@ -117,6 +119,10 @@ class NoFix(Exception):
         super().__init__(message)
         self.todo = todo or []
         self.state = state
+
+
+class SweepIncomplete(Exception):
+    """Some open fixes could not be handled this hour; failing the run raises the fixer's errors alarm."""
 
 
 # --- reading the investigation --------------------------------------------------------------
@@ -719,17 +725,25 @@ def sweep_one(incident: dict[str, Any], now: int) -> int:
     try:
         task = client("devops").get_backlog_task(agentSpaceId=incident["agentSpaceId"], taskId=incident["sk"])["task"]
     except ClientError as exc:
-        if exc.response["Error"]["Code"] != "ResourceNotFoundException":
-            raise
-        give_up(incident, "investigation not found", "the investigation of this alarm is gone, so no fix was made.")
-        return 0
+        if exc.response["Error"]["Code"] == "ResourceNotFoundException":
+            give_up(incident, "investigation not found", "the investigation of this alarm is gone, so no fix was made.")
+            return 0
+        since = int(incident.get("unreadableSince", 0))
+        if not since:
+            incidents.update(incident["sk"], {"unreadableSince": now})
+        elif since < now - DAY:  # stop retrying it every hour; the error still fails this run
+            give_up(incident, "investigation could not be read",
+                    "we could not read the investigation of this alarm for a day, so no fix was made.")
+        raise
+    if incident.get("unreadableSince"):
+        incidents.update(incident["sk"], {"unreadableSince": 0})
     status = task.get("status", "")
     if status == "LINKED":
         give_up(incident, "joined to another investigation",
                 "this alarm was joined to another investigation, so no separate fix was made.")
         return 0
     if status not in TERMINAL:
-        if int(incident.get("createdAt", now)) < now - 24 * 3600:
+        if int(incident.get("createdAt", now)) < now - DAY:
             give_up(incident, "investigation never finished", "the investigation did not finish within a day.")
         return 0
     if task.get("executionId") and not incident.get("executionId"):
@@ -749,7 +763,10 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
         if source == "aws.cloudwatch" and ((event.get("detail") or {}).get("state") or {}).get("value") == "OK":
             return on_alarm_ok(event)
         if source == "aws.events" and kind == "Scheduled Event":
-            return sweep()
+            result = sweep()
+            if result["failed"]:
+                raise SweepIncomplete(f"{result['failed']} open fixes could not be handled this run")
+            return result
     except (ClientError, BotoCoreError):
         LOG.exception("fixer failed")
         raise

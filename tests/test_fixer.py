@@ -6,6 +6,7 @@ import json
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 
 from devops_agent_lambdas import fixer, incidents, slack
@@ -503,6 +504,45 @@ def test_one_broken_incident_does_not_stop_the_sweep(world, monkeypatch):
     monkeypatch.setattr(fixer, "fix", flaky)
     out = fixer.sweep()
     assert sorted(calls) == ["task-0", "task-1"] and out["failed"] == 1 and world["github"].pulls
+
+
+def unreadable(**kw):
+    raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetBacklogTask")
+
+
+def test_a_sweep_with_failures_fails_the_run_so_the_errors_alarm_fires(world):
+    world["agent"].get_backlog_task = unreadable
+    with pytest.raises(fixer.SweepIncomplete):
+        fixer.handler({"source": "aws.events", "detail-type": "Scheduled Event"})
+
+
+def test_an_unreadable_investigation_is_retried_for_a_day(world):
+    world["agent"].get_backlog_task = unreadable
+    out = fixer.sweep(now=1000 + 3600)
+    assert out["failed"] == 1 and world["store"].get(TASK)["state"] == "INVESTIGATING" and world["told"] == []
+    assert world["store"].get(TASK)["unreadableSince"] == 1000 + 3600
+
+
+def test_one_error_on_an_old_investigation_is_retried_not_given_up(world):
+    world["agent"].get_backlog_task = unreadable
+    out = fixer.sweep(now=1000 + 25 * 3600)
+    assert out["failed"] == 1 and world["store"].get(TASK)["state"] == "INVESTIGATING" and world["told"] == []
+
+
+def test_an_investigation_unreadable_for_a_day_is_given_up_and_still_counted_as_failed(world):
+    world["agent"].get_backlog_task = unreadable
+    fixer.sweep(now=1000 + 3600)
+    out = fixer.sweep(now=1000 + 3600 + fixer.DAY + 1)
+    assert out["failed"] == 1 and world["store"].get(TASK)["state"] == "NEEDS_YOU"
+    assert "could not read the investigation" in world["told"][0]["headline"]
+
+
+def test_a_successful_read_resets_the_unreadable_day(world):
+    world["agent"].get_backlog_task = unreadable
+    fixer.sweep(now=1000 + 3600)
+    world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "IN_PROGRESS"}}
+    fixer.sweep(now=1000 + 7200)
+    assert world["store"].get(TASK)["unreadableSince"] == 0
 
 
 def test_a_linked_investigation_is_explained(world):

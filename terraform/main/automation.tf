@@ -1,7 +1,7 @@
 # -----------------------------------------------------------------------------
 # Serverless automation around the agent:
 #   alarm -> EventBridge -> Lambda "alarm-trigger" -> DevOps Agent investigation
-#   daily schedule -> Lambda "usage-guard" -> CloudWatch metrics -> alarm -> SNS
+#   hourly schedule -> Lambda "usage-guard" -> CloudWatch metrics -> alarms -> SNS
 # Failures land in an SQS dead-letter queue and raise an alarm on the topic.
 # -----------------------------------------------------------------------------
 
@@ -15,6 +15,14 @@ locals {
   lambda_runtime   = "python3.13"
   usage_namespace  = "DevOpsAgent/Usage"
   smoke_alarm_name = "${var.alarm_name_prefixes[0]}${local.name_prefix}-smoke-test"
+  # Usage types billed per agent hour: investigations, evaluations and chats
+  # (the crew room and the fixer's questions are chats).
+  billed_usage = {
+    investigations = "InvestigationHours"
+    evaluations    = "EvaluationHours"
+    chats          = "OnDemandHours"
+  }
+  usage_limits = ["InvestigationHours", "EvaluationHours", "SystemLearningHours", "OnDemandHours"]
 }
 
 # --- Alerts -----------------------------------------------------------------------
@@ -235,9 +243,10 @@ resource "aws_lambda_function_event_invoke_config" "alarm_trigger" {
 resource "aws_cloudwatch_event_rule" "alarm_state" {
   name        = "${local.name_prefix}-alarm-to-investigation"
   state       = "ENABLED"
-  description = var.crew_enabled ? "Any alarm entering ALARM; the Lambda passes those of a project to its agent" : "Symptom alarms entering ALARM start an AWS DevOps Agent investigation"
-  # Crew room on: every alarm, of any kind; the Lambda keeps only those that belong
-  # to a project (tag devops-agent-repo) and ignores the rest of the account.
+  description = var.crew_enabled ? "Any alarm entering ALARM; the Lambda passes those of a project to its agent, and symptom alarms to the main Agent Space" : "Symptom alarms entering ALARM start an AWS DevOps Agent investigation"
+  # Crew room on: every alarm, of any kind. The Lambda sends one of a project (tag
+  # devops-agent-repo) to its agent, any other symptom alarm to the main Agent
+  # Space, and ignores the rest of the account.
   event_pattern = var.crew_enabled ? jsonencode({
     source        = ["aws.cloudwatch"]
     "detail-type" = ["CloudWatch Alarm State Change"]
@@ -391,9 +400,70 @@ resource "aws_cloudwatch_metric_alarm" "investigation_hours" {
   alarm_actions       = [aws_sns_topic.alerts.arn]
 }
 
+resource "aws_cloudwatch_metric_alarm" "agent_hours" {
+  alarm_name          = "${local.name_prefix}-agent-hours"
+  alarm_description   = "Billed AWS DevOps Agent hours this month (investigations, evaluations and chats together) reached ${var.monthly_agent_hours_alert} (about USD 30 per hour)."
+  evaluation_periods  = 1
+  threshold           = var.monthly_agent_hours_alert
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+
+  metric_query {
+    id          = "total"
+    label       = "Billed agent hours this month"
+    expression  = "SUM([${join(", ", [for id in keys(local.billed_usage) : "FILL(${id}, 0)"])}])"
+    return_data = true
+  }
+  dynamic "metric_query" {
+    for_each = local.billed_usage
+    content {
+      id = metric_query.key
+      metric {
+        namespace   = local.usage_namespace
+        metric_name = metric_query.value
+        dimensions  = { Deployment = local.name_prefix }
+        stat        = "Maximum"
+        period      = 3600
+      }
+    }
+  }
+}
+
+# The account's own limits per usage type: past them the agent stops working.
+resource "aws_cloudwatch_metric_alarm" "usage_limit" {
+  alarm_name          = "${local.name_prefix}-usage-limit"
+  alarm_description   = "One AWS DevOps Agent usage type is at ${var.usage_limit_alert_percent}% or more of the account's monthly limit; past 100% the agent stops until next month or a raised quota."
+  evaluation_periods  = 1
+  threshold           = var.usage_limit_alert_percent
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+
+  metric_query {
+    id          = "highest"
+    label       = "Highest percent of a monthly limit"
+    expression  = "MAX([${join(", ", [for i in range(length(local.usage_limits)) : "FILL(p${i}, 0)"])}])"
+    return_data = true
+  }
+  dynamic "metric_query" {
+    for_each = local.usage_limits
+    content {
+      id = "p${metric_query.key}"
+      metric {
+        namespace   = local.usage_namespace
+        metric_name = "${metric_query.value}PercentOfLimit"
+        dimensions  = { Deployment = local.name_prefix }
+        stat        = "Maximum"
+        period      = 3600
+      }
+    }
+  }
+}
+
 resource "aws_cloudwatch_metric_alarm" "automation_failures" {
   alarm_name          = "${local.name_prefix}-automation-failures"
-  alarm_description   = "An alarm could not start an AWS DevOps Agent investigation (see the dead-letter queue and Lambda logs)."
+  alarm_description   = "An event for this project's automation (alarm routing, usage, disk or code fixes) failed every retry and is in the dead-letter queue ${aws_sqs_queue.dlq.name}."
   namespace           = "AWS/SQS"
   metric_name         = "ApproximateNumberOfMessagesVisible"
   dimensions          = { QueueName = aws_sqs_queue.dlq.name }

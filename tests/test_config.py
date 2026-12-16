@@ -234,3 +234,10 @@ def test_disk_remediation_needs_a_contact_and_renders():
     out = c.render_tfvars(cfg, resolve_github=False)
     assert out["disk_remediation_enabled"] is True and out["owner_contacts"] == ["payments=pay@acme.se"]
     assert out["disk_max_gib"] == 500 and out["disk_grow_percent"] == 50 and out["first_contact_emails"] == ["ops@acme.se"]
+
+
+def test_slack_without_the_crew_room_is_flagged():
+    slack_only = c.load(env(SLACK_TEAM_ID="T0123ABCD9"))
+    assert any("SLACK_TEAM_ID is ignored unless CREW_ENABLED=true" in w for w in slack_only.warnings)
+    with_crew = c.load(env(SLACK_TEAM_ID="T0123ABCD9", CREW_ENABLED="true", CREW_ADMIN_EMAILS="ops@acme.se"))
+    assert not any("SLACK_TEAM_ID" in w for w in with_crew.warnings)

@@ -281,6 +281,9 @@ def load(env: dict[str, str]) -> Config:
         errors.append("CODE_FIXES_ENABLED: needs CREW_ENABLED=true (fixes are made by the agent on each repository)")
     if values["CODE_FIXES_ENABLED"] and not values["GITHUB_OWNER"]:
         errors.append("CODE_FIXES_ENABLED: set GITHUB_OWNER (the organization or user that owns the repositories)")
+    if values["SLACK_TEAM_ID"] and not values["CREW_ENABLED"]:
+        warnings.append("SLACK_TEAM_ID is ignored unless CREW_ENABLED=true "
+                        "(owner channels are set per repository in the crew room)")
     if values["CODE_FIX_AUTO_MERGE"] and not values["CODE_FIXES_ENABLED"]:
         warnings.append("CODE_FIX_AUTO_MERGE is ignored unless CODE_FIXES_ENABLED=true")
     if not 10 <= values["DISK_GROW_PERCENT"] <= 200:

@@ -165,6 +165,7 @@ def test_success_message_says_what_was_done(aws, sent):
     owner, subject, body = sent[0]
     assert owner == "" and subject.startswith("Disk grown")
     assert "100 -> 150 GiB" in body and "62% used" in body and "still being copied" in body
+    assert "set its size to 150 GiB" in body and "volume_size" in body  # the owner's Terraform must follow
 
 
 def test_untagged_volume_is_left_alone_and_owner_told(aws, sent):
@@ -212,7 +213,9 @@ def test_grow_document_failure_after_resize_says_what_is_left(aws, sent):
     owner, subject, body = sent[0]
     assert "resized, file system not grown" in subject
     assert "resized to 150 GiB" in body and "snap-1" in body and "xfs_growfs -d /data" in body
-    assert "tag it" not in body
+    assert "tag it" not in body and "set its size to 150 GiB" in body
+    todo = body.split("What to do now:\n", 1)[1]
+    assert todo.startswith("- Finish on the server:\n    sudo xfs_growfs -d /data\n- If this disk is defined in Terraform")
 
 
 def test_unchanged_size_is_not_reported_as_grown(aws, sent):
@@ -267,6 +270,20 @@ def test_grown_disk_is_reported_fixed_to_the_projects_channel(aws, sent, slack_s
     assert msg["repo"] == "orders-service" and msg["kind"] == "fixed"
     assert "from 100 GB to 150 GB" in msg["text"] and "62% full" in msg["text"] and "snap-1" in msg["text"]
     assert msg["thread"].startswith("alarm-")
+    assert len(msg["todo"]) == 1 and "set its size to 150 GB" in msg["todo"][0] and "deploy fails" in msg["todo"][0]
+
+
+def test_an_aws_error_during_the_resize_tells_the_owner_once_and_fails_the_run(aws, sent):
+    expect_up_to_decision(aws)
+    aws["ec2"].add_response("create_snapshot", {"SnapshotId": "snap-1", "State": "pending"},
+                            {"VolumeId": VOLUME, "Description": ANY, "TagSpecifications": ANY})
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "pending"}]}, {"SnapshotIds": ["snap-1"]})
+    aws["ec2"].add_client_error("modify_volume", "UnauthorizedOperation", "not allowed")
+    with pytest.raises(dr.ClientError):
+        run()
+    assert len(sent) == 1
+    _, subject, body = sent[0]
+    assert "automatic fix failed" in subject and "UnauthorizedOperation" in body and "snap-1" in body
 
 
 def test_disk_that_could_not_be_grown_asks_the_owner_to_act(aws, sent, slack_sent):
@@ -330,7 +347,7 @@ def test_no_agent_means_no_claim_that_one_is_looking(aws, sent, slack_sent, monk
 
 def test_the_alarms_own_project_tag_wins_like_in_the_alarm_router(aws, sent, slack_sent, monkeypatch):
     monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
-    monkeypatch.setattr(dr.projects, "_alarm_repo", lambda arn: "orders-service" if arn.endswith(":alarm:symptom-orders-disk") else "")
+    monkeypatch.setattr(dr.projects, "alarm_repo", lambda arn: "orders-service" if arn.endswith(":alarm:symptom-orders-disk") else "")
     expect_up_to_decision(aws, vol_tags={"devops-agent-repo": "other-repo"})
     evt = event()
     evt["resources"] = ["arn:aws:cloudwatch:eu-north-1:123456789012:alarm:symptom-orders-disk"]
@@ -342,7 +359,7 @@ def test_an_early_stop_still_reaches_the_alarms_project(sent, slack_sent, monkey
     # A metric-math alarm stops before any instance or volume is read: only the
     # alarm's own tag says which project it is, and that must be enough.
     monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
-    monkeypatch.setattr(dr.projects, "_alarm_repo", lambda arn: "orders-service")
+    monkeypatch.setattr(dr.projects, "alarm_repo", lambda arn: "orders-service")
     evt = event()
     evt["resources"] = ["arn:aws:cloudwatch:eu-north-1:123456789012:alarm:symptom-orders-disk"]
     evt["detail"]["configuration"]["metrics"].append({"id": "e1", "expression": "MAX(METRICS())", "returnData": True})

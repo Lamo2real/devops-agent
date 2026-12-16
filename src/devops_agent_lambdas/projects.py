@@ -5,9 +5,10 @@ the tag devops-agent-repo=<repository name> (Terraform default_tags), alarms
 included. An alarm belongs to a project when:
 
 1. the alarm itself has the tag, or
-2. a resource the alarm watches (from its metric dimensions: instance, volume,
-   database, function, table, queue, topic, bucket, load balancer, cluster...)
-   has it, and all such resources agree on one repository.
+2. a resource the alarm watches (from its metric dimensions: instance, Auto
+   Scaling group, volume, database, function, table, queue, topic, bucket, HTTP
+   API, stream, search domain, load balancer, cluster...) has it, and all such
+   resources agree on one repository.
 
 Anything else is not in a project, and no agent acts on it. The agent for a
 project is the one agent the crew room put on that repository (one agent per
@@ -86,6 +87,12 @@ def _arns_for(dims: dict[str, str], partition: str, region: str, account: str) -
         add(f"{base}:elasticache:{region}:{account}:cluster:{dims['CacheClusterId']}")
     if dims.get("StateMachineArn"):
         add(dims["StateMachineArn"])
+    if dims.get("ApiId"):  # HTTP and WebSocket APIs; REST APIs are named, not identified, in metrics
+        add(f"{base}:apigateway:{region}::/apis/{dims['ApiId']}")
+    if dims.get("StreamName"):
+        add(f"{base}:kinesis:{region}:{account}:stream/{dims['StreamName']}")
+    if dims.get("DomainName") and dims.get("ClientId"):  # OpenSearch: ClientId is the account
+        add(f"{base}:es:{region}:{dims['ClientId']}:domain/{dims['DomainName']}")
     for key, kind in (("TargetGroup", "targetgroup"), ("LoadBalancer", "loadbalancer")):
         if dims.get(key):  # app/name/id, net/name/id, targetgroup/name/id
             value = dims[key]
@@ -101,15 +108,19 @@ def _arns_for(dims: dict[str, str], partition: str, region: str, account: str) -
     return out, parents
 
 
+def _dimensions(alarm: dict[str, Any]) -> list[dict[str, str]]:
+    return [{k: str(v) for k, v in (((m.get("metricStat") or {}).get("metric") or {}).get("dimensions") or {}).items()}
+            for m in alarm.get("metrics") or []]
+
+
 def resource_arns(alarm: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(resources the alarm watches, their shared parents), at most MAX_ARNS each."""
     parts = alarm["arn"].split(":")
     partition = parts[1] if len(parts) > 1 and parts[1] else "aws"
     own: list[str] = []
     parents: list[str] = []
-    for metric in alarm.get("metrics") or []:
-        dims = ((metric.get("metricStat") or {}).get("metric") or {}).get("dimensions") or {}
-        found, up = _arns_for({k: str(v) for k, v in dims.items()}, partition, alarm["region"], alarm["account"])
+    for dims in _dimensions(alarm):
+        found, up = _arns_for(dims, partition, alarm["region"], alarm["account"])
         own += [a for a in found if a not in own]
         parents += [a for a in up if a not in parents and a not in own]
     return own[:MAX_ARNS], parents[:MAX_ARNS]
@@ -117,7 +128,7 @@ def resource_arns(alarm: dict[str, Any]) -> tuple[list[str], list[str]]:
 
 # --- resources -> project ---------------------------------------------------------------
 
-def _alarm_repo(alarm_arn: str) -> str:
+def alarm_repo(alarm_arn: str) -> str:
     try:
         tags = client("cloudwatch").list_tags_for_resource(ResourceARN=alarm_arn).get("Tags", [])
     except ClientError as exc:
@@ -144,14 +155,38 @@ def _resource_repos(arns: list[str]) -> set[str]:
         kwargs["PaginationToken"] = token
 
 
+def scaling_groups(alarm: dict[str, Any]) -> list[str]:
+    return sorted({d["AutoScalingGroupName"] for d in _dimensions(alarm) if d.get("AutoScalingGroupName")})
+
+
+def _scaling_group_repos(names: list[str]) -> set[str]:
+    """An Auto Scaling group's ARN holds a generated id, so the groups with the
+    project tag are listed and matched by name."""
+    if not names:
+        return set()
+    repos: set[str] = set()
+    kwargs: dict[str, Any] = {"ResourceTypeFilters": ["autoscaling:autoScalingGroup"], "TagFilters": [{"Key": tag_key()}]}
+    while True:
+        page = client("resourcegroupstaggingapi").get_resources(**kwargs)
+        for item in page.get("ResourceTagMappingList", []):
+            if item.get("ResourceARN", "").rsplit("autoScalingGroupName/", 1)[-1] in names:
+                repos |= {t["Value"].strip() for t in item.get("Tags", [])
+                          if t.get("Key") == tag_key() and t.get("Value", "").strip()}
+        token = page.get("PaginationToken")
+        if not token:
+            return repos
+        kwargs["PaginationToken"] = token
+
+
 def project_of(alarm: dict[str, Any]) -> tuple[str, str]:
     """(repository, how it was found), or ("", why not)."""
-    repo = _alarm_repo(alarm["arn"])
+    repo = alarm_repo(alarm["arn"])
     if repo:
         return repo, "alarm tag"
     own, parents = resource_arns(alarm)
-    arns = own + parents
-    repos = _resource_repos(own)
+    groups = scaling_groups(alarm)
+    arns = own + parents + groups
+    repos = _resource_repos(own) | _scaling_group_repos(groups)
     if not repos:  # the resource has no tag: its cluster or load balancer may say
         repos = _resource_repos(parents)
     if len(repos) == 1:

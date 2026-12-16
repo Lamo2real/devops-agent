@@ -199,6 +199,12 @@ data "aws_iam_policy_document" "disk" {
     actions   = ["sns:Publish"]
     resources = [aws_sns_topic.owners[0].arn]
   }
+  # Failure destination: a run that dies is reported to the operators.
+  statement {
+    sid       = "ReportFailures"
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.alerts.arn]
+  }
   # The repository's owner channel in Slack, found on the crew board.
   dynamic "statement" {
     for_each = local.slack_count == 1 ? [1] : []
@@ -276,9 +282,9 @@ resource "aws_lambda_function" "disk" {
   depends_on = [aws_iam_role_policy.disk, aws_cloudwatch_log_group.disk]
 }
 
-# Never retried: a second run could resize twice. A run that dies anyway (it
-# should not: every wait is capped by the time left) still reaches the first
-# contacts through the owners topic, and raises the alarm below.
+# Never retried: a second run could resize twice. The owners hear about every
+# failure from the function itself, in plain words; the raw failure record goes
+# to the operators' alerts topic, next to the errors alarm below.
 resource "aws_lambda_function_event_invoke_config" "disk" {
   count                        = local.disk_count
   function_name                = aws_lambda_function.disk[0].function_name
@@ -286,7 +292,7 @@ resource "aws_lambda_function_event_invoke_config" "disk" {
   maximum_event_age_in_seconds = 3600
   destination_config {
     on_failure {
-      destination = aws_sns_topic.owners[0].arn
+      destination = aws_sns_topic.alerts.arn
     }
   }
 }

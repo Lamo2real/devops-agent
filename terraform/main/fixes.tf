@@ -73,11 +73,6 @@ data "aws_iam_policy_document" "fixer" {
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.fixer[0].arn}:*"]
   }
-  statement {
-    sid       = "DeadLetters"
-    actions   = ["sqs:SendMessage"]
-    resources = [aws_sqs_queue.dlq.arn]
-  }
 }
 
 resource "aws_iam_role_policy" "fixer" {
@@ -119,14 +114,11 @@ resource "aws_lambda_function" "fixer" {
     }
   }
 
-  dead_letter_config {
-    target_arn = aws_sqs_queue.dlq.arn
-  }
-
   depends_on = [aws_iam_role_policy.fixer, aws_cloudwatch_log_group.fixer]
 }
 
-# One try per event: a cut-off run is picked up by the hourly sweep, not run twice at once.
+# One try per event and no dead-letter queue: the hourly sweep picks up any failed or cut-off
+# run, and a failure shows on the fixer's own errors alarm, not on the automation one.
 resource "aws_lambda_function_event_invoke_config" "fixer" {
   count                        = local.fixes_count
   function_name                = aws_lambda_function.fixer[0].function_name
@@ -170,9 +162,11 @@ resource "aws_cloudwatch_event_rule" "fixer_sweep" {
 
 locals {
   fixer_rules = {
-    investigations = one(aws_cloudwatch_event_rule.fixer_investigations[*])
-    alarm_ok       = one(aws_cloudwatch_event_rule.fixer_alarm_ok[*])
-    sweep          = one(aws_cloudwatch_event_rule.fixer_sweep[*])
+    for key, rule in {
+      investigations = aws_cloudwatch_event_rule.fixer_investigations
+      alarm_ok       = aws_cloudwatch_event_rule.fixer_alarm_ok
+      sweep          = aws_cloudwatch_event_rule.fixer_sweep
+    } : key => { name = one(rule[*].name), arn = one(rule[*].arn) }
   }
 }
 
@@ -196,4 +190,21 @@ resource "aws_lambda_permission" "fixer" {
   function_name = aws_lambda_function.fixer[0].function_name
   principal     = "events.amazonaws.com"
   source_arn    = local.fixer_rules[each.key].arn
+}
+
+# Covers both a crashed run and an hourly sweep that could not handle every open fix.
+resource "aws_cloudwatch_metric_alarm" "fixer_errors" {
+  count               = local.fixes_count
+  alarm_name          = "${local.fixer_name}-errors"
+  alarm_description   = "The fixer failed: an investigation may not get its fix pull request, or a merged fix may not be reported."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.fixer[0].function_name }
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
 }

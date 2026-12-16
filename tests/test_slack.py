@@ -44,6 +44,14 @@ def test_three_kinds_read_plainly():
     assert "nextSteps" not in fixed["content"]
 
 
+def test_a_fix_with_something_left_to_tidy_up_lists_it():
+    msg = slack.message(slack.FIXED, "orders-service", "made it bigger.", ["*What we did:* y"],
+                        ["Set the disk size to 150 GB in Terraform."], mention="U0456EFGH7")
+    assert msg["content"]["title"].startswith(":white_check_mark: Fixed")
+    assert "nothing." not in msg["content"]["description"] and "<@U0456EFGH7>" in msg["content"]["description"]
+    assert msg["content"]["nextSteps"] == ["Set the disk size to 150 GB in Terraform."]
+
+
 def test_limits_are_respected():
     msg = slack.message(slack.NEEDS_YOU, "r" * 300, "h", ["x" * 9000], ["s" * 500] * 20)
     assert len(msg["content"]["title"]) <= 250 and len(msg["content"]["description"]) <= 8000
@@ -137,12 +145,20 @@ def test_existing_channel_configuration_is_reused(setup_clients):
 def test_setup_failure_explains_what_to_check(setup_clients):
     setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": []}, {})
     setup_clients.add_client_error("create_slack_channel_configuration", "InvalidRequestException", "workspace not authorized")
-    with pytest.raises(slack.SlackSetupError, match="authorized the workspace"):
+    with pytest.raises(slack.SlackSetupError, match="connected the workspace to Amazon Q"):
         slack.ensure_channel("C0123ABCD9", ENV)
 
 
+def test_setup_errors_leave_aws_codes_out_of_the_message(setup_clients):
+    setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": []}, {})
+    setup_clients.add_client_error("create_slack_channel_configuration", "InvalidRequestException", "workspace not authorized")
+    with pytest.raises(slack.SlackSetupError) as exc:
+        slack.ensure_channel("C0123ABCD9", ENV)
+    assert "InvalidRequestException" not in str(exc.value) and "not authorized" not in str(exc.value)
+
+
 def test_no_workspace_id_means_slack_is_not_connected():
-    with pytest.raises(slack.SlackSetupError, match="SLACK_TEAM_ID"):
+    with pytest.raises(slack.SlackSetupError, match="not connected to this crew room yet"):
         slack.ensure_channel("C0123ABCD9", {**ENV, "SLACK_TEAM_ID": ""})
 
 
@@ -151,7 +167,7 @@ def test_missing_bootstrap_rights_are_explained(monkeypatch):
     monkeypatch.setattr(slack, "_CLIENTS", {"sns": sns})
     with Stubber(sns) as s:
         s.add_client_error("create_topic", "AuthorizationError", "not allowed")
-        with pytest.raises(slack.SlackSetupError, match="bootstrap again"):
+        with pytest.raises(slack.SlackSetupError, match="not allowed to set up Slack yet"):
             slack.ensure_channel("C0123ABCD9", ENV)
 
 

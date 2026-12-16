@@ -319,6 +319,14 @@ def grow(alarm: dict[str, Any], volume: dict[str, Any], target: int, report: dic
 
 # --- notifying -----------------------------------------------------------------------------
 
+def size_in_code(size: str) -> str:
+    """The resize happened outside the owner's infrastructure code, which still has the old size.
+    size carries its unit: GiB in the e-mails, GB in Slack, as each says everywhere else."""
+    return (f"If this disk is defined in Terraform, set its size to {size} there: `size` on the aws_ebs_volume, "
+            "or `volume_size` in the server's root_block_device or ebs_block_device. Otherwise the next deploy "
+            "tries to make the disk smaller again, which AWS does not allow, and the deploy fails.")
+
+
 def tell_slack(alarm: dict[str, Any], repo: str, kind: str, headline: str, what: list[str],
                todo: list[str] | None = None) -> None:
     """The same news for the repository's owner channel, in plain words (step 2)."""
@@ -328,9 +336,10 @@ def tell_slack(alarm: dict[str, Any], repo: str, kind: str, headline: str, what:
                                                  alarm.get("since", "")))
 
 
-def grown_message(alarm: dict[str, Any], repo: str, volume: dict[str, Any], value: int,
+def grown_message(alarm: dict[str, Any], repo: str, volume: dict[str, Any], value: int | str,
                   progress: dict[str, Any], after: dict[str, str] | None) -> None:
-    """Slack: the disk is bigger and in use. Says plainly when there is no backup."""
+    """Slack: the disk is bigger and in use. Says plainly when there is no backup, and
+    that the size in the owner's Terraform must follow."""
     state = progress.get("snapshot_state")
     if state == "error":
         backup = (f"The backup copy ({progress.get('snapshot', '?')}) failed after the resize, so there is "
@@ -343,7 +352,8 @@ def grown_message(alarm: dict[str, Any], repo: str, volume: dict[str, Any], valu
     ]
     if after and after.get("used_pct"):
         what.append(f"*Now:* {after['used_pct']} full.")
-    tell_slack(alarm, repo, slack.FIXED, f"the disk on server {alarm['instance']} was almost full, so we made it bigger.", what)
+    tell_slack(alarm, repo, slack.FIXED, f"the disk on server {alarm['instance']} was almost full, so we made it bigger.", what,
+               [size_in_code(f"{value} GB")])
 
 
 def alarm_repo(alarm: dict[str, Any]) -> str:
@@ -351,7 +361,7 @@ def alarm_repo(alarm: dict[str, Any]) -> str:
     if not alarm.get("arn") or not os.environ.get("CREW_TABLE_NAME"):
         return ""
     try:
-        return projects._alarm_repo(alarm["arn"])
+        return projects.alarm_repo(alarm["arn"])
     except Exception:  # noqa: BLE001 - only decides where the Slack message goes
         LOG.warning("could not read the tags of %s", alarm["arn"], exc_info=True)
         return ""
@@ -361,6 +371,7 @@ def has_agent(repo: str) -> bool:
     try:
         return bool(repo and projects.agent_for(repo))
     except Exception:  # noqa: BLE001 - only changes one sentence of the message
+        LOG.warning("could not look up the agent on %s", repo, exc_info=True)
         return False
 
 
@@ -391,16 +402,12 @@ def summary_lines(alarm: dict[str, Any], report: dict[str, str], volume: dict[st
     return lines
 
 
-def half_done_lines(progress: dict[str, Any], alarm: dict[str, Any], report: dict[str, str]) -> list[str]:
-    """The volume was resized but the file system step did not finish."""
+def finish_commands(alarm: dict[str, Any], report: dict[str, str]) -> list[str]:
+    """What is left on the server when the volume was resized but the file system step did not finish."""
     fs = report.get("fstype", "")
     tool = f"xfs_growfs -d {alarm['path']}" if fs == "xfs" else f"resize2fs {report.get('source', '<device>')}"
-    lines = [f"Done:      volume resized to {progress['resized_to']} GiB; safety snapshot {progress.get('snapshot', '?')}",
-             "To finish by hand on the server:"]
-    if report.get("layout") == "part":
-        lines.append(f"  sudo growpart /dev/{report.get('disk', '<disk>')} <partition number>")
-    lines.append(f"  sudo {tool}")
-    return lines
+    commands = [f"sudo growpart /dev/{report.get('disk', '<disk>')} <partition number>"] if report.get("layout") == "part" else []
+    return [*commands, f"sudo {tool}"]
 
 
 # --- entry point -------------------------------------------------------------------------------
@@ -460,8 +467,10 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
             f"Done:      volume {volume['Size']} -> {value} GiB, partition and file system grown",
             f"Snapshot:  {progress['snapshot']}{snapshot_note}",
             f"Now:       {after.get('used_pct', '?')} used of {_gib(after.get('size_kb', ''))}", "",
-            "Still worth checking: why the disk filled up. The AWS DevOps Agent investigation for this alarm looks into it.",
-            "Delete the snapshot once you no longer need it (it is billed while it exists).",
+            "What to do now:",
+            f"- {size_in_code(f'{value} GiB')}",
+            "- Check why the disk filled up. The AWS DevOps Agent investigation for this alarm looks into it.",
+            "- Delete the snapshot once you no longer need it (it is billed while it exists).",
         ])
         return {"action": "grown", "volume": volume["VolumeId"], "size": value, "snapshot": progress["snapshot"]}
     except (Stop, ClientError, BotoCoreError) as exc:
@@ -471,18 +480,20 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
         else:
             LOG.info("disk not grown: %s", exc)
         reason = str(exc)
+        size = progress.get("resized_to", "?")
         if progress.get("fs_grown"):
             # The fix worked; only something after it failed (snapshot check, or the e-mail
             # itself). Report it as grown and do not raise: a retry must not grow it again.
             if not progress.get("told_slack"):
-                grown_message(alarm, repo, volume or {"Size": "?"}, progress.get("resized_to", "?"), progress, None)
+                grown_message(alarm, repo, volume or {"Size": "?"}, size, progress, None)
             if not progress.get("emailing"):
                 try:
                     notify(cfg, owner, f"Disk grown on {where}", [
                         "The disk was running out of space. The agent grew it; no data was moved or deleted.", "",
                         *summary_lines(alarm, report, volume), "",
-                        f"Done:      volume resized to {progress.get('resized_to', '?')} GiB, partition and file system grown",
-                        f"Snapshot:  {progress.get('snapshot', '?')} (its state could not be read: {reason})",
+                        f"Done:      volume resized to {size} GiB, partition and file system grown",
+                        f"Snapshot:  {progress.get('snapshot', '?')} (its state could not be read: {reason})", "",
+                        f"What to do now: {size_in_code(f'{size} GiB')}",
                     ])
                 except (ClientError, BotoCoreError):
                     LOG.exception("could not e-mail the owner")
@@ -493,13 +504,18 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
                 "A disk was running out of space. The agent resized the volume, but could not finish growing the file system.", "",
                 f"Why:       {reason}", "",
                 *summary_lines(alarm, report, volume), "",
-                *half_done_lines(progress, alarm, report),
+                f"Done:      volume resized to {size} GiB; safety snapshot {progress.get('snapshot', '?')}", "",
+                "What to do now:",
+                "- Finish on the server:",
+                *(f"    {command}" for command in finish_commands(alarm, report)),
+                f"- {size_in_code(f'{size} GiB')}",
             ])
             tell_slack(alarm, repo, slack.NEEDS_YOU, f"the disk on server {alarm['instance']} was made bigger, but the last step failed.", [
                 f"*What was wrong:* the disk at {alarm['path']} was almost full.",
-                f"*What we did:* made the disk {progress['resized_to']} GB (backup copy {progress.get('snapshot', '?')} first).",
+                f"*What we did:* made the disk {size} GB (backup copy {progress.get('snapshot', '?')} first).",
                 f"*What failed:* the server does not use the new space yet. {reason}",
-            ], [line.strip() for line in half_done_lines(progress, alarm, report)[1:]])
+            ], ["Finish on the server: " + ", then ".join(f"`{c}`" for c in finish_commands(alarm, report)),
+                size_in_code(f"{size} GB")])
         else:
             snap = f"A safety snapshot {progress['snapshot']} was taken; the volume itself was not changed." if progress.get("snapshot") else "Nothing was changed."
             advice = []

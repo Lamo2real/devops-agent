@@ -25,12 +25,16 @@ PREFIX="$(cfg NAME_PREFIX)"
 REGION="$(cfg AWS_REGION)"
 ACCOUNT="$(cfg AWS_ACCOUNT_ID)"
 CREW_SPACES=()
+UNREAD=()  # made by the app, but their tags could not be read: left in place, named before the prompt
 if ids=$(aws devops-agent list-agent-spaces --region "$REGION" --query 'agentSpaces[].agentSpaceId' --output text); then
   for id in $ids; do
     [[ "$id" == "None" ]] && continue
-    tag=$(aws devops-agent list-tags-for-resource --region "$REGION" \
-      --resource-arn "arn:aws:aidevops:$REGION:$ACCOUNT:agentspace/$id" \
-      --query 'tags."devops-agent-crew"' --output text 2>/dev/null || true)
+    arn="arn:aws:aidevops:$REGION:$ACCOUNT:agentspace/$id"
+    if ! tag=$(aws devops-agent list-tags-for-resource --region "$REGION" --resource-arn "$arn" \
+        --query 'tags."devops-agent-crew"' --output text); then
+      UNREAD+=("$arn (delete it in the AWS DevOps Agent console if it is a crew room agent)")
+      continue
+    fi
     [[ "$tag" == "$PREFIX" ]] && CREW_SPACES+=("$id")
   done
 elif [[ "$(cfg CREW_ENABLED)" == "true" ]]; then
@@ -39,10 +43,53 @@ else
   warn "cannot list Agent Spaces; skipping the crew room check (CREW_ENABLED is off)"
 fi
 
+# Slack owner channels set up in the crew room are an SNS topic <prefix>-slack-<channel>
+# and an Amazon Q channel configuration (tag devops-agent-crew=<prefix>), both made by
+# the app. The configurations use the Slack role Terraform is about to delete.
+CHATBOT_REGION="us-east-2"  # keep in step with CHATBOT_REGION in src/devops_agent_lambdas/slack.py
+SLACK_CONFIGS=()
+SLACK_TOPICS=()
+slack_missing() {
+  if [[ "$(cfg CREW_ENABLED)" == "true" && -n "$(cfg SLACK_TEAM_ID)" ]]; then
+    die "cannot list $1 (update the AWS CLI or check permissions); the crew room's Slack channels would be left behind"
+  fi
+  warn "cannot list $1; skipping the Slack check (Slack is not set up)"
+}
+if configs=$(aws chatbot describe-slack-channel-configurations --region "$CHATBOT_REGION" \
+    --query "SlackChannelConfigurations[?starts_with(ConfigurationName, '$PREFIX-')].ChatConfigurationArn" --output text); then
+  for arn in $configs; do
+    [[ "$arn" == "None" ]] && continue
+    if ! tag=$(aws chatbot list-tags-for-resource --region "$CHATBOT_REGION" --resource-arn "$arn" \
+        --query "Tags[?TagKey=='devops-agent-crew'].TagValue | [0]" --output text); then
+      UNREAD+=("$arn (remove it in Amazon Q Developer in chat applications)")
+      continue
+    fi
+    [[ "$tag" == "$PREFIX" ]] && SLACK_CONFIGS+=("$arn")
+  done
+else
+  slack_missing "Amazon Q Slack channel configurations"
+fi
+slack_topic=":${PREFIX}-slack-[CG][A-Z0-9]+$"
+if topics=$(aws sns list-topics --region "$REGION" --query 'Topics[].TopicArn' --output text); then
+  for arn in $topics; do
+    [[ "$arn" =~ $slack_topic ]] && SLACK_TOPICS+=("$arn")
+  done
+else
+  slack_missing "SNS topics"
+fi
+
 "${TF[@]}" plan -destroy -input=false -var-file="$BUILD/terraform.tfvars.json" -out="$BUILD/destroy.tfplan"
 warn "this permanently deletes the Agent Space $PREFIX and its investigations"
 if (( ${#CREW_SPACES[@]} )); then
   warn "the crew room's ${#CREW_SPACES[@]} agent(s) are deleted too: ${CREW_SPACES[*]}"
+fi
+if (( ${#SLACK_CONFIGS[@]} + ${#SLACK_TOPICS[@]} )); then
+  warn "the crew room's Slack set-up is deleted too: ${#SLACK_CONFIGS[@]} Amazon Q channel configuration(s) and ${#SLACK_TOPICS[@]} topic(s)"
+  for arn in "${SLACK_CONFIGS[@]}" "${SLACK_TOPICS[@]}"; do warn "  $arn"; done
+fi
+if (( ${#UNREAD[@]} )); then
+  warn "these could not be checked, so they are not deleted and may be left behind:"
+  for item in "${UNREAD[@]}"; do warn "  $item"; done
 fi
 if [[ -z "${AUTO_APPROVE:-}" ]]; then
   read -r -p "Destroy all of this? (yes/no) " answer
@@ -51,5 +98,13 @@ fi
 for id in "${CREW_SPACES[@]}"; do
   aws devops-agent delete-agent-space --region "$REGION" --agent-space-id "$id" >/dev/null
   log "deleted crew agent space $id"
+done
+for arn in "${SLACK_CONFIGS[@]}"; do
+  aws chatbot delete-slack-channel-configuration --region "$CHATBOT_REGION" --chat-configuration-arn "$arn" >/dev/null
+  log "deleted Amazon Q channel configuration $arn"
+done
+for arn in "${SLACK_TOPICS[@]}"; do
+  aws sns delete-topic --region "$REGION" --topic-arn "$arn"
+  log "deleted Slack topic $arn"
 done
 "${TF[@]}" apply -input=false "$BUILD/destroy.tfplan"

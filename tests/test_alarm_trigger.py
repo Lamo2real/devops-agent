@@ -194,11 +194,17 @@ class FakeTags:
     def list_tags_for_resource(self, ResourceARN):
         return {"Tags": [{"Key": k, "Value": v} for k, v in self.alarm_tags.get(ResourceARN, {}).items()]}
 
-    def get_resources(self, ResourceARNList):
-        self.asked.extend(ResourceARNList)
+    def get_resources(self, ResourceARNList=None, ResourceTypeFilters=None, TagFilters=None):
+        if ResourceTypeFilters:  # listing by type and tag key
+            kind = ResourceTypeFilters[0].split(":")[1]
+            wanted = [arn for arn, tags in self.resource_tags.items()
+                      if f":{kind}:" in arn and TagFilters[0]["Key"] in tags]
+        else:
+            self.asked.extend(ResourceARNList)
+            wanted = [arn for arn in ResourceARNList if arn in self.resource_tags]
         return {"ResourceTagMappingList": [
             {"ResourceARN": arn, "Tags": [{"Key": k, "Value": v} for k, v in self.resource_tags[arn].items()]}
-            for arn in ResourceARNList if arn in self.resource_tags]}
+            for arn in wanted]}
 
 
 class FakeTable:
@@ -290,8 +296,23 @@ def test_project_without_a_deployed_agent_is_ignored(crew, change):
     tags, table = crew
     table.items = {k: dict(v) for k, v in table.items.items()}
     change(table)
+    arn = "arn:aws:cloudwatch:eu-north-1:123456789012:alarm:orders-5xx"
+    tags.alarm_tags[arn] = {"devops-agent-repo": "orders-service"}
+    assert at.handler(event(name="orders-5xx"))["status"] == "no-agent"
+
+
+def test_symptom_alarm_of_a_project_without_an_agent_goes_to_the_main_space(stub, crew):
+    tags, table = crew
+    table.items.pop(("REPO", "orders-service"))
     tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
-    assert at.handler(event())["status"] == "no-agent"
+    expect_create_in(stub, "space-1", "assoc-1")
+    out = at.handler(event())
+    assert out["status"] == "created" and "repo" not in out
+
+
+def test_symptom_alarm_outside_every_project_still_goes_to_the_main_space(stub, crew):
+    expect_create_in(stub, "space-1", "assoc-1")
+    assert at.handler(disk_event(name="symptom-orders-disk"))["status"] == "created"
 
 
 def test_resource_arns_cover_common_services():
@@ -301,6 +322,10 @@ def test_resource_arns_cover_common_services():
         {"metricStat": {"metric": {"dimensions": {"FunctionName": "orders-api", "Resource": "orders-api"}}}},
         {"metricStat": {"metric": {"dimensions": {"LoadBalancer": "app/orders/abc"}}}},
         {"metricStat": {"metric": {"dimensions": {"ClusterName": "prod", "ServiceName": "orders"}}}},
+        {"metricStat": {"metric": {"dimensions": {"ClusterName": "batch"}}}},
+        {"metricStat": {"metric": {"dimensions": {"ApiId": "a1b2c3", "Stage": "$default"}}}},
+        {"metricStat": {"metric": {"dimensions": {"StreamName": "orders-events"}}}},
+        {"metricStat": {"metric": {"dimensions": {"DomainName": "search", "ClientId": "123456789012"}}}},
         {"expression": "m1+m2", "id": "e1"},
     ]}
     arns, parents = projects.resource_arns(alarm)
@@ -309,6 +334,20 @@ def test_resource_arns_cover_common_services():
     assert "arn:aws:lambda:eu-north-1:123456789012:function:orders-api" in arns
     assert "arn:aws:elasticloadbalancing:eu-north-1:123456789012:loadbalancer/app/orders/abc" in arns
     assert "arn:aws:ecs:eu-north-1:123456789012:service/prod/orders" in arns
+    assert "arn:aws:ecs:eu-north-1:123456789012:cluster/batch" in arns
+    assert "arn:aws:apigateway:eu-north-1::/apis/a1b2c3" in arns
+    assert "arn:aws:kinesis:eu-north-1:123456789012:stream/orders-events" in arns
+    assert "arn:aws:es:eu-north-1:123456789012:domain/search" in arns
+
+
+def test_an_alarm_on_an_auto_scaling_group_goes_to_its_agent(stub, crew):
+    tags, _ = crew
+    group = "arn:aws:autoscaling:eu-north-1:123456789012:autoScalingGroup:0f1e2d3c-aaaa-bbbb-cccc-1234567890ab:autoScalingGroupName/"
+    tags.resource_tags[group + "orders-web"] = {"devops-agent-repo": "orders-service"}
+    tags.resource_tags[group + "orders-web-canary"] = {"devops-agent-repo": "billing"}
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    out = at.handler(disk_event(name="orders-cpu", AutoScalingGroupName="orders-web"))
+    assert out["status"] == "created" and out["repo"] == "orders-service"
 
 
 def test_without_the_crew_room_prefixes_still_decide(monkeypatch):
@@ -332,6 +371,18 @@ def test_tag_lookups_match_the_real_aws_apis(monkeypatch):
         alarm = at.parse_alarm_event(disk_event())
         alarm["arn"] = ALARM_ARN
         assert projects.project_of(alarm) == ("orders-service", "resource tag")
+
+
+def test_scaling_group_lookup_matches_the_real_tagging_api(monkeypatch):
+    from devops_agent_lambdas import projects
+    tagging = boto3.client("resourcegroupstaggingapi", region_name="eu-north-1")
+    monkeypatch.setattr(projects, "_CLIENTS", {"resourcegroupstaggingapi": tagging})
+    group = "arn:aws:autoscaling:eu-north-1:123456789012:autoScalingGroup:0f1e2d3c:autoScalingGroupName/orders-web"
+    with Stubber(tagging) as s:
+        s.add_response("get_resources", {"ResourceTagMappingList": [
+            {"ResourceARN": group, "Tags": [{"Key": "devops-agent-repo", "Value": "orders-service"}]}]},
+            {"ResourceTypeFilters": ["autoscaling:autoScalingGroup"], "TagFilters": [{"Key": "devops-agent-repo"}]})
+        assert projects._scaling_group_repos(["orders-web"]) == {"orders-service"}
 
 
 def test_scaling_alarms_made_by_aws_are_ignored(crew):
