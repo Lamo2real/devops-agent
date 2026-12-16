@@ -42,6 +42,7 @@ const RULES = [
   [/may not set up Slack yet/i, "Slack can't be set up from here yet. Please ask your admin to finish the Slack setup."],
   [/Slack could not be set up for this channel right now/i, "Slack didn't answer just now. Please try again in a minute."],
   [/Slack could not be set up/i, "We couldn't connect that channel. Check that @Amazon Q is in the channel, or ask your admin."],
+  [/secret could not be saved/i, "The secret couldn't be made just now. Please try again. If it keeps happening, ask your admin."],
   [/could not check your sign-in/i, "We couldn't check your sign-in just now. Please try again in a minute."],
   [/GITHUB_|project\.env|Terraform|Agent Space|ARN|SLACK_TEAM_ID/i, "This needs a quick change by your admin. Please let them know."],
   // What only a broken page or a server problem would send.

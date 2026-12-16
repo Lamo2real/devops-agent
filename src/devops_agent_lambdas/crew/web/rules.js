@@ -1,6 +1,6 @@
 // What the room allows and what it may say, as pure functions: where a failed sign-in
-// step leads, who works where, what a save would change, what a Slack save set up, how
-// much time is left.
+// step leads, who works where, what a save would change, what a Slack save set up, where
+// GitHub Actions failures go, how much time is left.
 // No DOM here, so tests/test_crew_web.py runs these in Node.
 
 // The sign-in steps that answer a Cognito challenge; their session lasts a few minutes.
@@ -82,6 +82,34 @@ export function slackGap(repo, agent) {
   if (!repo.slackChannel || !agent?.agentSpaceId || agent.slackChannel === repo.slackChannel) return "";
   return `${agent.name} doesn't post in this channel yet. Messages from the Crew Room still arrive. `
     + `Press Save changes on ${agent.name}; if it still doesn't post, ask your admin to finish setting up Slack for agents.`;
+}
+
+// The quiet line on a project card: where its failed GitHub Actions runs go, or "".
+export function actionsLine(board, repo) {
+  if (!board.github.actionsHook) return "";
+  const agent = board.agents.find((a) => a.webhook && a.deployedRepos.includes(repo));
+  return agent ? `GitHub Actions failures go to ${agent.name}` : "";
+}
+
+// "3 min ago", for news from GitHub.
+export function ago(at, now = Date.now()) {
+  const minutes = Math.max(0, Math.round((now - at) / 60000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.round(hours / 24);
+  return days === 1 ? "yesterday" : `${days} days ago`;
+}
+
+// What GitHub last sent, as the server noted it (null: nothing yet).
+export function lastDelivery(last, now = Date.now()) {
+  if (!last) return "Not connected yet. GitHub hasn't sent anything here.";
+  const { alert } = last;
+  if (!alert) return `Connected. GitHub last checked in ${ago(last.at, now)}. No failed runs so far.`;
+  return alert.forwarded
+    ? `Last alert: ${ago(alert.at, now)}, forwarded to ${alert.agent}.`
+    : `Last alert: ${ago(alert.at, now)}, from ${alert.repo}. It couldn't be passed to ${alert.agent}, so GitHub shows it as failed and can send it again.`;
 }
 
 // Monthly agent hours AWS bills per account, in the order the HUD shows them.
