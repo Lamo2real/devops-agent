@@ -223,26 +223,29 @@ def remember(task: dict[str, Any], alarm: dict[str, Any], project: dict[str, Any
         return False
 
 
+def symptom(name: str, prefixes: list[str]) -> bool:
+    """A name ALARM_NAME_PREFIXES lets through; the list is never empty (config and Terraform check it)."""
+    return any(name.startswith(p) for p in prefixes)
+
+
 def disk_fix_will_answer(alarm: dict[str, Any], prefixes: list[str]) -> bool:
     """True when the disk fix gets this same alarm and can act on it, so it will post
     the next message: same name filter as its rule, one disk metric with server and path."""
-    if os.environ.get("DISK_FIX_ENABLED") != "true" or len(alarm["metrics"]) != 1:
-        return False
-    if prefixes and not any(alarm["name"].startswith(p) for p in prefixes):
+    if os.environ.get("DISK_FIX_ENABLED") != "true" or len(alarm["metrics"]) != 1 or not symptom(alarm["name"], prefixes):
         return False
     metric = ((alarm["metrics"][0] or {}).get("metricStat") or {}).get("metric") or {}
     dims = metric.get("dimensions") or {}
     return metric.get("name") == "disk_used_percent" and bool(dims.get("InstanceId")) and bool(dims.get("path"))
 
 
-def tell_working(alarm: dict[str, Any], project: dict[str, Any], prefixes: list[str] | None = None) -> None:
+def tell_working(alarm: dict[str, Any], project: dict[str, Any], prefixes: list[str]) -> None:
     """'We're on it' in the repository's owner channel. Never fails the alarm."""
     try:
         metric = next((((m.get("metricStat") or {}).get("metric") or {}).get("name", "")
                        for m in alarm["metrics"] if isinstance(m, dict)), "")
         owner = slack.owner_of(project["repo"]) or {}
         # Promise a next message only where one will come.
-        if disk_fix_will_answer(alarm, prefixes or []):
+        if disk_fix_will_answer(alarm, prefixes):
             waiting = "We post here again when the disk is fixed, or if you need to act."
         elif project.get("fixing"):
             waiting = "When it knows the cause, it makes a fix in the code and we post it here."
@@ -260,17 +263,17 @@ def tell_working(alarm: dict[str, Any], project: dict[str, Any], prefixes: list[
         LOG.warning("could not tell the owner of %s", project.get("repo"), exc_info=True)
 
 
-def find_project(alarm: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    """(the project and its agent, or None; what to log and return when there is none)."""
+def find_project(alarm: dict[str, Any]) -> dict[str, Any]:
+    """{"status": "project", repo, how, agent}, or why there is none, to log and return."""
     if is_managed(alarm):
-        return None, {"status": "ignored", "why": "managed by AWS"}
+        return {"status": "ignored", "why": "managed by AWS"}
     repo, how = projects.project_of(alarm)
     if not repo:
-        return None, {"status": "not-in-project", "why": how}
+        return {"status": "not-in-project", "why": how}
     agent = projects.agent_for(repo)
     if not agent:
-        return None, {"status": "no-agent", "repo": repo}
-    return {"repo": repo, "how": how, "agent": agent}, {}
+        return {"status": "no-agent", "repo": repo}
+    return {"status": "project", "repo": repo, "how": how, "agent": agent}
 
 
 def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
@@ -282,16 +285,17 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     own = os.environ.get("OWN_ALARM_PREFIX", "")
     # This stack's own alarms (the smoke test) always stay with the main Agent Space.
     if settings["projects"] and not (own and alarm["name"].startswith(own)):
-        project, outside = find_project(alarm)
-        if project:
+        found = find_project(alarm)
+        if found["status"] == "project":
+            project = found
             settings = {**settings, "agent_space_id": project["agent"]["agentSpaceId"],
                         "association_id": project["agent"]["associationId"]}
-        elif outside["status"] == "ignored" or not any(alarm["name"].startswith(p) for p in settings["prefixes"]):
-            LOG.info(json.dumps({"msg": "alarm ignored", "alarm": alarm["name"], **outside}))
-            return {**outside, "alarm": alarm["name"]}
+        elif found["status"] == "ignored" or not symptom(alarm["name"], settings["prefixes"]):
+            LOG.info(json.dumps({"msg": "alarm ignored", "alarm": alarm["name"], **found}))
+            return {**found, "alarm": alarm["name"]}
         else:
-            LOG.info(json.dumps({"msg": "alarm goes to the main Agent Space", "alarm": alarm["name"], **outside}))
-    elif settings["prefixes"] and not any(alarm["name"].startswith(p) for p in settings["prefixes"]):
+            LOG.info(json.dumps({"msg": "alarm goes to the main Agent Space", "alarm": alarm["name"], **found}))
+    elif not symptom(alarm["name"], settings["prefixes"]):
         LOG.info("alarm %s does not match ALARM_NAME_PREFIXES, ignored", alarm["name"])
         return {"status": "ignored", "alarm": alarm["name"]}
 
