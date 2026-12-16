@@ -1,16 +1,14 @@
 // Plain-language wording for things the API names technically.
 
-// The API speaks in technical terms; people see plain ones. The technical name stays in `details`.
-export const SKILL_COPY = {
-  "disk-space": ["Fix full disks", "Notices when a server runs out of space and safely makes room, without deleting anything you haven't approved."],
-  "incident-investigation": ["Find out what went wrong", "When something breaks, looks into it step by step and explains what happened."],
-  "platform-context": ["Know your setup", "Learns how your apps and services fit together, so answers fit your situation."],
-  "pull-request-review": ["Check changes before they go live", "Reads each proposed change and tells you if it looks safe."],
-  "repo-maintenance": ["Keep projects tidy", "Takes care of routine upkeep, like updating parts that are getting old."],
+// How much a playbook lets the agent do, in a few honest words. A playbook never
+// gives the agent more than read access; only "fixes" has automation behind it.
+export const ACTS = {
+  looks: ["Looks only", "investigates and explains, changes nothing"],
+  suggests: ["Suggests changes", "also proposes a change for a person to approve"],
+  fixes: ["Fixes automatically", "an automatic fix runs on its own, and the agent finds the cause"],
 };
 
-export const skillTitle = (s) => SKILL_COPY[s.name]?.[0] || s.name.replace(/-/g, " ").replace(/^./, (c) => c.toUpperCase());
-export const skillText = (s) => SKILL_COPY[s.name]?.[1] || s.description;
+export const actsLabel = (s) => (s.acts === "fixes" ? `${ACTS.fixes[0]}: ${s.fix}` : ACTS[s.acts][0]);
 
 // Server messages that talk about repositories, deploys or settings files become plain
 // sentences. First match wins, so the specific rules come before the general ones.
@@ -30,6 +28,16 @@ const RULES = [
   [/no such agent/i, "That agent was removed, maybe in another window. Reload the page to see the latest."],
   [/^name: 1 to 24/i, "Names can have letters, numbers, spaces, - and _ (up to 24 characters)."],
   [/^orders: at most/i, "Special instructions can be up to 4000 characters."],
+  [/^title: use letters/i, "Give the playbook a name with letters or numbers in it."],
+  [/^title: /i, "Give the playbook a name of up to 60 characters."],
+  [/^when: /i, "Say when to use it, in up to 300 characters."],
+  [/^steps: /i, "Write what to check and do, in up to 4000 characters."],
+  [/^tell: /i, "Who to tell can be up to 300 characters."],
+  [/a playbook called (.+) already exists/i, (m) => `There's already a playbook called ${m.match(/called (.+) already/)[1]}. Pick another name.`],
+  [/playbooks of your own/i, (m) => `You can have up to ${m.match(/\d+/)[0]} playbooks of your own. Delete one to add another.`],
+  [/^unknown skills/i, "One of the picked playbooks was deleted, maybe in another window. Reload the page to see the latest."],
+  [/no such playbook/i, "That playbook was deleted, maybe in another window. Reload the page to see the latest."],
+  [/comes with the app/i, "This playbook comes with the app, so it can't be changed or deleted here."],
   [/the crew is full/i, "Your team is full (12 agents). Remove one to add another."],
   [/already works on|another agent just took/i, "That project already has an agent, and each project has one."],
   [/could not be deployed/i, (m) => `${m.split(" could not")[0]} couldn't get started. Please try again. If it keeps happening, ask your admin.`],
@@ -48,7 +56,7 @@ const RULES = [
   [/could not check your sign-in/i, "We couldn't check your sign-in just now. Please try again in a minute."],
   [/GITHUB_|project\.env|Terraform|Agent Space|ARN|SLACK_TEAM_ID/i, "This needs a quick change by your admin. Please let them know."],
   // What only a broken page or a server problem would send.
-  [/something broke|see the logs|\b[A-Z][A-Za-z]+Exception\b|^request too large|^body must be|must be a list of names|^unknown skills|works on one repository/i, GENERIC],
+  [/something broke|see the logs|\b[A-Z][A-Za-z]+Exception\b|^request too large|^body must be|must be a list of names|works on one repository|^acts: /i, GENERIC],
   [/^Request failed/i, "Something went wrong. Please try again."],
 ];
 

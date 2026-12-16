@@ -391,7 +391,10 @@ resource "aws_lambda_function" "crew" {
       AGENT_LOCALE      = var.agent_locale
       SLACK_TEAM_ID     = var.slack_team_id
       SLACK_ROLE_ARN    = local.slack_count == 1 ? aws_iam_role.slack[0].arn : ""
-      LOG_LEVEL         = "INFO"
+      # What the Setup tab may promise: suggested changes become pull requests, disks grow.
+      CODE_FIXES       = tostring(var.code_fixes_enabled)
+      DISK_REMEDIATION = tostring(var.disk_remediation_enabled)
+      LOG_LEVEL        = "INFO"
     }
   }
 

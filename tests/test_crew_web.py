@@ -42,7 +42,7 @@ def test_pure_modules_touch_no_page():
 BOARD = """
 import * as rules from "./rules.mjs";
 const agent = (id, repos = [], deployedRepos = [], extra = {}) => ({ id, name: id.toUpperCase(), repos, deployedRepos,
-  deployedSkills: [], skills: [], orders: "", codeReview: true, status: "ready", ...extra });
+  deployedSkills: [], staleSkills: [], skills: [], orders: "", codeReview: true, status: "ready", ...extra });
 const wants = (a) => a.repos;
 """
 
@@ -88,6 +88,106 @@ assert.deepEqual([moved.addRepos, moved.dropRepos, moved.dropSkills], [["blog"],
 assert.equal(moved.any, true);
 assert.equal(rules.changes({ ...running, status: "error" }, same).any, true);  // Try again is always possible
 assert.equal(rules.changes(running, { ...same, name: " ANN " }).name, false);
+// a playbook whose text changed since it was saved: Save changes uploads the new version
+const behind = { ...running, staleSkills: ["disk-space"] };
+assert.deepEqual(rules.changes(behind, same).updateSkills, ["disk-space"]);
+assert.equal(rules.changes(behind, same).any, true);
+assert.deepEqual(rules.changes(behind, { ...same, skills: [] }).updateSkills, []);  // dropping it is the change
+""")
+
+
+SKILLS = """
+import * as rules from "./rules.mjs";
+const skill = (name, group, extra = {}) => ({ name, group, title: name.replace(/-/g, " "), summary: `About ${name}.`,
+  description: `Playbook for ${name}.`, acts: "looks", recommended: false, custom: false, ...extra });
+const skills = [
+  skill("team-restart-workers", "Your team's playbooks", { custom: true, acts: "suggests" }),
+  skill("incident-investigation", "Investigate", { recommended: true, acts: "suggests" }),
+  skill("platform-context", "Investigate", { recommended: true }),
+  skill("memory-pressure", "Servers and containers", { acts: "suggests", summary: "When memory runs low.",
+    description: "Playbook for memory (RAM) running out (OOM kills, exit code 137)." }),
+  skill("disk-space", "Servers and containers", { acts: "fixes" }),
+  skill("pull-request-review", "Code", { recommended: true }),
+];
+"""
+
+
+@needs_node
+def test_playbooks_are_grouped_in_board_order_and_filtered_by_every_word(tmp_path):
+    run_js(tmp_path, SKILLS + """
+const groups = rules.groupSkills(skills);
+assert.deepEqual(groups.map((g) => g.group), ["Your team's playbooks", "Investigate", "Servers and containers", "Code"]);
+assert.deepEqual(groups[1].skills.map((s) => s.name), ["incident-investigation", "platform-context"]);
+assert.deepEqual(rules.filterSkills(skills, "").length, skills.length);
+assert.deepEqual(rules.filterSkills(skills, "  MEMORY  low ").map((s) => s.name), ["memory-pressure"]);
+assert.deepEqual(rules.filterSkills(skills, "servers disk").map((s) => s.name), ["disk-space"]);  // group words count
+assert.deepEqual(rules.filterSkills(skills, "memory disk"), []);
+assert.deepEqual(rules.filterSkills(skills, "RAM").map((s) => s.name), ["memory-pressure"]);  // description words count
+assert.deepEqual(rules.filterSkills(skills, "oom").map((s) => s.name), ["memory-pressure"]);
+""")
+
+
+@needs_node
+def test_use_recommended_adds_the_starting_set_and_keeps_what_was_picked(tmp_path):
+    run_js(tmp_path, SKILLS + """
+assert.deepEqual(rules.withRecommended([], skills), ["incident-investigation", "platform-context", "pull-request-review"]);
+assert.deepEqual(rules.withRecommended(["disk-space", "platform-context"], skills),
+  ["disk-space", "platform-context", "incident-investigation", "pull-request-review"]);
+""")
+
+
+@needs_node
+def test_setup_warns_about_no_playbooks_and_suggestions_without_code_fixes(tmp_path):
+    run_js(tmp_path, SKILLS + """
+assert.match(rules.setupWarnings([], skills, true)[0], /only answer questions in chat/);
+assert.deepEqual(rules.setupWarnings(["platform-context", "disk-space"], skills, false), []);  // nothing suggests
+assert.match(rules.setupWarnings(["memory-pressure"], skills, false)[0], /Code fixes are off.*GitHub issue.*not as pull requests/);
+assert.deepEqual(rules.setupWarnings(["memory-pressure"], skills, true), []);
+""")
+
+
+@needs_node
+def test_a_playbook_in_use_names_the_agent_that_has_it(tmp_path):
+    run_js(tmp_path, BOARD + """
+const ann = agent("ann", [], [], { skills: ["team-x"] });
+const bob = agent("bob", [], [], { deployedSkills: ["team-y"] });
+const pending = agent("new", [], [], { skills: ["team-z"], pending: true });
+assert.equal(rules.playbookInUse([ann, bob], "team-x"), "ANN uses this playbook. Turn it off for ANN and press Save changes first.");
+assert.match(rules.playbookInUse([ann, bob], "team-y"), /^BOB uses/);  // still running it, though no longer picked
+assert.equal(rules.playbookInUse([ann, bob, pending], "team-z"), "");
+""")
+
+
+@needs_node
+def test_a_playbook_is_checked_before_it_is_sent(tmp_path):
+    run_js(tmp_path, """
+import { playbookFields, playbookProblems } from "./rules.mjs";
+const fields = playbookFields({ title: "  Restart\\n stuck  workers ", when: "Queue\\tolder", steps: "\\r\\n1. Check.\\r\\n2. Say.\\n ",
+  tell: "", acts: "looks" });
+assert.deepEqual(fields, { title: "Restart stuck workers", when: "Queue older", steps: "1. Check.\\n2. Say.", tell: "", acts: "looks" });
+assert.deepEqual(playbookProblems(fields), {});
+const bad = playbookProblems(playbookFields({ title: "!!", when: "", steps: " ", tell: "x".repeat(301), acts: "looks" }));
+assert.deepEqual(Object.keys(bad), ["title", "when", "steps", "tell"]);
+assert.match(bad.title, /Give it a name/);
+assert.match(playbookProblems(playbookFields({ title: "x".repeat(61), when: "w", steps: "s" })).title, /60 characters/);
+assert.deepEqual(playbookProblems(playbookFields({ title: "Överfull", when: "w", steps: "s".repeat(4000) })), {});
+""")
+
+
+@needs_node
+def test_the_preview_shows_exactly_what_the_agent_reads(tmp_path):
+    from devops_agent_lambdas.crew.skills import playbook_body
+
+    cases = [
+        {"title": "Restart stuck workers", "when": "The orders queue is older than 10 minutes",
+         "steps": "1. Check the workers.\n2. Say which is stuck.", "tell": "#orders-oncall", "acts": "looks"},
+        {"title": 'Överfull "disk"', "when": "Disk alarm", "steps": "Look.", "tell": "", "acts": "suggests"},
+    ]
+    run_js(tmp_path, f"""
+import {{ playbookBody }} from "./rules.mjs";
+const cases = {json.dumps(cases)};
+const python = {json.dumps([playbook_body(c) for c in cases])};
+assert.deepEqual(cases.map(playbookBody), python);
 """)
 
 

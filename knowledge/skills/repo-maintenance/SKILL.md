@@ -1,6 +1,10 @@
 ---
 name: repo-maintenance
 description: Keep an assigned repository healthy - failing CI, outdated or vulnerable dependencies, flaky tests, missing alarms. Use it when an operator asks for a health check or maintenance plan.
+title: Keep projects tidy
+summary: Checks a project for failing checks, old or vulnerable parts and flaky tests, and proposes small fixes.
+group: Code
+acts: suggests
 ---
 
 # Repository maintenance

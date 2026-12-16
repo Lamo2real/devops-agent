@@ -7,7 +7,7 @@ import { qrSvg } from "./qr.js";
 import * as fx from "./fx.js";
 import { h, svg, ICON } from "./dom.js";
 import { agentSprite } from "./sprite.js";
-import { skillTitle, skillText, plain } from "./copy.js";
+import { ACTS, actsLabel, plain } from "./copy.js";
 import * as rules from "./rules.js";
 import { renderMarkdownLite } from "./markdown.js";
 import { config, session, cognito, callApi, sendResetCode, resetPassword } from "./auth.js";
@@ -298,7 +298,7 @@ function leaveRoom() {
   stopPolling();
   cancelDrag();
   Object.assign(state, { board: null, selected: null, draft: null, deploying: new Set(), recruiting: false, importOpen: false,
-    chat: {}, confirm: null, removing: false });
+    chat: {}, confirm: null, removing: false, skillFilter: "", playbook: null });
   ownerState.repo = null;
 }
 
@@ -341,9 +341,14 @@ const state = {
   importOpen: false,
   confirm: null,    // agent id waiting for "Remove" to be confirmed
   removing: false,  // that removal is on its way
+  skillFilter: "",  // what is typed in "Find a playbook"
+  playbook: null,   // the team playbook being written or changed (see openPlaybook)
 };
 
 const agentById = (id) => state.board?.agents.find((a) => a.id === id);
+
+// Long lists (projects on a big GitHub account, playbooks) get a filter past a screenful.
+const FILTER_FROM = 8;
 
 // The selected agent counts with its unsaved draft, exactly as the map draws it.
 const wantsOf = (a) => (a.id === state.selected && state.draft ? state.draft.repos : a.repos);
@@ -356,6 +361,7 @@ function select(id, tab) {
   const opening = state.selected !== id;
   if (opening) {
     state.selected = id;
+    state.skillFilter = "";
     state.draft = { name: agent.name, skills: [...agent.skills], orders: agent.orders, codeReview: agent.codeReview, repos: [...agent.repos] };
   }
   if (tab) state.tab = tab;
@@ -438,6 +444,7 @@ function renderRoom() {
     state.importOpen ? renderImport() : null,
     ownerState.repo ? renderOwner() : null,
     actionsState.open ? renderActions() : null,
+    state.playbook ? renderPlaybook() : null,
     state.confirm ? renderConfirm() : null,
   ));
   watchHud();
@@ -671,24 +678,12 @@ function renderSheet() {
 }
 
 function renderLoadout(agent, draft) {
-  const skills = state.board.skills;
-  const toggleSkill = (name) => (e) => {
-    const on = draft.skills.includes(name);
-    draft.skills = on ? draft.skills.filter((s) => s !== name) : [...draft.skills, name];
-    e.currentTarget.setAttribute("aria-pressed", String(!on));
-    refreshFoot();
-  };
   const deployed = new Set(agent.deployedRepos);
   const allRepos = [...new Set([...draft.repos, ...agent.deployedRepos])].sort();
 
   return h("div", { class: "sheet-body", id: "sheet-panel", role: "tabpanel", "aria-labelledby": "tab-loadout" },
     agent.error ? errorBanner(agent) : null,
-    h("section", { class: "section" },
-      h("header", null, h("h3", null, "What it can do"), h("span", { class: "label num" }, `${draft.skills.length} of ${skills.length} turned on`)),
-      h("div", { class: "cartridges" }, skills.map((s) =>
-        h("button", { class: "cartridge", "aria-pressed": String(draft.skills.includes(s.name)), onclick: toggleSkill(s.name) },
-          h("span", { class: "slot" }, svg(ICON.check)),
-          h("span", null, h("strong", null, skillTitle(s)), h("span", null, skillText(s))))))),
+    renderSkills(agent, draft),
     h("section", { class: "section" },
       h("header", null, h("h3", null, "Project"), h("span", { class: "label" }, "one agent per project")),
       allRepos.length
@@ -717,23 +712,262 @@ function renderLoadout(agent, draft) {
   );
 }
 
+// ------------------------------------------------------------- playbooks
+
+const skillByName = (name) => state.board.skills.find((s) => s.name === name);
+const titleOf = (name) => skillByName(name)?.title || name;
+
+// "What it can do": every playbook by group, with a filter once the list is long, the
+// recommended set one press away, and plain warnings about what was picked.
+function renderSkills(agent, draft) {
+  const all = state.board.skills;
+  return h("section", { class: "section skills", "aria-labelledby": "skills-title" },
+    h("header", null, h("h3", { id: "skills-title" }, "What it can do"), h("span", { class: "label num", id: "skills-count" }, pickedWords(draft))),
+    h("p", { class: "hint" }, "Each playbook tells the agent what to check and how to explain it. Agents look with read access and can't run commands on your servers; a person makes the changes they suggest."),
+    h("div", { class: "skill-tools" },
+      all.length > FILTER_FROM
+        ? h("input", { class: "input", type: "search", placeholder: "Find a playbook, like memory", "aria-label": "Find a playbook",
+            value: state.skillFilter, "data-keep": "skill-filter",
+            oninput: (e) => { state.skillFilter = e.target.value; document.getElementById("skill-groups")?.replaceWith(skillGroups(draft)); } })
+        : null,
+      h("button", { class: "btn small", type: "button", onclick: () => useRecommended(agent, draft) }, "Use recommended"),
+      h("button", { class: "btn small", type: "button", "data-keep": "add-playbook", onclick: () => openPlaybook(null) }, svg(ICON.plus), "Add your own playbook")),
+    skillNotes(draft),
+    skillGroups(draft),
+    h("p", { class: "hint legend" }, Object.entries(ACTS).filter(([acts]) => all.some((s) => s.acts === acts))
+      .map(([, [label, about]]) => h("span", null, h("b", null, label), `: ${about}.`))));
+}
+
+const pickedWords = (draft) => `${draft.skills.length} of ${state.board.skills.length} picked`;
+
+// One live region that stays in place, so a warning that appears is read out.
+function skillNotes(draft) {
+  return h("div", { class: "skill-notes", id: "skill-notes", "aria-live": "polite" }, warnings(draft));
+}
+
+const warnings = (draft) => rules.setupWarnings(draft.skills, state.board.skills, state.board.codeFixes)
+  .map((text) => h("div", { class: "banner", role: "note" }, h("p", null, text)));
+
+function skillGroups(draft) {
+  const shown = rules.filterSkills(state.board.skills, state.skillFilter);
+  return h("div", { class: "skill-groups", id: "skill-groups" },
+    shown.length
+      ? rules.groupSkills(shown).map(({ group, skills }) => h("fieldset", { class: "skill-group" },
+          h("legend", null, group), h("div", { class: "cartridges" }, skills.map((s) => skillRow(s, draft)))))
+      : h("p", { class: "hint", role: "status" }, `No playbook matches “${state.skillFilter.trim()}”.`));
+}
+
+function skillRow(s, draft) {
+  const about = `skill-${s.name}-about`;
+  return h("div", { class: "skill-row" },
+    h("label", { class: "cartridge" },
+      h("input", { type: "checkbox", class: "sr", checked: draft.skills.includes(s.name), "data-keep": `skill-${s.name}`, "aria-describedby": about,
+        onchange: (e) => toggleSkill(draft, s.name, e.target.checked) }),
+      h("span", { class: "slot", "aria-hidden": "true" }, svg(ICON.check)),
+      h("span", null,
+        h("strong", null, s.title),
+        h("span", { class: "about", id: about }, s.summary),
+        h("span", { class: "marks" },
+          h("span", { class: `mark ${s.acts}` }, actsLabel(s)),
+          s.custom ? h("span", { class: "mark team" }, "Made by your team") : null))),
+    s.custom ? h("button", { class: "btn ghost small", type: "button", "aria-label": `Edit ${s.title}`, "data-keep": `edit-${s.name}`,
+      onclick: () => openPlaybook(s.name) }, "Edit") : null);
+}
+
+function toggleSkill(draft, name, on) {
+  draft.skills = on ? [...draft.skills, name] : draft.skills.filter((s) => s !== name);
+  refreshSkillNotes(draft);
+  refreshFoot();
+}
+
+function refreshSkillNotes(draft) {
+  document.getElementById("skill-notes")?.replaceChildren(...warnings(draft));
+  const count = document.getElementById("skills-count");
+  if (count) count.textContent = pickedWords(draft);
+}
+
+function useRecommended(agent, draft) {
+  const before = draft.skills.length;
+  draft.skills = rules.withRecommended(draft.skills, state.board.skills);
+  const added = draft.skills.length - before;
+  renderRoom();
+  toast(added ? `Picked ${added} recommended playbook${added === 1 ? "" : "s"}. Press ${saveLabel(agent)} to give them to ${agent.name}.`
+    : "The recommended playbooks are already picked.");
+}
+
+// The dialog keeps what is typed itself; `name` is set when an existing playbook is changed.
+const EMPTY_PLAYBOOK = { name: null, title: "", when: "", steps: "", tell: "", acts: "looks" };
+
+function openPlaybook(name) {
+  const s = name ? skillByName(name) : null;
+  state.playbook = { ...EMPTY_PLAYBOOK, ...(s && { name, title: s.title, when: s.when, steps: s.steps, tell: s.tell, acts: s.acts }),
+    tried: false, busy: false, error: "", confirmDelete: false };
+  renderRoom();
+  document.querySelector(".playbook-dialog input")?.focus();
+}
+
+function closePlaybook() {
+  const p = state.playbook;
+  if (!p || p.busy) return; // the answer belongs to this dialog
+  state.playbook = null;
+  renderRoom();
+  document.querySelector(`[data-keep="${p.name ? `edit-${CSS.escape(p.name)}` : "add-playbook"}"]`)?.focus();
+}
+
+const PLAYBOOK_FIELDS = [
+  ["title", "Name", "A short name your team will recognise.", "Find stuck order workers", "input"],
+  ["when", "When should the agent use it?", "The alarm, symptom or question that should bring this playbook to mind.", "The orders queue is older than 10 minutes", "input"],
+  ["steps", "What should it check and do?", "Write it as you would for a new colleague: what to look at, in which order, and what good and bad look like.",
+    "1. Look at the age of the oldest message in the orders queue.\n2. Check that the worker tasks are running and not restarting.\n3. Say which worker is stuck and since when.", "textarea"],
+  ["tell", "Who should hear about it? (optional)", "A team, person or channel to name in the findings.", "The payments team in #orders-oncall", "input"],
+];
+
+function renderPlaybook() {
+  const p = state.playbook;
+  const fields = rules.playbookFields(p);
+  const problems = p.tried ? rules.playbookProblems(fields) : {};
+  const inUse = p.name ? rules.playbookInUse(state.board.agents, p.name) : "";
+  const field = ([key, label, hint, example, kind]) => h("label", { class: "field" },
+    h("strong", null, label),
+    h("span", { class: "hint", id: `pb-${key}-hint` }, hint),
+    h(kind, { class: kind === "input" ? "input" : "textarea", name: key, value: p[key], placeholder: example,
+      "data-keep": `pb-${key}`, "aria-invalid": problems[key] ? "true" : null, "aria-describedby": `pb-${key}-hint pb-${key}-error`,
+      rows: kind === "textarea" ? 7 : null, oninput: (e) => { p[key] = e.target.value; refreshPlaybook(); } }),
+    h("span", { class: "error-text", id: `pb-${key}-error`, hidden: !problems[key] }, problems[key] || ""));
+  const choice = (acts, label, text) => h("label", { class: "choice" },
+    h("input", { type: "radio", name: "acts", value: acts, checked: p.acts === acts, onchange: () => { p.acts = acts; refreshPlaybook(); } }),
+    h("span", null, h("strong", null, label), h("span", { class: "hint" }, text)));
+  const save = (e) => { e.preventDefault(); savePlaybook(); };
+
+  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) closePlaybook(); } },
+    h("div", { class: "drawer frame playbook-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "playbook-title", "aria-busy": p.busy ? "true" : null },
+      h("header", null, h("h2", { id: "playbook-title" }, p.name ? `Edit “${skillByName(p.name)?.title || p.title}”` : "Add your own playbook"),
+        h("button", { class: "btn ghost small", type: "button", onclick: closePlaybook }, "Close")),
+      h("form", { class: "drawer-body", id: "playbook-form", onsubmit: save, novalidate: true },
+        h("p", null, "Write down how your team handles something, and agents with this playbook follow it. Agents look with read access: they explain what they find and say what a person should do."),
+        PLAYBOOK_FIELDS.map(field),
+        h("fieldset", { class: "choices" },
+          h("legend", null, h("strong", null, "What may it do?")),
+          choice("looks", "Looks and explains", "Checks what you describe, then says what it found and what to do."),
+          choice("suggests", "Suggests a change", state.board.codeFixes
+            ? "Also proposes the change that fixes it, which can become a pull request for a person to approve."
+            : "Also proposes the change that fixes it, as a GitHub issue on the project or in the findings, for a person to make. Code fixes are off, so no pull request.")),
+        h("details", { class: "more preview" }, h("summary", null, "What the agent reads"),
+          h("pre", { class: "preview-text", id: "pb-preview" }, rules.playbookBody(fields)))),
+      h("footer", null,
+        p.error ? h("p", { class: "error-text", role: "alert" }, p.error) : null,
+        p.confirmDelete
+          ? h("div", { class: "confirm-row", role: "alert" }, h("p", null, `Delete “${skillByName(p.name)?.title}” for good? Agents won't be able to use it again. This can't be undone.`),
+              h("div", { class: "foot-row" },
+                h("button", { class: "btn", type: "button", disabled: p.busy, "data-keep": "pb-keep", onclick: () => {
+                  p.confirmDelete = false;
+                  renderRoom();
+                  document.querySelector('[data-keep="pb-delete"]')?.focus();
+                } }, "Keep it"),
+                h("button", { class: `btn danger ${p.busy ? "loading" : ""}`, type: "button", "aria-disabled": p.busy ? "true" : null,
+                  "data-keep": "pb-delete-sure", onclick: deletePlaybook }, p.busy ? "Deleting…" : "Delete for good")))
+          : h("div", { class: "foot-row" },
+              h("button", { class: `btn go ${p.busy ? "loading" : ""}`, type: "submit", form: "playbook-form", "aria-disabled": p.busy ? "true" : null },
+                p.busy ? "Saving…" : "Save playbook"),
+              h("button", { class: "btn", type: "button", disabled: p.busy, onclick: closePlaybook }, "Cancel"),
+              p.name ? h("button", { class: "btn ghost danger", type: "button", disabled: p.busy, "aria-disabled": inUse ? "true" : null, "data-keep": "pb-delete",
+                onclick: () => {
+                  Object.assign(p, inUse ? { error: inUse } : { confirmDelete: true, error: "" });
+                  renderRoom();
+                  document.querySelector('[data-keep="pb-keep"]')?.focus();
+                } }, "Delete") : null))));
+}
+
+// Typing updates the preview and, after a first Save, the messages: never the whole room.
+function refreshPlaybook() {
+  const p = state.playbook;
+  const fields = rules.playbookFields(p);
+  const preview = document.getElementById("pb-preview");
+  if (preview) preview.textContent = rules.playbookBody(fields);
+  if (!p.tried) return;
+  const problems = rules.playbookProblems(fields);
+  for (const [key] of PLAYBOOK_FIELDS) {
+    const error = document.getElementById(`pb-${key}-error`);
+    if (!error) continue;
+    error.textContent = problems[key] || "";
+    error.hidden = !problems[key];
+    document.querySelector(`.playbook-dialog [name=${key}]`)?.setAttribute("aria-invalid", String(Boolean(problems[key])));
+  }
+}
+
+async function savePlaybook() {
+  const p = state.playbook;
+  if (p.busy) return;
+  p.tried = true;
+  const fields = rules.playbookFields(p);
+  const first = Object.keys(rules.playbookProblems(fields))[0];
+  if (first) { refreshPlaybook(); document.querySelector(`.playbook-dialog [name=${first}]`)?.focus(); return; }
+  p.busy = true; p.error = ""; renderRoom();
+  try {
+    const saved = await api(p.name ? "PUT" : "POST", p.name ? `/api/skills/${encodeURIComponent(p.name)}` : "/api/skills", fields);
+    const i = state.board.skills.findIndex((s) => s.name === saved.name);
+    if (i >= 0) state.board.skills[i] = saved; else state.board.skills.unshift(saved);
+    const agent = agentById(state.selected);
+    if (!p.name && agent && state.draft) state.draft.skills = [...state.draft.skills, saved.name];
+    if (!p.name) state.skillFilter = ""; // so the new row shows and takes focus
+    state.playbook = null;
+    toast(playbookNews(saved, p.name ? null : agent), "good");
+    await refreshBoard(); // agents running the older text now show it as a change to save
+    renderRoom();
+    document.querySelector(`[data-keep="skill-${CSS.escape(saved.name)}"]`)?.focus();
+  } catch (e) {
+    if (e.signedOut) return;
+    p.busy = false; p.error = e.message;
+    renderRoom();
+  }
+}
+
+function playbookNews(saved, pickedFor) {
+  if (pickedFor) return `${saved.title} is saved and picked for ${pickedFor.name}. Press ${saveLabel(pickedFor)} to give it to ${pickedFor.name}.`;
+  const users = state.board.agents.filter((a) => a.deployedSkills.includes(saved.name)).map((a) => a.name);
+  return users.length ? `Saved. ${users.join(", ")} will follow the new version after you press Save changes on ${users.length === 1 ? users[0] : "each"}.` : "Saved.";
+}
+
+async function deletePlaybook() {
+  const p = state.playbook;
+  if (p.busy) return;
+  const title = skillByName(p.name)?.title || p.title;
+  p.busy = true; p.error = ""; renderRoom();
+  try {
+    await api("DELETE", `/api/skills/${encodeURIComponent(p.name)}`);
+    state.board.skills = state.board.skills.filter((s) => s.name !== p.name);
+    if (state.draft) state.draft.skills = state.draft.skills.filter((s) => s !== p.name);
+    state.playbook = null;
+    toast(`${title} deleted.`);
+    renderRoom();
+    document.querySelector('[data-keep="add-playbook"]')?.focus();
+  } catch (e) {
+    if (e.signedOut) return;
+    Object.assign(p, { busy: false, confirmDelete: false, error: e.message });
+    renderRoom();
+  }
+}
+
 function diffLine(c) {
   const parts = [];
   const join = (xs) => xs.join(", ");
   if (c.addRepos.length) parts.push(["will join ", join(c.addRepos)]);
   if (c.dropRepos.length) parts.push(["will leave ", join(c.dropRepos)]);
-  if (c.addSkills.length) parts.push(["will learn ", join(c.addSkills.map((n) => skillTitle({ name: n })))]);
-  if (c.dropSkills.length) parts.push(["will stop ", join(c.dropSkills.map((n) => skillTitle({ name: n })))]);
+  if (c.addSkills.length) parts.push(["will learn ", join(c.addSkills.map(titleOf))]);
+  if (c.dropSkills.length) parts.push(["will stop ", join(c.dropSkills.map(titleOf))]);
+  if (c.updateSkills.length) parts.push(["will follow the new version of ", join(c.updateSkills.map(titleOf))]);
   if (c.orders) parts.push(["", "new instructions"]);
   if (c.review) parts.push(["checking every change: ", state.draft.codeReview ? "on" : "off"]);
   if (c.name) parts.push(["new name: ", state.draft.name.trim()]);
   return parts;
 }
 
+const saveLabel = (agent) => (agent.status === "draft" ? "Start agent" : agent.status === "error" ? "Try again" : "Save changes");
+
 function renderFoot(agent, c) {
   const parts = diffLine(c);
   const busy = isDeploying(agent);
-  const label = busy ? "Starting…" : agent.status === "draft" ? "Start agent" : agent.status === "error" ? "Try again" : "Save changes";
+  const label = busy ? "Starting…" : saveLabel(agent);
   return h("div", { class: "sheet-foot", id: "sheet-foot" },
     h("p", { class: "diff" }, busy ? "Starting up. This can take a minute or two."
       : parts.length ? [`${state.draft.name.trim() || agent.name} `, parts.map(([a, b], i) => [i ? " · " : "", a, h("b", null, b)])]
@@ -953,7 +1187,7 @@ async function onRecruit(event) {
   const name = String(new FormData(event.target).get("name")).trim();
   if (!name) return;
   const temp = { id: `pending-${++tempCount}`, name, pending: true, status: "draft", skills: [], orders: "", codeReview: true,
-    repos: [], deployedRepos: [], deployedSkills: [], error: "", agentSpaceId: "", consoleUrl: "", busy: false };
+    repos: [], deployedRepos: [], deployedSkills: [], staleSkills: [], error: "", agentSpaceId: "", consoleUrl: "", busy: false };
   state.recruiting = false;
   state.board.agents.push(temp);
   state.spawned = temp.id;
@@ -1133,6 +1367,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (e.key !== "Escape") return;
   if (state.confirm) closeConfirm();
+  else if (state.playbook) closePlaybook();
   else if (ownerState.repo) closeOwner();
   else if (actionsState.open) closeActions();
   else if (state.importOpen) closeImport();
@@ -1333,9 +1568,6 @@ function renderActions() {
             h("span", { class: "hint" }, "From now on, a failed run on a project goes to that project's agent. Projects without a started agent are skipped. An agent started before this was set up gets its webhook the next time you save a change to it. Reopen this dialog to see GitHub's first check-in."))) : null,
         ready ? h("p", { class: DELIVERY_CLASS[last.tone] }, last.text) : null)));
 }
-
-// The list is long for big GitHub accounts; past a screenful a filter narrows it.
-const FILTER_FROM = 8;
 
 function importRows() {
   const all = importState.repos || [];
@@ -1619,10 +1851,12 @@ async function refreshBoard() {
   try {
     const board = await api("GET", "/api/board");
     if (!session.access) return;
-    const typing = ["orders", "name"].includes(document.activeElement?.dataset?.keep);
+    const typing = ["orders", "name", "skill-filter"].includes(document.activeElement?.dataset?.keep) || Boolean(state.playbook);
     board.agents.push(...state.board.agents.filter((a) => a.pending));
     state.board = board;
     if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
+    // A playbook deleted elsewhere has no row to untick, so it leaves the draft too.
+    if (state.draft) state.draft.skills = state.draft.skills.filter((n) => board.skills.some((s) => s.name === n));
     if (!drag && !typing) renderRoom();
   } catch { /* the next tick tries again */ }
 }

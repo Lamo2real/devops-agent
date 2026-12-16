@@ -5,6 +5,11 @@ API (every /api route except /api/config needs a Cognito access token):
 
     GET    /api/config                      sign-in settings for the browser
     GET    /api/board                       repos, agents, skills, usage
+    GET    /api/skills                      every playbook: built in and the team's own
+    POST   /api/skills  {title, when, steps, tell, acts}
+                                            write a team playbook (acts: looks or suggests)
+    PUT    /api/skills/<name> {same}        change it; agents using it redeploy on Save
+    DELETE /api/skills/<name>               delete it (no agent may use it)
     GET    /api/github/repos                repositories that can be imported; privateVisible
                                             says if private ones are among them
     GET    /api/github/webhook              where GitHub sends Actions runs, if its secret
@@ -56,7 +61,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 from .. import slack
 from . import auth, github, relay, vault
 from ..chat import ChatFailed
-from .agents import CREW_TAG, GITHUB_NOT_CONNECTED, ApplyError, Crew, available_skills
+from .agents import CREW_TAG, GITHUB_NOT_CONNECTED, ApplyError, Crew, skill_digest
+from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
 from .store import CHAT_TTL_SECONDS, Store
 
 LOG = logging.getLogger(__name__)
@@ -65,6 +71,7 @@ LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 WEB = Path(__file__).resolve().parent / "web"
 MAX_AGENTS = 12
 MAX_REPOS = 60
+MAX_PLAYBOOKS = 40
 APPLY_STALE_MS = 16 * 60 * 1000  # longer than the 15 min Lambda timeout
 CHAT_STALE_MS = 15 * 60 * 1000
 AGENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,23}$")
@@ -195,8 +202,31 @@ def _held(agent: dict[str, Any], flag: str, stale_ms: int) -> bool:
     return agent.get(flag, 0) > deps()["now_ms"]() - stale_ms
 
 
-def public_agent(agent: dict[str, Any]) -> dict[str, Any]:
+def skills() -> dict[str, dict[str, Any]]:
+    """Every playbook an agent can be given: the built-in ones and the team's own."""
+    return catalog(deps()["skills"](), deps()["store"].list("SKILL"))
+
+
+def public_skill(skill: dict[str, Any]) -> dict[str, Any]:
+    acts = skill["acts"]
+    if acts == "fixes" and os.environ.get(AUTOMATIONS[skill["name"]]) != "true":
+        acts = "suggests"  # its automation is not deployed here: the playbook recommends the fix
+    shown = {k: skill[k] for k in ("name", "title", "summary", "description", "group", "recommended", "custom")}
+    if skill["custom"]:
+        shown.update({k: skill[k] for k in ("when", "steps", "tell", "updatedBy", "updatedAt")})
+    return {**shown, "acts": acts, "fix": skill["fix"] if acts == "fixes" else ""}
+
+
+def stale_skills(deployed: dict[str, Any], known: dict[str, dict[str, Any]]) -> list[str]:
+    """Playbooks the agent runs an older text of (older records kept a bare asset id)."""
+    def digest(have: Any) -> str:
+        return have.get("hash", "") if isinstance(have, dict) else ""
+    return sorted(name for name, have in deployed.items() if name in known and digest(have) != skill_digest(known[name]))
+
+
+def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dict[str, Any]:
     applied = agent.get("applied") or {}
+    deployed_skills = applied.get("skills") or {}
     space = applied.get("agentSpaceId")
     region = os.environ.get("AWS_REGION", "")
     status, error = agent.get("status", "draft"), agent.get("error", "")
@@ -214,7 +244,9 @@ def public_agent(agent: dict[str, Any]) -> dict[str, Any]:
         # What went wrong in AWS's or Python's words, for the operator's Details and the admin.
         "errorDetail": agent.get("errorDetail", "") if error and error != DEPLOY_INTERRUPTED else "",
         "deployedRepos": sorted((applied.get("repos") or {}).keys()),
-        "deployedSkills": sorted((applied.get("skills") or {}).keys()),
+        "deployedSkills": sorted(deployed_skills),
+        # Running an older text of a playbook it still has: Save changes uploads the new one.
+        "staleSkills": stale_skills(deployed_skills, known),
         "agentSpaceId": space or "",
         "slackChannel": (applied.get("slack") or {}).get("channel", ""),
         "webhook": bool(applied.get("webhook")),
@@ -331,10 +363,12 @@ def not_found(name: str, private_visible: bool) -> str:
 def board() -> dict[str, Any]:
     store = deps()["store"]
     agents = sorted(store.list("AGENT"), key=lambda a: a.get("createdAt", 0))
+    known = skills()
     return {
         "repos": sorted(store.list("REPO"), key=lambda r: r.get("importedAt", 0)),
-        "agents": [public_agent(a) for a in agents],
-        "skills": [{"name": s["name"], "description": s["description"]} for s in deps()["skills"]().values()],
+        "agents": [public_agent(a, known) for a in agents],
+        "skills": [public_skill(s) for s in known.values()],
+        "codeFixes": os.environ.get("CODE_FIXES") == "true",
         "github": {"owner": os.environ.get("GITHUB_OWNER", ""), "connected": bool(os.environ.get("GITHUB_SERVICE_ID")),
                    "actionsHook": bool((store.get("HOOK", "github") or {}).get("secretSetAt"))},
         "slack": {"connected": bool(slack.TEAM_ID.match(os.environ.get("SLACK_TEAM_ID", "")))},
@@ -388,6 +422,46 @@ def validate_loadout(data: dict[str, Any], repos: set[str], skills: set[str], pa
     if "codeReview" in data:
         out["codeReview"] = bool(data["codeReview"])
     return out
+
+
+PLAYBOOK_LINES = {"title": (1, 60), "when": (1, 300), "tell": (0, 300)}
+PLAYBOOK_STEPS = 4000
+
+
+def validate_playbook(data: dict[str, Any]) -> dict[str, Any]:
+    """The fields of a team playbook. Title, when and tell are one line each."""
+    out: dict[str, Any] = {}
+    for field, (least, most) in PLAYBOOK_LINES.items():
+        value = " ".join(str(data.get(field, "")).split())
+        if not least <= len(value) <= most:
+            raise HttpError(400, f"{field}: {least} to {most} characters")
+        out[field] = value
+    steps = str(data.get("steps", "")).replace("\r\n", "\n").strip()
+    if not 1 <= len(steps) <= PLAYBOOK_STEPS:
+        raise HttpError(400, f"steps: 1 to {PLAYBOOK_STEPS} characters")
+    out["steps"] = steps
+    if data.get("acts") not in TEAM_ACTS:
+        raise HttpError(400, "acts: looks or suggests; a team playbook has no automatic fix behind it")
+    out["acts"] = data["acts"]
+    return out
+
+
+def same_title(title: str, known: dict[str, dict[str, Any]], other_than: str = "") -> dict[str, Any] | None:
+    """Another playbook people would mistake for this one."""
+    key = team_name(title)
+    return next((s for s in known.values() if s["name"] != other_than
+                 and (team_name(s["title"]) == key or s["name"] == key)), None)
+
+
+def clash_message(title: str, clash: dict[str, Any]) -> str:
+    if team_name(clash["title"]) == team_name(title):
+        return f"a playbook called {clash['title']} already exists"
+    return f"{clash['title']} was first saved under this name and keeps it. Pick another title."
+
+
+def _has_skill(agent: dict[str, Any], name: str) -> bool:
+    """The agent wants this playbook or still runs it in AWS."""
+    return name in agent.get("skills", []) or name in ((agent.get("applied") or {}).get("skills") or {})
 
 
 # --- one agent per repository -------------------------------------------------------------
@@ -570,15 +644,60 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             raise HttpError(409, f"An agent was just sent to {name}. Move it off this project first.")
         return respond(200, {"removed": name})
 
+    if path == "/api/skills" and method == "GET":
+        return respond(200, {"skills": [public_skill(s) for s in skills().values()]})
+
+    if path == "/api/skills" and method == "POST":
+        playbook = validate_playbook(_body(event))
+        known = skills()
+        name = team_name(playbook["title"])
+        if not name:
+            raise HttpError(400, "title: use letters or digits")
+        if len(store.list("SKILL")) >= MAX_PLAYBOOKS:
+            raise HttpError(409, f"at most {MAX_PLAYBOOKS} playbooks of your own")
+        clash = same_title(playbook["title"], known)
+        now = d["now_ms"]()
+        item = {**playbook, "name": name, "createdBy": user, "createdAt": now, "updatedBy": user, "updatedAt": now}
+        if clash:
+            raise HttpError(409, clash_message(playbook["title"], clash))
+        if not store.create("SKILL", name, item):
+            raise HttpError(409, f"a playbook called {item['title']} already exists")
+        return respond(201, public_skill(skills()[name]))
+
+    match = re.fullmatch(r"/api/skills/([a-z0-9-]{1,64})", path)
+    if match and method in ("PUT", "DELETE"):
+        name = match.group(1)
+        if name in d["skills"]():
+            raise HttpError(409, "this playbook comes with the app and can't be changed here")
+        if not store.get("SKILL", name):
+            raise HttpError(404, "no such playbook")
+        if method == "PUT":
+            playbook = validate_playbook(_body(event))
+            clash = same_title(playbook["title"], skills(), other_than=name)
+            if clash:
+                raise HttpError(409, clash_message(playbook["title"], clash))
+            try:
+                store.set_fields("SKILL", name, {**playbook, "updatedBy": user, "updatedAt": d["now_ms"]()})
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                    raise
+                raise HttpError(404, "no such playbook") from exc
+            return respond(200, public_skill(skills()[name]))
+        users = [a["name"] for a in store.list("AGENT") if _has_skill(a, name)]
+        if users:
+            raise HttpError(409, f"{users[0]} uses this playbook. Turn it off for {users[0]} and press Save changes first.")
+        store.delete("SKILL", name)
+        return respond(200, {"removed": name})
+
     if path == "/api/agents" and method == "POST":
         if len(store.list("AGENT")) >= MAX_AGENTS:
             raise HttpError(409, f"the crew is full ({MAX_AGENTS} agents)")
         repos = {r["name"] for r in store.list("REPO")}
-        skills = set(d["skills"]())
-        loadout = validate_loadout(_body(event), repos, skills, partial=False)
+        known = skills()
+        loadout = validate_loadout(_body(event), repos, set(known), partial=False)
         agent = {
             "id": uuid.uuid4().hex,
-            "skills": sorted(skills & {"incident-investigation", "pull-request-review"}),
+            "skills": sorted(name for name, s in known.items() if s["recommended"]),
             "orders": "",
             "codeReview": True,
             "repos": [],
@@ -597,14 +716,14 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             store.delete("AGENT", agent["id"])
             free(agent["id"])
             raise
-        return respond(201, public_agent(agent))
+        return respond(201, public_agent(agent, known))
 
     match = re.fullmatch(r"/api/agents/([^/]+)", path)
     if match and method == "PUT":
         agent = get_agent(match.group(1))
         repo_items = {r["name"]: r for r in store.list("REPO")}
-        skills = d["skills"]()
-        loadout = validate_loadout(_body(event), set(repo_items), set(skills), partial=True)
+        # A playbook the agent already has may be deleted since; Save drops it below.
+        loadout = validate_loadout(_body(event), set(repo_items), set(skills()) | set(agent.get("skills", [])), partial=True)
         if loadout.get("repos", agent.get("repos")) and not os.environ.get("GITHUB_SERVICE_ID"):
             raise HttpError(409, GITHUB_NOT_CONNECTED)
         if not store.claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
@@ -612,10 +731,12 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         try:
             # Read again under the lock: another deploy may have just finished.
             agent = {**get_agent(agent["id"]), **loadout}
+            known = skills()
+            agent["skills"] = [s for s in agent.get("skills", []) if s in known]
             occupy(agent, agent.get("repos", []))
-            store.set_fields("AGENT", agent["id"], {**loadout, "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
+            store.set_fields("AGENT", agent["id"], {**loadout, "skills": agent["skills"], "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
             try:
-                agent = d["crew"].apply(agent, repo_items, skills)
+                agent = d["crew"].apply(agent, repo_items, known)
             except ApplyError as exc:
                 raise HttpError(502, f"{agent['name']} could not be deployed: {exc}") from exc
             except Exception as exc:
@@ -625,7 +746,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         finally:
             free(agent["id"])
             store.release("AGENT", agent["id"], "applying")
-        return respond(200, public_agent(get_agent(agent["id"])))
+        return respond(200, public_agent(get_agent(agent["id"]), known))
 
     if match and method == "DELETE":
         agent = get_agent(match.group(1))

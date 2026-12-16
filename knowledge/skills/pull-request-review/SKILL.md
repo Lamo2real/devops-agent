@@ -1,6 +1,11 @@
 ---
 name: pull-request-review
 description: How to review a pull request on an assigned repository for deployment risk. Use it for every code change risk analysis and whenever an operator asks for a review.
+title: Check changes before they go live
+summary: Reads each proposed change and says whether it looks safe, risky or needs a closer look.
+group: Code
+acts: looks
+recommended: true
 ---
 
 # Pull request review

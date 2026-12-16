@@ -13,13 +13,13 @@ import logging
 import os
 import re
 import time
-from pathlib import Path
 from typing import Any, Callable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from ..chat import Answer, ChatFailed
 from . import vault
+from .skills import knowledge_dir
 
 LOG = logging.getLogger(__name__)
 
@@ -28,23 +28,9 @@ REVIEW = "RELEASE_READINESS_REVIEW"
 EVENT_CHANNEL = "event_channel"
 
 
-def knowledge_dir() -> Path:
-    here = Path(__file__).resolve().parent
-    packaged = here / "knowledge"  # copied in by scripts/build_lambda.sh
-    return packaged if packaged.is_dir() else here.parents[2] / "knowledge"
-
-
-def available_skills() -> dict[str, dict[str, str]]:
-    skills: dict[str, dict[str, str]] = {}
-    for path in sorted(knowledge_dir().glob("skills/*/SKILL.md")):
-        text = path.read_text(encoding="utf-8")
-        match = re.search(r"(?m)^description:\s*(.+)$", text)
-        skills[path.parent.name] = {
-            "name": path.parent.name,
-            "description": (match.group(1).strip() if match else f"Skill {path.parent.name}")[:1024],
-            "content": text,
-        }
-    return skills
+def skill_digest(skill: dict[str, Any]) -> str:
+    """Changes whenever the uploaded skill would: the agent then needs a redeploy."""
+    return hashlib.sha256(f"{skill['description']}\n{skill['content']}".encode()).hexdigest()
 
 
 def standing_orders(orders: str) -> str:
@@ -155,7 +141,7 @@ class Crew:
             wanted_skills = [s for s in agent.get("skills", []) if s in skills]
             for name in wanted_skills:
                 skill = skills[name]
-                digest = hashlib.sha256(f"{skill['description']}\n{skill['content']}".encode()).hexdigest()
+                digest = skill_digest(skill)
                 have = applied["skills"].get(name)
                 if have and have.get("hash") == digest:
                     continue

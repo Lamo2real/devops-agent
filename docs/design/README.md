@@ -32,7 +32,7 @@ art, crisp edges) is the one pixel thing left, with the logo.
 | --- | --- | --- |
 | Type | `--t-xs` 12, `--t-sm` 13, `--t-md` 15, `--t-lg` 17, `--t-xl` 20, `--t-2xl` 24, `--t-3xl` 32 | Inter for all text; Silkscreen only for the logo and the start-screen title |
 | Space | `--sp-1` to `--sp-7` (4, 8, 12, 16, 24, 32, 48) | A 4px grid; the drawing's `--s1`, `--s2`, `--s3` stay as the layout edges |
-| Colour | `--night` page, `--night-2` cards, `--night-3` raised, `--stone*` lines, `--bone` / `--dim` / `--cloud` text, `--agent*` orange, `--go`, `--warn*`, `--bad*` | Text is at least 4.5:1 on every surface (`--agent-text` for orange text, `--cloud` is 5.9:1 on white) |
+| Colour | `--night` page, `--night-2` cards, `--night-3` raised, `--stone*` lines, `--bone` / `--dim` / `--cloud` text, `--agent*` orange, `--go*` green, `--warn*`, `--bad*` | Text is at least 4.5:1 on every surface (`--agent-text` for orange text, `--cloud` is 5.9:1 on white) |
 | Shape | `--r-sm` 8, `--r-md` 12, `--r-lg` 20, `--r-pill` 99; `--shadow-1`, `--shadow-2` | Two soft shadow layers, no hard edges |
 | Motion | `--ease`, `--spring`, `--dur-1` 140 ms, `--dur-2` 240 ms, `--dur-3` 420 ms | Transform and opacity only; everything stops under `prefers-reduced-motion`; sound is off until the person turns it on |
 
@@ -44,7 +44,10 @@ Fonts are served by the Lambda from `web/fonts/` (see its README).
 
 ## Wording
 
-People see agents, projects, "what it can do", Start and Save changes, never repositories, skills or deploys. The
+People see agents, projects, "what it can do", playbooks, Start and Save changes, never repositories, skills or
+deploys. Every playbook row says how far it goes with a quiet marker (looks only, suggests changes, fixes
+automatically and what the fix does), and the Setup tab warns in plain words when nothing is picked or when
+suggestions arrive as text because code fixes are off. The
 top bar shows the month's agent hours as hours left (or hours used where AWS sets no limit) with the reset date; each
 meter's hover says what the hours pay for. `copy.js` translates server messages into plain sentences, and an error
 keeps what AWS or the server said under "Details".

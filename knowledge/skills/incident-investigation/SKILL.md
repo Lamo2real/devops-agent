@@ -1,12 +1,19 @@
 ---
 name: incident-investigation
 description: Step-by-step investigation playbook for symptom alarms (HTTP 5xx, unhealthy targets, application errors, pods not ready). Use it for every alarm-triggered investigation.
+title: Find out what went wrong
+summary: When something breaks, looks into it step by step and explains what happened and how to fix it.
+group: Investigate
+acts: suggests
+recommended: true
 ---
 
 # Incident investigation playbook
 
 1. **Scope the symptom.** Read the alarm, its metric and the time it started.
    Check whether other alarms in the same account fired within 15 minutes.
+   When a more specific playbook you have fits the symptom (memory, CPU,
+   restarts, latency, database, queues, a failed release), follow it as well.
 2. **Recent changes first.** List deployments, commits, merged pull requests,
    GitOps syncs, CloudTrail write events and configuration changes in the
    two hours before the alarm. Most incidents follow a change.

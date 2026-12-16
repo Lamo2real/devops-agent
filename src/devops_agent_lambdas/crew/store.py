@@ -3,6 +3,7 @@
     pk = "REPO"            sk = repository name   imported repositories; field
                                                   "agent" = id of the one agent on it
     pk = "AGENT"           sk = agent id          agents, desired and applied state
+    pk = "SKILL"           sk = playbook name     playbooks the operations team wrote
     pk = "CHAT#<agent id>" sk = "<ms>-<n>"        chat lines (expire after 30 days)
     pk = "HOOK"            sk = "github"          the GitHub Actions webhook: when its
                                                   secret was made, its last delivery

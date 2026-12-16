@@ -1,7 +1,8 @@
 # -----------------------------------------------------------------------------
 # Knowledge for the agent, managed as code:
 #   knowledge/AGENTS.md           standing instructions for every task
-#   knowledge/skills/<n>/SKILL.md one skill per folder (frontmatter: name, description)
+#   knowledge/skills/<n>/SKILL.md one skill per folder (frontmatter: name, description;
+#                                 title, summary, group and acts are for the crew room)
 #   knowledge/agents/weekly-report/AGENT.md  custom agent for the weekly report
 # -----------------------------------------------------------------------------
 

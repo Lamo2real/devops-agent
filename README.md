@@ -331,7 +331,7 @@ give it in GiB, Slack in GB.
 An optional app, hosted in the same AWS account, where people manage a team of agents
 in plain words: add an agent, choose what it can do, drag it onto a project, press
 Start, and chat with it. (In AWS terms each agent is its own Agent Space, a project is a GitHub
-repository, "what it can do" is a skill, and Start is a deploy.) Turn it on with
+repository, "what it can do" is a set of playbooks (skills), and Start is a deploy.) Turn it on with
 `CREW_ENABLED=true` and list the people in `CREW_ADMIN_EMAILS`; the deploy output
 `crew_url` is the address. With `CREW_CDN_ENABLED=true` the app gets a CloudFront
 address (`https://<id>.cloudfront.net`, nothing cached, every request goes to the app)
@@ -341,8 +341,9 @@ the design system is described in [docs/design](docs/design/README.md).
 | Person does | What happens in AWS |
 | --- | --- |
 | **Add an agent** | A draft on the board (no AWS resources yet); it shows at once and is removed again if the server refuses |
-| Drag it onto a project, choose what it can do, **Start** | A new Agent Space for this agent (tag `devops-agent-crew=<prefix>`), the monitoring account, its special instructions as AGENTS.md, one asset per skill, one GitHub association for its repository with pull request review on or off, and a webhook for failed GitHub Actions runs (its secret in Secrets Manager) |
-| Change what it can do, **Save changes** | Only the difference is applied (skills added or removed, repository joined or left, review switched) |
+| Drag it onto a project, choose what it can do, **Start** | A new Agent Space for this agent (tag `devops-agent-crew=<prefix>`), the monitoring account, its special instructions as AGENTS.md, one skill asset per playbook, one GitHub association for its repository with pull request review on or off, and a webhook for failed GitHub Actions runs (its secret in Secrets Manager) |
+| Change what it can do, **Save changes** | Only the difference is applied (playbooks added, removed or changed since, repository joined or left, review switched) |
+| **Add your own playbook** | A team playbook on the board; agents get it when it is picked and saved |
 | **Chat** | A chat with that agent (AWS DevOps Agent chat API); the answer streams into the app |
 | **Remove** (after a confirmation) | The agent's Agent Space is deleted, then its webhook secret |
 
@@ -408,8 +409,18 @@ the design system is described in [docs/design](docs/design/README.md).
   the app reads GitHub with the key in `<prefix>-github-fixer`, asking the GitHub App for
   a token that can only read metadata, so private repositories are listed and added by
   name too. `GET /api/github/repos` answers `privateVisible` to say which one it is.
-- **Skills** are the folders in `knowledge/skills`; adding a folder makes it
-  available in the app after the next deploy.
+- **Playbooks** are what an agent can do: the built-in ones in `knowledge/skills`
+  (memory, CPU, restarts, latency and errors, databases, queues, failed releases,
+  scaling, cost, backups, certificates, security findings, full disks, reviews and
+  more) and the team's own, written in the app with *Add your own playbook* (when to
+  use it, what to check and do, who to tell). Each says how far it goes: *looks only*,
+  *suggests changes* (a pull request with code fixes on, text otherwise) or *fixes
+  automatically* (only full disks, with the disk remediation on). Agents investigate
+  with read access; no playbook lets them run commands on servers. New agents start
+  with the recommended set. A team playbook is stored in the board table, rendered into
+  a SKILL.md, and named `team-<title>`; editing it marks the agents that use it for
+  Save changes, and it can only be deleted once no agent uses it. `GET/POST
+  /api/skills`, `PUT/DELETE /api/skills/<name>`.
 - **Sign-in:** a Cognito user pool with invited operators only, their own password
   and an authenticator app code (MFA required). The function URL is public, but every
   API call needs a valid token from that pool.
@@ -428,9 +439,13 @@ the design system is described in [docs/design](docs/design/README.md).
 
 - `knowledge/AGENTS.md`: standing instructions for every task (ground rules, escalation,
   answer format, platform facts). Fill in the platform section per customer.
-- `knowledge/skills/<name>/SKILL.md`: one skill per folder. The folder name is the skill
-  name; `description:` in the frontmatter tells the agent when to use it. Add a folder and
-  redeploy to add a skill.
+- `knowledge/skills/<name>/SKILL.md`: one skill (playbook) per folder. The folder name is
+  the skill name (a-z, 0-9 and -, not starting with `team-`); `description:` in the
+  frontmatter tells the agent when to use it. The crew room also reads `title`,
+  `summary`, `group` (Investigate, Servers and containers, Data and queues, Delivery,
+  Cost and capacity, Security, Code), `acts` (`looks` or `suggests`; `fixes` only with
+  an automation behind it) and `recommended: true`. Add a folder and redeploy to add a
+  playbook for every agent; `make test` checks the frontmatter.
 - `knowledge/agents/weekly-report/AGENT.md`: the weekly operations report custom agent
   (`WEEKLY_REPORT_ENABLED=true`).
 
