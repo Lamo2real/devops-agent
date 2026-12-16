@@ -481,6 +481,8 @@ p { margin: 0; }
 .repo-row { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; padding: 12px; border: 1px solid var(--stone); background: var(--night); }
 .repo-row strong { font: 600 var(--t-md)/1.3 var(--body); display: block; overflow-wrap: anywhere; }
 .repo-row span { color: var(--dim); font-size: var(--t-sm); }
+.row-added { display: flex; align-items: center; gap: var(--sp-3); }
+.row-added .label { display: inline-flex; align-items: center; gap: 6px; color: var(--go); }
 .manual { display: grid; grid-template-columns: 1fr 160px auto; gap: 8px; }
 .repo-list { display: grid; gap: var(--sp-2); }
 .drawer > footer.import-foot { display: grid; justify-content: stretch; align-items: start; gap: var(--sp-3); }

@@ -1072,10 +1072,8 @@ async function dismiss(agentId) {
 }
 
 // Removing is instant and can be undone for a few seconds; only then is it made final.
-const hiddenRepos = new Set();
+const hiddenRepos = new Map(); // name -> timer of the removal still waiting
 function removeRepo(name) {
-  hiddenRepos.add(name);
-  renderRoom();
   const timer = setTimeout(async () => {
     try {
       await api("DELETE", `/api/repos/${encodeURIComponent(name)}`);
@@ -1086,7 +1084,15 @@ function removeRepo(name) {
     hiddenRepos.delete(name);
     renderRoom();
   }, 6000);
-  toast(`${name} removed.`, "", { label: "Undo", run: () => { clearTimeout(timer); hiddenRepos.delete(name); renderRoom(); } }, 6000);
+  hiddenRepos.set(name, timer);
+  renderRoom();
+  toast(`${name} removed.`, "", { label: "Undo", run: () => keepRepo(name) }, 6000);
+}
+
+function keepRepo(name) {
+  clearTimeout(hiddenRepos.get(name));
+  hiddenRepos.delete(name);
+  renderRoom();
 }
 
 // ---------------------------------------------------------------- import
@@ -1219,10 +1225,25 @@ function importRows() {
   return h("div", { class: "repo-list" },
     found.map((r) => h("div", { class: "repo-row" },
       h("div", null, h("strong", null, r.name), h("span", null, r.description || r.language || "No description yet")),
-      r.imported ? h("span", { class: "label" }, "Added")
-        : h("button", { class: "btn small", "aria-label": `Add ${r.name}`, onclick: (e) => importRepo({ name: r.name }, e.currentTarget) }, "Add"))),
+      importAction(r))),
     importState.repos && !all.length ? h("p", { class: "hint" }, "We didn't find any public projects. Private ones aren't listed: add them with their name and number below.") : null,
     all.length && !found.length ? h("p", { class: "hint", role: "status" }, `No project matches “${importState.filter.trim()}”.`) : null);
+}
+
+// Added projects can be taken off again from here, the same way as from their card.
+function importAction(r) {
+  const keep = `import-${r.name}`; // one focus key for Add and Remove, so focus stays on the row
+  if (hiddenRepos.has(r.name)) {
+    return h("button", { class: "btn small", "aria-label": `Add ${r.name} back`, "data-keep": keep, onclick: () => keepRepo(r.name) }, "Add");
+  }
+  if (!r.imported) {
+    return h("button", { class: "btn small", "aria-label": `Add ${r.name}`, "data-keep": keep, onclick: (e) => importRepo({ name: r.name }, e.currentTarget) }, "Add");
+  }
+  const holder = holderOf(r.name);
+  return h("div", { class: "row-added" }, h("span", { class: "label" }, svg(ICON.check), "Added"),
+    h("button", { class: "btn ghost small", "aria-label": `Remove ${r.name}`, "data-keep": keep, "aria-disabled": holder ? "true" : null,
+      title: holder ? `Move ${holder.name} off this project first` : null,
+      onclick: () => holder ? toast(`Move ${holder.name} off ${r.name} first, then you can remove it.`) : removeRepo(r.name) }, "Remove"));
 }
 
 function renderImport() {
