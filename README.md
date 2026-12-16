@@ -3,7 +3,7 @@
 A forkable template that sets up [AWS DevOps Agent](https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent.html)
 in a customer's own AWS account. You configure one file (`project.env`) and deploy with
 one command or from GitHub Actions through OIDC. There are no servers: only managed AWS services,
-two small Python Lambdas and Terraform.
+small Python Lambda functions and Terraform.
 
 It follows the pilot design: **investigate first** (read only), symptom alarms start
 investigations, code fixes go through Git, and data and inference stay in the EU.
@@ -20,6 +20,11 @@ CloudWatch symptom alarm ──► EventBridge rule ──► Lambda alarm-trigg
 
 EventBridge (hourly) ──► Lambda usage-guard ──► CloudWatch metrics ──► alarm ──► SNS e-mail
 Failures ──► SQS dead-letter queue ──► alarm ──► SNS e-mail
+
+Optional:
+Disk alarm ──► Lambda disk-remediation ──► snapshot, grow the volume, or tell the owner
+Investigation done ──► Lambda fixer ──► pull request with the fix ──► owner in Slack
+Operators ──► Lambda crew (function URL, CloudFront optional) ──► crew agents (one Agent Space each)
 ```
 
 ## What gets created
@@ -32,7 +37,11 @@ Failures ──► SQS dead-letter queue ──► alarm ──► SNS e-mail
 | | EventBridge rule, `alarm-trigger` Lambda, SQS DLQ | Alarms start investigations |
 | | `usage-guard` Lambda, CloudWatch alarms, SNS topic | Cost and failure alerts |
 | | AGENTS.md, skills, weekly report agent + trigger | Knowledge managed as code |
-| | EKS access entries, extra account associations (optional) | Kubernetes and multi-account read access |
+| | EKS access entries, extra account associations (optional) | Kubernetes and multi-account read access ([below](#kubernetes-and-other-accounts)) |
+| | `crew` Lambda with a function URL, DynamoDB table, Cognito user pool, CloudFront distribution (optional) | Crew room (`CREW_ENABLED`, `CREW_CDN_ENABLED`) |
+| | `<prefix>-fn-slack` role for Amazon Q Developer in chat; the app creates one SNS topic and channel configuration per owner channel | Owner messages in Slack (`SLACK_TEAM_ID`) |
+| | `disk-remediation` Lambda, two SSM documents, owners SNS topic, EventBridge rule | Full-disk fix (`DISK_REMEDIATION_ENABLED`) |
+| | `fixer` Lambda, Secrets Manager secret `<prefix>-github-fixer`, EventBridge rules | Code fixes as pull requests (`CODE_FIXES_ENABLED`) |
 | `terraform/modules/secondary-account-role` | Read-only role in another account | Multi-account monitoring |
 
 ## Quick start
@@ -71,7 +80,8 @@ Prerequisites: Terraform 1.10 or later, Python 3.10 or later (3.13 recommended),
    ```bash
    make deploy
    ```
-   or commit `project.env` and push to `main` to deploy with GitHub Actions (see below).
+   or with GitHub Actions: merge a pull request to `main`, or run the deploy workflow by
+   hand (see below).
 5. **Prove it works:**
    ```bash
    make smoke-test
@@ -91,7 +101,8 @@ Prerequisites: Terraform 1.10 or later, Python 3.10 or later (3.13 recommended),
 - `project.env` is the single place you configure. It is gitignored: `make github-setup`
   uploads it to the repository variable `PROJECT_ENV`, and the pipeline recreates the file
   from it, so a public repository never shows your account id. Rerun `make github-setup`
-  after editing it. (In a private fork you may commit it instead; remove it from `.gitignore`.)
+  after editing it. (In a private fork you may commit it instead; remove it from `.gitignore`.
+  The customer starter commits it.)
 - It must not hold secrets; the validator refuses values that look like GitHub, AWS or
   Slack tokens and private keys.
 - Unknown keys, wrong formats and missing required values are all reported at once.
@@ -146,8 +157,9 @@ status check `aws-devops-agent/code-change-risk-analysis`. To manage a repositor
 
 1. Install the AWS DevOps Agent GitHub App on it (GitHub > Settings > Applications >
    AWS DevOps Agent > Configure > add the repository).
-2. Add it to `GITHUB_REPOS` in `project.env`, rerun `make github-setup`, and merge a pull
-   request to `main`; CI connects it.
+2. Add it to `GITHUB_REPOS` in `project.env` and rerun `make github-setup` (it uploads the
+   file). The next deploy connects it: run the deploy workflow (*Actions*, *deploy*, *Run
+   workflow*) or merge any pull request to `main`.
 3. Optional: make the status check required in the repository's ruleset so risky changes
    cannot merge without a review.
 
@@ -164,8 +176,12 @@ repositories without a token, write entries as `name:id`
 | `DevOpsAgentRole-AgentSpace-<prefix>` | `aidevops.amazonaws.com`, only this account's Agent Spaces | `AIDevOpsAgentAccessPolicy` (read only) + create the Resource Explorer service-linked role | main |
 | `DevOpsAgentRole-WebappAdmin-<prefix>` | `aidevops.amazonaws.com` (AssumeRole, TagSession) | `AIDevOpsOperatorAppAccessPolicy` | main |
 | `DevOpsAgentRole-SecondaryAccount-<suffix>` | Exactly this Agent Space ARN | `AIDevOpsAgentAccessPolicy` | module, per extra account |
-| `<prefix>-fn-alarm-trigger` | Lambda | `aidevops:CreateBacklogTask`, `aidevops:ListBacklogTasks` on this Agent Space only | main |
+| `<prefix>-fn-alarm-trigger` | Lambda | Create and list investigations in this Agent Space and, with the crew room on, in Agent Spaces tagged `devops-agent-crew=<prefix>`; read alarm and resource tags; read the crew table (and record incidents with code fixes on); publish to the owner channels; its dead-letter queue | main |
 | `<prefix>-fn-usage-guard` | Lambda | `aidevops:GetAccountUsage`, `cloudwatch:PutMetricData` in its namespace | main |
+| `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; its DynamoDB table; Slack topics and channel configurations | main, `CREW_ENABLED` |
+| `<prefix>-fn-slack` | Amazon Q Developer in chat | None: it only posts notifications | main, `SLACK_TEAM_ID` |
+| `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic and owner channels | main, `DISK_REMEDIATION_ENABLED` |
+| `<prefix>-fn-fixer` | Lambda | Read findings of and chat with crew agents only; the crew table; read the `<prefix>-github-fixer` secret; describe alarms; publish to the owner channels | main, `CODE_FIXES_ENABLED` |
 | `<prefix>-github-deploy` | GitHub OIDC, only jobs in the GitHub environment `ENVIRONMENT` of your fork (limited to `DEPLOY_GITHUB_BRANCH`) | Scoped deploy permissions, see below | bootstrap |
 | `<prefix>-github-plan` | GitHub OIDC, only pull requests of your fork | Read-only refresh of the stack's own resources + state lock | bootstrap |
 
@@ -173,7 +189,7 @@ repositories without a token, write entries as `name:id`
 the deploy role, so the role is built so that it cannot hand out more than the stack needs:
 
 - It can create roles only with a **permissions boundary**: `<prefix>-fn-*` roles must carry
-  `<prefix>-lambda-boundary` (only the seven API actions the Lambdas use), and
+  `<prefix>-lambda-boundary` (only the AWS actions the stack's functions use), and
   `DevOpsAgentRole-*-<prefix>` roles must carry `<prefix>-agent-boundary` (no IAM writes,
   Organizations, account, SSO or AssumeRole, and no access to the Terraform state).
 - It can attach only `AIDevOpsAgentAccessPolicy` and `AIDevOpsOperatorAppAccessPolicy`, can
@@ -201,6 +217,45 @@ the deploy role, so the role is built so that it cannot hand out more than the s
 
 If the account already has a GitHub OIDC provider, set `CREATE_GITHUB_OIDC_PROVIDER=false`.
 
+## Kubernetes and other accounts
+
+**EKS.** List clusters in `EKS_CLUSTER_NAMES`. Each gets an access entry for the agent's
+role with `AmazonEKSViewPolicy` (workloads, events and pods, no Secrets) and the
+Kubernetes group `devops-agent-readers`. The clusters must use access entries
+(authentication mode `API` or `API_AND_CONFIG_MAP`). To let the agent read GitOps
+objects as well, such as Argo CD applications, bind a read-only ClusterRole to that group
+in the cluster:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: devops-agent-gitops-reader
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications", "applicationsets", "appprojects", "workflows", "rollouts"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: devops-agent-gitops-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: devops-agent-gitops-reader
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: devops-agent-readers
+```
+
+**Other AWS accounts.** In each extra account, apply `terraform/modules/secondary-account-role`
+with that account's credentials, passing the main stack's output `agent_space_arn`. It
+creates a read-only role that trusts only this Agent Space. Add its output `role_arn` to
+`SOURCE_ACCOUNT_ROLE_ARNS` in `project.env` and deploy; the Agent Space is then associated
+with that account.
+
 ## Releases and the customer starter
 
 Customers deploy a **release**, not this repository. Pushing a tag `vX.Y.Z` on `main` runs
@@ -210,22 +265,25 @@ Customers deploy a **release**, not this repository. Pushing a tag `vX.Y.Z` on `
 | --- | --- |
 | `devops-agent-vX.Y.Z.tar.gz` | Terraform, scripts, skills, `Makefile`, the prebuilt `lambda.zip` and `release.json` |
 | `devops-agent-vX.Y.Z.tar.gz.sha256` | Its checksum |
-| `devops-agent-starter-vX.Y.Z.tar.gz` | The customer starter ([`starter/`](starter)) with `VERSION` pinned to this release and its checksum |
-| `release.json` | Version and the bootstrap digest (fingerprint of `terraform/bootstrap` and `scripts/bootstrap.sh`) |
+| `devops-agent-starter-vX.Y.Z.tar.gz` | The customer starter ([`starter/`](starter)), its `VERSION` pinned to this release and the bundle's sha256 |
+| `release.json` | Version and the bootstrap digest (fingerprint of `terraform/bootstrap`, `scripts/bootstrap.sh`, `scripts/lib.sh` and the bootstrap inputs `scripts/config.py` renders) |
 
 Archives are reproducible. `scripts/build_lambda.sh` unpacks `lambda.zip` when it runs
 inside a release, so customers deploy exactly the code that was tested. Run the workflow by
 hand (*Run workflow*) for a dry run: same files, kept as a workflow artifact, nothing published.
 
-The starter repository holds `project.env`, `VERSION` (`repository`, `version`, `sha256`)
-and three workflows: `ci.yml` (verify the release, validate, plan), `deploy.yml` (deploy
-the pinned release on merge to `main`) and `upgrade.yml`. Every `make` target in the
-starter downloads the pinned release into `.release/`, checks its sha256 and runs the
-same target there with the customer's `project.env`.
+The starter repository holds `project.env` (committed: it is private and the file holds no
+secrets), `VERSION` (`repository`, `version`, `sha256`) and three workflows: `ci.yml`
+(verify the release, validate, plan), `deploy.yml` (deploy the pinned release on merge to
+`main`) and `upgrade.yml`. Every `make` target in the starter downloads the pinned release
+into `.release/`, checks its sha256 and runs the same target there with the customer's
+`project.env`.
 
-`upgrade.yml` runs on weekday mornings and opens a pull request that bumps `VERSION`, with
-the release notes. Patch releases are labelled `auto-merge` and merge themselves when the
-required `Verify release` check passes; minor and major releases wait for review. When the
+`upgrade.yml` runs on weekday mornings and opens a pull request that bumps `VERSION` and
+updates the starter files that changed (`Makefile`, `scripts/release.py`, the workflows),
+with the release notes. Patch releases are labelled `auto-merge` and merge themselves when
+the required `Verify release` check passes; minor and major releases, and upgrades that
+would replace a starter file edited in the customer repository, wait for review. When the
 bootstrap digest differs between the pinned and the new release, the pull request is
 labelled `needs-bootstrap`, says at the top that the AWS administrator must run
 `make bootstrap` first, never auto-merges, and its check fails until the label is removed.
@@ -309,7 +367,7 @@ the design system is described in [docs/design](docs/design/README.md).
   it, and when the alarm is back to normal the owner hears "Fixed". Setup:
   [onboarding guide](docs/ONBOARDING.md#code-fixes).
 - **The owner hears about it in Slack, in plain words.** Each repository can have one
-  Slack channel and one person to tag (**Set owner** on its card). When its alarm goes
+  Slack channel and one person to tag (**Choose who** on the project). When its alarm goes
   off the channel gets "We're on it"; a disk the agent grew gets "Fixed" with what was
   done; anything it could not fix gets "Not fixed yet: you need to act" with the steps,
   tagging the person. The agent also posts its own findings there. Set `SLACK_TEAM_ID`
@@ -378,18 +436,23 @@ is removed in the console.
 
 ```
 project.env.example        all settings, documented
-Makefile                   entry point (make help)
+Makefile                   entry point (make help); dev.mk adds test and crew-dev
 scripts/config.py          validates project.env, renders Terraform inputs
-scripts/*.sh               build, bootstrap, deploy, destroy
+scripts/*.sh               build, bootstrap, deploy, destroy, github-setup
 scripts/smoke_test.py      end-to-end test against a deployed stack
-src/devops_agent_lambdas/  alarm_trigger.py, usage_guard.py
-terraform/bootstrap/       state bucket + GitHub OIDC roles
+scripts/crew_dev.py        the crew room on localhost against a simulated AWS
+scripts/package_release.py release bundle, checksum and starter archive
+src/devops_agent_lambdas/  alarm_trigger, usage_guard, disk_remediation, fixer (one module
+                           each); crew/ (the crew room app and its web/ files); shared
+                           modules: projects, incidents, slack, github_app
+terraform/bootstrap/       state bucket, boundaries, GitHub OIDC roles
 terraform/main/            the agent stack (+ tests/ with mocked providers)
 terraform/modules/         secondary-account-role
 knowledge/                 AGENTS.md, skills, custom agents
-scripts/package_release.py release bundle, checksum and starter archive
 starter/                   the customer repository: VERSION, Makefile, workflows
-tests/                     pytest (API calls validated against the real API model)
+tests/                     pytest (API calls validated against the real API model,
+                           scripts run against stub CLIs)
+docs/                      ONBOARDING.md; design/ (the crew room's design system)
 .github/workflows/         ci.yml (test + plan), deploy.yml (deploy via OIDC),
                            release.yml (tag vX.Y.Z -> GitHub Release)
 ```

@@ -10,7 +10,7 @@ The layout tokens at the top of `src/devops_agent_lambdas/crew/web/styles.css` (
 `--control-h`, `--card-h`, `--avatar`, `--hud-h`) are the codes on the sheet. Change a token and the
 drawing's table together.
 
-After changing the drawing, rebuild the film and the video:
+After changing the drawing, rebuild the film (HTML), then render the video (mp4):
 
 ```bash
 python3 docs/design/build_motion.py
