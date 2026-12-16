@@ -23,6 +23,30 @@ export function signInFailure(step, error) {
 
 export const GITHUB_FIRST = "Projects can't be linked until your admin connects GitHub.";
 
+// Adding a project by name. `privateVisible`: the server reads GitHub with the key for
+// code fixes, so private projects are listed and found by name too. Without it GitHub
+// shows public projects only, and a private one is added with its number.
+export function addByNameHint(privateVisible) {
+  return privateVisible
+    ? "Private projects are listed too. Type its name and press Add."
+    : "Private projects aren't listed. Type the name and press Add; if GitHub can't find it, you'll be asked for its number.";
+}
+
+export function noProjectsText(privateVisible) {
+  return privateVisible
+    ? "We didn't find any projects. Type a project's name below and press Add."
+    : "We didn't find any public projects. Private ones aren't listed: type the name below and press Add.";
+}
+
+// Only a project GitHub can't show needs its number, and only without the key.
+export function asksForNumber(error, privateVisible) {
+  return !privateVisible && error.status === 400 && /wasn't found on GitHub/.test(error.message);
+}
+
+export function numberCommand(owner, name) {
+  return `gh api repos/${owner}/${name.trim() || "PROJECT-NAME"} --jq .id`;
+}
+
 // One agent per project: the other agent that wants or still holds this project.
 // `wants` gives an agent's projects as the map draws them (with any unsaved draft).
 export function holderOf(agents, repo, exceptId, wants) {

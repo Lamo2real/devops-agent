@@ -303,6 +303,16 @@ data "aws_iam_policy_document" "crew" {
     actions   = ["secretsmanager:PutSecretValue", "secretsmanager:GetSecretValue", "secretsmanager:DeleteSecret"]
     resources = [local.crew_secret_glob]
   }
+  # With code fixes on, the app reads GitHub with their key too (asking only for a
+  # read-only token), so operators can pick private repositories by name.
+  dynamic "statement" {
+    for_each = local.fixes_count == 1 ? [1] : []
+    content {
+      sid       = "ReadGitHubKey"
+      actions   = ["secretsmanager:GetSecretValue"]
+      resources = [aws_secretsmanager_secret.github_fixer[0].arn]
+    }
+  }
   statement {
     sid       = "RunChatsInTheBackground"
     actions   = ["lambda:InvokeFunction"]
@@ -377,6 +387,7 @@ resource "aws_lambda_function" "crew" {
       GITHUB_SERVICE_ID = var.github_mode == "app" ? local.github_service_id : ""
       GITHUB_OWNER      = var.github_owner
       GITHUB_OWNER_TYPE = var.github_owner_type
+      GITHUB_SECRET_ARN = local.fixes_count == 1 ? aws_secretsmanager_secret.github_fixer[0].arn : ""
       AGENT_LOCALE      = var.agent_locale
       SLACK_TEAM_ID     = var.slack_team_id
       SLACK_ROLE_ARN    = local.slack_count == 1 ? aws_iam_role.slack[0].arn : ""

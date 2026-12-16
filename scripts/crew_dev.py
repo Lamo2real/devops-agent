@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run the crew room locally with a simulated AWS DevOps Agent and GitHub.
 
-    make crew-dev        # http://localhost:8787
+    make crew-dev                      # http://localhost:8787
+    CREW_DEV_PRIVATE=0 make crew-dev   # as without code fixes: GitHub shows public projects only
 
 Nothing here touches AWS or needs credentials: the real Lambda handler runs
 against in-memory fakes, and sign-in is skipped. Use it to demo the app, to
@@ -45,6 +46,7 @@ DEV_ENV = {
     "AWS_LAMBDA_FUNCTION_NAME": "acme-pilot-crew",
     "SLACK_TEAM_ID": "T0DEVTEAM1",
     "SLACK_ROLE_ARN": "arn:aws:iam::123456789012:role/acme-pilot-fn-slack",
+    "GITHUB_SECRET_ARN": "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-pilot-github-fixer",
 }
 
 
@@ -308,19 +310,27 @@ SAMPLE_REPOS = [
 ]
 
 
-def fake_github_get(url: str) -> Any:
+# Only a request with the code-fix credential sees these.
+PRIVATE_REPOS = [
+    {"name": "billing-private", "id": 1201, "private": True, "description": "Invoices and payment reconciliation", "language": "Python", "html_url": "https://github.com/acme-ab/billing-private", "owner": {"login": "acme-ab"}},
+]
+
+
+def fake_github(method: str, url: str, token: str = "", body: Any = None) -> Any:
     from devops_agent_lambdas.crew.github import GitHubError
+    visible = SAMPLE_REPOS + (PRIVATE_REPOS if token else [])
     if "/repos?" in url:
-        return SAMPLE_REPOS
+        return visible
     name = url.rsplit("/", 1)[-1]
-    for repo in SAMPLE_REPOS:
+    for repo in visible:
         if repo["name"] == name:
             return repo
-    raise GitHubError("not found on GitHub (private repositories need their id)")
+    raise GitHubError("not found on GitHub", 404)
 
 
-def wire(delay: float = 0.0) -> dict[str, Any]:
-    """Point the real handler at the fakes. Returns the dependency dict."""
+def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
+    """Point the real handler at the fakes. Returns the dependency dict. With
+    private_visible the code-fix secret holds a token, so private projects show."""
     os.environ.update(DEV_ENV)
     from devops_agent_lambdas.crew import app
     from devops_agent_lambdas.crew.agents import Crew, available_skills
@@ -328,7 +338,10 @@ def wire(delay: float = 0.0) -> dict[str, Any]:
     store = FakeStore()
     devops = FakeDevOpsAgent(delay=delay)
     secrets = FakeSecretsManager()
+    if private_visible:  # the code-fix secret holds a token
+        secrets.secrets[DEV_ENV["GITHUB_SECRET_ARN"]] = {"value": json.dumps({"token": "dev-github-token"}), "tags": []}
     app._DEPS.clear()
+    app._GITHUB.clear()
     app._DEPS.update({
         "store": store,
         "devops": devops,
@@ -339,7 +352,7 @@ def wire(delay: float = 0.0) -> dict[str, Any]:
             {"Name": "email", "Value": "operator@example.com"}, {"Name": "email_verified", "Value": "true"}]},
         "check_signature": lambda *args: True,  # the dev token is unsigned
         "invoke": lambda payload: app.chat_task(payload),
-        "github_get": fake_github_get,
+        "github_call": fake_github,
         "slack_setup": devops.slack_channels.append,
         "slack_publish": lambda channel, body: devops.slack_messages.append((channel, body)),
         "skills": available_skills,
@@ -359,7 +372,7 @@ def dev_token() -> str:
 
 def main() -> None:
     port = int(os.environ.get("PORT", "8787"))
-    wire(delay=0.25)
+    wire(delay=0.25, private_visible=os.environ.get("CREW_DEV_PRIVATE", "1") != "0")
     from devops_agent_lambdas.crew import app
     import threading
 

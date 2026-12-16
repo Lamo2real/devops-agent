@@ -16,8 +16,10 @@ export const skillText = (s) => SKILL_COPY[s.name]?.[1] || s.description;
 // sentences. First match wins, so the specific rules come before the general ones.
 const GENERIC = "Something went wrong on our side. Please try again in a moment.";
 const RULES = [
+  // Already plain; the project's name in it may look like jargon ("infra-terraform").
+  [/^[A-Za-z0-9_.-]+ wasn't found on GitHub\. /, (m) => m],
   [/rate limit/i, "GitHub is busy right now. Please try again in a few minutes."],
-  [/not found on GitHub/i, "We couldn't find that project. Private projects need their number too."],
+  [/^not found on GitHub/i, "GitHub couldn't find your account. Please ask your admin to check its name."],
   [/belongs to another owner/i, "That project belongs to another GitHub account, so it can't be added here."],
   [/repository names use/i, "Project names can have letters, numbers, dots, - and _."],
   [/give the repository name and its numeric id/i, "Type the project's name and its number (digits only)."],
