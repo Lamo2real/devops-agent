@@ -11,13 +11,18 @@ import base64
 import datetime
 import hashlib
 import hmac
+import http.client
 import json
+import re
 import urllib.error
 import urllib.request
 from typing import Any, Callable
 
 FAILED = {"failure", "timed_out", "startup_failure"}
-TIMEOUT_SECONDS = 8  # GitHub gives up on a delivery after 10 s
+# GitHub gives up on a delivery after 10 s, and reading the secrets and the
+# board comes first: past that, GitHub marks a delivered alert failed.
+TIMEOUT_SECONDS = 5
+GITHUB_SIGNATURE = re.compile(r"sha256=[0-9a-f]{64}")
 
 HttpPost = Callable[[str, bytes, dict[str, str]], None]
 
@@ -26,14 +31,20 @@ class RelayError(Exception):
     pass
 
 
-def github_signature_ok(secret: str, body: bytes, header: str | None) -> bool:
+def github_signature_shaped(header: str | None) -> bool:
+    """Whether the header can be a GitHub signature at all, checked before the secret is read."""
+    return bool(header and GITHUB_SIGNATURE.fullmatch(header))
+
+
+def github_signature_ok(secret: str, body: bytes, header: str) -> bool:
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, header or "")
+    return hmac.compare_digest(expected.encode(), header.encode())
 
 
 def failed_run(kind: str, payload: dict[str, Any]) -> bool:
     run = payload.get("workflow_run") or {}
-    return kind == "workflow_run" and payload.get("action") == "completed" and run.get("conclusion") in FAILED
+    return (kind == "workflow_run" and payload.get("action") == "completed" and run.get("conclusion") in FAILED
+            and all(run.get(field) for field in ("id", "name", "html_url")))
 
 
 def incident(payload: dict[str, Any]) -> dict[str, Any]:
@@ -89,5 +100,5 @@ def http_post(url: str, body: bytes, headers: dict[str, str]) -> None:
             pass
     except urllib.error.HTTPError as exc:
         raise RelayError(f"AWS DevOps Agent answered {exc.code}") from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except (OSError, http.client.HTTPException) as exc:  # URLError, time-outs, dropped connections
         raise RelayError("AWS DevOps Agent could not be reached") from exc

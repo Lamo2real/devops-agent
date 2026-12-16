@@ -617,8 +617,9 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
 # --- GitHub Actions runs -------------------------------------------------------------------
 
 def hook_url(event: dict[str, Any]) -> str:
-    """Where GitHub should send deliveries: this app's address as the browser
-    reached it (behind CloudFront the function URL, which also works)."""
+    """Where GitHub should send deliveries: the host this request came to. Behind
+    CloudFront that is the Lambda function URL, not the CloudFront address; it
+    works because the function URL is public and the route checks each signature."""
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     host = (headers.get("x-forwarded-host") or headers.get("host") or "").split(",")[0].strip()
     return f"https://{host}{HOOK_PATH}"
@@ -642,10 +643,13 @@ def github_hook(event: dict[str, Any]) -> dict[str, Any]:
 
 def verified_delivery(event: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
     raw = _raw_body(event, MAX_HOOK_BODY)
+    signature = headers.get("x-hub-signature-256")
+    if not relay.github_signature_shaped(signature):
+        raise HttpError(401, "the delivery carries no GitHub signature")
     secret = vault.read(deps()["secrets"], vault.github_webhook_name(os.environ["NAME_PREFIX"]))
     if secret is None:
         raise HttpError(503, "no webhook secret yet; make one in the Crew Room first")
-    if not relay.github_signature_ok(secret, raw, headers.get("x-hub-signature-256")):
+    if not relay.github_signature_ok(secret, raw, signature):
         raise HttpError(401, "the signature does not match the webhook secret")
     try:
         payload = json.loads(raw)

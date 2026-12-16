@@ -997,15 +997,16 @@ def github_signature(secret, body):
     return "sha256=" + hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
 
 
-def deliver(kind, payload, secret=None, signature=None, raw=None):
+def deliver(kind, payload, secret=None, signature=None, raw=None, encoded=False):
     body = raw if raw is not None else json.dumps(payload)
     if signature is None and secret is not None:
         signature = github_signature(secret, body)
     headers = {"X-GitHub-Event": kind, "X-GitHub-Delivery": "delivery-1", "Content-Type": "application/json"}
     if signature is not None:
         headers["X-Hub-Signature-256"] = signature
+    sent = base64.b64encode(body.encode()).decode() if encoded else body
     res = app.handler({"rawPath": "/hooks/github", "requestContext": {"http": {"method": "POST"}},
-                       "headers": headers, "body": body})
+                       "headers": headers, "body": sent, "isBase64Encoded": encoded})
     return res["statusCode"], json.loads(res["body"])
 
 
@@ -1042,13 +1043,16 @@ def test_a_webhook_problem_never_fails_the_start_and_the_next_save_makes_it(d):
 
 def test_dismiss_deletes_the_webhook_secret_after_the_agent(d):
     agent = started(d)
-    name = f"acme-pilot-crew-webhook-{agent['id']}"
-    d["secrets"].fail = True
-    assert call("DELETE", f"/api/agents/{agent['id']}")[0] == 502
-    assert "delete_agent_space" in d["devops"].names() and d["store"].get("AGENT", agent["id"])  # kept, to try again
-    d["secrets"].fail = False
     assert call("DELETE", f"/api/agents/{agent['id']}")[0] == 200
-    assert name not in d["secrets"].secrets
+    assert "delete_agent_space" in d["devops"].names()
+    assert f"acme-pilot-crew-webhook-{agent['id']}" not in d["secrets"].secrets
+
+
+def test_a_secret_that_cannot_be_deleted_never_keeps_the_agent(d):
+    d["secrets"].fail = True  # e.g. a bootstrap that does not allow Secrets Manager yet
+    agent = started(d)
+    assert call("DELETE", f"/api/agents/{agent['id']}")[0] == 200
+    assert "delete_agent_space" in d["devops"].names() and d["store"].get("AGENT", agent["id"]) is None
 
 
 def test_the_github_secret_is_shown_once_and_never_again(d):
@@ -1124,12 +1128,29 @@ def test_deliveries_without_the_right_signature_are_refused(d):
     assert deliver("workflow_run", run_payload(), "another-secret")[0] == 401
     assert deliver("workflow_run", run_payload(), signature="sha256=" + "0" * 64)[0] == 401
     assert deliver("workflow_run", run_payload())[0] == 401  # no signature at all
+    assert deliver("workflow_run", run_payload(), signature="sha256=" + "é" * 64)[0] == 401
+    assert deliver("workflow_run", run_payload(), signature="sha1=" + "0" * 40)[0] == 401
     body = json.dumps(run_payload())
     assert deliver("workflow_run", None, secret, raw=body + " ")[0] == 202  # the exact bytes are signed
     tampered = deliver("workflow_run", None, signature=github_signature(secret, body), raw=body.replace("main", "dev"))
     assert tampered[0] == 401
     assert len(d["devops"].alerts) == 1
     assert call("GET", "/api/github/webhook")[1]["lastDelivery"]["alert"]["forwarded"] is True
+
+
+def test_a_base64_delivery_is_checked_over_the_bytes_github_signed(d):
+    secret = webhook_secret(d)
+    started(d)
+    assert deliver("workflow_run", run_payload(), secret, encoded=True) == (202, {"forwarded": "Pixel"})
+
+
+def test_a_signed_run_missing_what_the_alert_needs_is_ignored(d):
+    secret = webhook_secret(d)
+    started(d)
+    payload = run_payload()
+    del payload["workflow_run"]["html_url"]
+    status, body = deliver("workflow_run", payload, secret)
+    assert status == 200 and body["ignored"] and d["devops"].alerts == []
 
 
 def test_deliveries_before_the_secret_exists_are_unavailable(d):
@@ -1216,8 +1237,11 @@ def test_only_post_reaches_the_github_hook(d):
     ("http_502", "AWS DevOps Agent answered 502"),
     ("unreachable", "AWS DevOps Agent could not be reached"),
     ("slow", "AWS DevOps Agent could not be reached"),
+    ("reset", "AWS DevOps Agent could not be reached"),
+    ("cut", "AWS DevOps Agent could not be reached"),
 ])
 def test_webhook_post_turns_every_failure_into_one_error(monkeypatch, error, message):
+    import http.client
     import urllib.error
 
     from devops_agent_lambdas.crew import relay
@@ -1227,7 +1251,8 @@ def test_webhook_post_turns_every_failure_into_one_error(monkeypatch, error, mes
         seen.update(url=request.full_url, method=request.get_method(), timeout=timeout)
         if error.startswith("http_"):
             raise urllib.error.HTTPError(request.full_url, int(error[5:]), "no", {}, None)
-        raise urllib.error.URLError("down") if error == "unreachable" else TimeoutError()
+        raise {"unreachable": urllib.error.URLError("down"), "slow": TimeoutError(),
+               "reset": ConnectionResetError(), "cut": http.client.IncompleteRead(b"")}[error]
     monkeypatch.setattr(relay.urllib.request, "urlopen", urlopen)
     with pytest.raises(relay.RelayError, match=message):
         relay.http_post("https://event-ai.example/webhook", b"{}", {"Content-Type": "application/json"})

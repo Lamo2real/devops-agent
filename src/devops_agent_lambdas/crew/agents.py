@@ -410,10 +410,12 @@ class Crew:
                 raise ApplyError(_error(exc)) from exc
         except BotoCoreError as exc:
             raise ApplyError(_error(exc)) from exc
+        # A secret left behind signs nothing once the space is gone, and
+        # scripts/destroy.sh deletes it: never keep an agent for it.
         try:
             vault.forget(self.secrets, vault.agent_webhook_name(self.env["NAME_PREFIX"], agent["id"]))
-        except (ClientError, BotoCoreError) as exc:
-            raise ApplyError(_error(exc)) from exc
+        except (ClientError, BotoCoreError):
+            LOG.warning("agent %s: webhook secret not deleted", agent.get("name"), exc_info=True)
 
     # --- chat --------------------------------------------------------------------
 
