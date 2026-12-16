@@ -1,15 +1,16 @@
 // Crew Room: add helpers, choose what they can do, drag them onto projects, start
 // them and chat with them. No framework, no build step: the Lambda serves these
-// files as they are. Leaf modules: dom, sprite, copy, markdown, auth, fx, qr.
+// files as they are. Leaf modules: dom, sprite, copy, rules, markdown, auth, fx, qr.
 // This file holds the room itself (state, rendering, drag and drop, dialogs).
 
 import { qrSvg } from "./qr.js";
 import * as fx from "./fx.js";
 import { h, svg, ICON } from "./dom.js";
 import { agentSprite } from "./sprite.js";
-import { skillTitle, skillText, plain, pct } from "./copy.js";
+import { skillTitle, skillText, plain } from "./copy.js";
+import * as rules from "./rules.js";
 import { renderMarkdownLite } from "./markdown.js";
-import { config, session, cognito, refreshTokens } from "./auth.js";
+import { config, session, cognito, callApi, sendResetCode, resetPassword } from "./auth.js";
 
 const $app = document.getElementById("app");
 const $toasts = document.getElementById("toasts");
@@ -61,15 +62,14 @@ function showBootError(title, text, retry) {
   $app.querySelector(".boot-error .btn")?.focus();
 }
 
-
-
 // ------------------------------------------------------- how a helper looks
 
+const isDeploying = (agent) => state.deploying.has(agent.id) || agent.status === "deploying";
 
 function moodOf(agent) {
   if (!agent) return { eyes: "square", motion: "idle" };
   if (agent.status === "error") return { eyes: "dizzy", motion: "" };
-  if (agent.status === "deploying" || state.deploying === agent.id) return { eyes: "happy", motion: "walk" };
+  if (isDeploying(agent)) return { eyes: "happy", motion: "walk" };
   if (agent.busy) return { eyes: "happy", motion: "idle" };
   if (agent.status === "draft") return { eyes: "hollow", motion: "idle" };
   return { eyes: "square", motion: "idle" };
@@ -77,7 +77,7 @@ function moodOf(agent) {
 
 function statusText(agent) {
   if (agent.pending) return ["deploying", "Getting ready…"];
-  if (state.deploying === agent.id || agent.status === "deploying") return ["deploying", "Starting up…"];
+  if (isDeploying(agent)) return ["deploying", "Starting up…"];
   if (agent.status === "error") return ["error", "Needs a hand"];
   if (agent.busy) return ["busy", "Working on it…"];
   if (agent.status === "draft") return ["", "Getting ready"];
@@ -86,8 +86,8 @@ function statusText(agent) {
 
 // ---------------------------------------------------------------- sign in
 
-
-const signin = { step: "start", email: "", session: "", secret: "", error: "", busy: false };
+const signin = { step: "start", email: "", code: "", session: "", secret: "", error: "", notice: "", busy: false };
+// Steps inside one Cognito sign-in; each expires after a while (15 minutes).
 
 // Sound effects on or off, remembered in this browser.
 function soundToggle(rerender) {
@@ -97,75 +97,113 @@ function soundToggle(rerender) {
     onclick: () => { fx.setSound(!on); if (!on) fx.sound("pick"); rerender(); } }, svg(on ? ICON.sound : ICON.mute));
 }
 
-function renderStart() {
+// Runs one sign-in step: shows it is busy, then the next step or what went wrong.
+async function runStep(fn) {
   const s = signin;
-  const err = s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null;
-  const submit = (fn) => async (event) => {
-    event.preventDefault();
-    if (s.busy) return;
-    s.busy = true; s.error = ""; renderStart();
-    try { await fn(new FormData(event.target)); } catch (e) {
-      // Each sign-in step expires after a while (15 minutes); after that only a fresh start works.
-      if (s.step !== "signin" && e.type === "NotAuthorizedException") {
-        s.step = "signin"; s.session = ""; s.error = "Your sign-in timed out. Please enter your email and password again.";
-      } else s.error = e.message;
-    }
-    s.busy = false;
-    if (!session.access) renderStart();
-  };
+  if (s.busy) return;
+  s.busy = true; s.error = ""; s.notice = ""; renderStart();
+  try { await fn(); } catch (e) {
+    Object.assign(s, rules.signInFailure(s.step, e));
+    if (s.step === "signin") s.session = "";
+  }
+  s.busy = false;
+  if (!session.access) renderStart();
+}
 
-  let body;
+const submit = (fn) => (event) => { event.preventDefault(); runStep(() => fn(new FormData(event.target))); };
+const goTo = (step) => () => { Object.assign(signin, { step, error: "", notice: "" }); renderStart(); };
+
+function submitButton(label, busyLabel = "One moment…") {
+  return h("button", { class: `btn go ${signin.busy ? "loading" : ""}`, type: "submit", "aria-disabled": signin.busy ? "true" : null },
+    signin.busy ? busyLabel : label);
+}
+
+const emailField = () => h("label", { class: "field" }, h("span", { class: "label" }, "Email"),
+  h("input", { class: "input", name: "email", type: "email", autocomplete: "username", required: true, value: signin.email, autofocus: true }));
+
+const codeField = (label, autofocus = true, value = "") => h("label", { class: "field" }, h("span", { class: "label" }, label),
+  h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus, value }));
+
+const newPasswordField = (autofocus) => h("label", { class: "field" }, h("span", { class: "label" }, "New password"),
+  h("input", { class: "input", name: "password", type: "password", autocomplete: "new-password", minlength: 12, required: true, autofocus }));
+
+const PASSWORD_RULES = "Use at least 12 characters, with capital letters, small letters and a number.";
+
+function signInSteps() {
+  const s = signin;
   if (s.step === "start") {
-    body = h("div", { class: "start-hero" },
-      h("button", { class: "btn go press-start", onclick: () => { fx.sound("start"); s.step = "signin"; renderStart(); } }, "Get started"),
-    );
-  } else if (s.step === "signin") {
-    body = h("form", { onsubmit: submit(onSignIn) },
-      h("label", { class: "field" }, h("span", { class: "label" }, "Email"),
-        h("input", { class: "input", name: "email", type: "email", autocomplete: "username", required: true, value: s.email, autofocus: true })),
+    return h("div", { class: "start-hero" },
+      h("button", { class: "btn go", onclick: () => { fx.sound("start"); goTo("signin")(); } }, "Get started"));
+  }
+  if (s.step === "signin") {
+    return h("form", { onsubmit: submit(onSignIn) },
+      emailField(),
       h("label", { class: "field" }, h("span", { class: "label" }, "Password"),
         h("input", { class: "input", name: "password", type: "password", autocomplete: "current-password", required: true })),
-      err,
-      h("button", { class: `btn go ${s.busy ? "loading" : ""}`, type: "submit", "aria-disabled": s.busy ? "true" : null }, s.busy ? "One moment…" : "Sign in"),
-      h("p", { class: "hint" }, "First time here? Use the temporary password from your invitation email."),
-    );
-  } else if (s.step === "newpw") {
-    body = h("form", { onsubmit: submit(onNewPassword) },
-      h("p", null, "Choose a new password that only you know. Use at least 12 characters, with capital letters, small letters and a number."),
-      h("label", { class: "field" }, h("span", { class: "label" }, "New password"),
-        h("input", { class: "input", name: "password", type: "password", autocomplete: "new-password", minlength: 12, required: true, autofocus: true })),
-      err,
-      h("button", { class: `btn go ${s.busy ? "loading" : ""}`, type: "submit", "aria-disabled": s.busy ? "true" : null }, s.busy ? "Saving…" : "Save password"),
-    );
-  } else if (s.step === "mfasetup") {
+      submitButton("Sign in"),
+      h("div", { class: "start-links" },
+        h("p", { class: "hint" }, "First time here? Use the temporary password from your invitation email."),
+        h("button", { class: "btn ghost small", type: "button", onclick: () => {
+          signin.email = $app.querySelector("input[name=email]")?.value.trim() || signin.email;
+          goTo("forgot")();
+        } }, "Forgot your password?")));
+  }
+  if (s.step === "forgot") {
+    return h("form", { onsubmit: submit(onForgot) },
+      h("p", null, "Type the email you sign in with. We'll send you a code to choose a new password."),
+      emailField(),
+      submitButton("Send me a code", "Sending…"),
+      h("button", { class: "btn ghost small", type: "button", onclick: goTo("signin") }, "Back to sign in"));
+  }
+  if (s.step === "reset") {
+    return h("form", { onsubmit: submit(onReset) },
+      h("p", null, `If ${s.email} has an account, a code is on its way. It can take a minute to arrive.`),
+      codeField("Code from the email", !s.code, s.code),
+      newPasswordField(Boolean(s.code)),
+      h("p", { class: "hint" }, PASSWORD_RULES),
+      submitButton("Save new password", "Saving…"),
+      h("div", { class: "foot-row" },
+        h("button", { class: "btn ghost small", type: "button", "aria-disabled": s.busy ? "true" : null,
+          onclick: () => runStep(onResendCode) }, "Send a new code"),
+        h("button", { class: "btn ghost small", type: "button", onclick: goTo("forgot") }, "Use a different email")));
+  }
+  if (s.step === "newpw") {
+    return h("form", { onsubmit: submit(onNewPassword) },
+      h("p", null, `Choose a new password that only you know. ${PASSWORD_RULES}`),
+      newPasswordField(true),
+      submitButton("Save password", "Saving…"));
+  }
+  if (s.step === "mfasetup") {
     const uri = `otpauth://totp/${encodeURIComponent(`Crew Room (${config.project})`)}:${encodeURIComponent(s.email)}?secret=${s.secret}&issuer=${encodeURIComponent("Crew Room")}`;
-    body = h("form", { onsubmit: submit(onVerifyTotp) },
+    return h("form", { onsubmit: submit(onVerifyTotp) },
       h("p", null, "For your safety, we ask for a second step when you sign in: a short code from an app on your phone. Open an authenticator app (like Microsoft Authenticator or Google Authenticator), choose “add account”, then scan this picture."),
       h("div", { class: "qr" }, qrSvg(uri, { label: "Picture to scan with your authenticator app" })),
       h("details", { class: "manual-key" },
         h("summary", null, "Can't scan? Type a code instead"),
         h("div", { class: "secret", "aria-label": "Code to type into your authenticator app" }, s.secret.replace(/(.{4})/g, "$1 ").trim()),
         h("a", { href: uri }, "Open in authenticator app")),
-      h("label", { class: "field" }, h("span", { class: "label" }, "Now enter the 6-digit code your app shows"),
-        h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus: true })),
-      err,
-      h("button", { class: `btn go ${s.busy ? "loading" : ""}`, type: "submit", "aria-disabled": s.busy ? "true" : null }, s.busy ? "One moment…" : "Finish setting up"),
-    );
-  } else if (s.step === "mfa") {
-    body = h("form", { onsubmit: submit(onMfa) },
-      h("label", { class: "field" }, h("span", { class: "label" }, "Enter the 6-digit code from your app"),
-        h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus: true })),
-      err,
-      h("button", { class: `btn go ${s.busy ? "loading" : ""}`, type: "submit", "aria-disabled": s.busy ? "true" : null }, s.busy ? "One moment…" : "Continue"),
-    );
+      codeField("Now enter the 6-digit code your app shows"),
+      submitButton("Finish setting up"));
   }
+  return h("form", { onsubmit: submit(onMfa) },
+    codeField("Enter the 6-digit code from your app"),
+    submitButton("Continue"),
+    h("p", { class: "hint" }, "Lost your phone or got a new one? Ask your admin to reset your sign-in code."));
+}
+
+function renderStart() {
+  const s = signin;
+  const body = signInSteps();
+  // Messages sit just above the form's main button, where the eye already is.
+  const button = body.querySelector("button[type=submit]");
+  if (button && s.notice) button.before(h("p", { class: "notice", role: "status" }, s.notice));
+  if (button && s.error) button.before(h("p", { class: "error-text", role: "alert" }, s.error));
 
   const hero = agentSprite({ size: 112, eyes: s.step === "start" ? "square" : "happy", motion: s.step === "start" ? "idle wave" : "idle", seed: "hero" });
   $app.replaceChildren(h("main", { class: "start", id: "content", tabindex: "-1" },
     h("div", { class: "start-card frame" },
       h("div", { class: "start-corner" }, soundToggle(renderStart)),
-      h("div", { class: "start-hero" }, hero, h("h1", null, "Crew Room"),
-        h("p", null, "Your team of helpers")),
+      h("div", { class: "start-hero" }, hero, h("h1", null, "Crew Room"), h("p", null, "Your team of helpers")),
       body,
     )));
   $app.querySelector("[autofocus]")?.focus();
@@ -174,7 +212,7 @@ function renderStart() {
 async function handleChallenge(data) {
   if (data.AuthenticationResult) {
     session.save(data.AuthenticationResult, signin.email);
-    signin.step = "start";
+    Object.assign(signin, { step: "start", notice: "" });
     fx.sound("deploy");
     await startRoom({ wipe: true });
     return;
@@ -197,15 +235,37 @@ async function handleChallenge(data) {
       ClientId: config.clientId, ChallengeName: "SELECT_MFA_TYPE", Session: data.Session,
       ChallengeResponses: { USERNAME: signin.email, ANSWER: "SOFTWARE_TOKEN_MFA" },
     }));
-  } else throw new Error(`Unsupported sign-in step: ${data.ChallengeName}`);
+  } else throw new Error("This kind of sign-in isn't supported here. Please ask your admin.");
 }
+
+const passwordSignIn = (password) => cognito("InitiateAuth", {
+  AuthFlow: "USER_PASSWORD_AUTH", ClientId: config.clientId, AuthParameters: { USERNAME: signin.email, PASSWORD: password },
+});
 
 async function onSignIn(form) {
   signin.email = String(form.get("email")).trim();
-  await handleChallenge(await cognito("InitiateAuth", {
-    AuthFlow: "USER_PASSWORD_AUTH", ClientId: config.clientId,
-    AuthParameters: { USERNAME: signin.email, PASSWORD: String(form.get("password")) },
-  }));
+  await handleChallenge(await passwordSignIn(String(form.get("password"))));
+}
+
+async function onForgot(form) {
+  signin.email = String(form.get("email")).trim();
+  signin.code = "";
+  await sendResetCode(signin.email);
+  signin.step = "reset";
+}
+
+async function onResendCode() {
+  signin.code = "";
+  await sendResetCode(signin.email);
+  signin.notice = "We sent a new code. Use the newest one.";
+}
+
+async function onReset(form) {
+  const password = String(form.get("password"));
+  signin.code = String(form.get("code")).trim(); // a failed try keeps it, so only the password is typed again
+  await resetPassword(signin.email, signin.code, password);
+  Object.assign(signin, { step: "signin", code: "", notice: "Your new password is saved." });
+  await handleChallenge(await passwordSignIn(password));
 }
 
 async function onNewPassword(form) {
@@ -237,7 +297,9 @@ function leaveRoom() {
   session.clear();
   stopPolling();
   cancelDrag();
-  Object.assign(state, { board: null, selected: null, draft: null, deploying: null, recruiting: false, importOpen: false, chat: {} });
+  Object.assign(state, { board: null, selected: null, draft: null, deploying: new Set(), recruiting: false, importOpen: false,
+    chat: {}, confirm: null, removing: false });
+  ownerState.repo = null;
 }
 
 async function signOut() {
@@ -250,28 +312,19 @@ async function signOut() {
 
 // ------------------------------------------------------------------- API
 
-class ApiError extends Error {
-  constructor(message, slow = false) { super(message); this.slow = slow; }
+async function api(method, path, body) {
+  try {
+    return await callApi(method, path, body);
+  } catch (e) {
+    if (e.signedOut) { leaveRoom(); Object.assign(signin, { step: "signin", error: e.message }); renderStart(); }
+    if (e.status) e.message = plain(e.message);
+    throw e;
+  }
 }
 
-async function api(method, path, body) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await fetch(path, {
-      method,
-      headers: { Authorization: `Bearer ${session.access}`, ...(body ? { "Content-Type": "application/json" } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    if (res.status === 401 && attempt === 0 && (await refreshTokens())) continue;
-    if (res.status === 401) {
-      leaveRoom(); signin.step = "signin"; signin.error = "Your session ended. Sign in again."; renderStart();
-      throw new ApiError("signed out");
-    }
-    // The CloudFront address stops waiting after a minute; the work goes on in AWS.
-    if (res.status === 504) throw new ApiError("This is taking longer than usual. It keeps going, and the room updates when it's done.", true);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new ApiError(plain(data.error || `Request failed (${res.status})`));
-    return data;
-  }
+// Tells the person what went wrong with something they did, unless signing in again already does.
+function report(e, prefix = "") {
+  if (!e.signedOut) toast(prefix + e.message, e.slow ? "" : "bad");
 }
 
 // ----------------------------------------------------------------- state
@@ -281,25 +334,21 @@ const state = {
   selected: null,   // agent id
   tab: "loadout",
   draft: null,      // loadout being edited for the selected agent
-  deploying: null,  // agent id
+  deploying: new Set(), // agent ids this window is starting; the server locks each one
   recruiting: false,
   recruitName: "",
-  chat: {},         // agent id -> {lines: Map(key -> line), busy}
+  chat: {},         // agent id -> its chat (see chatOf)
   importOpen: false,
   confirm: null,    // agent id waiting for "Remove" to be confirmed
+  removing: false,  // that removal is on its way
 };
 
 const agentById = (id) => state.board?.agents.find((a) => a.id === id);
 
-const takenMessage = (holder, repo) => wantsOf(holder).includes(repo)
-  ? `${repo} already has ${holder.name}, and each project has one helper. To swap, drag ${holder.name} back to your helpers and press Save changes.`
-  : `${holder.name} is still moving away from ${repo}. Open ${holder.name}, press Save changes, then try again.`;
-
-// One agent per repository: the other agent that wants or still holds this repo, if any.
-// The selected agent counts with its unsaved draft, exactly as the map draws it.
+// The selected helper counts with its unsaved draft, exactly as the map draws it.
 const wantsOf = (a) => (a.id === state.selected && state.draft ? state.draft.repos : a.repos);
-const holderOf = (repo, exceptId) => state.board?.agents.find((a) => a.id !== exceptId
-  && (wantsOf(a).includes(repo) || a.deployedRepos.includes(repo)));
+const holderOf = (repo, exceptId) => rules.holderOf(state.board.agents, repo, exceptId, wantsOf);
+const refusal = (repo, agentId) => rules.refusal(state.board, repo, agentId, wantsOf);
 
 function select(id, tab) {
   const agent = agentById(id);
@@ -308,7 +357,7 @@ function select(id, tab) {
   if (opening) {
     state.selected = id;
     state.draft = { name: agent.name, skills: [...agent.skills], orders: agent.orders, codeReview: agent.codeReview, repos: [...agent.repos] };
-    }
+  }
   if (tab) state.tab = tab;
   renderRoom();
   // One column on a phone: bring the sheet into view instead of leaving it below the map.
@@ -320,23 +369,6 @@ function select(id, tab) {
 
 function closeSheet() { state.selected = null; state.draft = null; renderRoom(); }
 
-function changes(agent, draft) {
-  if (!agent || !draft) return null;
-  const deployedRepos = new Set(agent.deployedRepos);
-  const deployedSkills = new Set(agent.deployedSkills);
-  const c = {
-    addRepos: draft.repos.filter((r) => !deployedRepos.has(r)),
-    dropRepos: agent.deployedRepos.filter((r) => !draft.repos.includes(r)),
-    addSkills: draft.skills.filter((s) => !deployedSkills.has(s)),
-    dropSkills: agent.deployedSkills.filter((s) => !draft.skills.includes(s)),
-    orders: draft.orders !== agent.orders,
-    review: draft.codeReview !== agent.codeReview,
-    name: draft.name.trim() !== agent.name,
-  };
-  c.any = agent.status !== "ready" || c.addRepos.length || c.dropRepos.length || c.addSkills.length || c.dropSkills.length || c.orders || c.review || c.name;
-  return c;
-}
-
 // ------------------------------------------------------------------ room
 
 async function startRoom({ wipe = false } = {}) {
@@ -344,7 +376,7 @@ async function startRoom({ wipe = false } = {}) {
   try {
     state.board = await api("GET", "/api/board");
   } catch (e) {
-    if (e.message !== "signed out") showBootError("We couldn't open your Crew Room", e.message, () => startRoom({ wipe }));
+    if (!e.signedOut) showBootError("We couldn't open your Crew Room", e.message, () => startRoom({ wipe }));
     return;
   }
   // After sign-in the pixel wipe is the entrance; on a reload the room drops in.
@@ -420,20 +452,23 @@ function renderRoom() {
 }
 
 function renderHud() {
-  const u = state.board.usage || {};
-  // Amounts as words; the exact hours are one hover away.
-  const words = (m) => { const p = pct(m.used, m.limit); return p >= 100 ? "All used up" : p >= 80 ? "Running low" : p >= 50 ? "Getting lower" : "Plenty left"; };
-  const meter = (label, m) => m && h("div", { class: "meter", title: `${m.used} of ${m.limit} hours used this month` },
-    h("div", { class: "row" }, h("span", { class: "label" }, label), h("span", { class: "num" }, words(m))),
-    h("div", { class: "bar", role: "meter", "aria-valuemin": 0, "aria-valuenow": m.used, "aria-valuemax": m.limit, "aria-valuetext": `${words(m)}. ${m.used} of ${m.limit} hours used this month`, "aria-label": label },
-      h("div", { class: `fill ${pct(m.used, m.limit) > 90 ? "bad" : pct(m.used, m.limit) > 70 ? "warn" : ""} ${state.entering ? "grow" : ""}`, style: `width:${pct(m.used, m.limit)}%` })));
+  const shown = rules.meters(state.board.usage);
+  const meter = (m) => {
+    const p = rules.pct(m.used, m.limit);
+    const words = rules.amountWords(m);
+    const exact = `${m.used} of ${m.limit} hours used this month`;
+    return h("div", { class: "meter", title: exact },
+      h("div", { class: "row" }, h("span", { class: "label" }, m.label), h("span", { class: "num" }, words)),
+      h("div", { class: "bar", role: "meter", "aria-valuemin": 0, "aria-valuenow": m.used, "aria-valuemax": m.limit,
+        "aria-valuetext": `${words}. ${exact}`, "aria-label": `${m.label} this month` },
+        h("div", { class: `fill ${p > 90 ? "bad" : p > 70 ? "warn" : ""} ${state.entering ? "grow" : ""}`, style: `width:${p}%` })));
+  };
 
   return h("header", { class: "hud" },
     h("div", { class: "brand" }, agentSprite({ size: 36, seed: "brand" }),
       h("div", null, h("h1", null, "Crew Room"), h("span", { class: "label" }, config.project))),
-    h("div", { class: "meters" },
-      meter("Chat time this month", u.monthlyAccountOnDemandHours),
-      meter("Problem-solving time", u.monthlyAccountInvestigationHours)),
+    h("div", { class: "meters", role: "group", "aria-label": "Time left this month" },
+      shown.length ? shown.map(meter) : h("p", { class: "meters-note" }, "Usage isn't available right now")),
     h("div", { class: "who" }, h("span", { class: "email", title: session.email }, session.email),
       soundToggle(renderRoom),
       h("button", { class: "btn ghost small", type: "button", onclick: signOut }, "Sign out")),
@@ -473,6 +508,7 @@ function renderBarracks() {
     h("header", null, h("h2", null, "Your helpers"), h("span", { class: "label num" }, `${agents.length} of 12`)),
     agents.length ? null : h("p", { class: "hint" }, "Add your first helper, then drag it onto a project."),
     h("div", { class: "roster" }, cards, recruit),
+    agents.length >= 12 ? h("p", { class: "hint" }, "Your team is full. Remove a helper to add another.") : null,
   );
 }
 
@@ -489,12 +525,13 @@ function renderWelcome() {
     [agents.length > 0, "Add a helper", "Give your first helper a name. It's the little orange fellow on the left.",
       () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); }, "Add a helper"],
     [repos.length > 0, "Add a project", "Pick the project you'd like help with.", github.owner ? openImport : null, "Add a project"],
-    [agents.some((a) => a.deployedRepos.length), "Put your helper to work", "Drag your helper onto the project, then press Start.", null, null],
+    [agents.some((a) => a.deployedRepos.length), "Put your helper to work",
+      github.connected ? "Drag your helper onto the project, then press Start." : "Once your admin connects GitHub, drag your helper onto the project, then press Start.", null, null],
   ];
   const current = steps.findIndex(([done]) => !done);
   return h("section", { class: "welcome", "aria-label": "Getting started" },
     h("div", { class: "welcome-head" },
-      h("div", null, h("h3", null, "Welcome! Let's get you started"), h("p", null, "It only takes three small steps.")),
+      h("div", null, h("h3", null, "Let's get you started"), h("p", null, "It only takes three small steps.")),
       h("button", { class: "btn ghost small", type: "button", onclick: () => { localStorage.setItem("crew.welcome", "hidden"); renderRoom(); } }, "Hide")),
     h("ol", { class: "steps" }, steps.map(([done, title, text, act, label], i) =>
       h("li", { class: `step ${done ? "done" : ""} ${i === current ? "now" : ""}`, "aria-current": i === current ? "step" : null },
@@ -528,9 +565,8 @@ function renderMap() {
         h("span", { class: "nametag" }, agent.name)));
     }
     const reviewed = agents.some((a) => a.deployedRepos.includes(repo.name) && a.codeReview);
-    const taken = selected ? holderOf(repo.name, selected.id) : null;
-    const working = agents.some((a) => (state.deploying === a.id || a.status === "deploying")
-      && (a.deployedRepos.includes(repo.name) || wantsOf(a).includes(repo.name)));
+    const holder = holderOf(repo.name);
+    const working = agents.some((a) => isDeploying(a) && (a.deployedRepos.includes(repo.name) || wantsOf(a).includes(repo.name)));
     return h("article", { class: `island ${working ? "working" : ""} ${state.arrived === repo.name ? "arrive" : ""}`, dataset: { repo: repo.name }, "aria-label": `Project ${repo.name}` },
       h("div", { class: "island-top" },
         h("div", { class: "title" }, h("h3", null, repo.name),
@@ -550,11 +586,10 @@ function renderMap() {
           "aria-label": `${repo.slackChannel ? "Change" : "Choose"} who is notified about ${repo.name}` },
           repo.slackChannel ? "Change" : "Choose who")),
       h("div", { class: "island-foot" },
-        selected && !taken && !(draft?.repos || []).includes(repo.name)
-          ? h("button", { class: "btn small", onclick: () => assign(selected.id, repo.name) }, `Send ${selected.name} here`)
-          : taken ? h("span", { class: "taken-note" }, svg(ICON.lock),
-              wantsOf(taken).includes(repo.name) ? `${taken.name} is on this project` : `${taken.name} is moving away. Save first.`) : h("span"),
-        h("button", { class: "btn ghost small", onclick: () => removeRepo(repo.name), "aria-label": `Remove ${repo.name}` }, "Remove")),
+        sendHere(selected, repo.name),
+        h("button", { class: "btn ghost small", "aria-label": `Remove ${repo.name}`, "aria-disabled": holder ? "true" : null,
+          title: holder ? `Move ${holder.name} off this project first` : null,
+          onclick: () => holder ? toast(`Move ${holder.name} off ${repo.name} first, then you can remove it.`) : removeRepo(repo.name) }, "Remove")),
     );
   });
 
@@ -576,11 +611,21 @@ function renderMap() {
   );
 }
 
+// The selected helper's way onto this project, or why there is none.
+function sendHere(selected, repo) {
+  if (!selected || state.draft.repos.includes(repo)) return h("span");
+  const taken = holderOf(repo, selected.id);
+  const note = (text) => h("span", { class: "taken-note" }, svg(ICON.lock), text);
+  if (taken) return note(wantsOf(taken).includes(repo) ? `${taken.name} is on this project` : `${taken.name} is moving away. Save first.`);
+  if (!state.board.github.connected) return note("Waiting for GitHub");
+  return h("button", { class: "btn small", onclick: () => assign(selected.id, repo) }, `Send ${selected.name} here`);
+}
+
 function renderSheet() {
   const agent = agentById(state.selected);
   if (!agent) return null;
   const draft = state.draft;
-  const c = changes(agent, draft);
+  const c = rules.changes(agent, draft);
   const [cls, text] = statusText(agent);
   const tabs = [["loadout", "Setup"], ["talk", "Chat"]];
 
@@ -599,7 +644,7 @@ function renderSheet() {
   return h("aside", { class: "sheet frame", "aria-label": `Helper ${agent.name}` },
     h("div", { class: "sheet-inner" },
       h("div", { class: "sheet-head" },
-        agentSprite({ size: 64, ...moodOf(agent), motion: state.deploying === agent.id ? "walk" : moodOf(agent).motion, seed: agent.id }),
+        agentSprite({ size: 64, ...moodOf(agent), seed: agent.id }),
         h("div", null,
           h("label", { class: "sr", for: "agent-name" }, "Helper name"),
           h("input", { id: "agent-name", class: "name-input", value: draft.name, maxlength: 24, "data-keep": "name",
@@ -624,7 +669,7 @@ function renderLoadout(agent, draft) {
   const allRepos = [...new Set([...draft.repos, ...agent.deployedRepos])].sort();
 
   return h("div", { class: "sheet-body", id: "sheet-panel", role: "tabpanel", "aria-labelledby": "tab-loadout" },
-    agent.error ? h("div", { class: "banner bad", role: "alert" }, agent.error) : null,
+    agent.error ? h("div", { class: "banner bad", role: "alert" }, plain(agent.error)) : null,
     h("section", { class: "section" },
       h("header", null, h("h3", null, "What it can do"), h("span", { class: "label num" }, `${draft.skills.length} of ${skills.length} turned on`)),
       h("div", { class: "cartridges" }, skills.map((s) =>
@@ -636,8 +681,8 @@ function renderLoadout(agent, draft) {
       allRepos.length
         ? h("div", { class: "chips" }, allRepos.map((name) => {
             const wanted = draft.repos.includes(name);
-            const state_ = wanted && !deployed.has(name) ? "adding" : !wanted ? "removing" : "";
-            return h("span", { class: `chip ${state_}` }, name,
+            const move = wanted && !deployed.has(name) ? "adding" : !wanted ? "removing" : "";
+            return h("span", { class: `chip ${move}` }, name,
               wanted
                 ? h("button", { "aria-label": `Take ${agent.name} off ${name}`, onclick: () => unassign(agent.id, name) }, svg(ICON.x))
                 : h("button", { "aria-label": `Keep ${agent.name} on ${name}`, onclick: () => assign(agent.id, name) }, "Undo"));
@@ -674,22 +719,23 @@ function diffLine(c) {
 
 function renderFoot(agent, c) {
   const parts = diffLine(c);
-  const busy = state.deploying === agent.id;
+  const busy = isDeploying(agent);
   const label = busy ? "Starting…" : agent.status === "draft" ? "Start helper" : agent.status === "error" ? "Try again" : "Save changes";
   return h("div", { class: "sheet-foot", id: "sheet-foot" },
-    h("p", { class: "diff" }, parts.length
-      ? [`${state.draft.name.trim() || agent.name} `, parts.map(([a, b], i) => [i ? " · " : "", a, h("b", null, b)])]
+    h("p", { class: "diff" }, busy ? "Starting up. This can take a minute or two."
+      : parts.length ? [`${state.draft.name.trim() || agent.name} `, parts.map(([a, b], i) => [i ? " · " : "", a, h("b", null, b)])]
       : agent.status === "ready" ? "All saved. Nothing to do." : "Ready to start."),
     h("div", { class: "foot-row" },
       h("button", { class: `btn go ${busy ? "loading" : ""}`, disabled: !busy && !c.any, "aria-disabled": busy ? "true" : null, onclick: () => deploy(agent.id) }, label),
-      h("button", { class: "btn ghost danger", disabled: busy, onclick: () => askToRemove(agent.id) }, "Remove")),
+      h("button", { class: "btn ghost danger", "aria-disabled": busy ? "true" : null,
+        onclick: () => busy ? toast(`${agent.name} is still starting up. You can remove it once it's done.`) : askToRemove(agent.id) }, "Remove")),
   );
 }
 
 function refreshFoot() {
   const agent = agentById(state.selected);
   const foot = document.getElementById("sheet-foot");
-  if (agent && foot) foot.replaceWith(renderFoot(agent, changes(agent, state.draft)));
+  if (agent && foot) foot.replaceWith(renderFoot(agent, rules.changes(agent, state.draft)));
   // Islands show pending moves; re-render them without touching the sheet.
   const map = document.querySelector(".map");
   if (map) map.replaceWith(renderMap());
@@ -700,7 +746,8 @@ function refreshFoot() {
 let drag = null;
 
 function beginDrag(event, agentId, fromRepo) {
-  if (event.button !== 0 || state.deploying === agentId || agentById(agentId)?.pending) return;
+  const agent = agentById(agentId);
+  if (event.button !== 0 || !agent || agent.pending || isDeploying(agent)) return;
   event.preventDefault(); // no text selection or native image drag
   const origin = event.currentTarget;
   origin.focus({ preventScroll: true });
@@ -736,9 +783,9 @@ function dragStep(event) {
     drag.origin.classList.add("lifted");
     fx.sound("pick");
     document.querySelectorAll(".island").forEach((el) => {
-      const holder = holderOf(el.dataset.repo, drag.agentId);
-      el.classList.add(holder ? "drop-blocked" : "drop-ready");
-      if (holder) el.append(h("div", { class: "taken-stamp", "aria-hidden": "true" }, svg(ICON.lock), h("span", null, "Taken"), h("small", null, `${holder.name} is here`)));
+      const no = refusal(el.dataset.repo, drag.agentId);
+      el.classList.add(no ? "drop-blocked" : "drop-ready");
+      if (no) el.append(h("div", { class: "taken-stamp", "aria-hidden": "true" }, svg(ICON.lock), h("span", null, no.stamp), h("small", null, no.note)));
     });
   }
   drag.ghost.style.transform = `translate(${event.clientX - 42}px, ${event.clientY - 50}px)`;
@@ -758,7 +805,7 @@ function dragStep(event) {
   if (drag.travel > 34) { drag.travel = 0; fx.trail(event.clientX - Math.sign(dx || 1) * 48, event.clientY + 18); }
   const under = document.elementFromPoint(event.clientX, event.clientY); // the ghost ignores the pointer
   const island = under?.closest(".island");
-  const free = island && !holderOf(island.dataset.repo, drag.agentId);
+  const free = island && !refusal(island.dataset.repo, drag.agentId);
   const target = free ? island.dataset.repo : island ? null : under?.closest("[data-drop='barracks']") ? "@barracks" : null;
   if (target !== drag.over) {
     document.querySelectorAll(".island.drop-over").forEach((el) => el.classList.remove("drop-over"));
@@ -774,7 +821,7 @@ function dragStep(event) {
   }
 }
 
-// The dragged agent shakes its head with X eyes while it is over a taken repo.
+// The dragged agent shakes its head with X eyes while it is over a project it can't join.
 function setGhostMood(denied) {
   if (!drag?.ghost) return;
   drag.ghost.classList.toggle("denied", denied);
@@ -783,11 +830,10 @@ function setGhostMood(denied) {
   drag.ghost.querySelector(".ghost-sign").hidden = !denied;
 }
 
-// Dropped on a taken repo: buzz, shake "no", then walk back to where it came from.
-function refuseDrop(d, repo) {
-  const holder = holderOf(repo, d.agentId);
+// Dropped where it can't go: buzz, shake "no", then walk back to where it came from.
+function refuseDrop(d, no) {
   buzz();
-  toast(takenMessage(holder, repo), "bad");
+  toast(no.message, "bad");
   const ghost = d.ghost;
   if (!ghost || reducedMotion()) { ghost?.remove(); return; }
   d.ghost = null; // keep it on screen after the drag ends
@@ -811,7 +857,8 @@ function onDragEnd(event) {
   if (!d) return;
   if (!d.moved) { select(d.agentId, "loadout"); return; }
   try {
-    if (d.denied && holderOf(d.denied.dataset.repo, d.agentId)) refuseDrop(d, d.denied.dataset.repo);
+    const no = d.denied && refusal(d.denied.dataset.repo, d.agentId);
+    if (no) refuseDrop(d, no);
     else if (d.denied) assign(d.agentId, d.denied.dataset.repo); // freed while dragging
     else if (d.over && d.over !== "@barracks") assign(d.agentId, d.over);
     else if (d.over === "@barracks" && d.fromRepo) unassign(d.agentId, d.fromRepo);
@@ -840,10 +887,10 @@ function cancelDrag() {
 function assign(agentId, repo) {
   const agent = agentById(agentId);
   if (!agent) return; // dismissed in another tab
-  const holder = holderOf(repo, agentId);
-  if (holder) {
+  const no = refusal(repo, agentId);
+  if (no) {
     buzz();
-    toast(takenMessage(holder, repo), "bad");
+    toast(no.message, "bad");
     document.querySelectorAll(`[data-agent="${agentId}"] .agent-sprite, .sheet-head .agent-sprite`).forEach((el) => {
       el.classList.remove("shake-once"); void el.getBoundingClientRect(); el.classList.add("shake-once");
     });
@@ -914,32 +961,33 @@ async function onRecruit(event) {
     state.recruitName = name;
     renderRoom();
     document.getElementById("recruit-name")?.focus();
-    if (e.message !== "signed out") toast(`${name} couldn't join just now. ${plain(e.message)}`, "bad");
+    report(e, `${name} couldn't join just now. `);
   }
 }
 
+// Each helper starts on its own: starting one never waits for, or blocks, another.
 async function deploy(agentId) {
-  if (state.deploying) return;
-  const draft = state.draft;
   const agent = agentById(agentId);
-  state.deploying = agentId;
-  agent.status = "deploying";
+  if (!agent || isDeploying(agent)) return;
+  const draft = state.draft;
+  state.deploying.add(agentId);
   renderRoom();
   try {
     const updated = await api("PUT", `/api/agents/${agentId}`, {
       name: draft.name.trim(), skills: draft.skills, orders: draft.orders, codeReview: draft.codeReview, repos: draft.repos,
     });
+    state.deploying.delete(agentId);
     // The board may have been replaced by a poll while deploying.
     const i = state.board.agents.findIndex((a) => a.id === agentId);
     if (i >= 0) state.board.agents[i] = updated;
     toast(`${updated.name} is ready to help${updated.deployedRepos.length ? ` on ${updated.deployedRepos.join(", ")}` : ""}.`, "good");
-    state.deploying = null;
     renderRoom();
-    document.querySelectorAll(`[data-agent="${agentId}"] .agent-sprite, .sheet-head .agent-sprite`).forEach((s) => s.classList.add("cheer"));
+    const shown = state.selected === agentId ? ", .sheet-head .agent-sprite" : "";
+    document.querySelectorAll(`[data-agent="${CSS.escape(agentId)}"] .agent-sprite${shown}`).forEach((el) => el.classList.add("cheer"));
     celebrateDeploy(updated);
   } catch (e) {
-    state.deploying = null;
-    if (e.message !== "signed out") toast(e.message, e.slow ? "" : "bad");
+    state.deploying.delete(agentId);
+    report(e);
     await refreshBoard();
   }
 }
@@ -955,7 +1003,7 @@ function celebrateDeploy(agent) {
     fx.replay(mini, "materialize");
     setTimeout(() => { if (mini.isConnected) fx.confetti(...fx.feet(mini.querySelector(".agent-sprite"))); }, 420);
   }
-  if (!minis.length) {
+  if (!minis.length && state.selected === agent.id) {
     const head = document.querySelector(".sheet-head .agent-sprite");
     if (head) fx.confetti(...fx.feet(head), 30);
   }
@@ -968,39 +1016,51 @@ function askToRemove(agentId) {
 }
 
 function closeConfirm() {
-  const id = state.confirm;
+  if (state.removing) return; // the answer belongs to this dialog
   state.confirm = null;
   renderRoom();
-  document.querySelector(`.sheet .btn.danger`)?.focus();
-  return id;
+  document.querySelector(".sheet .btn.danger")?.focus();
 }
 
 function renderConfirm() {
   const agent = agentById(state.confirm);
   if (!agent) { state.confirm = null; return null; }
+  const busy = state.removing;
   return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) closeConfirm(); } },
-    h("div", { class: "drawer frame confirm-dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "confirm-title", "aria-describedby": "confirm-text" },
+    h("div", { class: "drawer frame confirm-dialog", role: "alertdialog", "aria-modal": "true", "aria-busy": busy ? "true" : null,
+      "aria-labelledby": "confirm-title", "aria-describedby": "confirm-text" },
       h("div", { class: "drawer-body" },
         agentSprite({ size: 64, eyes: "hollow", seed: agent.id }),
         h("h2", { id: "confirm-title" }, `Say goodbye to ${agent.name}?`),
         h("p", { id: "confirm-text" }, `${agent.name}, what they can do and your chats with them will be removed for good. This can't be undone.`),
         h("div", { class: "foot-row" },
-          h("button", { class: "btn", type: "button", onclick: closeConfirm }, `Keep ${agent.name}`),
-          h("button", { class: "btn danger", type: "button", onclick: () => dismiss(agent.id) }, `Remove ${agent.name}`)))));
+          h("button", { class: "btn", type: "button", disabled: busy, onclick: closeConfirm }, `Keep ${agent.name}`),
+          h("button", { class: `btn danger ${busy ? "loading" : ""}`, type: "button", "aria-disabled": busy ? "true" : null,
+            "data-keep": "confirm-remove", onclick: () => dismiss(agent.id) }, busy ? "Removing…" : `Remove ${agent.name}`)))));
 }
 
+// One removal per confirmation: the dialog stays, busy, until the server answers.
 async function dismiss(agentId) {
-  state.confirm = null;
+  if (state.removing) return;
   const agent = agentById(agentId);
+  state.removing = true;
+  renderRoom();
   try {
     await api("DELETE", `/api/agents/${agentId}`);
+    state.removing = false;
+    state.confirm = null;
     fx.sound("dismiss");
     document.querySelectorAll(`.agent-card[data-agent="${CSS.escape(agentId)}"] .agent-sprite, [data-mini="${CSS.escape(agentId)}"] .agent-sprite, .sheet-head .agent-sprite`)
       .forEach((el) => fx.disintegrate(el));
     state.board.agents = state.board.agents.filter((a) => a.id !== agentId);
     toast(`${agent.name} left your team.`);
     closeSheet();
-  } catch (e) { toast(e.message, "bad"); renderRoom(); }
+  } catch (e) {
+    state.removing = false;
+    state.confirm = null;
+    report(e);
+    renderRoom();
+  }
 }
 
 // Removing is instant and can be undone for a few seconds; only then is it made final.
@@ -1014,7 +1074,7 @@ function removeRepo(name) {
       state.board.repos = state.board.repos.filter((r) => r.name !== name);
       const row = importState.repos?.find((r) => r.name === name);
       if (row) row.imported = false;
-    } catch (e) { toast(e.message, "bad"); }
+    } catch (e) { report(e); }
     hiddenRepos.delete(name);
     renderRoom();
   }, 6000);
@@ -1023,11 +1083,11 @@ function removeRepo(name) {
 
 // ---------------------------------------------------------------- import
 
-const importState = { loading: false, repos: null, error: "" };
+const importState = { loading: false, repos: null, error: "", filter: "" };
 
 function openImport() {
   // Ask GitHub again each time: the list may have changed, or the last try failed.
-  Object.assign(importState, { loading: false, repos: null, error: "" });
+  Object.assign(importState, { loading: false, repos: null, error: "", filter: "" });
   state.importOpen = true;
   renderRoom();
   document.querySelector(".drawer button")?.focus();
@@ -1079,11 +1139,9 @@ function closeOwner() {
 function renderOwner() {
   const repo = state.board.repos.find((r) => r.name === ownerState.repo);
   if (!repo) { ownerState.repo = null; return null; }
-  const connected = state.board.slack?.connected;
-  const save = async (e) => {
-    e.preventDefault();
-    await saveOwner(repo.name, ownerState.channel.trim(), ownerState.mention.trim());
-  };
+  const connected = state.board.slack.connected;
+  const gap = rules.slackGap(repo, agentById(repo.agent));
+  const save = (e) => { e.preventDefault(); saveOwner(repo.name, ownerState.channel.trim(), ownerState.mention.trim()); };
   return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) closeOwner(); } },
     h("div", { class: "drawer frame owner-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "owner-title" },
       h("header", null, h("h2", { id: "owner-title" }, `Who should hear about ${repo.name}?`), h("button", { class: "btn ghost small", onclick: closeOwner }, "Close")),
@@ -1091,6 +1149,7 @@ function renderOwner() {
         h("p", null, "When something goes wrong with this project, we post in one Slack channel: when a helper starts on it, when it's fixed, and when a person needs to step in."),
         connected ? null : h("div", { class: "banner", role: "note" },
           h("p", null, "Slack isn't connected yet. Ask your admin to connect it once, then come back here.")),
+        connected && gap ? h("div", { class: "banner", role: "note" }, h("p", null, gap)) : null,
         h("label", { class: "field" },
           h("strong", null, "1. Which Slack channel?"),
           h("span", { class: "hint" }, "In Slack, click the channel name and scroll down in About to find the Channel ID (it looks like C0123ABCD). Then type /invite @Amazon Q in that channel."),
@@ -1117,14 +1176,14 @@ async function saveOwner(name, channel, mention) {
   ownerState.busy = true; ownerState.error = ""; renderRoom();
   try {
     const repo = await api("PUT", `/api/repos/${encodeURIComponent(name)}/owner`, { slackChannel: channel, slackMention: mention });
+    const { agentSlack, ...saved } = repo;
     const i = state.board.repos.findIndex((r) => r.name === name);
-    if (i >= 0) state.board.repos[i] = repo;
-    Object.assign(ownerState, { channel: repo.slackChannel || "", mention: repo.slackMention || "" });
-    const later = !repo.agent || repo.agentRelinked ? ""
-      : channel ? " The helper starts posting there after you next press Save changes."
-        : " The helper stops posting there after you next press Save changes.";
-    toast((channel ? `Saved. Updates about ${name} will go to your Slack channel. Try “Send test message”.` : `Saved. No one is notified about ${name} any more.`) + later, "good");
-  } catch (e) { if (e.message !== "signed out") ownerState.error = e.message; }
+    if (i >= 0) state.board.repos[i] = saved;
+    Object.assign(ownerState, { channel: saved.slackChannel || "", mention: saved.slackMention || "" });
+    const helper = agentById(saved.agent);
+    if (helper && agentSlack === "linked") helper.slackChannel = saved.slackChannel || "";
+    toast(rules.ownerNews(name, channel, agentSlack, helper?.name || "Your helper"), agentSlack === "failed" ? "" : "good");
+  } catch (e) { if (!e.signedOut) ownerState.error = e.message; }
   ownerState.busy = false;
   renderRoom();
   focusOwner();
@@ -1136,37 +1195,59 @@ async function testOwner(name) {
   try {
     await api("POST", `/api/repos/${encodeURIComponent(name)}/owner/test`);
     toast("Test message sent. It should show up in your Slack channel within a minute.", "good");
-  } catch (e) { if (e.message !== "signed out") ownerState.error = e.message; }
+  } catch (e) { if (!e.signedOut) ownerState.error = e.message; }
   ownerState.busy = false;
   renderRoom();
   focusOwner();
 }
 
+// The list is long for big GitHub accounts; past a screenful a filter narrows it.
+const FILTER_FROM = 8;
+
+function importRows() {
+  const all = importState.repos || [];
+  const needle = importState.filter.trim().toLowerCase();
+  const found = needle ? all.filter((r) => `${r.name} ${r.description || ""}`.toLowerCase().includes(needle)) : all;
+  return h("div", { class: "repo-list" },
+    found.map((r) => h("div", { class: "repo-row" },
+      h("div", null, h("strong", null, r.name), h("span", null, r.description || r.language || "No description yet")),
+      r.imported ? h("span", { class: "label" }, "Added")
+        : h("button", { class: "btn small", "aria-label": `Add ${r.name}`, onclick: (e) => importRepo({ name: r.name }, e.currentTarget) }, "Add"))),
+    importState.repos && !all.length ? h("p", { class: "hint" }, "We didn't find any public projects. Private ones aren't listed: add them with their name and number below.") : null,
+    all.length && !found.length ? h("p", { class: "hint", role: "status" }, `No project matches “${importState.filter.trim()}”.`) : null);
+}
+
 function renderImport() {
   if (!importState.repos && !importState.loading && !importState.error) loadImportable();
-  const close = closeImport;
-  const rows = (importState.repos || []).map((r) => h("div", { class: "repo-row" },
-    h("div", null, h("strong", null, r.name), h("span", null, r.description || r.language || "No description yet")),
-    r.imported ? h("span", { class: "label" }, "Added")
-      : h("button", { class: "btn small", onclick: (e) => importRepo({ name: r.name }, e.currentTarget) }, "Add")));
-
-  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) close(); } },
+  const owner = state.board.github.owner;
+  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) closeImport(); } },
     h("div", { class: "drawer frame", role: "dialog", "aria-modal": "true", "aria-labelledby": "import-title" },
-      h("header", null, h("h2", { id: "import-title" }, "Add a project"), h("button", { class: "btn ghost small", onclick: close }, "Done")),
-      h("div", { class: "drawer-body" },
+      h("header", null, h("h2", { id: "import-title" }, "Add a project"), h("button", { class: "btn ghost small", onclick: closeImport }, "Done")),
+      h("div", { class: "drawer-body", "aria-busy": importState.loading ? "true" : null },
         importState.loading ? h("p", { class: "hint", role: "status" }, "Looking up your projects…") : null,
         importState.error ? h("div", { class: "banner bad", role: "alert" }, h("p", null, importState.error),
           h("button", { class: "btn small", type: "button", onclick: openImport }, "Try again")) : null,
-        rows,
-        importState.repos && !rows.length ? h("p", { class: "hint" }, "We didn't find any projects to add. If yours is private, add it by name below.") : null),
-      h("footer", null,
+        (importState.repos?.length || 0) > FILTER_FROM
+          ? h("input", { class: "input", type: "search", placeholder: "Find a project", "aria-label": "Find a project", value: importState.filter,
+              "data-keep": "import-filter", oninput: (e) => { importState.filter = e.target.value; $app.querySelector(".repo-list")?.replaceWith(importRows()); } })
+          : null,
+        importRows()),
+      h("footer", { class: "import-foot" },
+        h("div", null,
+          h("h3", null, "Not in the list?"),
+          h("p", { class: "hint" }, "Private projects aren't listed. Add one with its name and its number, the ID GitHub gives every project.")),
+        h("details", { class: "more" },
+          h("summary", null, "How do I find the number?"),
+          h("p", null, "Ask someone who can open the project on GitHub to run this on their computer. It prints the number."),
+          h("code", { class: "command" }, `gh api repos/${owner}/PROJECT-NAME --jq .id`)),
         h("form", { class: "manual", onsubmit: (e) => {
           e.preventDefault();
           const f = new FormData(e.target);
           importRepo({ name: String(f.get("name")).trim(), id: String(f.get("id")).trim() || undefined }, e.target.querySelector("button"), e.target);
         } },
-          h("input", { class: "input", name: "name", placeholder: "Private project name", required: true, "aria-label": "Private project name", "data-keep": "import-name" }),
-          h("input", { class: "input num", name: "id", placeholder: "Project number", inputmode: "numeric", "aria-label": "Project number", pattern: "[0-9]+", "data-keep": "import-id" }),
+          h("input", { class: "input", name: "name", placeholder: "Project name", required: true, "aria-label": "Project name", "data-keep": "import-name" }),
+          h("input", { class: "input num", name: "id", placeholder: "Number", inputmode: "numeric", "aria-label": "Project number, needed for private projects",
+            pattern: "[0-9]+", "data-keep": "import-id" }),
           h("button", { class: "btn", type: "submit" }, "Add")))));
 }
 
@@ -1179,7 +1260,10 @@ async function loadImportable() {
 }
 
 async function importRepo(body, button, form) {
-  if (button) { button.disabled = true; button.textContent = "Adding…"; }
+  if (button.classList.contains("loading")) return;
+  button.classList.add("loading");
+  button.setAttribute("aria-disabled", "true");
+  button.textContent = "Adding…";
   try {
     const repo = await api("POST", "/api/repos", body);
     const known = state.board.repos.findIndex((r) => r.name === repo.name);
@@ -1189,17 +1273,21 @@ async function importRepo(body, button, form) {
     if (row) row.imported = true;
     form?.reset();
     toast(`${repo.name} was added.`, "good");
-  } catch (e) { if (e.message !== "signed out") toast(e.message, "bad"); }
+  } catch (e) { report(e); }
   renderRoom();
   state.arrived = null;
 }
 
 // ------------------------------------------------------------------ talk
 
+const chatOf = (agentId) => state.chat[agentId]
+  || (state.chat[agentId] = { lines: new Map(), seen: new Set(), ready: false, sending: false, clearing: false, pollFailed: false });
+
 function renderTalk(agent) {
-  const chat = state.chat[agent.id] || { lines: new Map(), busy: false, seen: new Set() };
+  const chat = chatOf(agent.id);
   const lines = [...chat.lines.values()];
   const deployed = Boolean(agent.agentSpaceId);
+  const waiting = agent.busy || chat.sending;
   const ask = (text) => sendMessage(agent.id, text);
   const quick = ["How are my projects doing?", "What changed since yesterday?", "Take a look at the newest change waiting for review"];
 
@@ -1212,14 +1300,20 @@ function renderTalk(agent) {
     dialog,
     deployed ? h("form", { class: "talk-form", onsubmit: (e) => {
       e.preventDefault();
-      const field = e.target.elements.text;
-      if (field.value.trim() && !agent.busy) { ask(field.value.trim()); field.value = ""; }
+      const text = e.target.elements.text.value.trim();
+      if (text) ask(text);
     } },
       lines.length ? null : h("div", { class: "quick" }, quick.map((q) => h("button", { type: "button", class: "btn ghost small", onclick: () => ask(q) }, q))),
       h("label", { class: "sr", for: "talk" }, `Your message to ${agent.name}`),
-      h("textarea", { id: "talk", class: "textarea", name: "text", maxlength: 8000, "data-keep": "talk", placeholder: `Ask ${agent.name} anything…`, disabled: agent.busy,
+      h("textarea", { id: "talk", class: "textarea", name: "text", maxlength: 8000, "data-keep": "talk", placeholder: `Ask ${agent.name} anything…`,
+        readonly: waiting || chat.clearing, "aria-busy": waiting || chat.clearing ? "true" : null,
         onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit(); } } }),
-      h("button", { class: `btn go ${agent.busy ? "loading" : ""}`, type: "submit", "aria-disabled": agent.busy ? "true" : null }, agent.busy ? `${agent.name} is working on it…` : "Send")) : null,
+      h("div", { class: "foot-row" },
+        h("button", { class: `btn go ${waiting ? "loading" : ""}`, type: "submit", "aria-disabled": waiting ? "true" : null, "data-keep": "send" },
+          chat.sending ? "Sending…" : agent.busy ? `${agent.name} is working on it…` : "Send"),
+        lines.length ? h("button", { class: `btn ghost ${chat.clearing ? "loading" : ""}`, type: "button",
+          "aria-disabled": waiting || chat.clearing ? "true" : null, title: "Clears this chat and starts over", "data-keep": "new-chat",
+          onclick: () => newConversation(agent.id) }, chat.clearing ? "Starting over…" : "New conversation") : null)) : null,
   );
 }
 
@@ -1230,47 +1324,85 @@ function renderLine(agent, line, chat) {
   const who = line.role === "operator" ? "You" : line.role === "system" ? "Crew Room" : agent.name;
   const bubble = h("div", { class: `bubble ${line.role === "agent" && !line.done ? "typing" : ""}` },
     line.text ? renderMarkdownLite(line.text) : line.role === "agent" ? h("span", { class: "hint" }, "Working on it") : "");
-  const fresh = chat?.ready && !chat.seen.has(line.key); // arrived since the chat opened
+  const fresh = chat.ready && !chat.seen.has(line.key); // arrived since the chat opened
   return h("div", { class: `line ${line.role} ${fresh ? "enter" : ""}`, dataset: { key: line.key } }, face, h("div", null, h("div", { class: "who-tag" }, who), bubble));
-}
-
-async function loadChat(agentId) {
-  try {
-    const data = await api("GET", `/api/agents/${agentId}/messages`);
-    const chat = state.chat[agentId] || (state.chat[agentId] = { lines: new Map(), busy: false, seen: new Set() });
-    let changed = data.messages.length !== chat.lines.size;
-    for (const m of data.messages) {
-      const old = chat.lines.get(m.key);
-      if (!old || old.text !== m.text || old.done !== m.done) { chat.lines.set(m.key, m); changed = true; }
-    }
-    const agent = agentById(agentId);
-    if (agent && agent.busy !== data.busy) { agent.busy = data.busy; changed = true; }
-    if (changed && state.selected === agentId && state.tab === "talk") {
-      const draftText = document.getElementById("talk")?.value;
-      renderRoom();
-      const field = document.getElementById("talk");
-      if (field && draftText) field.value = draftText;
-      document.getElementById("dialog")?.lastElementChild?.scrollIntoView({ block: "end" });
-    }
-    for (const key of chat.lines.keys()) chat.seen.add(key);
-    chat.ready = true;
-    clearTimeout(chatTimer);
-    if (data.busy && state.selected === agentId && state.tab === "talk") chatTimer = setTimeout(() => loadChat(agentId), 1500);
-  } catch (e) { if (e.message !== "signed out") toast(e.message, "bad"); }
 }
 
 let chatTimer = null;
 
+// The server's lines replace ours: a chat cleared in another window clears here too.
+async function loadChat(agentId) {
+  try {
+    const data = await api("GET", `/api/agents/${agentId}/messages`);
+    const chat = chatOf(agentId);
+    const lines = new Map(data.messages.map((m) => [m.key, m]));
+    let changed = lines.size !== chat.lines.size
+      || data.messages.some((m) => { const old = chat.lines.get(m.key); return !old || old.text !== m.text || old.done !== m.done || old.role !== m.role; });
+    chat.lines = lines;
+    const agent = agentById(agentId);
+    if (agent && agent.busy !== data.busy) { agent.busy = data.busy; changed = true; }
+    if (changed && state.selected === agentId && state.tab === "talk") {
+      renderRoom();
+      document.getElementById("dialog")?.lastElementChild?.scrollIntoView({ block: "end" });
+    }
+    for (const key of chat.lines.keys()) chat.seen.add(key);
+    chat.ready = true;
+    chat.pollFailed = false;
+    pollChat(agentId, data.busy, 1500);
+  } catch (e) {
+    if (e.signedOut) return;
+    const chat = chatOf(agentId);
+    if (!chat.pollFailed) report(e); // once per outage; polling goes on quietly
+    chat.pollFailed = true;
+    pollChat(agentId, agentById(agentId)?.busy, 3000);
+  }
+}
+
+function pollChat(agentId, busy, ms) {
+  clearTimeout(chatTimer);
+  if (busy && state.selected === agentId && state.tab === "talk") chatTimer = setTimeout(() => loadChat(agentId), ms);
+}
+
 async function sendMessage(agentId, text) {
   const agent = agentById(agentId);
+  const chat = chatOf(agentId);
+  if (!agent || chat.sending || chat.clearing) return;
+  if (agent.busy) { toast(`Wait for ${agent.name} to finish answering, then send your next message.`); return; }
+  chat.sending = true;
+  renderRoom();
+  fx.sound("send");
   try {
-    fx.sound("send");
     await api("POST", `/api/agents/${agentId}/messages`, { text });
     agent.busy = true;
-    await loadChat(agentId);
-    clearTimeout(chatTimer);
-    chatTimer = setTimeout(() => loadChat(agentId), 1200);
-  } catch (e) { toast(e.message, "bad"); }
+    const field = document.getElementById("talk");
+    if (field) field.value = ""; // kept until it was sent, so a failure loses nothing
+  } catch (e) {
+    report(e);
+  } finally {
+    chat.sending = false;
+  }
+  if (agent.busy) await loadChat(agentId);
+  renderRoom();
+}
+
+async function newConversation(agentId) {
+  const agent = agentById(agentId);
+  const chat = chatOf(agentId);
+  if (chat.clearing) return;
+  if (agent.busy || chat.sending) { toast(`Wait for ${agent.name} to finish answering, then start a new conversation.`); return; }
+  chat.clearing = true;
+  renderRoom();
+  try {
+    await api("DELETE", `/api/agents/${agentId}/messages`);
+    chat.lines = new Map();
+    toast(`New conversation started. ${agent.name} starts fresh, without your earlier messages.`, "good");
+  } catch (e) {
+    report(e);
+  } finally {
+    chat.clearing = false;
+  }
+  renderRoom();
+  document.getElementById("talk")?.focus();
 }
 
 // --------------------------------------------------------------- polling
@@ -1285,7 +1417,7 @@ async function refreshBoard() {
     board.agents.push(...state.board.agents.filter((a) => a.pending));
     state.board = board;
     if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
-    if (!drag && !typing && !state.deploying) renderRoom();
+    if (!drag && !typing) renderRoom();
   } catch { /* the next tick tries again */ }
 }
 

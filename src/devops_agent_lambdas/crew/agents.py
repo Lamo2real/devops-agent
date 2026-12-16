@@ -61,6 +61,14 @@ class ApplyError(Exception):
     pass
 
 
+class ChatFailed(Exception):
+    """The agent took the message but could not answer it."""
+
+
+GITHUB_NOT_CONNECTED = "Projects can't be linked until your admin connects GitHub."
+NO_ANSWER = "No answer this time. Try asking another way."
+
+
 def _error(exc: Exception) -> str:
     if isinstance(exc, ClientError):
         err = exc.response.get("Error", {})
@@ -114,18 +122,11 @@ class Crew:
                 applied["agentSpaceId"] = space
                 found["all"] = []  # a new space has no associations to look up
                 save()
-            if not applied.get("operatorApp"):
-                if self._enable_operator_app(space):
-                    applied["operatorApp"] = True
-                    save()
+            if not applied.get("operatorApp") and self._enable_operator_app(space):
+                applied["operatorApp"] = True
+                save()
 
-            def existing(service: str, match: Callable[[dict[str, Any]], bool]) -> str | None:
-                if "all" not in found:
-                    found["all"] = self._list_associations(space)
-                for assoc in found["all"]:
-                    if assoc.get("serviceId") == service and match(assoc.get("configuration") or {}):
-                        return assoc["associationId"]
-                return None
+            existing = self._finder(space, found)
 
             if not applied.get("monitorAssociationId"):
                 config = {"aws": {
@@ -181,7 +182,7 @@ class Crew:
             review = bool(agent.get("codeReview", True))
             github_service = self.env.get("GITHUB_SERVICE_ID")
             if wanted_repos and not github_service:
-                raise ApplyError("GitHub is not connected: set GITHUB_MODE=app in project.env and finish the GitHub App registration")
+                raise ApplyError(GITHUB_NOT_CONNECTED)
             for name in wanted_repos:
                 link = applied["repos"].get(name)
                 repo_id = str(repos[name]["id"])
@@ -230,6 +231,31 @@ class Crew:
         applied["gen"] = applied.get("gen", 0) + 1
         save(status="ready", error="")
         return {**agent, "applied": applied, "status": "ready", "error": ""}
+
+    def relink_slack(self, agent: dict[str, Any], repos: dict[str, dict[str, Any]]) -> str:
+        """Move only the agent's own Slack link to its repository's owner channel,
+        leaving the rest of its deploy and its status alone. Returns the channel it
+        now posts in ("" for none); raises ClientError or BotoCoreError."""
+        applied: dict[str, Any] = dict(agent.get("applied") or {})
+        space = applied["agentSpaceId"]
+
+        def save() -> None:
+            self.store.set_fields("AGENT", agent["id"], {"applied": applied})
+
+        wanted_repos = [r for r in agent.get("repos", []) if r in repos]
+        self._link_slack(space, agent, applied, repos, wanted_repos, self._finder(space, {}), save)
+        return (applied.get("slack") or {}).get("channel", "")
+
+    def _finder(self, space: str, found: dict[str, list[dict[str, Any]]]) -> Callable[..., str | None]:
+        """Looks up an association of the space, listing them once (into found["all"])."""
+        def existing(service: str, match: Callable[[dict[str, Any]], bool]) -> str | None:
+            if "all" not in found:
+                found["all"] = self._list_associations(space)
+            for assoc in found["all"]:
+                if assoc.get("serviceId") == service and match(assoc.get("configuration") or {}):
+                    return assoc["associationId"]
+            return None
+        return existing
 
     def _create_space(self, agent: dict[str, Any]) -> str:
         prefix = self.env["NAME_PREFIX"]
@@ -368,13 +394,21 @@ class Crew:
         applied = agent.get("applied") or {}
         space = applied.get("agentSpaceId")
         if not space:
-            raise ApplyError("deploy this agent before talking to it")
-        execution = agent.get("chatExecutionId")
-        if not execution:
-            execution = self.chat_client.create_chat(agentSpaceId=space, userType="IAM")["executionId"]
+            raise ApplyError("Start this helper first, then you can chat.")
+        stored = agent.get("chatExecutionId")
+        execution = stored or self._open_chat(space)
+        try:
+            response = self.chat_client.send_message(agentSpaceId=space, executionId=execution, content=text)
+        except ClientError as exc:
+            if not stored or exc.response["Error"]["Code"] != "ResourceNotFoundException":
+                raise
+            # AWS expired or deleted the conversation before reading the message,
+            # so it is safe to send once more in a new one.
+            LOG.info("agent %s: conversation %s is gone (%s), starting a new one", agent["id"], stored, _error(exc))
+            execution = self._open_chat(space)
+            response = self.chat_client.send_message(agentSpaceId=space, executionId=execution, content=text)
+        if execution != stored:
             self.store.set_fields("AGENT", agent["id"], {"chatExecutionId": execution})
-
-        response = self.chat_client.send_message(agentSpaceId=space, executionId=execution, content=text)
         blocks: dict[int, str] = {}
         shown: dict[int, bool] = {}
         last_flush = 0.0
@@ -402,5 +436,8 @@ class Crew:
                     blocks[index] = stop["text"]
             elif "responseFailed" in event:
                 failed = event["responseFailed"]
-                raise ApplyError(failed.get("errorMessage") or failed.get("errorCode") or "the agent could not answer")
-        write(answer() or "(no answer)", True)
+                raise ChatFailed(failed.get("errorMessage") or failed.get("errorCode") or "responseFailed")
+        write(answer() or NO_ANSWER, True)
+
+    def _open_chat(self, space: str) -> str:
+        return self.chat_client.create_chat(agentSpaceId=space, userType="IAM")["executionId"]

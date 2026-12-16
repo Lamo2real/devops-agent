@@ -142,6 +142,20 @@ class Store:
                 return False
             raise
 
+    def delete_unless_held(self, pk: str, sk: str, field: str) -> bool:
+        """Delete the item unless someone holds item[field]. Atomic with take, so
+        an item is never deleted from under a holder that just took it."""
+        try:
+            self.table.delete_item(
+                Key={"pk": pk, "sk": sk},
+                ConditionExpression=Attr(field).not_exists() | Attr(field).eq(""),
+            )
+            return True
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+
     def give_back(self, pk: str, sk: str, field: str, owner: str) -> None:
         """Clear item[field] if owner still holds it."""
         try:
