@@ -361,6 +361,7 @@ function select(id, tab) {
   const opening = state.selected !== id;
   if (opening) {
     state.selected = id;
+    state.skillFilter = "";
     state.draft = { name: agent.name, skills: [...agent.skills], orders: agent.orders, codeReview: agent.codeReview, repos: [...agent.repos] };
   }
   if (tab) state.tab = tab;
@@ -814,7 +815,7 @@ function closePlaybook() {
 }
 
 const PLAYBOOK_FIELDS = [
-  ["title", "Name", "A short name your team will recognise.", "Restart stuck workers", "input"],
+  ["title", "Name", "A short name your team will recognise.", "Find stuck order workers", "input"],
   ["when", "When should the agent use it?", "The alarm, symptom or question that should bring this playbook to mind.", "The orders queue is older than 10 minutes", "input"],
   ["steps", "What should it check and do?", "Write it as you would for a new colleague: what to look at, in which order, and what good and bad look like.",
     "1. Look at the age of the oldest message in the orders queue.\n2. Check that the worker tasks are running and not restarting.\n3. Say which worker is stuck and since when.", "textarea"],
@@ -850,7 +851,7 @@ function renderPlaybook() {
           choice("looks", "Looks and explains", "Checks what you describe, then says what it found and what to do."),
           choice("suggests", "Suggests a change", state.board.codeFixes
             ? "Also proposes the change that fixes it, which can become a pull request for a person to approve."
-            : "Also proposes the change that fixes it, as text for a person to make. Code fixes are off, so no pull request.")),
+            : "Also proposes the change that fixes it, as a GitHub issue on the project or in the findings, for a person to make. Code fixes are off, so no pull request.")),
         h("details", { class: "more preview" }, h("summary", null, "What the agent reads"),
           h("pre", { class: "preview-text", id: "pb-preview" }, rules.playbookBody(fields)))),
       h("footer", null,
@@ -858,14 +859,18 @@ function renderPlaybook() {
         p.confirmDelete
           ? h("div", { class: "confirm-row", role: "alert" }, h("p", null, `Delete “${skillByName(p.name)?.title}” for good? Agents won't be able to use it again. This can't be undone.`),
               h("div", { class: "foot-row" },
-                h("button", { class: "btn", type: "button", disabled: p.busy, "data-keep": "pb-keep", onclick: () => { p.confirmDelete = false; renderRoom(); } }, "Keep it"),
+                h("button", { class: "btn", type: "button", disabled: p.busy, "data-keep": "pb-keep", onclick: () => {
+                  p.confirmDelete = false;
+                  renderRoom();
+                  document.querySelector('[data-keep="pb-delete"]')?.focus();
+                } }, "Keep it"),
                 h("button", { class: `btn danger ${p.busy ? "loading" : ""}`, type: "button", "aria-disabled": p.busy ? "true" : null,
                   "data-keep": "pb-delete-sure", onclick: deletePlaybook }, p.busy ? "Deleting…" : "Delete for good")))
           : h("div", { class: "foot-row" },
               h("button", { class: `btn go ${p.busy ? "loading" : ""}`, type: "submit", form: "playbook-form", "aria-disabled": p.busy ? "true" : null },
                 p.busy ? "Saving…" : "Save playbook"),
               h("button", { class: "btn", type: "button", disabled: p.busy, onclick: closePlaybook }, "Cancel"),
-              p.name ? h("button", { class: "btn ghost danger", type: "button", disabled: p.busy, "aria-disabled": inUse ? "true" : null,
+              p.name ? h("button", { class: "btn ghost danger", type: "button", disabled: p.busy, "aria-disabled": inUse ? "true" : null, "data-keep": "pb-delete",
                 onclick: () => {
                   Object.assign(p, inUse ? { error: inUse } : { confirmDelete: true, error: "" });
                   renderRoom();
@@ -904,6 +909,7 @@ async function savePlaybook() {
     if (i >= 0) state.board.skills[i] = saved; else state.board.skills.unshift(saved);
     const agent = agentById(state.selected);
     if (!p.name && agent && state.draft) state.draft.skills = [...state.draft.skills, saved.name];
+    if (!p.name) state.skillFilter = ""; // so the new row shows and takes focus
     state.playbook = null;
     toast(playbookNews(saved, p.name ? null : agent), "good");
     await refreshBoard(); // agents running the older text now show it as a change to save
@@ -925,13 +931,14 @@ function playbookNews(saved, pickedFor) {
 async function deletePlaybook() {
   const p = state.playbook;
   if (p.busy) return;
+  const title = skillByName(p.name)?.title || p.title;
   p.busy = true; p.error = ""; renderRoom();
   try {
     await api("DELETE", `/api/skills/${encodeURIComponent(p.name)}`);
     state.board.skills = state.board.skills.filter((s) => s.name !== p.name);
     if (state.draft) state.draft.skills = state.draft.skills.filter((s) => s !== p.name);
     state.playbook = null;
-    toast(`${p.title} deleted.`);
+    toast(`${title} deleted.`);
     renderRoom();
     document.querySelector('[data-keep="add-playbook"]')?.focus();
   } catch (e) {
@@ -1848,6 +1855,8 @@ async function refreshBoard() {
     board.agents.push(...state.board.agents.filter((a) => a.pending));
     state.board = board;
     if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
+    // A playbook deleted elsewhere has no row to untick, so it leaves the draft too.
+    if (state.draft) state.draft.skills = state.draft.skills.filter((n) => board.skills.some((s) => s.name === n));
     if (!drag && !typing) renderRoom();
   } catch { /* the next tick tries again */ }
 }

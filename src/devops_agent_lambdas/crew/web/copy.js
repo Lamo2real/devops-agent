@@ -35,6 +35,7 @@ const RULES = [
   [/^tell: /i, "Who to tell can be up to 300 characters."],
   [/a playbook called (.+) already exists/i, (m) => `There's already a playbook called ${m.match(/called (.+) already/)[1]}. Pick another name.`],
   [/playbooks of your own/i, (m) => `You can have up to ${m.match(/\d+/)[0]} playbooks of your own. Delete one to add another.`],
+  [/^unknown skills/i, "One of the picked playbooks was deleted, maybe in another window. Reload the page to see the latest."],
   [/no such playbook/i, "That playbook was deleted, maybe in another window. Reload the page to see the latest."],
   [/comes with the app/i, "This playbook comes with the app, so it can't be changed or deleted here."],
   [/the crew is full/i, "Your team is full (12 agents). Remove one to add another."],
@@ -55,7 +56,7 @@ const RULES = [
   [/could not check your sign-in/i, "We couldn't check your sign-in just now. Please try again in a minute."],
   [/GITHUB_|project\.env|Terraform|Agent Space|ARN|SLACK_TEAM_ID/i, "This needs a quick change by your admin. Please let them know."],
   // What only a broken page or a server problem would send.
-  [/something broke|see the logs|\b[A-Z][A-Za-z]+Exception\b|^request too large|^body must be|must be a list of names|^unknown skills|works on one repository|^acts: /i, GENERIC],
+  [/something broke|see the logs|\b[A-Z][A-Za-z]+Exception\b|^request too large|^body must be|must be a list of names|works on one repository|^acts: /i, GENERIC],
   [/^Request failed/i, "Something went wrong. Please try again."],
 ];
 

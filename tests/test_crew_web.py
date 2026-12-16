@@ -99,12 +99,13 @@ assert.deepEqual(rules.changes(behind, { ...same, skills: [] }).updateSkills, []
 SKILLS = """
 import * as rules from "./rules.mjs";
 const skill = (name, group, extra = {}) => ({ name, group, title: name.replace(/-/g, " "), summary: `About ${name}.`,
-  acts: "looks", recommended: false, custom: false, ...extra });
+  description: `Playbook for ${name}.`, acts: "looks", recommended: false, custom: false, ...extra });
 const skills = [
   skill("team-restart-workers", "Your team's playbooks", { custom: true, acts: "suggests" }),
   skill("incident-investigation", "Investigate", { recommended: true, acts: "suggests" }),
   skill("platform-context", "Investigate", { recommended: true }),
-  skill("memory-pressure", "Servers and containers", { acts: "suggests", summary: "When memory runs low." }),
+  skill("memory-pressure", "Servers and containers", { acts: "suggests", summary: "When memory runs low.",
+    description: "Playbook for memory (RAM) running out (OOM kills, exit code 137)." }),
   skill("disk-space", "Servers and containers", { acts: "fixes" }),
   skill("pull-request-review", "Code", { recommended: true }),
 ];
@@ -121,6 +122,8 @@ assert.deepEqual(rules.filterSkills(skills, "").length, skills.length);
 assert.deepEqual(rules.filterSkills(skills, "  MEMORY  low ").map((s) => s.name), ["memory-pressure"]);
 assert.deepEqual(rules.filterSkills(skills, "servers disk").map((s) => s.name), ["disk-space"]);  // group words count
 assert.deepEqual(rules.filterSkills(skills, "memory disk"), []);
+assert.deepEqual(rules.filterSkills(skills, "RAM").map((s) => s.name), ["memory-pressure"]);  // description words count
+assert.deepEqual(rules.filterSkills(skills, "oom").map((s) => s.name), ["memory-pressure"]);
 """)
 
 
@@ -138,7 +141,7 @@ def test_setup_warns_about_no_playbooks_and_suggestions_without_code_fixes(tmp_p
     run_js(tmp_path, SKILLS + """
 assert.match(rules.setupWarnings([], skills, true)[0], /only answer questions in chat/);
 assert.deepEqual(rules.setupWarnings(["platform-context", "disk-space"], skills, false), []);  // nothing suggests
-assert.match(rules.setupWarnings(["memory-pressure"], skills, false)[0], /Code fixes are off.*not as pull requests/);
+assert.match(rules.setupWarnings(["memory-pressure"], skills, false)[0], /Code fixes are off.*GitHub issue.*not as pull requests/);
 assert.deepEqual(rules.setupWarnings(["memory-pressure"], skills, true), []);
 """)
 

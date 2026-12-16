@@ -99,11 +99,12 @@ export function groupSkills(skills) {
   return [...groups].map(([group, list]) => ({ group, skills: list }));
 }
 
-// Every word typed must appear in the playbook's title, summary or group.
+// Every word typed must appear in the playbook's title, summary, group or description,
+// which names the alarms and services (RAM, OOM, SQS, ...) people search for.
 export function filterSkills(skills, needle) {
   const words = needle.toLowerCase().split(/\s+/).filter(Boolean);
   return skills.filter((s) => {
-    const text = `${s.title} ${s.summary} ${s.group}`.toLowerCase();
+    const text = `${s.title} ${s.summary} ${s.group} ${s.description}`.toLowerCase();
     return words.every((w) => text.includes(w));
   });
 }
@@ -120,7 +121,7 @@ export function setupWarnings(picked, skills, codeFixes) {
   }
   const suggesting = skills.some((s) => picked.includes(s.name) && s.acts === "suggests");
   return suggesting && !codeFixes
-    ? ["Code fixes are off, so the changes this agent suggests arrive as text for a person to make, not as pull requests. Your admin can turn code fixes on."]
+    ? ["Code fixes are off, so the changes this agent suggests arrive as a GitHub issue on the project or in its findings, for a person to make, not as pull requests. Your admin can turn code fixes on."]
     : [];
 }
 
@@ -142,7 +143,7 @@ export function playbookFields(p) {
 // What is missing or too long, by field, before anything is sent.
 export function playbookProblems(fields) {
   const problems = {};
-  if (!/[a-z0-9]/i.test(fields.title.normalize("NFKD"))) problems.title = "Give it a name, like Restart stuck workers.";
+  if (!/[a-z0-9]/i.test(fields.title.normalize("NFKD"))) problems.title = "Give it a name, like Find stuck order workers.";
   else if (fields.title.length > PLAYBOOK_LIMITS.title) problems.title = `Keep the name to ${PLAYBOOK_LIMITS.title} characters.`;
   if (!fields.when) problems.when = "Say when the agent should use it.";
   else if (fields.when.length > PLAYBOOK_LIMITS.when) problems.when = `Keep this to ${PLAYBOOK_LIMITS.when} characters.`;

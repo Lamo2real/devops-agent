@@ -421,7 +421,7 @@ p { margin: 0; }
 .choice .hint { display: block; margin-top: 2px; }
 .preview-text { margin: var(--sp-2) 0 0; padding: var(--sp-3); max-height: 280px; overflow: auto; background: var(--night-3); border-radius: var(--r-sm);
   font: var(--t-xs)/1.5 var(--mono); color: var(--bone); white-space: pre-wrap; overflow-wrap: anywhere; }
-.playbook-dialog > footer { display: grid; gap: var(--sp-3); }
+.drawer.playbook-dialog > footer { display: grid; justify-content: stretch; align-items: start; gap: var(--sp-3); }
 .playbook-dialog .foot-row { flex-wrap: wrap; }
 .playbook-dialog .foot-row .btn.ghost.danger { margin-left: auto; }
 .confirm-row { display: grid; gap: var(--sp-3); }
