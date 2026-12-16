@@ -115,6 +115,29 @@ assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "" }
 
 
 @needs_node
+def test_only_a_project_github_cannot_show_asks_for_its_number(tmp_path):
+    hidden = app.not_found("infra-terraform", private_visible=False)
+    unseen = app.not_found("infra-terraform", private_visible=True)
+    run_js(tmp_path, f"""
+import {{ asksForNumber, numberCommand, addByNameHint, noProjectsText }} from "./rules.mjs";
+import {{ plain }} from "./copy.mjs";
+const refused = (message, status = 400) => ({{ status, message: plain(message) }});
+assert.equal(plain({json.dumps(hidden)}), {json.dumps(hidden)});  // a name that looks like jargon stays
+assert.equal(asksForNumber(refused({json.dumps(hidden)})), true);
+assert.equal(asksForNumber(refused({json.dumps(unseen)})), false);  // the key sees private projects, a number won't help
+assert.equal(asksForNumber(refused("a b: repository names use letters, digits, ., - and _")), false);
+assert.equal(asksForNumber(refused({json.dumps(hidden)}, 0)), false);
+assert.equal(numberCommand("acme-ab", " billing "), "gh api repos/acme-ab/billing --jq .id");
+assert.equal(numberCommand("acme-ab", ""), "gh api repos/acme-ab/PROJECT-NAME --jq .id");
+assert.match(addByNameHint(true), /^Private projects are listed too/);
+assert.doesNotMatch(addByNameHint(null), /private/i);  // the list is still coming
+assert.match(addByNameHint(false), /you'll be asked for its number/);
+assert.match(noProjectsText(false), /public projects/);
+assert.doesNotMatch(noProjectsText(true), /public/);
+""")
+
+
+@needs_node
 def test_usage_meters_show_hours_left_or_used_without_a_limit(tmp_path):
     run_js(tmp_path, """
 import { meters, resetWords } from "./rules.mjs";

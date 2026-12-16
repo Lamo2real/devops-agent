@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import time
 
 import pytest
@@ -17,6 +18,7 @@ from devops_agent_lambdas.crew.agents import GITHUB_NOT_CONNECTED, REVIEW
 def d():
     auth._CACHE.clear()
     app._USAGE.clear()
+    app._GITHUB.clear()
     deps = crew_dev.wire()
     yield deps
     app._DEPS.clear()
@@ -930,23 +932,24 @@ def test_every_page_of_public_repositories_is_listed():
     repos = [{"name": f"repo-{i}", "id": i, "archived": i == 7} for i in range(250)]
     asked = []
 
-    def get(url):
-        asked.append(url)
+    def call(method, url, token=""):
+        asked.append((url, token))
         page = int(url.rsplit("page=", 1)[1])
         return repos[(page - 1) * github.PAGE_SIZE:page * github.PAGE_SIZE]
 
-    found = github.list_repos("acme-ab", "organization", get)
-    assert len(asked) == 3 and asked[0].startswith("https://api.github.com/orgs/acme-ab/repos?")
+    found = github.Reader("acme-ab", "organization", call).list_repos()
+    assert len(asked) == 3 and asked[0][0].startswith("https://api.github.com/orgs/acme-ab/repos?")
+    assert "type=public" in asked[0][0] and asked[0][1] == ""
     assert len(found) == 249 and "repo-7" not in {r["name"] for r in found}
 
 
 def test_listing_stops_after_the_last_page_allowed():
     asked = []
 
-    def get(url):
+    def call(method, url, token=""):
         asked.append(url)
-        return [{"name": "r", "id": 1}] * github.PAGE_SIZE
-    assert len(github.list_repos("acme-ab", "user", get)) == github.PAGE_SIZE * github.MAX_PAGES
+        return [{"name": f"r{len(asked)}-{i}", "id": f"{len(asked)}-{i}"} for i in range(github.PAGE_SIZE)]
+    assert len(github.Reader("acme-ab", "user", call).list_repos()) == github.PAGE_SIZE * github.MAX_PAGES
     assert len(asked) == github.MAX_PAGES
 
 
@@ -1257,3 +1260,207 @@ def test_webhook_post_turns_every_failure_into_one_error(monkeypatch, error, mes
     with pytest.raises(relay.RelayError, match=message):
         relay.http_post("https://event-ai.example/webhook", b"{}", {"Content-Type": "application/json"})
     assert seen == {"url": "https://event-ai.example/webhook", "method": "POST", "timeout": relay.TIMEOUT_SECONDS}
+
+# --- GitHub with the code-fix credential ----------------------------------------------------------
+
+@pytest.mark.parametrize("raw, expected", [
+    ('{"app_id": 12, "private_key": "PEM"}', {"app_id": "12", "private_key": "PEM"}),
+    ('{"app_id": "12", "private_key": "PEM", "installation_id": 77}', {"app_id": "12", "private_key": "PEM", "installation_id": "77"}),
+    ('{"token": "github_pat_x"}', {"token": "github_pat_x"}),
+    ('{"token": "github_pat_x", "app_id": "12", "private_key": "PEM"}', {"token": "github_pat_x"}),  # as the fixer reads it
+    ("", None),
+    ("{}", None),
+    ('{"app_id": "12"}', None),
+    ('{"token": ""}', None),
+    ('["token"]', None),
+    ("not json", None),
+])
+def test_the_code_fix_secret_is_read_as_the_fixer_writes_it(raw, expected):
+    assert github.credential(raw) == expected
+
+
+class FakeGitHub:
+    """Answers GitHub's REST paths from a table and records every call."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.calls = []
+
+    def __call__(self, method, url, token="", body=None):
+        self.calls.append((method, url, token, body))
+        path = url.removeprefix("https://api.github.com")
+        if path not in self.answers:
+            raise github.GitHubError("not found on GitHub", 404)
+        return self.answers[path]
+
+
+def repo_json(name, owner="acme-ab", **extra):
+    return {"name": name, "id": 1, "owner": {"login": owner}, **extra}
+
+
+@pytest.fixture()
+def no_signing(monkeypatch):
+    monkeypatch.setattr(github.github_app, "app_jwt", lambda app_id, pem: f"jwt-{app_id}")
+
+
+def test_the_app_asks_for_a_read_only_token_for_its_installation(no_signing):
+    fake = FakeGitHub({
+        "/orgs/acme-ab/installation": {"id": 55},
+        "/app/installations/55/access_tokens": {"token": "ghs_read"},
+    })
+    reader = github.sign_in({"app_id": "12", "private_key": "PEM"}, "acme-ab", "organization", fake)
+    assert reader.private_visible and reader.token == "ghs_read"
+    assert fake.calls[0][:3] == ("GET", "https://api.github.com/orgs/acme-ab/installation", "jwt-12")
+    method, url, token, body = fake.calls[1]
+    assert (method, token) == ("POST", "jwt-12")
+    assert body == {"permissions": {"metadata": "read"}}  # never contents or pull requests
+
+
+def test_the_app_uses_the_installation_in_the_secret(no_signing):
+    fake = FakeGitHub({"/app/installations/77/access_tokens": {"token": "ghs_read"}})
+    github.sign_in({"app_id": "12", "private_key": "PEM", "installation_id": "77"}, "ann", "user", fake)
+    assert [c[1] for c in fake.calls] == ["https://api.github.com/app/installations/77/access_tokens"]
+
+
+def test_a_user_owner_finds_the_installation_under_users(no_signing):
+    fake = FakeGitHub({"/users/ann/installation": {"id": 9}, "/app/installations/9/access_tokens": {"token": "t"}})
+    github.sign_in({"app_id": "12", "private_key": "PEM"}, "ann", "user", fake)
+    assert fake.calls[0][1] == "https://api.github.com/users/ann/installation"
+
+
+def test_a_broken_app_key_is_a_github_error():
+    with pytest.raises(github.GitHubError):
+        github.sign_in({"app_id": "12", "private_key": "not a key"}, "acme-ab", "organization", FakeGitHub({}))
+
+
+def test_the_app_lists_every_page_of_its_installation_newest_first():
+    pages = [[repo_json(f"r{i}", id=i, updated_at=f"2026-01-{i % 28 + 1:02d}") for i in range(100)],
+             [repo_json("private-one", id=100, private=True, updated_at="2026-12-01"), repo_json("old", id=101, archived=True)]]
+    answers = {f"/installation/repositories?per_page=100&page={n}": {"total_count": 102, "repositories": page}
+               for n, page in enumerate(pages, 1)}
+    fake = FakeGitHub({**answers, PUBLIC_LISTING: []})
+    found = github.Reader("acme-ab", "organization", fake, "ghs_read", "app").list_repos()
+    assert len(fake.calls) == 3 and {c[2] for c in fake.calls} == {"ghs_read"}
+    assert len(found) == 101 and "old" not in {r["name"] for r in found}
+    assert found[0] == {**found[0], "name": "private-one", "private": True}
+
+
+PUBLIC_LISTING = "/orgs/acme-ab/repos?per_page=100&sort=updated&type=public&page=1"
+
+
+def test_an_app_on_select_repositories_still_lists_the_public_ones():
+    shared = repo_json("shop", id=3, updated_at="2026-11-01")
+    fake = FakeGitHub({
+        "/installation/repositories?per_page=100&page=1": {"total_count": 2, "repositories": [
+            repo_json("billing", id=2, private=True, updated_at="2026-12-01"), shared]},
+        PUBLIC_LISTING: [repo_json("docs", id=4, updated_at="2026-10-01"), shared],
+    })
+    found = github.Reader("acme-ab", "organization", fake, "ghs_read", "app").list_repos()
+    assert [r["name"] for r in found] == ["billing", "shop", "docs"]
+
+
+def test_a_token_lists_only_the_owners_repositories():
+    fake = FakeGitHub({"/user/repos?per_page=100&sort=updated&affiliation=owner,organization_member&page=1": [
+        repo_json("mine", owner="ACME-AB", private=True), repo_json("elsewhere", id=2, owner="someone-else")],
+        PUBLIC_LISTING: []})
+    reader = github.sign_in({"token": "github_pat_x"}, "acme-ab", "organization", fake)
+    assert [r["name"] for r in reader.list_repos()] == ["mine"]
+    assert fake.calls[0][2] == "github_pat_x"
+
+
+def test_a_private_repository_is_found_by_name_with_the_credential():
+    fake = FakeGitHub({"/repos/acme-ab/billing": repo_json("billing", private=True)})
+    repo = github.Reader("acme-ab", "organization", fake, "ghs_read", "app").get_repo("billing")
+    assert repo["private"] and fake.calls[0][2] == "ghs_read"
+
+
+def test_a_reader_never_shows_its_token():
+    assert "ghs_read" not in repr(github.Reader("acme-ab", "organization", github.http, "ghs_read", "app"))
+
+
+def with_secret(d, monkeypatch, value):
+    monkeypatch.setenv("GITHUB_SECRET_ARN", "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-pilot-github-fixer")
+    if value is None:  # the secret exists, without a value yet
+        d["secrets"].secrets.pop(os.environ["GITHUB_SECRET_ARN"], None)
+    else:
+        d["secrets"].secrets[os.environ["GITHUB_SECRET_ARN"]] = {"value": value, "tags": []}
+
+
+def test_private_projects_are_listed_and_added_by_name_with_the_credential(d, monkeypatch):
+    with_secret(d, monkeypatch, json.dumps({"token": "github_pat_x"}))
+    status, data, _ = call("GET", "/api/github/repos")
+    assert status == 200 and data["privateVisible"]
+    assert "billing-private" in {r["name"] for r in data["repos"]}
+    status, repo, _ = call("POST", "/api/repos", {"name": "billing-private"})
+    assert status == 201 and repo["private"] and repo["id"] == "1201"
+
+
+def test_with_the_credential_a_typed_number_is_not_trusted(d, monkeypatch):
+    with_secret(d, monkeypatch, json.dumps({"token": "github_pat_x"}))
+    status, repo, _ = call("POST", "/api/repos", {"name": "billing-private", "id": "42"})
+    assert status == 201 and repo["id"] == "1201"
+    status, body, _ = call("POST", "/api/repos", {"name": "nowhere", "id": "42"})
+    assert status == 400
+    assert body["error"] == ("nowhere wasn't found on GitHub. Check the name; "
+                             "if it's private, ask your admin to let the GitHub key for code fixes see it.")
+
+
+@pytest.mark.parametrize("value", [None, "", "{}", "not json"])
+def test_without_a_credential_github_is_read_publicly(d, monkeypatch, value):
+    with_secret(d, monkeypatch, value)
+    status, data, _ = call("GET", "/api/github/repos")
+    assert status == 200 and not data["privateVisible"]
+    assert "billing-private" not in {r["name"] for r in data["repos"]}
+
+
+def test_a_secret_that_cannot_be_read_falls_back_to_public_and_is_tried_again_soon(d, monkeypatch):
+    from botocore.exceptions import ClientError
+    with_secret(d, monkeypatch, json.dumps({"token": "github_pat_x"}))
+    clock = [1000.0]
+    d["now_ms"] = lambda: int(clock[0] * 1000)
+    working = d["secrets"].get_secret_value
+
+    def denied(**kw):
+        raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetSecretValue")
+    d["secrets"].get_secret_value = denied
+    assert call("GET", "/api/github/repos")[1]["privateVisible"] is False
+    d["secrets"].get_secret_value = working
+    clock[0] += app.GITHUB_RETRY + 1
+    assert call("GET", "/api/github/repos")[1]["privateVisible"] is True
+    d["secrets"].get_secret_value = denied
+    clock[0] += app.GITHUB_TTL - 1
+    assert call("GET", "/api/github/repos")[1]["privateVisible"] is True  # a working credential is kept
+
+
+def test_a_credential_github_refuses_falls_back_to_public(d, monkeypatch, no_signing):
+    with_secret(d, monkeypatch, json.dumps({"app_id": "12", "private_key": "PEM"}))
+    status, data, _ = call("GET", "/api/github/repos")  # the fake knows no installation
+    assert status == 200 and not data["privateVisible"]
+
+
+def test_a_token_github_turns_down_gives_way_to_the_public_api(d, monkeypatch):
+    with_secret(d, monkeypatch, json.dumps({"token": "github_pat_expired"}))
+    clock = [1000.0]
+    d["now_ms"] = lambda: int(clock[0] * 1000)
+
+    def expired(method, url, token="", body=None):
+        if token:
+            raise github.GitHubError("GitHub answered 401", 401)
+        return crew_dev.fake_github(method, url, token, body)
+    d["github_call"] = expired
+    status, data, _ = call("GET", "/api/github/repos")
+    assert status == 200 and not data["privateVisible"] and data["repos"]
+    status, body, _ = call("POST", "/api/repos", {"name": "billing-private"})
+    assert body["error"] == "billing-private wasn't found on GitHub. If it's private, add it with its number."
+    assert call("POST", "/api/repos", {"name": "billing-private", "id": "1201"})[0] == 201
+    d["github_call"] = crew_dev.fake_github  # the admin puts in a new token
+    clock[0] += app.GITHUB_RETRY + 1
+    assert call("GET", "/api/github/repos")[1]["privateVisible"] is True
+
+
+def test_without_a_credential_a_private_project_is_added_with_its_number(d):
+    status, body, _ = call("POST", "/api/repos", {"name": "billing-private"})
+    assert status == 400 and body["error"] == "billing-private wasn't found on GitHub. If it's private, add it with its number."
+    status, repo, _ = call("POST", "/api/repos", {"name": "billing-private", "id": "1201"})
+    assert status == 201 and repo["private"] and repo["id"] == "1201"
+    assert call("POST", "/api/repos", {"name": "billing-private", "id": "12a"})[0] == 400

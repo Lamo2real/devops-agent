@@ -5,11 +5,13 @@ API (every /api route except /api/config needs a Cognito access token):
 
     GET    /api/config                      sign-in settings for the browser
     GET    /api/board                       repos, agents, skills, usage
-    GET    /api/github/repos                repositories that can be imported
+    GET    /api/github/repos                repositories that can be imported; privateVisible
+                                            says if private ones are among them
     GET    /api/github/webhook              where GitHub sends Actions runs, if its secret
                                             exists, and the last delivery (never the secret)
     POST   /api/github/webhook              make (or replace) that secret; shown only here
-    POST   /api/repos          {name, id?}  import a repository
+    POST   /api/repos          {name, id?}  import a repository (the id only when GitHub
+                                            cannot show private ones)
     DELETE /api/repos/<name>                remove it (no agent may work on it)
     PUT    /api/repos/<name>/owner {slackChannel, slackMention}
                                             who hears about it in Slack ("" = nobody);
@@ -45,7 +47,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
 import boto3
 from botocore.config import Config
@@ -73,6 +75,8 @@ MAX_HOOK_BODY = 1_000_000  # GitHub's workflow_run payloads run to tens of KB
 HOOK_PATH = "/hooks/github"
 USAGE_KEYS = ("monthlyAccountInvestigationHours", "monthlyAccountOnDemandHours",
               "monthlyAccountEvaluationHours", "monthlyAccountSystemLearningHours")
+GITHUB_TTL = 300
+GITHUB_RETRY = 30
 
 DEPLOY_INTERRUPTED = "Starting up was interrupted. Press Try again."
 DEPLOY_BROKE = "Something went wrong while starting up. Please try again."
@@ -120,7 +124,7 @@ def deps() -> dict[str, Any]:
             "invoke": lambda payload: boto3.client("lambda", config=cfg).invoke(
                 FunctionName=os.environ["AWS_LAMBDA_FUNCTION_NAME"], InvocationType="Event",
                 Payload=json.dumps(payload).encode()),
-            "github_get": github.http_get,
+            "github_call": github.http,
             "slack_setup": slack.ensure_channel,
             "slack_publish": lambda channel, body: slack.client("sns").publish(
                 TopicArn=slack.topic_arn(channel), Message=json.dumps(body)),
@@ -248,6 +252,80 @@ def usage() -> dict[str, Any] | None:
         value = None
     _USAGE.update(until=now + (USAGE_TTL if value is not None else USAGE_RETRY), value=value)
     return value
+
+
+_GITHUB: dict[str, Any] = {}
+T = TypeVar("T")
+
+
+def github_owner() -> str:
+    owner = os.environ.get("GITHUB_OWNER", "")
+    if not owner:
+        raise HttpError(409, "GITHUB_OWNER is not set in project.env")
+    return owner
+
+
+def github_reader() -> github.Reader:
+    """GitHub with the code-fix credential when the admin has put one in (private
+    repositories show too), else the public API. When the secret cannot be read or the
+    App can't sign in, the public API, and the credential is tried again soon."""
+    d = deps()
+    now = d["now_ms"]() / 1000
+    if _GITHUB.get("until", 0) > now:
+        return _GITHUB["value"]
+    owner, owner_type = github_owner(), os.environ.get("GITHUB_OWNER_TYPE", "user")
+    reader, ttl = github.Reader(owner, owner_type, d["github_call"]), GITHUB_TTL
+    try:
+        secret = github_secret()
+        if secret:
+            reader = github.sign_in(secret, owner, owner_type, d["github_call"])
+    except (ClientError, BotoCoreError, github.GitHubError):
+        LOG.warning("the GitHub credential for code fixes is not usable; reading public repositories only", exc_info=True)
+        ttl = GITHUB_RETRY
+    _GITHUB.update(until=now + ttl, value=reader)
+    return reader
+
+
+def read_github(read: Callable[[github.Reader], T]) -> tuple[github.Reader, T]:
+    """`read` with the reader in use, and that reader. A credential GitHub turns down
+    (401: an expired or revoked token, the App uninstalled) gives way to the public API
+    until it is tried again."""
+    reader = github_reader()
+    try:
+        return reader, read(reader)
+    except github.GitHubError as exc:
+        if exc.status != 401 or not reader.private_visible:
+            raise
+    LOG.warning("GitHub turned down the credential for code fixes; reading public repositories only")
+    public = github.Reader(reader.owner, reader.owner_type, reader.call)
+    _GITHUB.update(until=deps()["now_ms"]() / 1000 + GITHUB_RETRY, value=public)
+    return public, read(public)
+
+
+def github_secret() -> dict[str, str] | None:
+    """The code-fix credential, or None: code fixes off, or no credential in the secret yet."""
+    arn = os.environ.get("GITHUB_SECRET_ARN", "")
+    if not arn:
+        return None
+    try:
+        raw = deps()["secrets"].get_secret_value(SecretId=arn).get("SecretString") or ""
+    except ClientError as exc:
+        error = exc.response["Error"]
+        if error["Code"] != "ResourceNotFoundException":
+            raise
+        # Usually made by Terraform with no value yet; the message says if the secret itself is gone.
+        LOG.info("no GitHub credential for code fixes: %s", error.get("Message", ""))
+        return None
+    secret = github.credential(raw)
+    if raw and secret is None:
+        LOG.warning("the GitHub secret for code fixes holds neither a token nor app_id and private_key")
+    return secret
+
+
+def not_found(name: str, private_visible: bool) -> str:
+    if private_visible:
+        return f"{name} wasn't found on GitHub. Check the name; if it's private, ask your admin to let the GitHub key for code fixes see it."
+    return f"{name} wasn't found on GitHub. If it's private, add it with its number."
 
 
 def board() -> dict[str, Any]:
@@ -396,15 +474,14 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         return respond(200, board())
 
     if path == "/api/github/repos" and method == "GET":
-        owner = os.environ.get("GITHUB_OWNER", "")
-        if not owner:
-            raise HttpError(409, "GITHUB_OWNER is not set in project.env")
+        owner = github_owner()
         try:
-            found = github.list_repos(owner, os.environ.get("GITHUB_OWNER_TYPE", "user"), d["github_get"])
+            reader, found = read_github(lambda r: r.list_repos())
         except github.GitHubError as exc:
             raise HttpError(502, str(exc)) from exc
         imported = {r["name"] for r in store.list("REPO")}
-        return respond(200, {"owner": owner, "repos": [{**r, "imported": r["name"] in imported} for r in found]})
+        return respond(200, {"owner": owner, "privateVisible": reader.private_visible,
+                             "repos": [{**r, "imported": r["name"] in imported} for r in found]})
 
     if path == "/api/github/webhook" and method == "GET":
         hook = store.get("HOOK", "github") or {}
@@ -425,19 +502,22 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
     if path == "/api/repos" and method == "POST":
         data = _body(event)
         name = str(data.get("name", "")).strip()
-        owner = os.environ.get("GITHUB_OWNER", "")
         if len(store.list("REPO")) >= MAX_REPOS:
             raise HttpError(409, f"at most {MAX_REPOS} repositories")
-        if data.get("id"):
+        owner = github_owner()
+        reader = github_reader()
+        # Without a credential GitHub shows no private repository, so its id is taken as given.
+        if data.get("id") and not reader.private_visible:
             if not re.fullmatch(r"\d{1,20}", str(data["id"])) or not github.NAME.match(name):
                 raise HttpError(400, "give the repository name and its numeric id")
             repo = {"name": name, "id": str(data["id"]), "description": "", "private": True, "language": "",
                     "url": f"https://github.com/{owner}/{name}", "defaultBranch": "main"}
         else:
             try:
-                repo = github.get_repo(owner, name, d["github_get"])
+                repo = read_github(lambda r: r.get_repo(name))[1]
             except github.GitHubError as exc:
-                raise HttpError(400, f"{name}: {exc}") from exc
+                # Asked again: a credential GitHub turned down has given way to the public API.
+                raise HttpError(400, not_found(name, github_reader().private_visible) if exc.status == 404 else f"{name}: {exc}") from exc
         repo.update(owner=owner, importedAt=d["now_ms"](), importedBy=user)
         # Importing again refreshes the facts and never touches the "agent" lock.
         if not store.create("REPO", repo["name"], {**repo, "agent": ""}):

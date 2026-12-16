@@ -388,7 +388,7 @@ async function startRoom({ wipe = false } = {}) {
 
 let lastSheetKey = "";
 // Fields whose text lives only in the page (not in state.draft): kept across re-renders.
-const FREE_TEXT = ["recruit", "talk", "import-name", "import-id"];
+const FREE_TEXT = ["recruit", "talk"];
 
 // Identifies an element across re-renders: its data-keep, else what it is and where.
 function focusKey(el) {
@@ -1102,11 +1102,13 @@ function keepRepo(name) {
 
 // ---------------------------------------------------------------- import
 
-const importState = { loading: false, repos: null, error: "", filter: "" };
+// `privateVisible`: GitHub shows private projects too, null until the list has come (see rules.addByNameHint).
+// `askNumber`: GitHub couldn't find the typed name, so the form asks for its number.
+const importState = { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false };
 
 function openImport() {
   // Ask GitHub again each time: the list may have changed, or the last try failed.
-  Object.assign(importState, { loading: false, repos: null, error: "", filter: "" });
+  Object.assign(importState, { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false });
   state.importOpen = true;
   renderRoom();
   document.querySelector(".drawer button")?.focus();
@@ -1343,7 +1345,7 @@ function importRows() {
     found.map((r) => h("div", { class: "repo-row" },
       h("div", null, h("strong", null, r.name), h("span", null, r.description || r.language || "No description yet")),
       importAction(r))),
-    importState.repos && !all.length ? h("p", { class: "hint" }, "We didn't find any public projects. Private ones aren't listed: add them with their name and number below.") : null,
+    importState.repos && !all.length ? h("p", { class: "hint" }, rules.noProjectsText(importState.privateVisible)) : null,
     all.length && !found.length ? h("p", { class: "hint", role: "status" }, `No project matches “${importState.filter.trim()}”.`) : null);
 }
 
@@ -1378,34 +1380,61 @@ function renderImport() {
               "data-keep": "import-filter", oninput: (e) => { importState.filter = e.target.value; $app.querySelector(".repo-list")?.replaceWith(importRows()); } })
           : null,
         importRows()),
-      h("footer", { class: "import-foot" },
-        h("div", null,
-          h("h3", null, "Not in the list?"),
-          h("p", { class: "hint" }, "Private projects aren't listed. Add one with its name and its number, the ID GitHub gives every project.")),
-        h("details", { class: "more" },
-          h("summary", null, "How do I find the number?"),
-          h("p", null, "Ask someone who can open the project on GitHub to run this on their computer. It prints the number."),
-          h("code", { class: "command" }, `gh api repos/${owner}/PROJECT-NAME --jq .id`)),
-        h("form", { class: "manual", onsubmit: (e) => {
-          e.preventDefault();
-          const f = new FormData(e.target);
-          importRepo({ name: String(f.get("name")).trim(), id: String(f.get("id")).trim() || undefined }, e.target.querySelector("button"), e.target);
-        } },
-          h("input", { class: "input", name: "name", placeholder: "Project name", required: true, "aria-label": "Project name", "data-keep": "import-name" }),
-          h("input", { class: "input num", name: "id", placeholder: "Number", inputmode: "numeric", "aria-label": "Project number, needed for private projects",
-            pattern: "[0-9]+", "data-keep": "import-id" }),
-          h("button", { class: "btn", type: "submit" }, "Add")))));
+      renderAddByName(owner)));
+}
+
+// "Not in the list?": the name is enough, unless GitHub can't show the project; then
+// its number too, with the command that prints it.
+function renderAddByName(owner) {
+  const ask = importState.askNumber;
+  return h("footer", { class: "import-foot" },
+    h("div", null,
+      h("h3", null, "Not in the list?"),
+      h("p", { class: "hint", id: "add-by-name-hint" }, ask
+        ? "GitHub can't show this project to us. Add its number, the ID GitHub gives every project, and press Add again."
+        : rules.addByNameHint(importState.privateVisible))),
+    h("form", { class: `manual ${ask ? "with-number" : ""}`, onsubmit: addByName },
+      h("input", { class: "input", name: "name", placeholder: "Project name", required: true, "aria-label": "Project name",
+        "aria-describedby": "add-by-name-hint", autocomplete: "off", spellcheck: "false", value: importState.name, "data-keep": "import-name",
+        oninput: (e) => {
+          importState.name = e.target.value;
+          const command = $app.querySelector(".import-foot .command");
+          if (command) command.textContent = rules.numberCommand(owner, importState.name);
+        } }),
+      ask ? h("input", { class: "input num", name: "id", placeholder: "Number", inputmode: "numeric", "aria-label": "Project number",
+        "aria-describedby": "add-by-name-hint", pattern: "[0-9]+", autocomplete: "off", value: importState.number, "data-keep": "import-id",
+        oninput: (e) => { importState.number = e.target.value; } }) : null,
+      h("button", { class: "btn", type: "submit" }, "Add")),
+    ask ? h("details", { class: "more" },
+      h("summary", null, "How do I find the number?"),
+      h("p", null, "Ask someone who can open the project on GitHub to run this on their computer. It prints the number."),
+      h("code", { class: "command" }, rules.numberCommand(owner, importState.name))) : null);
+}
+
+async function addByName(e) {
+  e.preventDefault();
+  const name = importState.name.trim();
+  const id = importState.askNumber ? importState.number.trim() : "";
+  const asked = importState.askNumber;
+  await importRepo(id ? { name, id } : { name }, e.currentTarget.querySelector("[type=submit]"), (error) => {
+    if (!error) Object.assign(importState, { name: "", number: "", askNumber: false });
+    else if (rules.asksForNumber(error)) importState.askNumber = true;
+  });
+  if (importState.askNumber && !asked) $app.querySelector('[data-keep="import-id"]')?.focus();
 }
 
 async function loadImportable() {
   importState.loading = true;
-  try { importState.repos = (await api("GET", "/api/github/repos")).repos; importState.error = ""; }
-  catch (e) { importState.error = e.message; }
+  try {
+    const found = await api("GET", "/api/github/repos");
+    Object.assign(importState, { repos: found.repos, privateVisible: found.privateVisible, error: "" });
+  } catch (e) { importState.error = e.message; }
   importState.loading = false;
   if (state.importOpen) renderRoom();
 }
 
-async function importRepo(body, button, form) {
+// `settle(error)` sees how it went (null when added) before the room is drawn again.
+async function importRepo(body, button, settle = () => {}) {
   if (button.classList.contains("loading")) return;
   button.classList.add("loading");
   button.setAttribute("aria-disabled", "true");
@@ -1417,9 +1446,9 @@ async function importRepo(body, button, form) {
     else { state.board.repos.push(repo); state.arrived = repo.name; }
     const row = importState.repos?.find((r) => r.name === repo.name);
     if (row) row.imported = true;
-    form?.reset();
     toast(`${repo.name} was added.`, "good");
-  } catch (e) { report(e); }
+    settle(null);
+  } catch (e) { report(e); settle(e); }
   renderRoom();
   state.arrived = null;
 }

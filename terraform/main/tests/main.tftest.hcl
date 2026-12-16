@@ -501,6 +501,11 @@ run "code_fixes" {
     override_during = plan
     values          = { arn = "arn:aws:sns:eu-north-1:123456789012:acme-orders-pilot-alerts" }
   }
+  override_resource {
+    target          = aws_secretsmanager_secret.github_fixer
+    override_during = plan
+    values          = { arn = "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-github-fixer-AbCdEf" }
+  }
   variables {
     crew_enabled       = true
     crew_admin_emails  = ["ops@acme.se"]
@@ -538,6 +543,14 @@ run "code_fixes" {
     error_message = "A failed fixer run, or a sweep that could not handle every open fix, alerts the operators."
   }
   assert {
+    condition     = aws_lambda_function.crew[0].environment[0].variables.GITHUB_SECRET_ARN == aws_secretsmanager_secret.github_fixer[0].arn
+    error_message = "The crew room reads GitHub with the code-fix key, so private repositories can be picked by name."
+  }
+  assert {
+    condition     = one([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "ReadGitHubKey"]).resources == toset([aws_secretsmanager_secret.github_fixer[0].arn]) && one([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "ReadGitHubKey"]).actions == toset(["secretsmanager:GetSecretValue"])
+    error_message = "The crew room may only read the code-fix key, nothing else in Secrets Manager."
+  }
+  assert {
     condition     = length(aws_lambda_function.fixer[0].dead_letter_config) == 0
     error_message = "A failed sweep must not park in the dead-letter queue, which would hold the automation-failures alarm in ALARM."
   }
@@ -560,6 +573,10 @@ run "crew_room_without_slack" {
   assert {
     condition     = length(aws_iam_role.slack) == 0 && length([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "SlackTopics"]) == 0
     error_message = "No Slack resources or rights without SLACK_TEAM_ID."
+  }
+  assert {
+    condition     = aws_lambda_function.crew[0].environment[0].variables.GITHUB_SECRET_ARN == "" && length([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "ReadGitHubKey"]) == 0
+    error_message = "Without code fixes the crew room reads public GitHub and no secret."
   }
 }
 

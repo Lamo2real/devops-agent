@@ -297,7 +297,8 @@ data "aws_iam_policy_document" "lambda_boundary" {
       values   = ["chatbot.amazonaws.com"]
     }
   }
-  # Code fixes (terraform/main/fixes.tf): the fixer reads the GitHub App key.
+  # Code fixes (terraform/main/fixes.tf): the fixer reads the GitHub App key, and the
+  # crew room reads it to list private repositories.
   statement {
     sid       = "FixerGitHubKey"
     actions   = ["secretsmanager:GetSecretValue"]

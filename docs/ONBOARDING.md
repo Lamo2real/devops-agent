@@ -253,7 +253,7 @@ auto-merge waits for it).
    write, Pull requests: Read and write** (Metadata: Read is added by GitHub). Nothing else.
 2. Install it. Two choices, both safe:
    - *All repositories*: operators then pick repositories themselves in the crew room,
-     with no GitHub step each time. The fixer still writes only to a repository that has a
+     private ones included, with no GitHub step each time. The fixer still writes only to a repository that has a
      crew agent on it, only for that repository's own alarms, with a token limited to that
      one repository, and only to `devops-agent/fix-*` branches.
    - *Only select repositories*: the strictest choice. Add each repository here before it
@@ -270,6 +270,13 @@ auto-merge waits for it).
    with the same two permissions also works: `{"token": "github_pat_..."}`.
 5. To let fixes merge by themselves, protect the default branch with required checks
    and allow auto-merge in each repository, then set `CODE_FIX_AUTO_MERGE=true`.
+
+The crew room reads the same secret to list the repositories in **Add a project**.
+For that it asks the App for a token that can only read Metadata, never Contents or
+pull requests (a token is used as it is), so private repositories are listed and added by name, with no number to
+look up. Within five minutes of the key being put in, the crew room uses it. Until then,
+and without code fixes, it lists public repositories only and asks for the number of a
+private one GitHub cannot show it.
 
 Each repository's Terraform should tag what it deploys `devops-agent-repo=<repository>`
 (README), or its alarms never reach its agent.

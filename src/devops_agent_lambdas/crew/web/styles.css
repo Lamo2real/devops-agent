@@ -483,7 +483,8 @@ p { margin: 0; }
 .repo-row span { color: var(--dim); font-size: var(--t-sm); }
 .row-added { display: flex; align-items: center; gap: var(--sp-3); }
 .row-added .label { display: inline-flex; align-items: center; gap: 6px; color: var(--go); }
-.manual { display: grid; grid-template-columns: 1fr 160px auto; gap: 8px; }
+.manual { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.manual.with-number { grid-template-columns: 1fr 160px auto; }
 .repo-list { display: grid; gap: var(--sp-2); }
 .drawer > footer.import-foot { display: grid; justify-content: stretch; align-items: start; gap: var(--sp-3); }
 .import-foot h3 { font-size: var(--t-md); }
@@ -537,7 +538,7 @@ p { margin: 0; }
   .hud { position: static; padding: var(--sp-3) var(--sp-4); }
   .who .email { display: none; }
   .brand h1 { font-size: var(--t-lg); }
-  .manual { grid-template-columns: 1fr; }
+  .manual, .manual.with-number { grid-template-columns: 1fr; }
   .drawer-back { align-items: end; padding: 0; }
   .drawer { max-height: 92vh; }
 }

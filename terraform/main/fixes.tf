@@ -8,7 +8,8 @@ locals {
   fixer_name  = "${local.name_prefix}-fixer"
 }
 
-# The customer's GitHub App key (or a fine-grained token). Terraform makes the empty
+# The customer's GitHub App key (or a fine-grained token); the crew room reads it too,
+# to list private repositories (terraform/main/crew.tf). Terraform makes the empty
 # secret; the admin puts the value in (docs/ONBOARDING.md, "Code fixes"), so the
 # key is never in Terraform state or CI.
 resource "aws_secretsmanager_secret" "github_fixer" {

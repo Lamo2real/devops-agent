@@ -178,7 +178,7 @@ repositories without a token, write entries as `name:id`
 | `DevOpsAgentRole-SecondaryAccount-<suffix>` | Exactly this Agent Space ARN | `AIDevOpsAgentAccessPolicy` | module, per extra account |
 | `<prefix>-fn-alarm-trigger` | Lambda | Create and list investigations in this Agent Space and, with the crew room on, in Agent Spaces tagged `devops-agent-crew=<prefix>`; read alarm and resource tags; read the crew table (and record incidents with code fixes on); publish to the owner channels; its dead-letter queue | main |
 | `<prefix>-fn-usage-guard` | Lambda | `aidevops:GetAccountUsage`, `cloudwatch:PutMetricData` in its namespace | main |
-| `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; its DynamoDB table; Slack topics and channel configurations | main, `CREW_ENABLED` |
+| `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; its DynamoDB table; Slack topics and channel configurations; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
 | `<prefix>-fn-slack` | Amazon Q Developer in chat | None: it only posts notifications | main, `SLACK_TEAM_ID` |
 | `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic and owner channels | main, `DISK_REMEDIATION_ENABLED` |
 | `<prefix>-fn-fixer` | Lambda | Read findings of and chat with crew agents only; the crew table; read the `<prefix>-github-fixer` secret; describe alarms; publish to the owner channels | main, `CODE_FIXES_ENABLED` |
@@ -401,6 +401,13 @@ the design system is described in [docs/design](docs/design/README.md).
   on the default branch, medium elsewhere. Everything else is answered and ignored. A
   webhook problem never stops an agent from starting; its next **Save changes** tries
   again, which is also how an agent started before this release gets its webhook. Setup: [onboarding guide](docs/ONBOARDING.md#github-actions-failures).
+- **Adding a project** lists the owner's repositories from GitHub. Without code fixes
+  the app reads GitHub's public API, so only public repositories are listed; a private
+  one is added by name and, when GitHub cannot find it, its number
+  (`gh api repos/OWNER/REPO --jq .id`). With code fixes on (`CODE_FIXES_ENABLED=true`)
+  the app reads GitHub with the key in `<prefix>-github-fixer`, asking the GitHub App for
+  a token that can only read metadata, so private repositories are listed and added by
+  name too. `GET /api/github/repos` answers `privateVisible` to say which one it is.
 - **Skills** are the folders in `knowledge/skills`; adding a folder makes it
   available in the app after the next deploy.
 - **Sign-in:** a Cognito user pool with invited operators only, their own password
