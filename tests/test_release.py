@@ -5,6 +5,7 @@ are served from memory."""
 import hashlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -25,14 +26,25 @@ REPO = "vendor/devops-agent"
 # --- helpers -------------------------------------------------------------------
 
 
-def make_source(tmp_path: Path, bootstrap_tf: str = "# bootstrap v1\n") -> tuple[Path, list[str], Path]:
-    """A minimal product checkout and a built Lambda package."""
+STARTER = {
+    "Makefile": "fetch:\n",
+    "scripts/release.py": "#!/usr/bin/env python3\n",
+    ".github/workflows/upgrade.yml": "name: upgrade\n",
+}
+
+
+def make_source(
+    tmp_path: Path, bootstrap_tf: str = "# bootstrap v1\n", starter: dict[str, str] | None = None
+) -> tuple[Path, list[str], Path]:
+    """A minimal product checkout (with the real config.py, which renders the
+    bootstrap inputs) and a built Lambda package. `starter` changes starter files."""
     src = tmp_path / "src-root"
     files = {
         "Makefile": "all:\n",
         "LICENSE": "license\n",
         "README.md": "readme\n",
-        "project.env.example": "PROJECT_NAME=acme\n",
+        "project.env.example": (ROOT / "project.env.example").read_text(),
+        "scripts/config.py": (ROOT / "scripts" / "config.py").read_text(),
         "requirements-dev.txt": "-r src/requirements.txt\n",
         "src/requirements.txt": "boto3\n",
         "src/devops_agent_lambdas/app.py": "code\n",
@@ -47,8 +59,7 @@ def make_source(tmp_path: Path, bootstrap_tf: str = "# bootstrap v1\n") -> tuple
         "knowledge/skills/disk-space/SKILL.md": "skill\n",
         "tests/test_x.py": "test\n",
         "starter/VERSION": f"# pinned\nrepository={REPO}\nversion=v1.0.0\nsha256=\n",
-        "starter/Makefile": "fetch:\n",
-        "starter/scripts/release.py": "#!/usr/bin/env python3\n",
+        **{f"starter/{path}": text for path, text in {**STARTER, **(starter or {})}.items()},
     }
     for path, text in files.items():
         p = src / path
@@ -82,20 +93,21 @@ class FakeGitHub:
             {"tag_name": tag, "body": body, "draft": draft, "prerelease": prerelease, "assets": assets}
         )
 
-    def add_built(self, tmp_path: Path, tag: str, bootstrap_tf="# bootstrap v1\n", body=None, prev=None):
-        src, tracked, lam = make_source(tmp_path / tag, bootstrap_tf)
+    def add_built(self, tmp_path: Path, tag: str, bootstrap_tf="# bootstrap v1\n", body=None, prev=None,
+                  starter=None, with_starter=True):
+        src, tracked, lam = make_source(tmp_path / tag, bootstrap_tf, starter)
         out = tmp_path / tag / "dist"
         pkg.build(tag, src, tracked, lam, out, previous_bootstrap_digest=prev)
         name = f"devops-agent-{tag}.tar.gz"
-        self.add(
-            tag,
-            {
-                name: (out / name).read_bytes(),
-                name + ".sha256": (out / (name + ".sha256")).read_bytes(),
-                "release.json": (out / "release.json").read_bytes(),
-            },
-            body=body or f"notes for {tag}",
-        )
+        assets = {
+            name: (out / name).read_bytes(),
+            name + ".sha256": (out / (name + ".sha256")).read_bytes(),
+            "release.json": (out / "release.json").read_bytes(),
+        }
+        if with_starter:
+            starter = f"devops-agent-starter-{tag}.tar.gz"
+            assets[starter] = (out / starter).read_bytes()
+        self.add(tag, assets, body=body or f"notes for {tag}")
         return out
 
     def __call__(self, url: str, accept: str) -> bytes:
@@ -117,11 +129,15 @@ class FakeGitHub:
 
 
 def customer_repo(tmp_path: Path, version="v1.0.0", sha256="") -> Path:
+    """A customer repository created from the starter of `version` (as make_source builds it)."""
     root = tmp_path / "customer"
     root.mkdir(parents=True, exist_ok=True)
     (root / "VERSION").write_text(
         f"# The release this repository deploys.\nrepository={REPO}\nversion={version}\nsha256={sha256}\n"
     )
+    for path, text in STARTER.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
     return root
 
 
@@ -153,12 +169,37 @@ def test_bundle_has_terraform_scripts_skills_but_no_tests_or_source(tmp_path):
 
 
 def test_bootstrap_digest_changes_only_with_the_bootstrap_stack():
-    base = {"terraform/bootstrap/main.tf": b"a", "scripts/bootstrap.sh": b"b", "terraform/main/main.tf": b"c"}
+    config = (ROOT / "scripts" / "config.py").read_bytes()
+    base = {
+        "terraform/bootstrap/main.tf": b"a", "scripts/bootstrap.sh": b"b", "scripts/lib.sh": b"l",
+        "terraform/main/main.tf": b"c", "scripts/config.py": config,
+        "project.env.example": (ROOT / "project.env.example").read_bytes(),
+    }
     d = pkg.bootstrap_digest(base)
     assert pkg.bootstrap_digest({**base, "terraform/main/main.tf": b"changed"}) == d
     assert pkg.bootstrap_digest({**base, "terraform/bootstrap/tests/x.tftest.hcl": b"t"}) == d
+    assert pkg.bootstrap_digest({**base, "scripts/config.py": config + b"\n# unrelated change\n"}) == d
     assert pkg.bootstrap_digest({**base, "terraform/bootstrap/main.tf": b"changed"}) != d
     assert pkg.bootstrap_digest({**base, "scripts/bootstrap.sh": b"changed"}) != d
+    assert pkg.bootstrap_digest({**base, "scripts/lib.sh": b"changed"}) != d
+
+
+def test_bootstrap_digest_follows_what_config_py_renders_for_the_bootstrap():
+    config = (ROOT / "scripts" / "config.py").read_text()
+    base = {"scripts/config.py": config.encode(), "project.env.example": (ROOT / "project.env.example").read_bytes()}
+    d = pkg.bootstrap_digest(base)
+    renamed_tag = config.replace('"ManagedBy": "terraform"', '"ManagedBy": "tf"')
+    token_mode = config.replace('"github_token_mode": cfg["GITHUB_MODE"] == "token"',
+                                '"github_token_mode": cfg["GITHUB_MODE"] in ("token", "app")')
+    assert renamed_tag != config and token_mode != config
+    assert pkg.bootstrap_digest({**base, "scripts/config.py": renamed_tag.encode()}) != d
+    assert pkg.bootstrap_digest({**base, "scripts/config.py": token_mode.encode()}) != d
+
+
+def test_bootstrap_digest_refuses_an_example_config_py_cannot_render():
+    with pytest.raises(pkg.ReleaseError, match="project.env.example"):
+        pkg.bootstrap_digest({"scripts/config.py": (ROOT / "scripts" / "config.py").read_bytes(),
+                              "project.env.example": b"PROJECT_NAME=x\n"})
 
 
 def test_build_is_reproducible_and_complete(tmp_path):
@@ -357,7 +398,7 @@ def test_up_to_date(tmp_path):
     gh.add("v1.0.1", {}, prerelease=True)
     gh.add("nightly", {})
     root = customer_repo(tmp_path)
-    plan, body, version_text = rel.check_upgrade(root, gh)
+    plan, body, version_text, _ = rel.check_upgrade(root, gh)
     assert plan == {} and body == ""
     assert version_text == (root / "VERSION").read_text()
 
@@ -367,7 +408,7 @@ def test_patch_upgrade_auto_merges(tmp_path):
     gh.add_built(tmp_path, "v1.0.0")
     out = gh.add_built(tmp_path, "v1.0.1", body="Fixed the thing.")
     root = customer_repo(tmp_path)
-    plan, body, version_text = rel.check_upgrade(root, gh)
+    plan, body, version_text, _ = rel.check_upgrade(root, gh)
     assert plan["version"] == "v1.0.1" and plan["level"] == "patch"
     assert plan["auto_merge"] is True and plan["bootstrap_required"] is False
     assert plan["labels"] == ["upgrade", "upgrade:patch", "auto-merge"]
@@ -385,7 +426,7 @@ def test_minor_and_major_upgrades_wait_for_review(tmp_path):
     gh.add_built(tmp_path, "v1.0.1", body="patch notes")
     gh.add_built(tmp_path, "v1.1.0", body="minor notes")
     root = customer_repo(tmp_path)
-    plan, body, _ = rel.check_upgrade(root, gh)
+    plan, body, _, _ = rel.check_upgrade(root, gh)
     assert plan["version"] == "v1.1.0" and plan["level"] == "minor"
     assert plan["auto_merge"] is False
     assert plan["labels"] == ["upgrade", "upgrade:minor", "needs-review"]
@@ -393,7 +434,7 @@ def test_minor_and_major_upgrades_wait_for_review(tmp_path):
     assert body.index("minor notes") < body.index("patch notes")
 
     gh.add_built(tmp_path, "v2.0.0")
-    plan, _, _ = rel.check_upgrade(root, gh)
+    plan, _, _, _ = rel.check_upgrade(root, gh)
     assert plan["level"] == "major" and plan["auto_merge"] is False
 
 
@@ -402,7 +443,7 @@ def test_bootstrap_change_never_auto_merges(tmp_path):
     gh.add_built(tmp_path, "v1.0.0")
     gh.add_built(tmp_path, "v1.0.1", bootstrap_tf="# bootstrap v2\n")
     root = customer_repo(tmp_path)
-    plan, body, _ = rel.check_upgrade(root, gh)
+    plan, body, _, _ = rel.check_upgrade(root, gh)
     assert plan["level"] == "patch"
     assert plan["bootstrap_required"] is True and plan["auto_merge"] is False
     assert "needs-bootstrap" in plan["labels"] and "auto-merge" not in plan["labels"]
@@ -418,7 +459,7 @@ def test_bootstrap_change_in_a_skipped_release_is_noticed(tmp_path):
     gh.add_built(tmp_path, "v1.0.1", prev="0" * 64)
     gh.add_built(tmp_path, "v1.0.2")
     root = customer_repo(tmp_path)
-    plan, body, _ = rel.check_upgrade(root, gh)
+    plan, body, _, _ = rel.check_upgrade(root, gh)
     assert plan["version"] == "v1.0.2" and plan["bootstrap_required"] is True
     assert "v1.0.1" in body
 
@@ -427,7 +468,7 @@ def test_unknown_bootstrap_digest_counts_as_required(tmp_path):
     gh = FakeGitHub()
     gh.add_built(tmp_path, "v1.0.1")  # the pinned v1.0.0 release no longer exists
     root = customer_repo(tmp_path)
-    plan, _, _ = rel.check_upgrade(root, gh)
+    plan, _, _, _ = rel.check_upgrade(root, gh)
     assert plan["bootstrap_required"] is True and plan["auto_merge"] is False
 
 
@@ -444,3 +485,188 @@ def test_cli_check_writes_the_pull_request_files(tmp_path, monkeypatch, capsys):
     assert plan["version"] == "v1.0.1"
     assert "version=v1.0.1" in (tmp_path / "up" / "VERSION").read_text()
     assert (tmp_path / "up" / "pr-body.md").read_text().startswith("Upgrades the deployed release")
+
+
+def test_upgrade_updates_the_starter_files_that_changed(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", starter={"Makefile": "fetch:\nnew-target:\n"})
+    root = customer_repo(tmp_path)
+    plan, body, _, files = rel.check_upgrade(root, gh)
+    assert plan["starter_files"] == ["Makefile"] and plan["edited_files"] == []
+    assert files == {"Makefile": (b"fetch:\nnew-target:\n", 0o644)}
+    assert plan["auto_merge"] is True
+    assert "## Starter files" in body and "- `Makefile`\n" in body
+
+
+def test_upgrade_that_replaces_a_local_edit_waits_for_review(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", starter={"Makefile": "fetch:\nnew-target:\n"})
+    root = customer_repo(tmp_path)
+    (root / "Makefile").write_text("fetch:\nour-own-target:\n")
+    plan, body, _, _ = rel.check_upgrade(root, gh)
+    assert plan["edited_files"] == ["Makefile"]
+    assert plan["auto_merge"] is False and "needs-review" in plan["labels"]
+    assert "`Makefile` (edited here" in body
+
+
+def test_upgrade_to_a_release_without_a_starter_archive_changes_only_version(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", starter={"Makefile": "changed:\n"}, with_starter=False)
+    root = customer_repo(tmp_path)
+    plan, body, _, files = rel.check_upgrade(root, gh)
+    assert plan["starter_files"] == [] and files == {}
+    assert "## Starter files" not in body
+
+
+def test_fetch_drops_a_project_env_left_from_an_earlier_checkout(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    root = customer_repo(tmp_path)
+    (root / "project.env").write_text("PROJECT_NAME=old\n")
+    dest = root / ".release"
+    rel.fetch_release(root, dest, gh)
+    (root / "project.env").unlink()
+    rel.fetch_release(root, dest, gh)
+    assert not (dest / "project.env").exists()
+
+
+def test_cli_check_writes_the_starter_files_with_their_mode(tmp_path, monkeypatch, capsys):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", starter={"Makefile": "fetch:\nnew-target:\n"})
+    root = customer_repo(tmp_path)
+    (root / "scripts" / "release.py").write_text("# edited\n")
+    monkeypatch.setattr(rel, "ROOT", root)
+    monkeypatch.setattr(rel, "http_fetcher", lambda tok: gh)
+    monkeypatch.setattr(rel, "token", lambda: None)
+    out = tmp_path / "up"
+    assert rel.main(["check", "--out", str(out)]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert json.loads((out / "plan.json").read_text()) == plan
+    assert plan["starter_files"] == ["Makefile", "scripts/release.py"]
+    assert (out / "starter" / "Makefile").read_text() == "fetch:\nnew-target:\n"
+    assert (out / "starter" / "scripts" / "release.py").stat().st_mode & 0o111
+
+
+# --- starter: open-pr ----------------------------------------------------------------
+
+
+class FakeGh:
+    """Records git and gh commands and answers the ones whose output is read."""
+
+    def __init__(self, existing: list | None = None, open_upgrades: list | None = None, merge_fails=False):
+        self.existing = existing or []
+        self.open_upgrades = open_upgrades or []
+        self.merge_fails = merge_fails
+        self.commands: list[list[str]] = []
+
+    def __call__(self, command: list[str]) -> str:
+        self.commands.append(command)
+        if command[:3] == ["gh", "pr", "list"]:
+            return json.dumps(self.existing if "--head" in command else self.open_upgrades)
+        if command[:3] == ["gh", "pr", "create"]:
+            return "https://github.com/acme/infra/pull/7\n"
+        if command[:3] == ["gh", "pr", "merge"] and self.merge_fails:
+            raise subprocess.CalledProcessError(1, command)
+        return ""
+
+    def ran(self, *prefix: str) -> list[list[str]]:
+        return [c for c in self.commands if c[: len(prefix)] == list(prefix)]
+
+
+def planned_upgrade(tmp_path: Path, starter: dict[str, str] | None = None) -> tuple[Path, Path]:
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", starter=starter)
+    root = customer_repo(tmp_path)
+    out = tmp_path / "up"
+    rel.write_plan(out, *rel.check_upgrade(root, gh))
+    return root, out
+
+
+def test_open_pr_commits_version_and_starter_files_and_closes_older_upgrades(tmp_path):
+    root, out = planned_upgrade(tmp_path, {"Makefile": "fetch:\nnew-target:\n", ".github/workflows/upgrade.yml": "name: new\n"})
+    gh = FakeGh(open_upgrades=[{"number": 3, "headRefName": "upgrade/devops-agent-v1.0.0"},
+                               {"number": 7, "headRefName": "upgrade/devops-agent-v1.0.1"}])
+    url = rel.open_pr(root, out, "main", has_pr_token=True, run=gh)
+    assert url == "https://github.com/acme/infra/pull/7"
+    assert "version=v1.0.1" in (root / "VERSION").read_text()
+    assert (root / "Makefile").read_text() == "fetch:\nnew-target:\n"
+    assert (root / ".github/workflows/upgrade.yml").read_text() == "name: new\n"
+    assert gh.ran("git", "add") == [["git", "add", "--", "VERSION", ".github/workflows/upgrade.yml", "Makefile"]]
+    assert gh.ran("git", "switch") == [["git", "switch", "-c", "upgrade/devops-agent-v1.0.1"]]
+    assert len(gh.ran("gh", "label", "create")) == len(rel.LABELS)
+    (create,) = gh.ran("gh", "pr", "create")
+    assert create[create.index("--label") + 1] == "upgrade,upgrade:patch,auto-merge"
+    assert gh.ran("gh", "pr", "merge") == [["gh", "pr", "merge", url, "--auto", "--squash", "--delete-branch"]]
+    assert gh.ran("gh", "pr", "close") == [["gh", "pr", "close", "3", "--delete-branch", "--comment", f"Superseded by {url}"]]
+
+
+def test_open_pr_does_nothing_when_a_pull_request_for_the_release_exists(tmp_path):
+    root, out = planned_upgrade(tmp_path)
+    gh = FakeGh(existing=[{"number": 5}])
+    assert rel.open_pr(root, out, "main", has_pr_token=True, run=gh) is None
+    assert len(gh.commands) == 1
+    assert "version=v1.0.0" in (root / "VERSION").read_text()
+
+
+def test_open_pr_does_nothing_when_up_to_date(tmp_path):
+    out = tmp_path / "up"
+    rel.write_plan(out, {}, "", "", {})
+    gh = FakeGh()
+    assert rel.open_pr(tmp_path, out, "main", has_pr_token=True, run=gh) is None
+    assert gh.commands == []
+
+
+def test_open_pr_with_the_default_token_leaves_workflow_files_out(tmp_path, capsys):
+    root, out = planned_upgrade(tmp_path, {".github/workflows/upgrade.yml": "name: new\n"})
+    gh = FakeGh(merge_fails=True)
+    rel.open_pr(root, out, "main", has_pr_token=False, run=gh)
+    assert (root / ".github/workflows/upgrade.yml").read_text() == "name: upgrade\n"
+    assert gh.ran("git", "add") == [["git", "add", "--", "VERSION"]]
+    body = (out / "pr-body.md").read_text()
+    assert "Not included" in body and "> - `.github/workflows/upgrade.yml`" in body
+    err = capsys.readouterr().err
+    assert "auto-merge could not be enabled" in err and "default token" in err
+
+
+# --- a real bundle, run like a customer -------------------------------------------------
+
+
+def test_scripts_run_from_a_real_bundle_fetched_by_the_starter(tmp_path):
+    """Build a bundle from this repository, fetch it with the starter and run
+    its scripts there, without src/ (what every customer has)."""
+    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True).stdout.split()
+    if not tracked:
+        pytest.skip("not a git checkout")
+    lam = tmp_path / "lambda"
+    shutil.copytree(ROOT / "src" / "devops_agent_lambdas", lam / "devops_agent_lambdas",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    out = tmp_path / "dist"
+    pkg.build("v9.9.9", ROOT, tracked, lam, out)
+
+    with tarfile.open(out / "devops-agent-starter-v9.9.9.tar.gz") as tar:
+        tar.extractall(tmp_path, filter="data")
+    root = tmp_path / "devops-agent-starter-v9.9.9"
+    shutil.copy(ROOT / "project.env.example", root / "project.env")
+    gh = FakeGitHub()
+    name = "devops-agent-v9.9.9.tar.gz"
+    gh.add("v9.9.9", {name: (out / name).read_bytes(), name + ".sha256": (out / (name + ".sha256")).read_bytes()})
+    (root / "VERSION").write_text((root / "VERSION").read_text().replace("repository=Lamo2real/devops-agent", f"repository={REPO}"))
+    dest = root / ".release"
+    rel.fetch_release(root, dest, gh)
+    assert not (dest / "src" / "devops_agent_lambdas").exists()
+
+    def run(*command: str) -> subprocess.CompletedProcess:
+        return subprocess.run(command, cwd=dest, capture_output=True, text=True)
+
+    assert run(sys.executable, "scripts/config.py", "validate").returncode == 0
+    smoke = run(sys.executable, "scripts/smoke_test.py", "--help")
+    assert smoke.returncode == 0, smoke.stderr
+    help_lines = re.sub(r"\x1b\[[0-9;]*m", "", run("make", "help").stdout).splitlines()
+    targets = {line.split()[0] for line in help_lines}
+    assert {"config", "bootstrap", "deploy", "smoke-test"} <= targets
+    assert not targets & {"test", "crew-dev"}

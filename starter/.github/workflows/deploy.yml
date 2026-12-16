@@ -31,7 +31,7 @@ jobs:
       region: ${{ steps.cfg.outputs.region }}
       branch: ${{ steps.cfg.outputs.branch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: project.env from repository variable
         if: ${{ hashFiles('project.env') == '' && vars.PROJECT_ENV != '' }}
         env:
@@ -42,16 +42,18 @@ jobs:
       - id: cfg
         run: |
           if [ ! -f project.env ]; then
-            echo "::notice::no configuration: run make github-setup (uploads project.env as the PROJECT_ENV variable) or commit project.env"
+            echo "::notice::no project.env yet: commit it (make project.env), or store it in the PROJECT_ENV variable with make github-setup"
             echo "configured=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           config() { python3 .release/scripts/config.py "$@"; }
           config validate
-          echo "configured=true" >> "$GITHUB_OUTPUT"
-          echo "environment=$(config get ENVIRONMENT)" >> "$GITHUB_OUTPUT"
-          echo "region=$(config get AWS_REGION)" >> "$GITHUB_OUTPUT"
-          echo "branch=$(config get DEPLOY_GITHUB_BRANCH)" >> "$GITHUB_OUTPUT"
+          {
+            echo "configured=true"
+            echo "environment=$(config get ENVIRONMENT)"
+            echo "region=$(config get AWS_REGION)"
+            echo "branch=$(config get DEPLOY_GITHUB_BRANCH)"
+          } >> "$GITHUB_OUTPUT"
 
   deploy:
     name: Deploy AWS DevOps Agent
@@ -65,20 +67,20 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: project.env from repository variable
         if: ${{ hashFiles('project.env') == '' && vars.PROJECT_ENV != '' }}
         env:
           PROJECT_ENV: ${{ vars.PROJECT_ENV }}
         run: printf '%s\n' "$PROJECT_ENV" > project.env
-      - uses: astral-sh/setup-uv@v6
-      - uses: hashicorp/setup-terraform@v3
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "~1.15"
           terraform_wrapper: false
       - name: Download the pinned release and check its sha256
         run: make fetch
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ needs.config.outputs.region }}

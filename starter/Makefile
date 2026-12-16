@@ -9,7 +9,7 @@ PY      := python3
 .DEFAULT_GOAL := help
 
 help: ## Show targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
 fetch: ## Download the release pinned in VERSION into .release/ and check its sha256
 	$(PY) scripts/release.py fetch --dest $(RELEASE)
@@ -17,6 +17,12 @@ fetch: ## Download the release pinned in VERSION into .release/ and check its sh
 project.env: ## Create project.env from the release's documented example
 	@$(MAKE) --no-print-directory fetch
 	@if [ -f project.env ]; then echo "project.env already exists"; else cp $(RELEASE)/project.env.example project.env && echo "created project.env: fill it in, then run make config"; fi
+
+pull-env: ## Download project.env from the PROJECT_ENV repository variable (when it is not committed)
+	@if [ -f project.env ]; then echo "project.env already exists: delete it first to download the variable"; exit 1; fi
+	gh variable get PROJECT_ENV > project.env.tmp || { rm -f project.env.tmp; exit 1; }
+	mv project.env.tmp project.env
+	@echo "downloaded project.env from the PROJECT_ENV variable"
 
 # The release's own targets, run with this repository's project.env.
 config: fetch ## Validate project.env
@@ -43,4 +49,4 @@ destroy: fetch ## Delete the main stack (keeps the bootstrap stack)
 upgrade-check: ## Show whether a newer release exists (the upgrade workflow opens the PR)
 	$(PY) scripts/release.py check --out .upgrade
 
-.PHONY: help fetch config bootstrap github-setup plan deploy smoke-test destroy upgrade-check
+.PHONY: help fetch pull-env config bootstrap github-setup plan deploy smoke-test destroy upgrade-check

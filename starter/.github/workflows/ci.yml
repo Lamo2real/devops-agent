@@ -17,7 +17,7 @@ jobs:
     name: Verify release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Bootstrap first
         # Upgrade pull requests that need the bootstrap re-run carry this label.
         # The AWS administrator removes it after running `make bootstrap`.
@@ -30,7 +30,7 @@ jobs:
         env:
           PROJECT_ENV: ${{ vars.PROJECT_ENV }}
         run: printf '%s\n' "$PROJECT_ENV" > project.env
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Download the pinned release and check its sha256
         env:
           DEVOPS_AGENT_RELEASE_TOKEN: ${{ secrets.DEVOPS_AGENT_RELEASE_TOKEN }}
@@ -38,7 +38,7 @@ jobs:
         run: make fetch
       - name: Validate project.env (when present)
         run: |
-          if [ -f project.env ]; then make config; else echo "project.env not created yet (make project.env, then make github-setup)"; fi
+          if [ -f project.env ]; then make config; else echo "no project.env yet (make project.env, then commit it)"; fi
 
   plan:
     name: Terraform plan (read-only role)
@@ -52,14 +52,14 @@ jobs:
       DEVOPS_AGENT_RELEASE_TOKEN: ${{ secrets.DEVOPS_AGENT_RELEASE_TOKEN }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: project.env from repository variable
         if: ${{ hashFiles('project.env') == '' && vars.PROJECT_ENV != '' }}
         env:
           PROJECT_ENV: ${{ vars.PROJECT_ENV }}
         run: printf '%s\n' "$PROJECT_ENV" > project.env
-      - uses: astral-sh/setup-uv@v6
-      - uses: hashicorp/setup-terraform@v3
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "~1.15"
           terraform_wrapper: false
@@ -68,7 +68,7 @@ jobs:
       - name: Region from project.env
         id: cfg
         run: echo "region=$(python3 .release/scripts/config.py get AWS_REGION)" >> "$GITHUB_OUTPUT"
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ steps.cfg.outputs.region }}

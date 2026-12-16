@@ -25,7 +25,9 @@ from pathlib import Path
 import boto3
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
+# The product repository has the Lambda source; a release bundle ships it
+# only inside lambda.zip (appended, so the local boto3 still wins).
+sys.path.append(str(ROOT / "src" if (ROOT / "src" / "devops_agent_lambdas").is_dir() else ROOT / "lambda.zip"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import config as project_config  # noqa: E402
@@ -34,10 +36,15 @@ from devops_agent_lambdas.alarm_trigger import reference_id  # noqa: E402
 
 
 def tf_outputs() -> dict:
-    out = subprocess.run(
-        ["terraform", f"-chdir={ROOT / 'terraform' / 'main'}", "output", "-json"],
-        capture_output=True, text=True, check=True,
-    )
+    stack = ROOT / "terraform" / "main"
+    tf = ["terraform", f"-chdir={stack}"]
+    if not (stack / ".terraform").is_dir():
+        # A fresh checkout or release (the deploy ran in CI): connect to the state first.
+        backend = ROOT / "build" / "backend.hcl"
+        backend.parent.mkdir(exist_ok=True)
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "config.py"), "backend", "--out", str(backend)], check=True)
+        subprocess.run([*tf, "init", "-input=false", f"-backend-config={backend}"], check=True, stdout=subprocess.DEVNULL)
+    out = subprocess.run([*tf, "output", "-json"], capture_output=True, text=True, check=True)
     return {k: v["value"] for k, v in json.loads(out.stdout).items()}
 
 

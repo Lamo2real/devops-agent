@@ -7,7 +7,7 @@ export PYTHON := $(abspath $(PY))
 .DEFAULT_GOAL := help
 
 help: ## Show targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
 STAMP := $(VENV)/.installed
 
@@ -24,19 +24,6 @@ config: $(STAMP) ## Validate project.env
 build: $(STAMP) ## Build the Lambda package
 	scripts/build_lambda.sh
 
-test: $(STAMP) ## Unit tests, Terraform format/validate and Terraform mock tests (no AWS needed)
-	$(PY) -m pytest -q
-	terraform fmt -check -recursive terraform
-	scripts/build_lambda.sh
-	@# Separate data dir: tests never touch a real backend configured by deploy/bootstrap.
-	@for stack in main bootstrap; do \
-	  echo "terraform $$stack: init, validate, test"; \
-	  TF_DATA_DIR=.terraform-test terraform -chdir=terraform/$$stack init -backend=false -input=false >/dev/null && \
-	  TF_DATA_DIR=.terraform-test terraform -chdir=terraform/$$stack validate && \
-	  TF_DATA_DIR=.terraform-test terraform -chdir=terraform/$$stack test || exit 1; \
-	done
-	@if command -v tflint >/dev/null; then cd terraform/main && TF_DATA_DIR=.terraform-test tflint --init >/dev/null && TF_DATA_DIR=.terraform-test tflint; else echo "tflint not installed, skipped"; fi
-
 bootstrap: $(STAMP) ## One-time per environment: state bucket, boundaries, GitHub OIDC roles
 	scripts/bootstrap.sh
 
@@ -49,9 +36,6 @@ plan: $(STAMP) ## Plan the main stack
 deploy: $(STAMP) ## Plan and apply the main stack
 	scripts/deploy.sh
 
-crew-dev: $(STAMP) ## Run the crew room locally against a simulated AWS (http://localhost:8787)
-	$(PY) scripts/crew_dev.py
-
 smoke-test: $(STAMP) ## Fire the test alarm and check an investigation starts (costs one short investigation)
 	$(PY) scripts/smoke_test.py
 
@@ -61,4 +45,8 @@ destroy: $(STAMP) ## Delete the main stack (keeps the bootstrap stack)
 clean: ## Remove build output
 	rm -rf build terraform/main/.build
 
-.PHONY: help venv config build test bootstrap github-setup plan deploy smoke-test destroy clean
+.PHONY: help venv config build bootstrap github-setup plan deploy smoke-test destroy clean
+
+# Targets that need the source tree (tests, the local crew room). Release
+# bundles do not ship dev.mk, so their `make help` does not list them.
+-include dev.mk
