@@ -1,6 +1,11 @@
 ---
 name: disk-space
 description: Playbook for disks running out of space (disk_used_percent alarms, "No space left on device", full volumes). Find what fills the disk and stop it, without deleting data the owner has not approved.
+title: Handle full disks
+summary: When a server runs out of disk space, finds what fills it and how to stop it, without deleting anything.
+group: Servers and containers
+acts: fixes
+fix: grows tagged disks after taking a snapshot
 ---
 
 # Disk running out of space
