@@ -1,7 +1,7 @@
 {
   "name": "Crew Room",
   "short_name": "Crew Room",
-  "description": "Your team of helpers",
+  "description": "Your team of agents",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

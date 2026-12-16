@@ -9,7 +9,7 @@ const EYES = {
   hollow: '<g><path d="M10 7h3v1h-3zM10 9h3v1h-3zM10 8h1v1h-1zM12 8h1v1h-1zM19 7h3v1h-3zM19 9h3v1h-3zM19 8h1v1h-1zM21 8h1v1h-1z"/></g>',
 };
 
-// A stable number from a name, so each helper blinks and glances on its own beat.
+// A stable number from a name, so each agent blinks and glances on its own beat.
 function beat(seed) {
   let n = 7;
   for (const ch of String(seed || "")) n = (n * 31 + ch.charCodeAt(0)) % 9973;

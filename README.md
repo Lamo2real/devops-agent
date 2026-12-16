@@ -328,9 +328,9 @@ give it in GiB, Slack in GB.
 
 ## Crew room (web app)
 
-An optional app, hosted in the same AWS account, where people manage a team of helpers
-in plain words: add a helper, choose what it can do, drag it onto a project, press
-Start, and chat with it. (In AWS terms a helper is an agent, a project is a GitHub
+An optional app, hosted in the same AWS account, where people manage a team of agents
+in plain words: add an agent, choose what it can do, drag it onto a project, press
+Start, and chat with it. (In AWS terms each agent is its own Agent Space, a project is a GitHub
 repository, "what it can do" is a skill, and Start is a deploy.) Turn it on with
 `CREW_ENABLED=true` and list the people in `CREW_ADMIN_EMAILS`; the deploy output
 `crew_url` is the address. With `CREW_CDN_ENABLED=true` the app gets a CloudFront
@@ -340,7 +340,7 @@ the design system is described in [docs/design](docs/design/README.md).
 
 | Person does | What happens in AWS |
 | --- | --- |
-| **Add a helper** | A draft on the board (no AWS resources yet); it shows at once and is removed again if the server refuses |
+| **Add an agent** | A draft on the board (no AWS resources yet); it shows at once and is removed again if the server refuses |
 | Drag it onto a project, choose what it can do, **Start** | A new Agent Space for this agent (tag `devops-agent-crew=<prefix>`), the monitoring account, its special instructions as AGENTS.md, one asset per skill, one GitHub association for its repository with pull request review on or off |
 | Change what it can do, **Save changes** | Only the difference is applied (skills added or removed, repository joined or left, review switched) |
 | **Chat** | A chat with that agent (AWS DevOps Agent chat API); the answer streams into the app |
@@ -386,8 +386,8 @@ the design system is described in [docs/design](docs/design/README.md).
   tagging the person. The agent also posts its own findings there. Set `SLACK_TEAM_ID`
   after the Slack admin steps in [the onboarding guide](docs/ONBOARDING.md#slack); it
   does nothing unless `CREW_ENABLED=true`. Changing a project's owner channel moves only
-  the helper's own Slack link and never redeploys the helper. `PUT
-  /api/repos/<name>/owner` answers `agentSlack`: `none` (no started helper), `linked`,
+  the agent's own Slack link and never redeploys the agent. `PUT
+  /api/repos/<name>/owner` answers `agentSlack`: `none` (no started agent), `linked`,
   `later` (being deployed, follows on its next deploy), `failed` (AWS refused or could
   not be reached; saving again retries) or `unavailable` (Slack is not registered in AWS
   DevOps Agent; the plain messages still arrive).

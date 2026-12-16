@@ -48,7 +48,7 @@ const wants = (a) => a.repos;
 
 
 @needs_node
-def test_one_helper_per_project_counts_drafts_and_running_helpers(tmp_path):
+def test_one_agent_per_project_counts_drafts_and_running_agents(tmp_path):
     run_js(tmp_path, BOARD + """
 const ann = agent("ann", ["shop"], ["shop"]);
 const bob = agent("bob", [], ["blog"]);           // leaving blog, not saved yet
@@ -68,7 +68,7 @@ assert.equal(rules.holderOf(board.agents, "docs", "bob", draftWants), ann);
 
 
 @needs_node
-def test_without_github_no_project_takes_a_helper(tmp_path):
+def test_without_github_no_project_takes_an_agent(tmp_path):
     run_js(tmp_path, BOARD + """
 const board = { github: { connected: false }, agents: [agent("ann")] };
 const no = rules.refusal(board, "shop", "ann", wants);
@@ -144,7 +144,7 @@ def server_messages() -> list[str]:
     return [m for m in found if m not in ("method not allowed", "not found")]
 
 
-JARGON = r"repositor|\bagent\b|deploy|project\.env|GITHUB_|SLACK_|Terraform|Agent Space|Exception|\bARN\b|numeric id|their id|docs/|skills"
+JARGON = r"repositor|deploy|project\.env|GITHUB_|SLACK_|Terraform|Agent Space|Exception|\bARN\b|numeric id|their id|docs/|skills"
 
 
 @needs_node

@@ -23,19 +23,19 @@ export function signInFailure(step, error) {
 
 export const GITHUB_FIRST = "Projects can't be linked until your admin connects GitHub.";
 
-// One helper per project: the other helper that wants or still holds this project.
-// `wants` gives a helper's projects as the map draws them (with any unsaved draft).
+// One agent per project: the other agent that wants or still holds this project.
+// `wants` gives an agent's projects as the map draws them (with any unsaved draft).
 export function holderOf(agents, repo, exceptId, wants) {
   return agents.find((a) => a.id !== exceptId && (wants(a).includes(repo) || a.deployedRepos.includes(repo)));
 }
 
 export function takenMessage(holder, repo, wants) {
   return wants(holder).includes(repo)
-    ? `${repo} already has ${holder.name}, and each project has one helper. To swap, drag ${holder.name} back to your helpers and press Save changes.`
+    ? `${repo} already has ${holder.name}, and each project has one agent. To swap, drag ${holder.name} back to your agents and press Save changes.`
     : `${holder.name} is still moving away from ${repo}. Open ${holder.name}, press Save changes, then try again.`;
 }
 
-// Why this helper can't go to this project right now (a stamp for the map and a sentence
+// Why this agent can't go to this project right now (a stamp for the map and a sentence
 // for a toast), or null when it can.
 export function refusal(board, repo, agentId, wants) {
   if (!board.github.connected) return { stamp: "Not yet", note: "GitHub isn't connected", message: GITHUB_FIRST };
@@ -62,26 +62,26 @@ export function changes(agent, draft) {
 }
 
 // The toast after saving who hears about a project. `agentSlack` is the server's word for
-// what the helper itself now does there; only that is promised.
-export function ownerNews(repo, channel, agentSlack, helper) {
+// what the agent itself now does there; only that is promised.
+export function ownerNews(repo, channel, agentSlack, agentName) {
   const saved = channel
     ? `Saved. Updates about ${repo} will go to your Slack channel.`
     : `Saved. No one is notified about ${repo} any more.`;
-  const helperNews = channel
-    ? { linked: `${helper} posts there too.`,
-        later: `${helper} starts posting there after you next press Save changes on ${helper}.`,
-        failed: `${helper} couldn't be moved to that channel just now. Press Save again to try once more.`,
-        unavailable: `${helper} can't post there itself until your admin finishes setting up Slack for helpers.` }
-    : { later: `${helper} stops posting there after you next press Save changes on ${helper}.`,
-        failed: `${helper} couldn't be taken off its channel just now. Press Save again to try once more.` };
-  return [saved, helperNews[agentSlack]].filter(Boolean).join(" ");
+  const agentNews = channel
+    ? { linked: `${agentName} posts there too.`,
+        later: `${agentName} starts posting there after you next press Save changes on ${agentName}.`,
+        failed: `${agentName} couldn't be moved to that channel just now. Press Save again to try once more.`,
+        unavailable: `${agentName} can't post there itself until your admin finishes setting up Slack for agents.` }
+    : { later: `${agentName} stops posting there after you next press Save changes on ${agentName}.`,
+        failed: `${agentName} couldn't be taken off its channel just now. Press Save again to try once more.` };
+  return [saved, agentNews[agentSlack]].filter(Boolean).join(" ");
 }
 
-// The started helper on a project that does not post in the project's channel yet.
-export function slackGap(repo, helper) {
-  if (!repo.slackChannel || !helper?.agentSpaceId || helper.slackChannel === repo.slackChannel) return "";
-  return `${helper.name} doesn't post in this channel yet. Messages from the Crew Room still arrive. `
-    + `Press Save changes on ${helper.name}; if it still doesn't post, ask your admin to finish setting up Slack for helpers.`;
+// The started agent on a project that does not post in the project's channel yet.
+export function slackGap(repo, agent) {
+  if (!repo.slackChannel || !agent?.agentSpaceId || agent.slackChannel === repo.slackChannel) return "";
+  return `${agent.name} doesn't post in this channel yet. Messages from the Crew Room still arrive. `
+    + `Press Save changes on ${agent.name}; if it still doesn't post, ask your admin to finish setting up Slack for agents.`;
 }
 
 // Monthly allowances, in the order the HUD shows them.

@@ -18,13 +18,12 @@ from typing import Any, Callable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from ..chat import Answer, ChatFailed
+
 LOG = logging.getLogger(__name__)
 
 CREW_TAG = "devops-agent-crew"
 REVIEW = "RELEASE_READINESS_REVIEW"
-HIDDEN_BLOCKS = {"thinking", "reasoning", "redacted_thinking", "tool_use", "tool_result"}
-
-
 def knowledge_dir() -> Path:
     here = Path(__file__).resolve().parent
     packaged = here / "knowledge"  # copied in by scripts/build_lambda.sh
@@ -59,10 +58,6 @@ def space_name(prefix: str, agent: dict[str, Any]) -> str:
 
 class ApplyError(Exception):
     pass
-
-
-class ChatFailed(Exception):
-    """The agent took the message but could not answer it."""
 
 
 GITHUB_NOT_CONNECTED = "Projects can't be linked until your admin connects GitHub."
@@ -394,7 +389,7 @@ class Crew:
         applied = agent.get("applied") or {}
         space = applied.get("agentSpaceId")
         if not space:
-            raise ApplyError("Start this helper first, then you can chat.")
+            raise ApplyError("Start this agent first, then you can chat.")
         stored = agent.get("chatExecutionId")
         execution = stored or self._open_chat(space)
         try:
@@ -409,35 +404,23 @@ class Crew:
             response = self.chat_client.send_message(agentSpaceId=space, executionId=execution, content=text)
         if execution != stored:
             self.store.set_fields("AGENT", agent["id"], {"chatExecutionId": execution})
-        blocks: dict[int, str] = {}
-        shown: dict[int, bool] = {}
+        answer = Answer()
         last_flush = 0.0
-
-        def answer() -> str:
-            return "".join(blocks[i] for i in sorted(blocks) if shown.get(i, True)).strip()
-
         for event in response["events"]:
-            if "contentBlockStart" in event:
-                start = event["contentBlockStart"]
-                shown[start.get("index", 0)] = (start.get("type") or "text") not in HIDDEN_BLOCKS
-            elif "contentBlockDelta" in event:
-                delta = event["contentBlockDelta"]
-                piece = (delta.get("delta") or {}).get("textDelta", {}).get("text", "")
-                if piece:
-                    index = delta.get("index", 0)
-                    blocks[index] = blocks.get(index, "") + piece
-                    if time.monotonic() - last_flush > 1.0:
-                        write(answer(), False)
-                        last_flush = time.monotonic()
-            elif "contentBlockStop" in event:
-                stop = event["contentBlockStop"]
-                index = stop.get("index", 0)
-                if stop.get("text") and not blocks.get(index):
-                    blocks[index] = stop["text"]
-            elif "responseFailed" in event:
-                failed = event["responseFailed"]
-                raise ChatFailed(failed.get("errorMessage") or failed.get("errorCode") or "responseFailed")
-        write(answer() or NO_ANSWER, True)
+            if answer.add(event) and time.monotonic() - last_flush > 1.0:
+                write(answer.text(), False)
+                last_flush = time.monotonic()
+        LOG.info("agent %s: answer blocks %s", agent["id"], answer.shape())
+        write(answer.text(self._chat_title(space, execution)) or NO_ANSWER, True)
+
+    def _chat_title(self, space: str, execution: str) -> str:
+        """The title AWS gives the conversation, so the answer can leave it out."""
+        try:
+            return self.chat_client.get_chat(agentSpaceId=space, executionId=execution).get("summary") or ""
+        except (ClientError, BotoCoreError) as exc:
+            # The answer is already complete; without the title it may only end with it.
+            LOG.warning("conversation %s: no title (%s)", execution, _error(exc))
+            return ""
 
     def _open_chat(self, space: str) -> str:
         return self.chat_client.create_chat(agentSpaceId=space, userType="IAM")["executionId"]

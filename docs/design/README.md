@@ -39,11 +39,11 @@ art, crisp edges) is the one pixel thing left, with the logo.
 States every control has: rest, hover (lifts 1px), `:focus-visible` (3px orange outline), active (presses),
 disabled (50%), loading (`.loading`: label kept, a bar slides under it, no layout shift) and error
 (`aria-invalid`, `.banner.bad`, `.error-text`). Empty and failed screens use one component (`stateCard` in
-`app.js`: faded helper, title, one sentence, one action). Touch devices (`pointer: coarse`) get 44px targets.
+`app.js`: faded agent, title, one sentence, one action). Touch devices (`pointer: coarse`) get 44px targets.
 Fonts are served by the Lambda from `web/fonts/` (see its README).
 
 ## Wording
 
-People see helpers, projects, "what it can do", Start and Save changes, and amounts as words ("Plenty left"), never
+People see agents, projects, "what it can do", Start and Save changes, and amounts as words ("Plenty left"), never
 agents, repositories, skills, deploy or hour counters. The API's technical names stay behind "Technical details",
 and `copy.js` translates server messages into plain sentences.

@@ -199,6 +199,10 @@ class FakeDevOpsAgent:
         self._call("create_chat", kw)
         return {"executionId": f"exec-{next(self.ids)}"}
 
+    def get_chat(self, **kw: Any) -> dict[str, Any]:
+        self._call("get_chat", kw)
+        return {"executionId": kw["executionId"], "summary": "Repository health check"}
+
     def send_message(self, **kw: Any) -> dict[str, Any]:
         self._call("send_message", kw)
         if kw["executionId"] in self.ended_chats:
@@ -220,7 +224,12 @@ class FakeDevOpsAgent:
                 if self.delay:
                     time.sleep(0.04)
                 yield {"contentBlockDelta": {"index": 1, "delta": {"textDelta": {"text": word + " "}}}}
-            yield {"contentBlockStop": {"index": 1, "type": "text", "last": True}}
+            yield {"contentBlockStop": {"index": 1, "type": "text"}}
+            # The live service repeats the answer and adds the chat's title as blocks of their own.
+            yield {"contentBlockStart": {"index": 2, "type": "text"}}
+            yield {"contentBlockStop": {"index": 2, "type": "text", "text": answer}}
+            yield {"contentBlockStart": {"index": 3, "type": "text"}}
+            yield {"contentBlockStop": {"index": 3, "type": "text", "text": "Repository health check", "last": True}}
             yield {"responseCompleted": {"responseId": "r1"}}
 
         return {"events": events()}

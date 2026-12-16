@@ -45,7 +45,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import slack
 from . import auth, github
-from .agents import GITHUB_NOT_CONNECTED, ApplyError, ChatFailed, Crew, available_skills
+from ..chat import ChatFailed
+from .agents import GITHUB_NOT_CONNECTED, ApplyError, Crew, available_skills
 from .store import CHAT_TTL_SECONDS, Store
 
 LOG = logging.getLogger(__name__)
@@ -446,7 +447,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             raise HttpError(409, f"{busy[0]} still works on {name}. Move {busy[0]} off this project first.")
         release_left_behind(name)
         if not store.delete_unless_held("REPO", name, "agent"):
-            raise HttpError(409, f"A helper was just sent to {name}. Move it off this project first.")
+            raise HttpError(409, f"An agent was just sent to {name}. Move it off this project first.")
         return respond(200, {"removed": name})
 
     if path == "/api/agents" and method == "POST":

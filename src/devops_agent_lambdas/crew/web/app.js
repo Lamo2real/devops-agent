@@ -1,4 +1,4 @@
-// Crew Room: add helpers, choose what they can do, drag them onto projects, start
+// Crew Room: add agents, choose what they can do, drag them onto projects, start
 // them and chat with them. No framework, no build step: the Lambda serves these
 // files as they are. Leaf modules: dom, sprite, copy, rules, markdown, auth, fx, qr.
 // This file holds the room itself (state, rendering, drag and drop, dialogs).
@@ -62,7 +62,7 @@ function showBootError(title, text, retry) {
   $app.querySelector(".boot-error .btn")?.focus();
 }
 
-// ------------------------------------------------------- how a helper looks
+// ------------------------------------------------------- how an agent looks
 
 const isDeploying = (agent) => state.deploying.has(agent.id) || agent.status === "deploying";
 
@@ -203,7 +203,7 @@ function renderStart() {
   $app.replaceChildren(h("main", { class: "start", id: "content", tabindex: "-1" },
     h("div", { class: "start-card frame" },
       h("div", { class: "start-corner" }, soundToggle(renderStart)),
-      h("div", { class: "start-hero" }, hero, h("h1", null, "Crew Room"), h("p", null, "Your team of helpers")),
+      h("div", { class: "start-hero" }, hero, h("h1", null, "Crew Room"), h("p", null, "Your team of agents")),
       body,
     )));
   $app.querySelector("[autofocus]")?.focus();
@@ -345,7 +345,7 @@ const state = {
 
 const agentById = (id) => state.board?.agents.find((a) => a.id === id);
 
-// The selected helper counts with its unsaved draft, exactly as the map draws it.
+// The selected agent counts with its unsaved draft, exactly as the map draws it.
 const wantsOf = (a) => (a.id === state.selected && state.draft ? state.draft.repos : a.repos);
 const holderOf = (repo, exceptId) => rules.holderOf(state.board.agents, repo, exceptId, wantsOf);
 const refusal = (repo, agentId) => rules.refusal(state.board, repo, agentId, wantsOf);
@@ -496,19 +496,19 @@ function renderBarracks() {
   const recruit = state.recruiting
     ? h("form", { class: "recruit-form agent-card", onsubmit: onRecruit },
         agentSprite({ size: 56, ghost: true }),
-        h("label", { class: "sr", for: "recruit-name" }, "Helper name"),
-        h("input", { id: "recruit-name", class: "input", name: "name", placeholder: "Give your helper a name", maxlength: 24, required: true, autofocus: true, value: state.recruitName, "data-keep": "recruit" }),
+        h("label", { class: "sr", for: "recruit-name" }, "Agent name"),
+        h("input", { id: "recruit-name", class: "input", name: "name", placeholder: "Give your agent a name", maxlength: 24, required: true, autofocus: true, value: state.recruitName, "data-keep": "recruit" }),
         h("div", { class: "foot-row" },
           h("button", { class: "btn go small", type: "submit" }, "Add"),
           h("button", { class: "btn ghost small", type: "button", onclick: () => { state.recruiting = false; renderRoom(); } }, "Cancel")))
     : agents.length < 12 && h("button", { class: "recruit-slot", onclick: () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); } },
-        agentSprite({ size: 56, ghost: true }), "Add a helper");
+        agentSprite({ size: 56, ghost: true }), "Add an agent");
 
-  return h("aside", { class: "barracks frame", "aria-label": "Your helpers", dataset: { drop: "barracks" } },
-    h("header", null, h("h2", null, "Your helpers"), h("span", { class: "label num" }, `${agents.length} of 12`)),
-    agents.length ? null : h("p", { class: "hint" }, "Add your first helper, then drag it onto a project."),
+  return h("aside", { class: "barracks frame", "aria-label": "Your agents", dataset: { drop: "barracks" } },
+    h("header", null, h("h2", null, "Your agents"), h("span", { class: "label num" }, `${agents.length} of 12`)),
+    agents.length ? null : h("p", { class: "hint" }, "Add your first agent, then drag it onto a project."),
     h("div", { class: "roster" }, cards, recruit),
-    agents.length >= 12 ? h("p", { class: "hint" }, "Your team is full. Remove a helper to add another.") : null,
+    agents.length >= 12 ? h("p", { class: "hint" }, "Your team is full. Remove an agent to add another.") : null,
   );
 }
 
@@ -522,11 +522,11 @@ function showWelcome() {
 function renderWelcome() {
   const { repos, agents, github } = state.board;
   const steps = [
-    [agents.length > 0, "Add a helper", "Give your first helper a name. It's the little orange fellow on the left.",
-      () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); }, "Add a helper"],
+    [agents.length > 0, "Add an agent", "Give your first agent a name. It's the little orange fellow on the left.",
+      () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); }, "Add an agent"],
     [repos.length > 0, "Add a project", "Pick the project you'd like help with.", github.owner ? openImport : null, "Add a project"],
-    [agents.some((a) => a.deployedRepos.length), "Put your helper to work",
-      github.connected ? "Drag your helper onto the project, then press Start." : "Once your admin connects GitHub, drag your helper onto the project, then press Start.", null, null],
+    [agents.some((a) => a.deployedRepos.length), "Put your agent to work",
+      github.connected ? "Drag your agent onto the project, then press Start." : "Once your admin connects GitHub, drag your agent onto the project, then press Start.", null, null],
   ];
   const current = steps.findIndex(([done]) => !done);
   return h("section", { class: "welcome", "aria-label": "Getting started" },
@@ -576,8 +576,8 @@ function renderMap() {
           repo.language ? h("span", { class: "tag" }, repo.language) : null,
           repo.private ? h("span", { class: "tag" }, "Private") : null,
           reviewed ? h("span", { class: "tag review" }, "Checks changes") : null,
-          here.length ? h("span", { class: "tag full", title: "Each project has one helper" }, "Has a helper") : null)),
-      h("div", { class: "platform" }, here.length ? here : h("p", { class: "platform-empty" }, "Drop a helper here")),
+          here.length ? h("span", { class: "tag full", title: "Each project has one agent" }, "Has an agent") : null)),
+      h("div", { class: "platform" }, here.length ? here : h("p", { class: "platform-empty" }, "Drop an agent here")),
       h("div", { class: `owner-line ${repo.slackChannel ? "" : "missing"}` },
         repo.slackChannel
           ? h("span", { title: `Slack channel ${repo.slackChannel}${repo.slackMention ? `, tags ${repo.slackMention}` : ""}` }, svg(ICON.bell), "Your team is notified in Slack")
@@ -596,22 +596,22 @@ function renderMap() {
   return h("section", { class: "map", "aria-label": "Your projects" },
     h("div", { class: "map-head" },
       h("div", null, h("h2", null, "Your projects"),
-        h("p", null, github.owner ? "Each project gets one helper. Drag a helper onto a project, choose what it can do, then press Start." : "Your admin needs to finish connecting GitHub before you can add projects.")),
+        h("p", null, github.owner ? "Each project gets one agent. Drag an agent onto a project, choose what it can do, then press Start." : "Your admin needs to finish connecting GitHub before you can add projects.")),
       github.owner ? h("button", { class: "btn", onclick: openImport }, svg(ICON.plus), "Add a project") : null),
     github.connected ? null : h("div", { class: "banner", role: "note" },
-      h("p", null, "GitHub isn't connected yet. Your helpers can still answer questions about your cloud account, but they can only work on your projects once your admin finishes connecting GitHub.")),
+      h("p", null, "GitHub isn't connected yet. Your agents can still answer questions about your cloud account, but they can only work on your projects once your admin finishes connecting GitHub.")),
     welcome ? renderWelcome() : null,
     h("div", { class: "islands" },
       islands,
       repos.every((r) => hiddenRepos.has(r.name)) && github.owner
         ? (welcome ? null : stateCard({ wide: true, title: "No projects yet",
-            text: "Add your first project, then drag a helper onto it.",
+            text: "Add your first project, then drag an agent onto it.",
             action: h("button", { class: "btn go", onclick: openImport }, svg(ICON.plus), "Add your first project") }))
         : null),
   );
 }
 
-// The selected helper's way onto this project, or why there is none.
+// The selected agent's way onto this project, or why there is none.
 function sendHere(selected, repo) {
   if (!selected || state.draft.repos.includes(repo)) return h("span");
   const taken = holderOf(repo, selected.id);
@@ -641,12 +641,12 @@ function renderSheet() {
     h("button", { class: "tab", role: "tab", id: `tab-${id}`, "aria-controls": "sheet-panel", tabindex: state.tab === id ? 0 : -1,
       "aria-selected": String(state.tab === id), onclick: () => select(agent.id, id) }, label)));
 
-  return h("aside", { class: "sheet frame", "aria-label": `Helper ${agent.name}` },
+  return h("aside", { class: "sheet frame", "aria-label": `Agent ${agent.name}` },
     h("div", { class: "sheet-inner" },
       h("div", { class: "sheet-head" },
         agentSprite({ size: 64, ...moodOf(agent), seed: agent.id }),
         h("div", null,
-          h("label", { class: "sr", for: "agent-name" }, "Helper name"),
+          h("label", { class: "sr", for: "agent-name" }, "Agent name"),
           h("input", { id: "agent-name", class: "name-input", value: draft.name, maxlength: 24, "data-keep": "name",
             oninput: (e) => { draft.name = e.target.value; refreshFoot(); } }),
           h("span", { class: `status-pill ${cls}` }, text)),
@@ -677,7 +677,7 @@ function renderLoadout(agent, draft) {
           h("span", { class: "slot" }, svg(ICON.check)),
           h("span", null, h("strong", null, skillTitle(s)), h("span", null, skillText(s))))))),
     h("section", { class: "section" },
-      h("header", null, h("h3", null, "Project"), h("span", { class: "label" }, "one helper per project")),
+      h("header", null, h("h3", null, "Project"), h("span", { class: "label" }, "one agent per project")),
       allRepos.length
         ? h("div", { class: "chips" }, allRepos.map((name) => {
             const wanted = draft.repos.includes(name);
@@ -696,7 +696,7 @@ function renderLoadout(agent, draft) {
     h("section", { class: "section" },
       h("label", { class: "field" },
         h("h3", null, "Special instructions"),
-        h("span", { class: "hint" }, "Anything only this helper should keep in mind. It's on top of what all your helpers know."),
+        h("span", { class: "hint" }, "Anything only this agent should keep in mind. It's on top of what all your agents know."),
         h("textarea", { class: "textarea", maxlength: 4000, "data-keep": "orders", value: draft.orders,
           placeholder: "For example: you look after our checkout. Tell me before anything changes there.",
           oninput: (e) => { draft.orders = e.target.value; refreshFoot(); } }))),
@@ -720,7 +720,7 @@ function diffLine(c) {
 function renderFoot(agent, c) {
   const parts = diffLine(c);
   const busy = isDeploying(agent);
-  const label = busy ? "Starting…" : agent.status === "draft" ? "Start helper" : agent.status === "error" ? "Try again" : "Save changes";
+  const label = busy ? "Starting…" : agent.status === "draft" ? "Start agent" : agent.status === "error" ? "Try again" : "Save changes";
   return h("div", { class: "sheet-foot", id: "sheet-foot" },
     h("p", { class: "diff" }, busy ? "Starting up. This can take a minute or two."
       : parts.length ? [`${state.draft.name.trim() || agent.name} `, parts.map(([a, b], i) => [i ? " · " : "", a, h("b", null, b)])]
@@ -932,7 +932,7 @@ function unassign(agentId, repo) {
 
 // --------------------------------------------------------------- actions
 
-// Adding a helper shows it at once in a "getting ready" state; if the server says no, it
+// Adding an agent shows it at once in a "getting ready" state; if the server says no, it
 // disappears again and the name is put back so nothing is lost.
 let tempCount = 0;
 async function onRecruit(event) {
@@ -965,7 +965,7 @@ async function onRecruit(event) {
   }
 }
 
-// Each helper starts on its own: starting one never waits for, or blocks, another.
+// Each agent starts on its own: starting one never waits for, or blocks, another.
 async function deploy(agentId) {
   const agent = agentById(agentId);
   if (!agent || isDeploying(agent)) return;
@@ -1146,7 +1146,7 @@ function renderOwner() {
     h("div", { class: "drawer frame owner-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "owner-title" },
       h("header", null, h("h2", { id: "owner-title" }, `Who should hear about ${repo.name}?`), h("button", { class: "btn ghost small", onclick: closeOwner }, "Close")),
       h("form", { class: "drawer-body", onsubmit: save },
-        h("p", null, "When something goes wrong with this project, we post in one Slack channel: when a helper starts on it, when it's fixed, and when a person needs to step in."),
+        h("p", null, "When something goes wrong with this project, we post in one Slack channel: when an agent starts on it, when it's fixed, and when a person needs to step in."),
         connected ? null : h("div", { class: "banner", role: "note" },
           h("p", null, "Slack isn't connected yet. Ask your admin to connect it once, then come back here.")),
         connected && gap ? h("div", { class: "banner", role: "note" }, h("p", null, gap)) : null,
@@ -1180,9 +1180,9 @@ async function saveOwner(name, channel, mention) {
     const i = state.board.repos.findIndex((r) => r.name === name);
     if (i >= 0) state.board.repos[i] = saved;
     Object.assign(ownerState, { channel: saved.slackChannel || "", mention: saved.slackMention || "" });
-    const helper = agentById(saved.agent);
-    if (helper && agentSlack === "linked") helper.slackChannel = saved.slackChannel || "";
-    toast(rules.ownerNews(name, channel, agentSlack, helper?.name || "Your helper"), agentSlack === "failed" ? "" : "good");
+    const agent = agentById(saved.agent);
+    if (agent && agentSlack === "linked") agent.slackChannel = saved.slackChannel || "";
+    toast(rules.ownerNews(name, channel, agentSlack, agent?.name || "Your agent"), agentSlack === "failed" ? "" : "good");
   } catch (e) { if (!e.signedOut) ownerState.error = e.message; }
   ownerState.busy = false;
   renderRoom();

@@ -30,6 +30,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from . import github_app, incidents, slack
+from .chat import Answer, ChatFailed
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -161,34 +162,19 @@ def summary_of(space: str, execution: str, record_id: str = "") -> str:
 
 # --- asking the agent for the change --------------------------------------------------------
 
-HIDDEN = {"thinking", "reasoning", "redacted_thinking", "tool_use", "tool_result"}
-
-
 def ask(space: str, text: str, execution: str = "") -> tuple[str, str]:
     """One chat turn with the agent; (answer, chat execution id)."""
     chat = client("chat")
     if not execution:
         execution = chat.create_chat(agentSpaceId=space, userType="IAM")["executionId"]
     response = chat.send_message(agentSpaceId=space, executionId=execution, content=text)
-    blocks: dict[int, str] = {}
-    shown: dict[int, bool] = {}
-    for event in response["events"]:
-        if "contentBlockStart" in event:
-            start = event["contentBlockStart"]
-            shown[start.get("index", 0)] = (start.get("type") or "text") not in HIDDEN
-        elif "contentBlockDelta" in event:
-            delta = event["contentBlockDelta"]
-            piece = (delta.get("delta") or {}).get("textDelta", {}).get("text", "")
-            if piece:
-                blocks[delta.get("index", 0)] = blocks.get(delta.get("index", 0), "") + piece
-        elif "contentBlockStop" in event:
-            stop = event["contentBlockStop"]
-            if stop.get("text") and not blocks.get(stop.get("index", 0)):
-                blocks[stop.get("index", 0)] = stop["text"]
-        elif "responseFailed" in event:
-            failed = event["responseFailed"]
-            raise NoFix(f"the agent could not answer ({failed.get('errorMessage') or failed.get('errorCode') or 'no reason'})")
-    return "".join(blocks[i] for i in sorted(blocks) if shown.get(i, True)).strip(), execution
+    answer = Answer()
+    try:
+        for event in response["events"]:
+            answer.add(event)
+    except ChatFailed as exc:
+        raise NoFix(f"the agent could not answer ({exc})") from exc
+    return answer.text(), execution
 
 
 def request(incident: dict[str, Any], full_repo: str, branch: str, summary: str, cfg: dict[str, Any]) -> str:
