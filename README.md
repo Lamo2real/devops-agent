@@ -268,7 +268,9 @@ in plain words: add a helper, choose what it can do, drag it onto a project, pre
 Start, and chat with it. (In AWS terms a helper is an agent, a project is a GitHub
 repository, "what it can do" is a skill, and Start is a deploy.) Turn it on with
 `CREW_ENABLED=true` and list the people in `CREW_ADMIN_EMAILS`; the deploy output
-`crew_url` is the address. The look is a warm light theme with plain language;
+`crew_url` is the address. With `CREW_CDN_ENABLED=true` the app gets a CloudFront
+address (`https://<id>.cloudfront.net`, nothing cached, every request goes to the app)
+and `crew_url` shows that one; `crew_function_url` is always the direct Lambda URL. The look is a warm light theme with plain language;
 the design system is described in [docs/design](docs/design/README.md).
 
 | Person does | What happens in AWS |

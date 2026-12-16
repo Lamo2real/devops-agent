@@ -230,6 +230,28 @@ variable "crew_enabled" {
   default     = false
 }
 
+variable "crew_cdn_enabled" {
+  type        = bool
+  description = "Serve the crew room through CloudFront (a https://<id>.cloudfront.net address). Needs crew_enabled and a bootstrap that allows CloudFront."
+  default     = false
+
+  validation {
+    condition     = !var.crew_cdn_enabled || var.crew_enabled
+    error_message = "crew_cdn_enabled needs crew_enabled = true."
+  }
+}
+
+variable "crew_cdn_price_class" {
+  type        = string
+  description = "CloudFront price class for the crew room address."
+  default     = "PriceClass_100"
+
+  validation {
+    condition     = contains(["PriceClass_100", "PriceClass_200", "PriceClass_All"], var.crew_cdn_price_class)
+    error_message = "crew_cdn_price_class must be PriceClass_100, PriceClass_200 or PriceClass_All."
+  }
+}
+
 variable "crew_admin_emails" {
   type        = list(string)
   description = "Operators who may sign in to the crew room; each gets an invitation e-mail."

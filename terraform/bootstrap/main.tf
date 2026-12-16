@@ -574,6 +574,32 @@ data "aws_iam_policy_document" "deploy" {
       values   = [local.name_prefix]
     }
   }
+  # The crew room's optional CloudFront address. Distribution ARNs carry a random
+  # id, so, like the sign-in pool, it is scoped by the tag devops-agent-crew=<prefix>.
+  statement {
+    sid       = "CrewCdnCreate"
+    actions   = ["cloudfront:CreateDistribution", "cloudfront:TagResource"]
+    resources = ["arn:${local.partition}:cloudfront::${local.account}:distribution/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
+  statement {
+    sid = "CrewCdnManage"
+    actions = [
+      "cloudfront:GetDistribution", "cloudfront:GetDistributionConfig", "cloudfront:UpdateDistribution",
+      "cloudfront:DeleteDistribution", "cloudfront:TagResource", "cloudfront:UntagResource",
+      "cloudfront:ListTagsForResource",
+    ]
+    resources = ["arn:${local.partition}:cloudfront::${local.account}:distribution/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
   statement {
     sid = "DescribeOnly"
     actions = [
@@ -676,6 +702,7 @@ data "aws_iam_policy_document" "plan" {
       "dynamodb:ListTagsOfResource",
       "cognito-idp:DescribeUserPool", "cognito-idp:DescribeUserPoolClient", "cognito-idp:GetUserPoolMfaConfig",
       "cognito-idp:AdminGetUser", "cognito-idp:ListTagsForResource",
+      "cloudfront:GetDistribution", "cloudfront:ListTagsForResource",
       "ssm:DescribeDocument", "ssm:GetDocument", "ssm:DescribeDocumentPermission", "ssm:ListTagsForResource",
       "events:DescribeRule", "events:ListTargetsByRule", "events:ListTagsForResource",
       "logs:DescribeLogGroups", "logs:ListTagsForResource", "logs:ListTagsLogGroup",

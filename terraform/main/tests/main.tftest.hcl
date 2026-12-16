@@ -497,3 +497,52 @@ run "crew_room_without_slack" {
     error_message = "No Slack resources or rights without SLACK_TEAM_ID."
   }
 }
+
+run "crew_room_without_cloudfront" {
+  command = plan
+  variables {
+    crew_enabled      = true
+    crew_admin_emails = ["ops@acme.se"]
+  }
+  assert {
+    condition     = length(aws_cloudfront_distribution.crew) == 0
+    error_message = "CloudFront is off unless CREW_CDN_ENABLED."
+  }
+}
+
+run "crew_room_on_cloudfront" {
+  command = apply # the function URL is known only after apply (mocked)
+  variables {
+    crew_enabled      = true
+    crew_cdn_enabled  = true
+    crew_admin_emails = ["ops@acme.se"]
+  }
+  assert {
+    condition     = length(aws_cloudfront_distribution.crew) == 1 && one([for o in aws_cloudfront_distribution.crew[0].origin : o.domain_name]) == "mock.lambda-url.eu-north-1.on.aws"
+    error_message = "CloudFront points at the crew function URL host."
+  }
+  assert {
+    condition     = aws_cloudfront_distribution.crew[0].default_cache_behavior[0].cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" && aws_cloudfront_distribution.crew[0].default_cache_behavior[0].viewer_protocol_policy == "redirect-to-https"
+    error_message = "Nothing is cached, and plain http is redirected."
+  }
+  assert {
+    condition     = contains(aws_cloudfront_distribution.crew[0].default_cache_behavior[0].allowed_methods, "POST") && contains(aws_cloudfront_distribution.crew[0].default_cache_behavior[0].allowed_methods, "DELETE")
+    error_message = "The API needs every method."
+  }
+  assert {
+    condition     = aws_cloudfront_distribution.crew[0].tags["devops-agent-crew"] == "acme-orders-pilot"
+    error_message = "The deploy role may only manage a distribution with the crew tag."
+  }
+  assert {
+    condition     = startswith(output.crew_url, "https://") && output.crew_function_url == "https://mock.lambda-url.eu-north-1.on.aws/"
+    error_message = "crew_url is the CloudFront address; the function URL stays available."
+  }
+}
+
+run "crew_cdn_needs_crew" {
+  command = plan
+  variables {
+    crew_cdn_enabled = true
+  }
+  expect_failures = [var.crew_cdn_enabled]
+}
