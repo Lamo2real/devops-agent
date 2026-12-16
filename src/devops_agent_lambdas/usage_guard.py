@@ -1,9 +1,10 @@
 """Publish AWS DevOps Agent account usage as CloudWatch metrics.
 
 Runs every hour. GetAccountUsage returns the hours used this month per usage
-type, plus the account limits. A CloudWatch alarm (Terraform) on
-InvestigationHours notifies the alert topic before the bill surprises anyone.
-The agent is billed per second of active work (about USD 30 per agent hour).
+type, plus the account limits. CloudWatch alarms (terraform/main/automation.tf)
+on investigation hours, on all billed hours together and on the percent of each
+limit notify the alert topic before the bill or a limit surprises anyone. The
+agent is billed per second of active work (about USD 30 per agent hour).
 """
 
 from __future__ import annotations

@@ -170,9 +170,9 @@ resource "aws_cloudwatch_event_rule" "fixer_sweep" {
 
 locals {
   fixer_rules = {
-    investigations = one(aws_cloudwatch_event_rule.fixer_investigations[*])
-    alarm_ok       = one(aws_cloudwatch_event_rule.fixer_alarm_ok[*])
-    sweep          = one(aws_cloudwatch_event_rule.fixer_sweep[*])
+    investigations = { name = one(aws_cloudwatch_event_rule.fixer_investigations[*].name), arn = one(aws_cloudwatch_event_rule.fixer_investigations[*].arn) }
+    alarm_ok       = { name = one(aws_cloudwatch_event_rule.fixer_alarm_ok[*].name), arn = one(aws_cloudwatch_event_rule.fixer_alarm_ok[*].arn) }
+    sweep          = { name = one(aws_cloudwatch_event_rule.fixer_sweep[*].name), arn = one(aws_cloudwatch_event_rule.fixer_sweep[*].arn) }
   }
 }
 
@@ -196,4 +196,21 @@ resource "aws_lambda_permission" "fixer" {
   function_name = aws_lambda_function.fixer[0].function_name
   principal     = "events.amazonaws.com"
   source_arn    = local.fixer_rules[each.key].arn
+}
+
+# Covers both a crashed run and an hourly sweep that could not handle every open fix.
+resource "aws_cloudwatch_metric_alarm" "fixer_errors" {
+  count               = local.fixes_count
+  alarm_name          = "${local.fixer_name}-errors"
+  alarm_description   = "The fixer failed: an investigation may not get its fix pull request, or a merged fix may not be reported."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.fixer[0].function_name }
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
 }

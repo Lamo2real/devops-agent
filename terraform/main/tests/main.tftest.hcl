@@ -71,6 +71,11 @@ variables {
 
 run "defaults_pilot" {
   command = plan
+  override_resource {
+    target          = aws_sns_topic.alerts
+    override_during = plan
+    values          = { arn = "arn:aws:sns:eu-north-1:123456789012:acme-orders-pilot-alerts" }
+  }
 
   assert {
     condition     = awscc_devopsagent_agent_space.this.name == "acme-orders-pilot"
@@ -143,6 +148,23 @@ run "defaults_pilot" {
   assert {
     condition     = length(awscc_devopsagent_trigger.weekly_report) == 0
     error_message = "Weekly report is off by default."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.agent_hours.threshold == 40
+      && aws_cloudwatch_metric_alarm.agent_hours.alarm_actions == toset([aws_sns_topic.alerts.arn])
+      && toset([for q in aws_cloudwatch_metric_alarm.agent_hours.metric_query : one(q.metric).metric_name if length(q.metric) > 0]) == toset(["InvestigationHours", "EvaluationHours", "OnDemandHours"])
+      && one([for q in aws_cloudwatch_metric_alarm.agent_hours.metric_query : q.expression if q.return_data == true]) == "SUM([FILL(chats, 0), FILL(evaluations, 0), FILL(investigations, 0)])"
+    )
+    error_message = "One alarm watches all billed agent hours together (investigations, evaluations and chats)."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.usage_limit.threshold == 80
+      && aws_cloudwatch_metric_alarm.usage_limit.alarm_actions == toset([aws_sns_topic.alerts.arn])
+      && length([for q in aws_cloudwatch_metric_alarm.usage_limit.metric_query : q if length(q.metric) > 0 && endswith(one(q.metric).metric_name, "PercentOfLimit")]) == 4
+    )
+    error_message = "One alarm fires before any usage type reaches the account's monthly limit."
   }
 }
 
@@ -347,6 +369,16 @@ run "crew_room_off_by_default" {
 
 run "disk_remediation" {
   command = plan
+  override_resource {
+    target          = aws_sns_topic.owners
+    override_during = plan
+    values          = { arn = "arn:aws:sns:eu-north-1:123456789012:acme-orders-pilot-owners" }
+  }
+  override_resource {
+    target          = aws_sns_topic.alerts
+    override_during = plan
+    values          = { arn = "arn:aws:sns:eu-north-1:123456789012:acme-orders-pilot-alerts" }
+  }
   variables {
     disk_remediation_enabled = true
     first_contact_emails     = ["oncall@acme.se"]
@@ -371,6 +403,10 @@ run "disk_remediation" {
   assert {
     condition     = strcontains(aws_cloudwatch_event_rule.disk[0].event_pattern, "disk_used_percent")
     error_message = "Only disk usage alarms start the remediation."
+  }
+  assert {
+    condition     = one(one(aws_lambda_function_event_invoke_config.disk[0].destination_config).on_failure).destination == aws_sns_topic.alerts.arn
+    error_message = "A failed run's raw record goes to the operators, not as a second e-mail to the owners."
   }
 }
 
@@ -444,6 +480,11 @@ run "crew_sign_in_pool_is_valid" {
 
 run "code_fixes" {
   command = plan
+  override_resource {
+    target          = aws_sns_topic.alerts
+    override_during = plan
+    values          = { arn = "arn:aws:sns:eu-north-1:123456789012:acme-orders-pilot-alerts" }
+  }
   variables {
     crew_enabled       = true
     crew_admin_emails  = ["ops@acme.se"]
@@ -475,6 +516,10 @@ run "code_fixes" {
   assert {
     condition     = aws_lambda_function.fixer[0].environment[0].variables.AUTO_MERGE == "false"
     error_message = "Fix pull requests wait for a person unless auto-merge is chosen."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.fixer_errors[0].alarm_name == "acme-orders-pilot-fixer-errors" && aws_cloudwatch_metric_alarm.fixer_errors[0].dimensions.FunctionName == aws_lambda_function.fixer[0].function_name && aws_cloudwatch_metric_alarm.fixer_errors[0].alarm_actions == toset([aws_sns_topic.alerts.arn])
+    error_message = "A failed fixer run, or a sweep that could not handle every open fix, alerts the operators."
   }
 }
 

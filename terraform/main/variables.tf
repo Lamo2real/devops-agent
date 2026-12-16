@@ -182,6 +182,26 @@ variable "monthly_investigation_hours_alert" {
   default     = 20
 }
 
+variable "monthly_agent_hours_alert" {
+  type        = number
+  description = "Alert when billed agent hours this month (investigations, evaluations and chats together) reach this value."
+  default     = 40
+  validation {
+    condition     = var.monthly_agent_hours_alert >= 1
+    error_message = "monthly_agent_hours_alert must be at least 1."
+  }
+}
+
+variable "usage_limit_alert_percent" {
+  type        = number
+  description = "Alert when any usage type reaches this percent of the account's monthly limit."
+  default     = 80
+  validation {
+    condition     = var.usage_limit_alert_percent > 0 && var.usage_limit_alert_percent <= 100
+    error_message = "usage_limit_alert_percent must be between 1 and 100."
+  }
+}
+
 variable "eks_cluster_names" {
   type        = list(string)
   description = "EKS clusters the agent may read."
