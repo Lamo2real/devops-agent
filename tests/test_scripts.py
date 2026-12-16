@@ -12,9 +12,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "acme-ab/devops-agent"  # DEPLOY_GITHUB_REPOSITORY in project.env.example
-BASH_VERSION = subprocess.run(["bash", "-c", "echo ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"],
-                              capture_output=True, text=True).stdout.split(".")
-OLD_BASH = tuple(map(int, BASH_VERSION)) < (4, 4)
 
 STUB = f"""#!{sys.executable}
 import json, os, sys
@@ -120,8 +117,6 @@ def test_destroy_stops_when_it_cannot_list_agents_and_the_crew_room_is_on(destro
     assert not destroy.commands("terraform", "plan") and not destroy.commands("terraform", "apply")
 
 
-@pytest.mark.xfail(OLD_BASH, strict=True, reason="destroy.sh expands an empty array under set -u, "
-                   "which bash before 4.4 (the macOS /bin/bash) refuses")
 def test_destroy_goes_on_without_the_list_when_the_crew_room_is_off(tmp_path, stub_bin):
     scripts = Scripts(tmp_path, stub_bin)
     scripts.respond([("list-agent-spaces", "", 254)])

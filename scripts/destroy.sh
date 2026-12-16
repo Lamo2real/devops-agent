@@ -24,6 +24,8 @@ TF=(terraform -chdir="$ROOT/terraform/main")
 PREFIX="$(cfg NAME_PREFIX)"
 REGION="$(cfg AWS_REGION)"
 ACCOUNT="$(cfg AWS_ACCOUNT_ID)"
+# Empty arrays are expanded as ${a[@]+"${a[@]}"}: bash before 4.4 (macOS /bin/bash)
+# treats "${a[@]}" of an empty array as unset under set -u.
 CREW_SPACES=()
 UNREAD=()  # made by the app, but their tags could not be read: left in place, named before the prompt
 if ids=$(aws devops-agent list-agent-spaces --region "$REGION" --query 'agentSpaces[].agentSpaceId' --output text); then
@@ -85,7 +87,7 @@ if (( ${#CREW_SPACES[@]} )); then
 fi
 if (( ${#SLACK_CONFIGS[@]} + ${#SLACK_TOPICS[@]} )); then
   warn "the crew room's Slack set-up is deleted too: ${#SLACK_CONFIGS[@]} Amazon Q channel configuration(s) and ${#SLACK_TOPICS[@]} topic(s)"
-  for arn in "${SLACK_CONFIGS[@]}" "${SLACK_TOPICS[@]}"; do warn "  $arn"; done
+  for arn in ${SLACK_CONFIGS[@]+"${SLACK_CONFIGS[@]}"} ${SLACK_TOPICS[@]+"${SLACK_TOPICS[@]}"}; do warn "  $arn"; done
 fi
 if (( ${#UNREAD[@]} )); then
   warn "these could not be checked, so they are not deleted and may be left behind:"
@@ -95,15 +97,15 @@ if [[ -z "${AUTO_APPROVE:-}" ]]; then
   read -r -p "Destroy all of this? (yes/no) " answer
   [[ "$answer" == "yes" ]] || die "cancelled, nothing deleted"
 fi
-for id in "${CREW_SPACES[@]}"; do
+for id in ${CREW_SPACES[@]+"${CREW_SPACES[@]}"}; do
   aws devops-agent delete-agent-space --region "$REGION" --agent-space-id "$id" >/dev/null
   log "deleted crew agent space $id"
 done
-for arn in "${SLACK_CONFIGS[@]}"; do
+for arn in ${SLACK_CONFIGS[@]+"${SLACK_CONFIGS[@]}"}; do
   aws chatbot delete-slack-channel-configuration --region "$CHATBOT_REGION" --chat-configuration-arn "$arn" >/dev/null
   log "deleted Amazon Q channel configuration $arn"
 done
-for arn in "${SLACK_TOPICS[@]}"; do
+for arn in ${SLACK_TOPICS[@]+"${SLACK_TOPICS[@]}"}; do
   aws sns delete-topic --region "$REGION" --topic-arn "$arn"
   log "deleted Slack topic $arn"
 done
