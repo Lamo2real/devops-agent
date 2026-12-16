@@ -1,6 +1,8 @@
 """Crew room: API, apply logic, chat and sign-in checks, against in-memory fakes."""
 
 import base64
+import hashlib
+import hmac
 import json
 import time
 
@@ -20,8 +22,8 @@ def d():
     app._DEPS.clear()
 
 
-def call(method, path, body=None, token="valid", query=None):
-    headers = {}
+def call(method, path, body=None, token="valid", query=None, headers=None):
+    headers = dict(headers or {})
     if token == "valid":
         headers["authorization"] = f"Bearer {crew_dev.dev_token()}"
     elif token:
@@ -946,3 +948,287 @@ def test_listing_stops_after_the_last_page_allowed():
         return [{"name": "r", "id": 1}] * github.PAGE_SIZE
     assert len(github.list_repos("acme-ab", "user", get)) == github.PAGE_SIZE * github.MAX_PAGES
     assert len(asked) == github.MAX_PAGES
+
+
+# --- GitHub Actions failures to the agent ---------------------------------------------------
+
+def test_aws_signature_is_the_hmac_of_timestamp_and_body_with_the_secret_as_given():
+    from datetime import datetime, timedelta, timezone
+
+    from devops_agent_lambdas.crew import relay
+    body = '{"eventType": "incident"}'
+    assert relay.signature("whsec-test", "2026-12-16T09:30:05.000Z", body) == "3uwSPc5iblxsfRw+/tdrDHy+bMFCqEgyna4ewbGEdFA="
+    stockholm = timezone(timedelta(hours=1))
+    headers = relay.signed_headers("whsec-test", body, datetime(2026, 12, 16, 10, 30, 5, 987000, tzinfo=stockholm))
+    assert headers == {
+        "Content-Type": "application/json",
+        "x-amzn-event-timestamp": "2026-12-16T09:30:05.000Z",
+        "x-amzn-event-signature": "3uwSPc5iblxsfRw+/tdrDHy+bMFCqEgyna4ewbGEdFA=",
+    }
+
+
+def webhook_secret(d):
+    status, body, _ = call("POST", "/api/github/webhook")
+    assert status == 201
+    return body["secret"]
+
+
+def started(d, name="Pixel", repo="devops-agent-demo-app"):
+    agent = recruit(name, repos=(repo,))
+    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": [repo]})[0] == 200
+    return d["store"].get("AGENT", agent["id"])
+
+
+def run_payload(repo="devops-agent-demo-app", branch="main", conclusion="failure", owner="acme-ab", action="completed"):
+    return {
+        "action": action,
+        "workflow_run": {
+            "id": 9001, "run_attempt": 2, "name": "CI", "head_branch": branch, "head_sha": "abc1234def5678",
+            "conclusion": conclusion, "event": "push", "actor": {"login": "octocat"},
+            "html_url": f"https://github.com/{owner}/{repo}/actions/runs/9001",
+            "head_commit": {"message": "Cache the leaderboard\n\nWith a longer body."},
+            "updated_at": "2026-12-16T09:30:00Z",
+        },
+        "repository": {"name": repo, "default_branch": "main", "owner": {"login": owner}},
+    }
+
+
+def github_signature(secret, body):
+    return "sha256=" + hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
+
+
+def deliver(kind, payload, secret=None, signature=None, raw=None):
+    body = raw if raw is not None else json.dumps(payload)
+    if signature is None and secret is not None:
+        signature = github_signature(secret, body)
+    headers = {"X-GitHub-Event": kind, "X-GitHub-Delivery": "delivery-1", "Content-Type": "application/json"}
+    if signature is not None:
+        headers["X-Hub-Signature-256"] = signature
+    res = app.handler({"rawPath": "/hooks/github", "requestContext": {"http": {"method": "POST"}},
+                       "headers": headers, "body": body})
+    return res["statusCode"], json.loads(res["body"])
+
+
+def test_start_gives_the_agent_a_webhook_and_keeps_its_secret(d):
+    agent = started(d)
+    hooks = [c for n, c in d["devops"].calls if n == "associate_service" and c["serviceId"] == "event_channel"]
+    assert [h["configuration"] for h in hooks] == [{"eventChannel": {}}]
+    webhook = agent["applied"]["webhook"]
+    assert webhook["url"].startswith("https://") and webhook["webhookId"] and webhook["associationId"]
+    stored = d["secrets"].secrets[f"acme-pilot-crew-webhook-{agent['id']}"]
+    assert stored["value"].startswith("secret-")
+    assert stored["tags"] == [{"Key": "devops-agent-crew", "Value": "acme-pilot"}]
+    assert call("GET", "/api/board")[1]["agents"][0]["webhook"] is True
+
+    d["devops"].calls.clear()
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
+    assert d["devops"].calls == []  # made once
+
+
+def test_a_webhook_problem_never_fails_the_start_and_the_next_save_makes_it(d):
+    d["secrets"].fail = True  # e.g. a bootstrap that does not allow Secrets Manager yet
+    agent = started(d)
+    assert agent["status"] == "ready" and "webhook" not in agent["applied"]
+    left = [a for a in d["devops"].associations if a["serviceId"] == "event_channel"]
+    assert len(left) == 1  # AWS made it, but its secret was never stored
+
+    d["secrets"].fail = False
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
+    assert ("disassociate_service", {"agentSpaceId": left[0]["agentSpaceId"], "associationId": left[0]["associationId"]}) in d["devops"].calls
+    saved = d["store"].get("AGENT", agent["id"])["applied"]["webhook"]
+    assert saved["associationId"] != left[0]["associationId"]
+    assert f"acme-pilot-crew-webhook-{agent['id']}" in d["secrets"].secrets
+
+
+def test_dismiss_deletes_the_webhook_secret_after_the_agent(d):
+    agent = started(d)
+    name = f"acme-pilot-crew-webhook-{agent['id']}"
+    d["secrets"].fail = True
+    assert call("DELETE", f"/api/agents/{agent['id']}")[0] == 502
+    assert "delete_agent_space" in d["devops"].names() and d["store"].get("AGENT", agent["id"])  # kept, to try again
+    d["secrets"].fail = False
+    assert call("DELETE", f"/api/agents/{agent['id']}")[0] == 200
+    assert name not in d["secrets"].secrets
+
+
+def test_the_github_secret_is_shown_once_and_never_again(d):
+    host = {"host": "abc.lambda-url.eu-north-1.on.aws"}
+    status, hook, _ = call("GET", "/api/github/webhook", headers=host)
+    assert status == 200
+    assert hook == {"url": "https://abc.lambda-url.eu-north-1.on.aws/hooks/github", "configured": False, "lastDelivery": None}
+    assert call("GET", "/api/board")[1]["github"]["actionsHook"] is False
+
+    status, made, _ = call("POST", "/api/github/webhook", headers={**host, "x-forwarded-host": "crew.example.com"})
+    assert status == 201 and made["url"] == "https://crew.example.com/hooks/github" and len(made["secret"]) >= 40
+    stored = d["secrets"].secrets["acme-pilot-crew-github-webhook"]
+    assert stored["value"] == made["secret"] and stored["tags"] == [{"Key": "devops-agent-crew", "Value": "acme-pilot"}]
+
+    status, hook, _ = call("GET", "/api/github/webhook", headers=host)
+    assert hook["configured"] is True and made["secret"] not in json.dumps(hook)
+    assert made["secret"] not in json.dumps(call("GET", "/api/board")[1])
+    assert call("GET", "/api/board")[1]["github"]["actionsHook"] is True
+
+    replaced = call("POST", "/api/github/webhook")[1]["secret"]
+    assert replaced != made["secret"] and stored["value"] == replaced
+
+
+def test_a_github_secret_that_cannot_be_saved_is_explained(d):
+    d["secrets"].fail = True
+    status, body, _ = call("POST", "/api/github/webhook")
+    assert status == 502 and "could not be saved" in body["error"]
+    assert call("GET", "/api/github/webhook")[1]["configured"] is False
+
+
+def test_the_webhook_secret_needs_sign_in(d):
+    assert call("POST", "/api/github/webhook", token=None)[0] == 401
+    assert call("GET", "/api/github/webhook", token=None)[0] == 401
+
+
+def test_a_failed_run_goes_to_the_agent_on_its_project_signed(d):
+    secret = webhook_secret(d)
+    agent = started(d)
+    status, body = deliver("workflow_run", run_payload(), secret)
+    assert (status, body) == (202, {"forwarded": "Pixel"})
+
+    ((url, sent, headers),) = d["devops"].alerts
+    assert url == agent["applied"]["webhook"]["url"]
+    agent_secret = d["secrets"].secrets[f"acme-pilot-crew-webhook-{agent['id']}"]["value"]
+    signed = f"{headers['x-amzn-event-timestamp']}:{sent.decode()}".encode()
+    assert headers["x-amzn-event-signature"] == base64.b64encode(hmac.new(agent_secret.encode(), signed, hashlib.sha256).digest()).decode()
+    assert headers["Content-Type"] == "application/json"
+    incident = json.loads(sent)
+    assert {k: incident[k] for k in ("eventType", "incidentId", "action", "priority", "title", "service")} == {
+        "eventType": "incident", "incidentId": "github-9001-2", "action": "created", "priority": "HIGH",
+        "title": "CI failed on main in devops-agent-demo-app", "service": "devops-agent-demo-app"}
+    assert "https://github.com/acme-ab/devops-agent-demo-app/actions/runs/9001" in incident["description"]
+    assert "Cache the leaderboard" in incident["description"] and "longer body" not in incident["description"]
+    assert "octocat" in incident["description"] and "push" in incident["description"]
+    assert incident["data"]["metadata"] == {
+        "repo": "devops-agent-demo-app", "workflow": "CI", "run_id": 9001, "run_attempt": 2, "branch": "main",
+        "sha": "abc1234def5678", "url": "https://github.com/acme-ab/devops-agent-demo-app/actions/runs/9001"}
+
+    last = call("GET", "/api/github/webhook")[1]["lastDelivery"]
+    assert last["alert"] == {"at": last["at"], "repo": "devops-agent-demo-app", "agent": "Pixel", "forwarded": True}
+
+
+def test_a_failed_run_on_another_branch_is_medium_and_a_time_out_counts(d):
+    secret = webhook_secret(d)
+    started(d)
+    assert deliver("workflow_run", run_payload(branch="feature/cache", conclusion="timed_out"), secret)[0] == 202
+    assert json.loads(d["devops"].alerts[0][1])["priority"] == "MEDIUM"
+
+
+def test_deliveries_without_the_right_signature_are_refused(d):
+    secret = webhook_secret(d)
+    started(d)
+    assert deliver("workflow_run", run_payload(), "another-secret")[0] == 401
+    assert deliver("workflow_run", run_payload(), signature="sha256=" + "0" * 64)[0] == 401
+    assert deliver("workflow_run", run_payload())[0] == 401  # no signature at all
+    body = json.dumps(run_payload())
+    assert deliver("workflow_run", None, secret, raw=body + " ")[0] == 202  # the exact bytes are signed
+    tampered = deliver("workflow_run", None, signature=github_signature(secret, body), raw=body.replace("main", "dev"))
+    assert tampered[0] == 401
+    assert len(d["devops"].alerts) == 1
+    assert call("GET", "/api/github/webhook")[1]["lastDelivery"]["alert"]["forwarded"] is True
+
+
+def test_deliveries_before_the_secret_exists_are_unavailable(d):
+    started(d)
+    assert deliver("ping", {}, "anything")[0] == 503
+
+
+def test_github_ping_is_answered_and_noted(d):
+    secret = webhook_secret(d)
+    assert deliver("ping", {"zen": "Keep it logically awesome."}, secret) == (200, {"ok": True})
+    last = call("GET", "/api/github/webhook")[1]["lastDelivery"]
+    assert last["at"] and last["alert"] is None
+
+
+def test_runs_that_need_nothing_are_ignored(d):
+    secret = webhook_secret(d)
+    started(d)
+    recruit("Bolt", repos=("orders-service",))  # orders-service has an agent that never started
+    call("POST", "/api/repos", {"name": "platform-infra"})
+    ignored = [
+        ("workflow_run", run_payload(conclusion="success")),
+        ("workflow_run", run_payload(conclusion="cancelled")),
+        ("workflow_run", run_payload(action="requested")),
+        ("push", run_payload()),
+        ("workflow_run", run_payload(owner="someone-else")),
+        ("workflow_run", run_payload(repo="web-storefront")),  # not on the map
+        ("workflow_run", run_payload(repo="platform-infra")),  # no agent
+        ("workflow_run", run_payload(repo="orders-service")),  # its agent is not started
+    ]
+    for kind, payload in ignored:
+        status, body = deliver(kind, payload, secret)
+        assert status == 200 and body["ignored"], (kind, payload["repository"]["name"], body)
+    assert d["devops"].alerts == []
+
+
+def test_an_agent_without_a_webhook_is_skipped(d):
+    secret = webhook_secret(d)
+    agent = started(d)
+    applied = agent["applied"]
+    applied.pop("webhook")
+    d["store"].set_fields("AGENT", agent["id"], {"applied": applied})
+    assert deliver("workflow_run", run_payload(), secret) == (200, {"ignored": "Pixel has no webhook yet"})
+
+
+@pytest.mark.parametrize("problem", ["AWS DevOps Agent answered 403", "AWS DevOps Agent answered 500",
+                                     "AWS DevOps Agent could not be reached"])
+def test_a_run_aws_refuses_is_a_502_so_github_can_send_it_again(d, problem):
+    from devops_agent_lambdas.crew import relay
+    secret = webhook_secret(d)
+    started(d)
+
+    def refuse(url, body, headers):
+        raise relay.RelayError(problem)
+    d["webhook_post"] = refuse
+    status, body = deliver("workflow_run", run_payload(), secret)
+    assert status == 502 and problem in body["error"]
+    assert call("GET", "/api/github/webhook")[1]["lastDelivery"]["alert"]["forwarded"] is False
+
+
+def test_a_run_whose_agent_secret_is_gone_is_a_502(d):
+    secret = webhook_secret(d)
+    agent = started(d)
+    del d["secrets"].secrets[f"acme-pilot-crew-webhook-{agent['id']}"]
+    assert deliver("workflow_run", run_payload(), secret)[0] == 502
+
+
+def test_large_deliveries_pass_and_too_large_ones_are_refused(d):
+    secret = webhook_secret(d)
+    started(d)
+    big = run_payload()
+    big["workflow_run"]["pull_requests"] = [{"title": "x" * 1000}] * 200  # 200 KB, past the API's 64 KB
+    assert deliver("workflow_run", big, secret)[0] == 202
+    big["workflow_run"]["pull_requests"] = [{"title": "x" * 1000}] * 1100
+    assert deliver("workflow_run", big, secret)[0] == 413
+
+
+def test_only_post_reaches_the_github_hook(d):
+    status, body, _ = call("GET", "/hooks/github", token=None)
+    assert status == 405
+
+
+@pytest.mark.parametrize("error, message", [
+    ("http_403", "AWS DevOps Agent answered 403"),
+    ("http_502", "AWS DevOps Agent answered 502"),
+    ("unreachable", "AWS DevOps Agent could not be reached"),
+    ("slow", "AWS DevOps Agent could not be reached"),
+])
+def test_webhook_post_turns_every_failure_into_one_error(monkeypatch, error, message):
+    import urllib.error
+
+    from devops_agent_lambdas.crew import relay
+    seen = {}
+
+    def urlopen(request, timeout):
+        seen.update(url=request.full_url, method=request.get_method(), timeout=timeout)
+        if error.startswith("http_"):
+            raise urllib.error.HTTPError(request.full_url, int(error[5:]), "no", {}, None)
+        raise urllib.error.URLError("down") if error == "unreachable" else TimeoutError()
+    monkeypatch.setattr(relay.urllib.request, "urlopen", urlopen)
+    with pytest.raises(relay.RelayError, match=message):
+        relay.http_post("https://event-ai.example/webhook", b"{}", {"Content-Type": "application/json"})
+    assert seen == {"url": "https://event-ai.example/webhook", "method": "POST", "timeout": relay.TIMEOUT_SECONDS}

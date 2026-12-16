@@ -144,6 +144,18 @@ def test_set_fields_updates_only_an_existing_item(stub):
     store.set_fields("AGENT", "a1", {})  # nothing to write: no call
 
 
+def test_upsert_writes_the_fields_whether_or_not_the_item_exists(stub):
+    store, stubber = stub
+    stubber.add_response("update_item", {}, {
+        "TableName": "crew",
+        "Key": {"pk": "HOOK", "sk": "github"},
+        "UpdateExpression": "SET #a0 = :v0",
+        "ExpressionAttributeNames": {"#a0": "seenAt"},
+        "ExpressionAttributeValues": {":v0": 1700000000000},
+    })
+    store.upsert("HOOK", "github", {"seenAt": 1700000000000})
+
+
 @pytest.mark.parametrize("call, operation", [
     (lambda s: s.claim("AGENT", "a1", "applying", 5000, 1000), "update_item"),
     (lambda s: s.release("AGENT", "a1", "applying"), "update_item"),

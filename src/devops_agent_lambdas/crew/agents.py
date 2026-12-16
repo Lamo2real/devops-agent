@@ -19,11 +19,15 @@ from typing import Any, Callable
 from botocore.exceptions import BotoCoreError, ClientError
 
 from ..chat import Answer, ChatFailed
+from . import vault
 
 LOG = logging.getLogger(__name__)
 
 CREW_TAG = "devops-agent-crew"
 REVIEW = "RELEASE_READINESS_REVIEW"
+EVENT_CHANNEL = "event_channel"
+
+
 def knowledge_dir() -> Path:
     here = Path(__file__).resolve().parent
     packaged = here / "knowledge"  # copied in by scripts/build_lambda.sh
@@ -74,10 +78,12 @@ def _error(exc: Exception) -> str:
 class Crew:
     """Talks to the AWS DevOps Agent API for the agents on the board."""
 
-    def __init__(self, client: Any, store: Any, env: dict[str, str] | None = None, chat_client: Any = None):
+    def __init__(self, client: Any, store: Any, env: dict[str, str] | None = None, chat_client: Any = None, *,
+                 secrets: Any):
         self.client = client
         self.chat_client = chat_client or client
         self.store = store
+        self.secrets = secrets
         self.env = env if env is not None else dict(os.environ)
         self._cache: dict[str, Any] = {}
 
@@ -214,6 +220,14 @@ class Crew:
                 self._link_slack(space, agent, applied, repos, wanted_repos, existing, save)
             except (ClientError, BotoCoreError, ApplyError):
                 LOG.warning("agent %s: Slack link not changed", agent.get("name"), exc_info=True)
+
+            # Failed GitHub Actions runs reach the agent through its webhook. Optional
+            # too: without it the agent works, and the next Save tries again.
+            if not applied.get("webhook"):
+                try:
+                    self._add_webhook(space, agent, applied, existing, save)
+                except (ClientError, BotoCoreError):
+                    LOG.warning("agent %s: no webhook for GitHub Actions yet", agent.get("name"), exc_info=True)
         except ApplyError as exc:
             save(status="error", error=str(exc))
             raise
@@ -292,6 +306,21 @@ class Crew:
             self._disassociate(space, have["associationId"])
             applied.pop("slack")
             save()
+
+    def _add_webhook(self, space: str, agent: dict[str, Any], applied: dict[str, Any],
+                     existing: Callable[..., str | None], save: Callable[..., None]) -> None:
+        """Give the agent a webhook and keep its secret, which AWS shows only once."""
+        left = existing(EVENT_CHANNEL, lambda c: True)
+        if left:  # made by an apply that stopped before saving it: its secret is lost
+            self._disassociate(space, left)
+        response = self.client.associate_service(agentSpaceId=space, serviceId=EVENT_CHANNEL,
+                                                 configuration={"eventChannel": {}})
+        hook = response["webhook"]
+        prefix = self.env["NAME_PREFIX"]
+        vault.save(self.secrets, vault.agent_webhook_name(prefix, agent["id"]), hook["webhookSecret"], {CREW_TAG: prefix})
+        applied["webhook"] = {"associationId": response["association"]["associationId"],
+                              "webhookId": hook["webhookId"], "url": hook["webhookUrl"]}
+        save()
 
     def _slack_service(self) -> dict[str, str] | None:
         """The Slack workspace registered in AWS DevOps Agent (console, once), or None.
@@ -380,6 +409,10 @@ class Crew:
             if exc.response["Error"]["Code"] != "ResourceNotFoundException":
                 raise ApplyError(_error(exc)) from exc
         except BotoCoreError as exc:
+            raise ApplyError(_error(exc)) from exc
+        try:
+            vault.forget(self.secrets, vault.agent_webhook_name(self.env["NAME_PREFIX"], agent["id"]))
+        except (ClientError, BotoCoreError) as exc:
             raise ApplyError(_error(exc)) from exc
 
     # --- chat --------------------------------------------------------------------
