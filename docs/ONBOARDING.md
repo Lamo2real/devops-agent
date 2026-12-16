@@ -90,7 +90,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
    | Repositories and pull request reviews | `GITHUB_MODE=app`, `GITHUB_OWNER`, `GITHUB_REPOS`, `GITHUB_CODE_REVIEW=true` | GitHub App registered in the AWS console with **Read and write**, installed on the chosen repositories ([README](../README.md#github-access)) |
    | Crew room (web app) | `CREW_ENABLED=true`, `CREW_ADMIN_EMAILS` | Operators accept the invitation e-mail and set up an authenticator app |
    | Full-disk fix | `DISK_REMEDIATION_ENABLED=true`, `FIRST_CONTACT_EMAILS`, optional `OWNER_CONTACTS` | CloudWatch agent `disk_used_percent` alarms named `symptom-…`; tag volumes that may grow `devops-agent-disk-auto-grow=true` and servers `devops-agent-owner=<owner>`; contacts confirm the SNS e-mail |
-   | Owner messages in Slack | `SLACK_TEAM_ID` (crew room on) | The steps under [Slack](#slack) |
+   | Owner messages in Slack | `SLACK_TEAM_ID` (does nothing unless `CREW_ENABLED=true`) | The steps under [Slack](#slack) |
    | Code fixes as pull requests | `CODE_FIXES_ENABLED=true`, optional `CODE_FIX_AUTO_MERGE` (crew room on, `GITHUB_OWNER`) | The steps under [Code fixes](#code-fixes) |
 
    Check [the bootstrap section](#when-the-admin-must-run-the-bootstrap-again) first: some
@@ -98,6 +98,34 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 8. **Hand over:** show the team the crew room (or the operator web app), where alarms
    and owner messages arrive, how to add a repository (`GITHUB_REPOS` or the crew room),
    and the upgrade pull requests.
+
+## Crew room sign-in
+
+Operators are invited by e-mail with a temporary password, valid 7 days. On the first
+sign-in they choose a password and scan a picture with an authenticator app (MFA is
+required). The AWS administrator handles the rest with the AWS CLI, using the pool ID:
+
+```bash
+POOL=$(aws cognito-idp list-user-pools --max-results 60 \
+  --query "UserPools[?Name=='<name prefix>-crew'].Id" --output text)
+```
+
+- **Invitation expired or lost:** send it again (a new temporary password, valid 7 days):
+  ```bash
+  aws cognito-idp admin-create-user --user-pool-id "$POOL" --username <email> \
+    --message-action RESEND --desired-delivery-mediums EMAIL
+  ```
+- **Forgot the password:** *Forgot your password?* on the sign-in screen e-mails a code.
+  It needs a verified e-mail; invited operators have one.
+- **Lost or new phone** (the app says *Ask your admin to reset your sign-in code*):
+  delete and re-invite the user. They then sign in with the new temporary password and
+  scan a new picture. Keep the address in `CREW_ADMIN_EMAILS`.
+  ```bash
+  aws cognito-idp admin-delete-user --user-pool-id "$POOL" --username <email>
+  aws cognito-idp admin-create-user --user-pool-id "$POOL" --username <email> \
+    --user-attributes Name=email,Value=<email> Name=email_verified,Value=true \
+    --desired-delivery-mediums EMAIL
+  ```
 
 ## Slack
 
@@ -128,6 +156,14 @@ within a minute.
 
 Alarms only reach a channel when the alarm, or the resource it watches, carries the tag
 `devops-agent-repo=<repository>` (see the README).
+
+When Slack set-up fails, the crew room tells the operator who to ask:
+
+| The crew room says | The admin does |
+| --- | --- |
+| *Ask whoever set up the crew room to connect your Slack workspace* | Step 1 above: `SLACK_TEAM_ID` in `project.env` (with `CREW_ENABLED=true`), merge to deploy |
+| *Ask your AWS administrator to update its permissions* | Runs the bootstrap again ([below](#when-the-admin-must-run-the-bootstrap-again)), then re-runs the deploy |
+| *We couldn't connect that channel. Check that @Amazon Q is in the channel* | Steps 1 and 3 above |
 
 ## Code fixes
 

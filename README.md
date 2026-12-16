@@ -304,10 +304,17 @@ alarm on the CloudWatch agent metric `disk_used_percent` (dimensions `InstanceId
 In both cases the alarm also starts an AWS DevOps Agent investigation, which looks for
 what filled the disk (skill `disk-space`). Nothing is ever deleted or shrunk.
 
+**After an automatic resize, update the disk size in Terraform** (`size` on the
+`aws_ebs_volume`, or `volume_size` in the server's block device), or the next deploy tries
+to shrink the disk, which AWS refuses, and fails. The message says which value: e-mails
+give it in GiB, Slack in GB.
+
 - **Who is told:** `FIRST_CONTACT_EMAILS` (required) get every message, including
   servers without an owner tag. `OWNER_CONTACTS`
   (`owner=email`) get messages about servers or volumes tagged
   `devops-agent-owner=<owner>`. Each address confirms an SNS subscription e-mail once.
+  If a run itself fails, the owners get only the plain message; the failure details go
+  to `ALERT_EMAILS`.
 - **Needs on the servers:** the SSM agent online (Linux), and `growpart`
   (cloud-utils) for partitioned disks; ext4 and XFS are supported.
 - **Guardrails:** volumes can only be resized and snapshotted when they carry the
@@ -344,14 +351,20 @@ the design system is described in [docs/design](docs/design/README.md).
   another repository moves it; a repository that already has an agent refuses a
   second one (in the app and in the API). Several agents can work at once, each on
   its own repository with its own skills and orders.
-- **Alarms go to the agent of their project, and nowhere else.** With the crew room on,
-  every CloudWatch alarm is checked, of any kind (CPU, memory, disk, errors, queue
-  depth...). It belongs to a project when the alarm, or what it watches (server,
-  disk, database, function, table, queue, load balancer, cluster...), has the tag
+- **Alarms go to the agent of their project.** With the crew room on, every CloudWatch
+  alarm is checked, of any kind (CPU, memory, disk, errors, queue depth...). It belongs
+  to a project when the alarm, or what it watches, has the tag
   `devops-agent-repo=<repository name>`. The one agent on that repository then
-  investigates it in its own Agent Space. An alarm outside every project, or on a
-  repository without a deployed agent, is ignored. Tag everything a repository
-  deploys, in its Terraform:
+  investigates it in its own Agent Space. Any other alarm (outside every project, or on
+  a repository without a deployed agent) goes to the main Agent Space when its name
+  matches `ALARM_NAME_PREFIXES`, and is ignored otherwise. What it watches is found from
+  the metric's dimensions: server (`InstanceId`), Auto Scaling group, volume, database
+  and Aurora cluster, function, table, queue, topic, bucket, ElastiCache cluster, state
+  machine, HTTP or WebSocket API (`ApiId`), Kinesis stream (`StreamName`), OpenSearch
+  domain (`DomainName` with `ClientId`), load balancer and target group, ECS service and
+  ECS or EKS cluster. For anything else, for example a REST API in API Gateway (its
+  metrics name the API but do not identify it), tag the alarm itself
+  `devops-agent-repo`. Tag everything a repository deploys, in its Terraform:
 
   ```hcl
   provider "aws" {
@@ -371,7 +384,13 @@ the design system is described in [docs/design](docs/design/README.md).
   off the channel gets "We're on it"; a disk the agent grew gets "Fixed" with what was
   done; anything it could not fix gets "Not fixed yet: you need to act" with the steps,
   tagging the person. The agent also posts its own findings there. Set `SLACK_TEAM_ID`
-  after the Slack admin steps in [the onboarding guide](docs/ONBOARDING.md#slack).
+  after the Slack admin steps in [the onboarding guide](docs/ONBOARDING.md#slack); it
+  does nothing unless `CREW_ENABLED=true`. Changing a project's owner channel moves only
+  the helper's own Slack link and never redeploys the helper. `PUT
+  /api/repos/<name>/owner` answers `agentSlack`: `none` (no started helper), `linked`,
+  `later` (being deployed, follows on its next deploy), `failed` (AWS refused or could
+  not be reached; saving again retries) or `unavailable` (Slack is not registered in AWS
+  DevOps Agent; the plain messages still arrive).
 - **Skills** are the folders in `knowledge/skills`; adding a folder makes it
   available in the app after the next deploy.
 - **Sign-in:** a Cognito user pool with invited operators only, their own password
@@ -385,7 +404,8 @@ the design system is described in [docs/design](docs/design/README.md).
   Lambda boundary the rights the app needs. An environment bootstrapped before the
   crew room needs the bootstrap run again by its AWS administrator first
   ([onboarding](docs/ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again)).
-- `scripts/destroy.sh` deletes the crew's Agent Spaces before the stack.
+- `scripts/destroy.sh` deletes the crew's Agent Spaces, Slack topics and Amazon Q
+  channel configurations before the stack ([Remove](#remove)).
 
 ## Knowledge as code
 
@@ -412,7 +432,10 @@ the incident is solved, so a new incident gets its own investigation.
 | --- | --- |
 | Review investigations and duplicates | Weekly in the pilot, then monthly |
 | Agent hours against budget (`<prefix>-investigation-hours` alarm) | Automatic, e-mail via `ALERT_EMAILS` |
+| All billed agent hours this month: investigations, evaluations and chats together (`<prefix>-agent-hours` alarm, 40 by default) | Automatic, e-mail via `ALERT_EMAILS` |
+| Any usage type at 80 % of the account's monthly limit; past 100 % the agent stops until next month or a raised quota (`<prefix>-usage-limit` alarm) | Automatic, e-mail via `ALERT_EMAILS` |
 | Dead-letter queue (`<prefix>-automation-failures` alarm) | Automatic |
+| Code fixes (`<prefix>-fixer-errors` alarm, `CODE_FIXES_ENABLED`): a fix run failed, or the hourly check could not handle an open fix. Fix failures do not go to the dead-letter queue | Automatic, e-mail via `ALERT_EMAILS` |
 | Tune noisy or flapping alarms | Monthly |
 | Review IAM roles and EKS access | Quarterly |
 | Update AGENTS.md and skills | On change, through pull requests |
@@ -427,7 +450,10 @@ make destroy
 ```
 
 This deletes the Agent Space with its investigations, plus everything else in the main
-stack. The bootstrap stack (state bucket, boundaries, CI roles) stays. Its state is in the
+stack, and first what the crew room made itself: its agents' Agent Spaces, its Slack
+topics and its Amazon Q channel configurations. Anything whose tags it cannot read is
+listed before the confirmation and left in place, for the operator to remove by hand.
+The bootstrap stack (state bucket, boundaries, CI roles) stays. Its state is in the
 bucket under `bootstrap/<prefix>.tfstate`; destroy it with Terraform from
 `terraform/bootstrap` before emptying the bucket. An account-level GitHub App registration
 is removed in the console.
