@@ -197,7 +197,7 @@ variable "usage_limit_alert_percent" {
   description = "Alert when any usage type reaches this percent of the account's monthly limit."
   default     = 80
   validation {
-    condition     = var.usage_limit_alert_percent > 0 && var.usage_limit_alert_percent <= 100
+    condition     = var.usage_limit_alert_percent >= 1 && var.usage_limit_alert_percent <= 100
     error_message = "usage_limit_alert_percent must be between 1 and 100."
   }
 }
