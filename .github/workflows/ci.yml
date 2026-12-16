@@ -28,6 +28,8 @@ jobs:
           if [ -f project.env ]; then python3 scripts/config.py validate; else echo "project.env not created yet, using the example"; fi
       - name: make test
         run: make test
+      - name: Lint the workflows, the starter's included (actionlint, shellcheck)
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color .github/workflows/*.yml starter/.github/workflows/*.yml
 
   plan:
     name: Terraform plan (read-only role)

@@ -40,10 +40,12 @@ jobs:
             exit 0
           fi
           python3 scripts/config.py validate
-          echo "configured=true" >> "$GITHUB_OUTPUT"
-          echo "environment=$(python3 scripts/config.py get ENVIRONMENT)" >> "$GITHUB_OUTPUT"
-          echo "region=$(python3 scripts/config.py get AWS_REGION)" >> "$GITHUB_OUTPUT"
-          echo "branch=$(python3 scripts/config.py get DEPLOY_GITHUB_BRANCH)" >> "$GITHUB_OUTPUT"
+          {
+            echo "configured=true"
+            echo "environment=$(python3 scripts/config.py get ENVIRONMENT)"
+            echo "region=$(python3 scripts/config.py get AWS_REGION)"
+            echo "branch=$(python3 scripts/config.py get DEPLOY_GITHUB_BRANCH)"
+          } >> "$GITHUB_OUTPUT"
 
   deploy:
     name: Deploy AWS DevOps Agent
