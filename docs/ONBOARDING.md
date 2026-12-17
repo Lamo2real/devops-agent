@@ -1,4 +1,8 @@
-# Customer onboarding
+# Customer onboarding: the reference
+
+**Setting up for the first time? Follow [START-HERE.md](START-HERE.md) instead.** It walks
+through every step in order, in plain words. This page has the details behind each step
+and the extras (Slack, GitHub Actions failures, code fixes, upgrades).
 
 Everything runs in the customer's own AWS account and GitHub organization. This guide
 lists who does what, in order. Plan about one hour with the customer's AWS administrator

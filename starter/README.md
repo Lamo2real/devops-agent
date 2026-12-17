@@ -18,8 +18,11 @@ scripts/release.py          downloads and verifies releases, opens upgrade pull 
 
 ## Set up
 
-The full onboarding (who does what, the checklist) is in `docs/ONBOARDING.md` of the
-release (`.release/docs/ONBOARDING.md` after `make fetch`). In short:
+**Follow the step-by-step guide:**
+[START-HERE.md](https://github.com/Lamo2real/devops-agent/blob/main/docs/START-HERE.md)
+(also in `.release/docs/START-HERE.md` after `make fetch`). Every step says what to do,
+what you should see, and what to do if you don't. The reference behind it is
+`docs/ONBOARDING.md`. In short:
 
 1. Create a **private** repository from this starter (the starter archive attached to
    every release already pins that release in `VERSION`).

@@ -55,6 +55,7 @@ BUNDLE_FILES = (
     "requirements-dev.txt",
     "src/requirements.txt",
     "docs/ONBOARDING.md",
+    "docs/START-HERE.md",
 )
 # The bootstrap stack: what the AWS administrator applies with `make bootstrap`,
 # and the code that renders its inputs (config.py, run on BOOTSTRAP_VARIANTS).

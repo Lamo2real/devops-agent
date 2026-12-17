@@ -42,3 +42,19 @@ if [[ -z "${AUTO_APPROVE:-}" ]]; then
 fi
 "${TF[@]}" apply -input=false "$BUILD/main.tfplan"
 "${TF[@]}" output
+
+# In GitHub Actions, put the addresses people need at the top of the run's page,
+# so nobody has to read the log to find the crew room.
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  out() { "${TF[@]}" output -raw "$1" 2>/dev/null || true; }
+  crew="$(out crew_url)"
+  console="$(out agent_space_console_url)"
+  alarm="$(out smoke_test_alarm_name)"
+  {
+    echo "## Deployed"
+    echo
+    if [[ -n "$crew" ]]; then echo "- **Crew room:** $crew (send this address to the people in CREW_ADMIN_EMAILS)"; fi
+    if [[ -n "$console" ]]; then echo "- **Agent Space in the AWS console:** $console"; fi
+    if [[ -n "$alarm" ]]; then echo "- **Test alarm:** $alarm (make smoke-test sets it off once)"; fi
+  } >> "$GITHUB_STEP_SUMMARY"
+fi

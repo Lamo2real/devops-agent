@@ -5,6 +5,9 @@ in a customer's own AWS account. You configure one file (`project.env`) and depl
 one command or from GitHub Actions through OIDC. There are no servers: only managed AWS services,
 small Python Lambda functions and Terraform.
 
+**Setting it up for a customer?** Follow [docs/START-HERE.md](docs/START-HERE.md): every
+step in order, with what you should see and what to do if you don't.
+
 It follows the pilot design: **investigate first** (read only), symptom alarms start
 investigations, code fixes go through Git, and data and inference stay in the EU.
 
