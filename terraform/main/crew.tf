@@ -90,7 +90,7 @@ resource "aws_cognito_user_pool" "crew" {
     allow_admin_create_user_only = true
     invite_message_template {
       email_subject = "Your crew room account (${local.name_prefix})"
-      email_message = "You have been added to the ${local.name_prefix} crew room. User name: {username}  Temporary password: {####}  The app address is in the deploy output (crew_url)."
+      email_message = "You have been added to the ${local.name_prefix} crew room. User name: {username}  Temporary password: {####}  Ask whoever set up the crew room for its address (it is at the top of every green deploy run in GitHub Actions). Sign in there with this e-mail address and the temporary password, then choose your own password and scan the picture with an authenticator app."
       sms_message   = "Crew room user {username}, temporary password {####}"
     }
   }

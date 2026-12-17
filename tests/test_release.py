@@ -51,6 +51,7 @@ def make_source(
         "src/requirements.txt": "boto3\n",
         "src/devops_agent_lambdas/app.py": "code\n",
         "docs/ONBOARDING.md": "onboarding\n",
+        "docs/START-HERE.md": "start here\n",
         "docs/design/x.html": "design\n",
         "scripts/bootstrap.sh": "#!/bin/bash\n",
         "scripts/deploy.sh": "#!/bin/bash\n",
@@ -159,7 +160,7 @@ def test_bundle_has_terraform_scripts_skills_but_no_tests_or_source(tmp_path):
     assert "terraform/bootstrap/main.tf" in paths
     assert "scripts/deploy.sh" in paths
     assert "knowledge/skills/disk-space/SKILL.md" in paths
-    assert "src/requirements.txt" in paths and "docs/ONBOARDING.md" in paths
+    assert "src/requirements.txt" in paths and "docs/ONBOARDING.md" in paths and "docs/START-HERE.md" in paths
     for absent in (
         "terraform/main/tests/main.tftest.hcl",
         "tests/test_x.py",
