@@ -231,7 +231,7 @@ def build(
     if bootstrap_changed:
         notes += [
             "**Needs the bootstrap re-run.** This release changes the bootstrap stack. The AWS",
-            "administrator runs `make bootstrap` (docs/ONBOARDING.md) before the upgrade is",
+            "administrator runs `make bootstrap` (docs/START-HERE.md, Part 13) before the upgrade is",
             "merged. Upgrade pull requests for this release never auto-merge.",
             "",
         ]

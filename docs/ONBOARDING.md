@@ -360,14 +360,15 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | --- | --- | --- |
 | Crew room | `CREW_ENABLED=true` (DynamoDB table, Cognito sign-in, agent management) | v1.0.0 |
 | Full-disk fix | `DISK_REMEDIATION_ENABLED=true` (SSM documents, snapshot and resize of tagged volumes) | v1.0.0 |
-| Alarms per project | Finding which repository an alarm belongs to (tag lookups) | Not released yet |
-| Owner messages in Slack | `SLACK_TEAM_ID` (SNS topics and Amazon Q channel configurations) | Not released yet |
-| Code fixes | `CODE_FIXES_ENABLED=true` (the secret for the GitHub App key) | Not released yet |
-| Crew room on CloudFront | `CREW_CDN_ENABLED=true` (a CloudFront distribution tagged `devops-agent-crew=<prefix>`) | Not released yet |
-| GitHub Actions failures | Crew room on (the webhook secrets the app keeps in Secrets Manager, `<prefix>-crew-*`) | Not released yet |
+| Alarms per project | Finding which repository an alarm belongs to (tag lookups) | v1.1.0 |
+| Owner messages in Slack | `SLACK_TEAM_ID` (SNS topics and Amazon Q channel configurations) | v1.1.0 |
+| Code fixes | `CODE_FIXES_ENABLED=true` (the secret for the GitHub App key) | v1.1.0 |
+| Crew room on CloudFront | `CREW_CDN_ENABLED=true` (a CloudFront distribution tagged `devops-agent-crew=<prefix>`) | v1.1.0 |
+| GitHub Actions failures | Crew room on (the webhook secrets the app keeps in Secrets Manager, `<prefix>-crew-*`) | v1.1.0 |
 
-A customer on a release can only turn on what that release has. The features marked *Not
-released yet* are on `main` and arrive with the next release.
+A customer on a release can only turn on what that release has. Customers upgrading from
+v1.0.0 to v1.1.0 run the bootstrap again before merging the upgrade (it is labelled
+`needs-bootstrap`).
 
 **Forgot it?** What already runs keeps working: the deploy fails with `AccessDenied`
 (for example on `cognito-idp:CreateUserPool` or `ssm:CreateDocument`) while creating the
