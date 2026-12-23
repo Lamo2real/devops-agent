@@ -1,11 +1,14 @@
 """scripts/destroy.sh, github_setup.sh and bootstrap.sh, run for real against
 stub aws, terraform and gh commands that record every call."""
 
+import http.server
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -275,3 +278,55 @@ def test_scripts_refuse_credentials_for_another_account(bootstrap):
     assert run.returncode != 0 and "credentials are for account 999999999999" in run.stderr
     assert not bootstrap.commands("terraform")
 
+
+
+# --- check_live.sh -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def crew_site():
+    """A web server that answers like the crew room; change `answers` to break it."""
+    answers = {
+        "/": (200, "<title>Crew Room</title>"),
+        "/app.js": (200, "export {}"),
+        "/api/config": (200, '{"clientId": "abc"}'),
+        "/api/board": (401, "{}"),
+    }
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            status, text = answers.get(self.path, (404, ""))
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(text.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/", answers
+    server.shutdown()
+
+
+def check_live(url: str) -> subprocess.CompletedProcess:
+    return subprocess.run([ROOT / "scripts" / "check_live.sh", url], capture_output=True, text=True,
+                          env={**os.environ, "CHECK_LIVE_SECONDS": "0"}, timeout=60)
+
+
+def test_live_check_passes_a_working_crew_room(crew_site):
+    run = check_live(crew_site[0])
+    assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.parametrize("path, answer", [
+    ("/", (502, "Internal Server Error")),
+    ("/", (200, "another page")),
+    ("/app.js", (404, "")),
+    ("/api/config", (200, "{}")),
+    ("/api/board", (200, "{}")),  # data open to anyone
+])
+def test_live_check_fails_on_a_broken_or_open_crew_room(crew_site, path, answer):
+    crew_site[1][path] = answer
+    run = check_live(crew_site[0])
+    assert run.returncode == 1 and f"{path} answered {answer[0]}" in run.stderr

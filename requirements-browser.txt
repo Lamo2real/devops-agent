@@ -1,0 +1,4 @@
+# Browser tests (tests/browser), run with `make test-browser`. They use the Chrome
+# that is already installed.
+-r requirements-dev.txt
+playwright==1.66.1
