@@ -322,17 +322,26 @@ def test_a_swipe_that_starts_on_an_agent_scrolls_the_page(page):
     page.evaluate("""async () => {
         scrollTo(0, 0);
         window.seen = [];
-        for (const type of ["pointerdown", "pointercancel", "touchend", "scroll"]) addEventListener(type, () => seen.push(type), true);
+        for (const type of ["pointerdown", "pointermove", "touchmove", "pointercancel", "touchend", "scroll"]) addEventListener(type, () => seen.push(type), true);
         for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
     }""")
     box = card(page).bounding_box()
     client = page.context.new_cdp_session(page)
-    client.send("Input.synthesizeScrollGesture", {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2,
-                                                  "yDistance": -200, "gestureSourceType": "touch"})
+    # Every movement by hand, so a failure can tell "no movement arrived" from "the page refused to scroll".
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    client.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+    for step in range(1, 11):
+        client.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y - 20 * step}]})
+    client.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
     try:
         page.wait_for_function("scrollY > 100", timeout=3000)
     except PlaywrightError:
-        pytest.fail(f"the swipe did not scroll the page: scrollY {page.evaluate('scrollY')}, events {page.evaluate('seen')}")
+        why = page.evaluate("""([x, y]) => {
+            const under = []; for (let el = document.elementFromPoint(x, y); el; el = el.parentElement)
+                under.push([el.tagName, el.getAttribute("class"), getComputedStyle(el).touchAction, getComputedStyle(el).overflowY].join(" "));
+            return { seen, under, scrollY, page: document.documentElement.scrollHeight, window: innerHeight, browser: navigator.userAgent };
+        }""", [x, y])
+        pytest.fail(f"the swipe did not scroll the page: {why}")
     expect(page.locator(".sheet")).to_have_count(0)
     expect(page.get_by_text("Tap an agent, then press Send here", exact=False)).to_be_visible()
     expect(page.get_by_text("Drag", exact=False)).to_have_count(0)
