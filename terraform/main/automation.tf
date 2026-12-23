@@ -117,7 +117,7 @@ resource "aws_iam_role" "alarm_trigger" {
 data "aws_iam_policy_document" "alarm_trigger" {
   statement {
     sid       = "StartInvestigations"
-    actions   = ["aidevops:CreateBacklogTask", "aidevops:ListBacklogTasks"]
+    actions   = ["aidevops:CreateBacklogTask", "aidevops:ListBacklogTasks", "aidevops:GetBacklogTask"]
     resources = [local.agentspace_arn]
   }
   # Crew room on: an alarm goes to the agent on its project's repository, in that
@@ -126,7 +126,7 @@ data "aws_iam_policy_document" "alarm_trigger" {
     for_each = var.crew_enabled ? [1] : []
     content {
       sid       = "StartInvestigationsForCrewAgents"
-      actions   = ["aidevops:CreateBacklogTask", "aidevops:ListBacklogTasks"]
+      actions   = ["aidevops:CreateBacklogTask", "aidevops:ListBacklogTasks", "aidevops:GetBacklogTask"]
       resources = ["arn:${local.partition}:aidevops:${var.aws_region}:${local.account_id}:agentspace/*"]
       condition {
         test     = "StringEquals"
@@ -168,7 +168,7 @@ data "aws_iam_policy_document" "alarm_trigger" {
     for_each = var.code_fixes_enabled ? [1] : []
     content {
       sid       = "RememberIncidents"
-      actions   = ["dynamodb:PutItem"]
+      actions   = ["dynamodb:PutItem", "dynamodb:UpdateItem"]
       resources = [aws_dynamodb_table.crew[0].arn]
     }
   }
@@ -199,8 +199,9 @@ resource "aws_lambda_function" "alarm_trigger" {
   handler          = "devops_agent_lambdas.alarm_trigger.handler"
   filename         = data.archive_file.lambda.output_path
   source_code_hash = data.archive_file.lambda.output_base64sha256
-  timeout          = 30
-  memory_size      = 256
+  # Long enough for the project lookup to give up during an AWS outage and still start the investigation.
+  timeout     = 300
+  memory_size = 256
   # Optional cap (needs an account concurrency quota of at least 10 + value).
   reserved_concurrent_executions = var.alarm_trigger_reserved_concurrency
 
@@ -482,6 +483,23 @@ resource "aws_cloudwatch_metric_alarm" "alarm_trigger_errors" {
   namespace           = "AWS/Lambda"
   metric_name         = "Errors"
   dimensions          = { FunctionName = aws_lambda_function.alarm_trigger.function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+# The run itself succeeds then, so the errors alarm above stays quiet (alarm_trigger.py, routing_failed).
+resource "aws_cloudwatch_metric_alarm" "routing_failures" {
+  count               = var.crew_enabled ? 1 : 0
+  alarm_name          = "${local.name_prefix}-routing-failures"
+  alarm_description   = "An alarm could not be given to the agent on its project, so the main Agent Space got it. See the logs of ${aws_lambda_function.alarm_trigger.function_name}."
+  namespace           = "DevOpsAgent/Alarms"
+  metric_name         = "RoutingFailures"
+  dimensions          = { Deployment = local.name_prefix }
   statistic           = "Sum"
   period              = 300
   evaluation_periods  = 1

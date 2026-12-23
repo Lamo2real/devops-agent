@@ -76,6 +76,9 @@ NUMBER = re.compile(r'^("?)([1-9]\d{0,8})\1$')  # plain or quoted whole number, 
 SETTING = re.compile(r'^(?P<indent>[ \t]*)(?P<key>[a-z_][a-z0-9_]*)(?P<eq>[ \t]*=[ \t]*)'
                      r'(?P<value>(?:(?!//)[^#\n])*?)(?P<tail>[ \t]*(#.*|//.*)?)$')
 RESOURCE = re.compile(r'^resource\s+"([a-z0-9_]+)"\s+"[^"]*"\s*\{$')
+# The settings that size the disk behind an alarm on a server.
+DISK_SIZES = {("aws_ebs_volume", "size"), ("aws_instance", "root_block_device.volume_size"),
+              ("aws_instance", "ebs_block_device.volume_size")}
 NESTED = re.compile(r'^([a-z_][a-z0-9_]*)\s*\{$')
 HAND_FIX = ["Read the change the agent suggests in the investigation and make it by hand."]
 
@@ -93,7 +96,7 @@ def client(name: str) -> Any:
     if name not in _CLIENTS:
         if name == "chat":  # one chat turn streams the agent's whole answer
             # One try, well inside the Lambda's 15 minutes; a late answer is left for the hourly sweep.
-            cfg = Config(retries={"mode": "standard", "max_attempts": 1}, connect_timeout=10, read_timeout=540)
+            cfg = Config(retries={"mode": "standard", "total_max_attempts": 1}, connect_timeout=10, read_timeout=540)
             _CLIENTS[name] = boto3.client("devops-agent", config=cfg)
         else:
             cfg = Config(retries={"mode": "adaptive", "max_attempts": 6}, connect_timeout=5, read_timeout=30)
@@ -177,7 +180,8 @@ def ask(space: str, text: str, execution: str = "") -> tuple[str, str]:
     return answer.text(), execution
 
 
-def request(incident: dict[str, Any], full_repo: str, branch: str, summary: str, cfg: dict[str, Any]) -> str:
+def request(incident: dict[str, Any], full_repo: str, branch: str, summary: str, cfg: dict[str, Any],
+            disk_gib: int = 0) -> str:
     fence = "=" * 12 + " INVESTIGATION " + incident["sk"][:40] + " " + "=" * 12
     return "\n".join([
         f"You investigated the alarm {incident['alarmName']} of the repository {full_repo} "
@@ -194,6 +198,8 @@ def request(incident: dict[str, Any], full_repo: str, branch: str, summary: str,
         "raised to at most 4 times. Keep the line exactly as it is except the value; add or remove no lines. "
         f"At most {cfg['max_files']} files. Anything else (code, thresholds, other files) is changed by a "
         "person: answer NEEDS_HUMAN with the change.",
+        *([f"- The disk behind this alarm is {disk_gib} GiB now, whatever the code says, and AWS cannot make it "
+           f"smaller. If you change its size, set at least {disk_gib}."] if disk_gib else []),
         "- Never touch permissions (IAM), secrets, the CI pipeline (.github), CODEOWNERS, or anything that "
         "deletes data or resources.",
         "- If no code change in this repository fixes it (a one-off spike, a problem elsewhere, a decision "
@@ -301,8 +307,9 @@ def structure(text: str) -> list[tuple[str, ...] | None]:
     return out
 
 
-def check_change(path: str, before: str, after: str, changes: list[str] | None = None) -> int:
-    """Every changed line must be one setting on SAFE_TO_RAISE, raised. Returns changed lines."""
+def check_change(path: str, before: str, after: str, changes: list[str] | None = None, disk_gib: int = 0) -> int:
+    """Every changed line must be one setting on SAFE_TO_RAISE, raised. Returns changed lines.
+    A disk may not be set smaller than it already is (disk_gib): that deploy would fail."""
     old, new = before.split("\n"), after.split("\n")
     where = structure(before)
     changed = 0
@@ -326,6 +333,10 @@ def check_change(path: str, before: str, after: str, changes: list[str] | None =
                             "automatically (onboarding guide, 'Code fixes').", HAND_FIX)
             a, b = was["value"].strip(), now["value"].strip()
             na, nb = NUMBER.match(a), NUMBER.match(b)
+            if nb and (blocks[0], setting) in DISK_SIZES and int(nb.group(2)) < disk_gib:
+                raise NoFix(f"the change in {path} sets {setting} to {b}, but the disk is already {disk_gib} GB and "
+                            "AWS cannot make a disk smaller, so the deploy would fail.",
+                            [f"Set {setting} to at least {disk_gib} in {path}."])
             if na and nb and na.group(1) == nb.group(1):
                 if not int(na.group(2)) < int(nb.group(2)) <= 4 * int(na.group(2)):
                     raise NoFix(f"the change in {path} sets {setting} from {a} to {b}. Only raising a value, "
@@ -344,7 +355,8 @@ def check_change(path: str, before: str, after: str, changes: list[str] | None =
     return changed
 
 
-def apply_edits(proposal: dict[str, Any], read: Any, cfg: dict[str, Any]) -> dict[str, tuple[str, str]]:
+def apply_edits(proposal: dict[str, Any], read: Any, cfg: dict[str, Any],
+                disk_gib: int = 0) -> dict[str, tuple[str, str]]:
     """{path: (new text, mode)} after checking every rule. read(path) -> (text, mode) | None."""
     files = proposal.get("files")
     if not isinstance(files, list) or not files:
@@ -380,7 +392,7 @@ def apply_edits(proposal: dict[str, Any], read: Any, cfg: dict[str, Any]) -> dic
             text = text.replace(find, replace, 1)
         texts[path] = text
     changes: list[str] = []
-    changed = sum(check_change(path, originals[path][0], texts[path], changes) for path in texts)
+    changed = sum(check_change(path, originals[path][0], texts[path], changes, disk_gib) for path in texts)
     proposal["_changes"] = changes
     if changed > cfg["max_lines"]:
         raise NoFix(f"the fix would change {changed} lines; the limit is {cfg['max_lines']}")
@@ -481,6 +493,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
                 raise NoFix("a fix for this alarm is already waiting to be merged.",
                             [f"Check and merge it: {pointer['openPrUrl']}"])
             incidents.set_alarm_state(incident["alarmArn"], {"openPrUrl": "", "openPrNumber": 0})
+        disk_gib = int(pointer.get("diskGib") or 0)
         tried = [int(t) for t in pointer.get("fixTimes", []) if int(t) > now - 7 * 24 * 3600]
         if len(tried) >= cfg["fixes_per_week"]:
             raise NoFix(f"we already made {len(tried)} fixes for this alarm this week and it came back, so a person "
@@ -495,7 +508,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
         branch, base_sha = repo.default_branch()
 
         started = time.monotonic()
-        answer, chat = ask(incident["agentSpaceId"], request(incident, full_repo, branch, summary, cfg))
+        answer, chat = ask(incident["agentSpaceId"], request(incident, full_repo, branch, summary, cfg, disk_gib))
         try:
             proposal = parse(answer)
         except ValueError:
@@ -527,7 +540,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
                     raise
                 raise NoFix(f"{exc}.") from None  # too large, not text
 
-        files = apply_edits(proposal, read, cfg)
+        files = apply_edits(proposal, read, cfg, disk_gib)
         stage = "propose"
         fix_branch = "devops-agent/fix-" + re.sub(r"[^A-Za-z0-9._-]", "-", task)[:60]
         title = quiet(proposal.get("title") or f"Fix {incident['alarmName']}")[:200]
@@ -614,9 +627,10 @@ def on_alarm_ok(event: dict[str, Any]) -> dict[str, Any]:
     if pull.get("state") == "closed":
         closed(incident, arn)
         return {"status": "closed"}
-    tell(incident, slack.NEEDS_YOU, "the alarm is back to normal for now, but the fix is not live yet.", [
-        f"*What was wrong:* {slack_text(incident.get('reason') or incident['alarmName'])}"],
-        [f"Check and merge the fix so it does not come back: {incident['prUrl']}"])
+    if incidents.remind(task):  # a flapping alarm comes back here every few minutes
+        tell(incident, slack.NEEDS_YOU, "the alarm is back to normal for now, but the fix is not live yet.", [
+            f"*What was wrong:* {slack_text(incident.get('reason') or incident['alarmName'])}"],
+            [f"Check and merge the fix so it does not come back: {incident['prUrl']}"])
     return {"status": "waiting-for-merge"}
 
 
@@ -629,10 +643,11 @@ def release(incident: dict[str, Any], arn: str, fields: dict[str, Any] | None = 
 def fixed(incident: dict[str, Any], arn: str) -> None:
     incidents.update(incident["sk"], {"state": incidents.FIXED})
     release(incident, arn)
-    tell(incident, slack.FIXED, "the fix is live and the alarm is back to normal.", [
+    # Whether the repository's pipeline finished is not known here, so it is not claimed.
+    tell(incident, slack.FIXED, "the fix is merged and the alarm is back to normal.", [
         f"*What was wrong:* {slack_text(incident.get('reason') or incident['alarmName'])}",
-        f"*What we did:* changed the code and it went live. <{incident['prUrl']}|See the change>",
-    ])
+        f"*What we did:* changed the code. <{incident['prUrl']}|See the change>",
+    ], ["Check that your pipeline finished putting it live."])
 
 
 def closed(incident: dict[str, Any], arn: str) -> None:
@@ -665,7 +680,7 @@ def follow_up(incident: dict[str, Any]) -> None:
         if alarm_is_ok(incident):
             fixed(incident, arn)
         elif incident["state"] == incidents.PR_OPEN:
-            # Live now; "Fixed" comes when the alarm is back to normal. A new firing may be fixed again.
+            # Merged; "Fixed" comes when the alarm is back to normal. A new firing may be fixed again.
             incidents.update(incident["sk"], {"state": incidents.MERGED})
             release(incident, arn, {"openPrUrl": "", "openPrNumber": 0})
     elif pull.get("state") == "closed":
@@ -700,6 +715,21 @@ def give_up(incident: dict[str, Any], reason: str, headline: str) -> None:
         ["Open the investigation in the AWS DevOps Agent web app and decide what to do."])
 
 
+def linked(incident: dict[str, Any], primary: dict[str, Any]) -> None:
+    """AWS joined this alarm to another one with the same cause: point the owner there."""
+    incidents.update(incident["sk"], {"state": incidents.NO_FIX, "reason": "joined to another investigation"})
+    headline = f"this has the same cause as the alarm {primary['alarmName']}, so they are handled together."
+    what = [f"*Alarm:* <{console_url(incident.get('region', ''), incident['alarmName'])}|{incident['alarmName']}>"]
+    if primary.get("prUrl"):
+        what.append(f"*The fix:* <{primary['prUrl']}|See the change>")
+    if primary["state"] in (incidents.NEEDS_YOU, incidents.NO_FIX):  # no fix came out of it: still the owner's turn
+        tell(incident, slack.NEEDS_YOU, headline, what,
+             [f"Follow the steps in the message about {primary['alarmName']}."])
+    else:
+        tell(incident, slack.WORKING, headline, what,
+             waiting=f"Follow it in the messages about {slack_text(primary['alarmName'])}.")
+
+
 def sweep_one(incident: dict[str, Any], now: int) -> int:
     if incident["state"] == incidents.INVESTIGATING and int(incident.get("createdAt", now)) > now - 1800:
         return 0
@@ -725,6 +755,10 @@ def sweep_one(incident: dict[str, Any], now: int) -> int:
         incidents.update(incident["sk"], {"unreadableSince": 0})
     status = task.get("status", "")
     if status == "LINKED":
+        primary = incidents.get(task["primaryTaskId"]) if task.get("primaryTaskId") else None
+        if primary:
+            linked(incident, primary)
+            return 0
         give_up(incident, "joined to another investigation",
                 "this alarm was joined to another investigation, so no separate fix was made.")
         return 0

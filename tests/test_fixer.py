@@ -3,6 +3,7 @@ AWS DevOps Agent, GitHub, Secrets Manager and the crew table are fakes; the
 request shapes for the agent are checked with botocore's Stubber in one test."""
 
 import json
+import time
 
 import boto3
 import pytest
@@ -34,6 +35,14 @@ class Store:
     def get(self, task_id):
         item = self.items.get(("INCIDENT", task_id))
         return dict(item) if item else None
+
+    def remind(self, task_id, now=None):
+        item = self.items[("INCIDENT", task_id)]
+        now = now or time.time()
+        if item.get("remindedAt", 0) > now - incidents.REMIND_SECONDS:
+            return False
+        item["remindedAt"] = now
+        return True
 
     def claim(self, task_id, stale_before, now=None):
         item = self.items[("INCIDENT", task_id)]
@@ -95,7 +104,7 @@ def proposal(**over):
 @pytest.fixture
 def world(monkeypatch):
     store = Store()
-    for name in ("record", "get", "claim", "update", "open_ones", "alarm_state", "set_alarm_state"):
+    for name in ("record", "get", "claim", "remind", "update", "open_ones", "alarm_state", "set_alarm_state"):
         monkeypatch.setattr(incidents, name, getattr(store, name))
     github = FakeGitHub({"terraform/disk.tf": DISK_TF})
     monkeypatch.setattr(fixer.github_app, "http", github)
@@ -245,6 +254,8 @@ def test_alarm_back_to_ok_after_the_merge_is_fixed(world, monkeypatch):
     assert fixer.handler(ok_event())["status"] == "fixed"
     msg = world["told"][0]
     assert msg["kind"] == "fixed" and "back to normal" in msg["headline"] and "pull/7" in msg["text"]
+    # Merged is all we know; the pipeline may have failed or be waiting for approval.
+    assert "live" not in msg["headline"] + msg["text"] and "pipeline finished" in msg["todo"][0]
     assert world["store"].get(TASK)["state"] == "FIXED" and world["store"].alarm_state(ARN)["openTask"] == ""
 
 
@@ -592,7 +603,9 @@ def test_an_incident_is_recorded_once(monkeypatch):
     with Stubber(table.meta.client) as stub:
         stub.add_client_error("put_item", "ConditionalCheckFailedException", "exists",
                               expected_params={"TableName": "acme-pilot-crew", "Item": stub_any(), "ConditionExpression": "attribute_not_exists(sk)"})
-        incidents.record("t", alarm, project)
+        assert incidents.record("t", alarm, project) is False
+        stub.add_response("put_item", {})
+        assert incidents.record("t", alarm, project) is True
 
 
 def stub_any():
@@ -701,3 +714,94 @@ def test_the_sweep_makes_one_fix_per_run(world):
                           {"repo": "orders-service", "agent": {"agentSpaceId": "space-pixel", "id": "a1", "name": "Pixel"}}, "exec-0")
     world["agent"].answers = [proposal(), proposal()]
     assert fixer.sweep()["handled"] == 1
+
+
+def test_a_flapping_alarm_reminds_once_a_day(world, monkeypatch):
+    fixer.handler(finished())
+    world["told"].clear()
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": False, "state": "open"})
+    for _ in range(5):
+        assert fixer.handler(ok_event())["status"] == "waiting-for-merge"
+    assert len(world["told"]) == 1
+    world["store"].items[("INCIDENT", TASK)]["remindedAt"] -= 25 * 3600
+    fixer.handler(ok_event())
+    assert len(world["told"]) == 2
+
+
+@pytest.fixture
+def linked(world):
+    world["store"].record("task-0", {"name": "symptom-orders-cpu", "arn": "arn:cpu", "region": "eu-north-1", "timestamp": "t"},
+                          {"repo": "orders-service", "agent": {"agentSpaceId": "space-pixel", "id": "a1", "name": "Pixel"}}, "exec-0")
+    world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "LINKED", "primaryTaskId": "task-0"}
+                                                    if kw["taskId"] == TASK else {"status": "IN_PROGRESS"}}
+    return world
+
+
+@pytest.mark.parametrize("primary,kind", [
+    ({"state": "INVESTIGATING"}, "working"),
+    ({"state": "PR_OPEN", "prUrl": "https://github.com/acme-ab/orders-service/pull/3"}, "working"),
+    ({"state": "NEEDS_YOU"}, "needs_you"),  # nothing fixed it: the owner still has to act
+])
+def test_a_linked_alarm_points_to_the_one_it_was_joined_to(linked, primary, kind):
+    linked["store"].items[("INCIDENT", "task-0")].update(primary)
+    fixer.sweep_one(linked["store"].get(TASK), now=10_000)
+    msg = linked["told"][0]
+    assert msg["kind"] == kind and "same cause as the alarm symptom-orders-cpu" in msg["headline"]
+    assert primary.get("prUrl", "") in msg["text"] and "symptom-orders-cpu" in msg["waiting"] + " ".join(msg["todo"])
+    assert linked["store"].get(TASK)["state"] == "NO_FIX"
+
+
+# --- a disk the disk fix already made bigger ------------------------------------------------------
+
+DISK_100 = '''resource "aws_ebs_volume" "data" {
+  size = 100
+  iops = 100
+}
+
+resource "aws_instance" "app" {
+  root_block_device {
+    volume_size = 100
+  }
+}
+'''
+
+
+@pytest.mark.parametrize("find,replace,status", [
+    ("  size = 100", "  size = 120", "no-fix"),
+    ("  size = 100", "  size = 150", "pr"),
+    ("  volume_size = 100", "  volume_size = 149", "no-fix"),
+    ("  iops = 100", "  iops = 120", "pr"),  # not a size
+])
+def test_a_fix_never_sets_a_disk_smaller_than_it_is(world, find, replace, status):
+    world["store"].set_alarm_state(ARN, {"diskGib": 150})
+    world["github"].files["terraform/disk.tf"] = DISK_100
+    world["agent"].answers = [proposal(files=[{"path": "terraform/disk.tf", "edits": [{"find": find, "replace": replace}]}])]
+    assert fixer.handler(finished())["status"] == status, world["told"]
+    assert "150 GiB now" in world["agent"].asked[0]
+    if status == "no-fix":
+        assert "already 150 GB" in world["told"][0]["headline"] and "at least 150" in world["told"][0]["todo"][0]
+
+
+def test_the_agent_is_asked_for_a_change_only_once(monkeypatch):
+    monkeypatch.setattr(fixer, "_CLIENTS", {})
+    assert fixer.client("chat").meta.config.retries["total_max_attempts"] == 1
+
+
+def test_alarm_records_are_updated_field_by_field(monkeypatch):
+    """The router, the fixer and the disk fix share the record: writing it whole would lose their fields."""
+    table = boto3.resource("dynamodb", region_name="eu-north-1").Table("acme-pilot-crew")
+    monkeypatch.setattr(incidents, "_TABLE", [table])
+    with Stubber(table.meta.client) as stub:
+        stub.add_response("update_item", {}, {
+            "TableName": "acme-pilot-crew", "Key": {"pk": "ALARM", "sk": ARN}, "UpdateExpression": "SET #f0 = :v0, #f1 = :v1",
+            "ExpressionAttributeNames": {"#f0": "diskGib", "#f1": "expires_at"},
+            "ExpressionAttributeValues": {":v0": 150, ":v1": 1000 + incidents.KEEP_SECONDS}})
+        incidents.set_alarm_state(ARN, {"diskGib": 150}, now=1000)
+        stub.add_response("update_item", {}, {
+            "TableName": "acme-pilot-crew", "Key": {"pk": "INCIDENT", "sk": "t"}, "UpdateExpression": "SET remindedAt = :now",
+            "ConditionExpression": "attribute_exists(sk) AND (attribute_not_exists(remindedAt) OR remindedAt <= :before)",
+            "ExpressionAttributeValues": {":now": 100_000, ":before": 100_000 - 86400}})
+        assert incidents.remind("t", now=100_000) is True
+        stub.add_client_error("update_item", "ConditionalCheckFailedException", "too soon")
+        assert incidents.remind("t", now=100_001) is False
+        stub.assert_no_pending_responses()

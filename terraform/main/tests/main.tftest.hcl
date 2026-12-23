@@ -357,6 +357,14 @@ run "crew_room" {
     condition     = length([for st in data.aws_iam_policy_document.alarm_trigger.statement : st if st.sid == "StartInvestigationsForCrewAgents" && one(st.condition).variable == "aws:ResourceTag/devops-agent-crew" && one(one(st.condition).values) == "acme-orders-pilot"]) == 1
     error_message = "The router may only start tasks in this crew's Agent Spaces."
   }
+  assert {
+    condition     = alltrue([for st in data.aws_iam_policy_document.alarm_trigger.statement : contains(st.actions, "aidevops:GetBacklogTask") if startswith(st.sid, "StartInvestigations")])
+    error_message = "The router must read the investigation another one was joined to."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.routing_failures[0].metric_name == "RoutingFailures" && aws_cloudwatch_metric_alarm.routing_failures[0].dimensions.Deployment == aws_lambda_function.alarm_trigger.environment[0].variables.NAME_PREFIX
+    error_message = "Operators hear when an alarm could not reach its project's agent."
+  }
 }
 
 run "crew_room_off_by_default" {
@@ -407,6 +415,19 @@ run "disk_remediation" {
   assert {
     condition     = strcontains(aws_cloudwatch_event_rule.disk[0].event_pattern, "disk_used_percent")
     error_message = "Only disk usage alarms start the remediation."
+  }
+  assert {
+    condition = alltrue([for line in ["part_bytes=", "part_end_bytes=", "last_partition=yes", "growpart=yes"] :
+    strcontains(aws_ssm_document.disk_report[0].content, line)])
+    error_message = "The report must say, before anything is resized, whether the server can use a bigger disk."
+  }
+  assert {
+    condition     = anytrue([for line in jsondecode(aws_ssm_document.disk_grow[0].content).mainSteps[0].inputs.runCommand : strcontains(line, "TMPDIR=") && strcontains(line, "growpart \"/dev/$PK\"")])
+    error_message = "growpart must keep its files in memory: a full root disk has no room for them."
+  }
+  assert {
+    condition     = aws_lambda_function.disk[0].environment[0].variables.CREW_TABLE_NAME == "" && length([for st in data.aws_iam_policy_document.disk[0].statement : st if st.sid == "RememberTheDiskSize"]) == 0
+    error_message = "Without the crew room the disk fix has no table to use."
   }
   assert {
     condition     = one(one(aws_lambda_function_event_invoke_config.disk[0].destination_config).on_failure).destination == aws_sns_topic.alerts.arn
@@ -526,6 +547,17 @@ run "code_fixes" {
     github_owner       = "acme-ab"
     github_service_id  = "svc-github"
     code_fixes_enabled = true
+
+    disk_remediation_enabled = true
+    first_contact_emails     = ["oncall@acme.se"]
+  }
+  assert {
+    condition     = aws_lambda_function.disk[0].environment[0].variables.CODE_FIXES_ENABLED == "true" && aws_lambda_function.disk[0].environment[0].variables.CREW_TABLE_NAME == aws_dynamodb_table.crew[0].name && one([for st in data.aws_iam_policy_document.disk[0].statement : st if st.sid == "RememberTheDiskSize"]).actions == toset(["dynamodb:UpdateItem"])
+    error_message = "The disk fix notes the disk's real size, also without Slack, so a code fix cannot propose a smaller one."
+  }
+  assert {
+    condition     = one([for st in data.aws_iam_policy_document.alarm_trigger.statement : st if st.sid == "RememberIncidents"]).actions == toset(["dynamodb:PutItem", "dynamodb:UpdateItem"])
+    error_message = "The alarm router notes when an alarm was last investigated."
   }
   assert {
     condition     = aws_iam_role.fixer[0].name == "acme-orders-pilot-fn-fixer" && aws_iam_role.fixer[0].permissions_boundary == "arn:aws:iam::123456789012:policy/acme-orders-pilot-lambda-boundary"
