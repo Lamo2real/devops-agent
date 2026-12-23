@@ -46,7 +46,9 @@ class Store:
             condition = condition & Key("sk").gt(after)
         elif since:
             condition = condition & Key("sk").gte(since)
-        kwargs: dict[str, Any] = {"KeyConditionExpression": condition, "ScanIndexForward": not newest_first}
+        # Consistent like get: callers read an item, then a list, and compare them.
+        kwargs: dict[str, Any] = {"KeyConditionExpression": condition, "ScanIndexForward": not newest_first,
+                                  "ConsistentRead": True}
         if limit:
             kwargs["Limit"] = limit
         items: list[dict[str, Any]] = []

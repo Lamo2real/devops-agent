@@ -413,7 +413,9 @@ the design system is described in [docs/design](docs/design/README.md).
   secret `<prefix>-crew-github-webhook` that the app makes (**Connect GitHub Actions**,
   above the projects). A run that ends in `failure`, `timed_out` or `startup_failure` on
   a repository with a started agent becomes an incident for that agent: priority high
-  on the default branch, medium elsewhere. Everything else is answered and ignored. A
+  on the default branch, medium elsewhere. Runs from a fork are ignored; the branch name and
+  commit message are cut to 200 characters and marked as data, not instructions.
+  Everything else is answered and ignored. A
   webhook problem never stops an agent from starting; its next **Save changes** tries
   again, which is also how an agent started before this release gets its webhook. Setup: [onboarding guide](docs/ONBOARDING.md#github-actions-failures).
 - **Adding a project** lists the owner's repositories from GitHub. Without code fixes
@@ -423,6 +425,9 @@ the design system is described in [docs/design](docs/design/README.md).
   the app reads GitHub with the key in `<prefix>-github-fixer`, asking the GitHub App for
   a token that can only read metadata, so private repositories are listed and added by
   name too. `GET /api/github/repos` answers `privateVisible` to say which one it is.
+  After a rename on GitHub: take the agent off the old name and save, remove the old
+  name, then add the new one and set its Slack channel again. The app refuses the same
+  repository under two names.
 - **Playbooks** are what an agent can do: the built-in ones in `knowledge/skills`
   (memory, CPU, restarts, latency and errors, databases, queues, failed releases,
   scaling, cost, backups, certificates, security findings, full disks, reviews and

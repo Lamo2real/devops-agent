@@ -80,8 +80,8 @@ class Crew:
         updated record; raises ApplyError (after saving progress) on failure.
 
         Every step is recorded as soon as it succeeds. Creates are idempotent
-        (client tokens for assets, a lookup for associations), so an apply cut
-        off between a create and its save does not create twice. Ids are
+        (client tokens for assets, a lookup for associations and AGENTS.md), so an
+        apply cut off between a create and its save does not create twice. Ids are
         forgotten only after their delete succeeded."""
         applied: dict[str, Any] = dict(agent.get("applied") or {})
         applied.setdefault("repos", {})
@@ -95,7 +95,7 @@ class Crew:
             self.store.set_fields("AGENT", agent["id"], {"applied": applied, **extra})
 
         def token(kind: str, name: str, digest: str) -> str:
-            # Stable while an apply is retried, new after a delete or a finished apply.
+            # Stable while a step is retried, new after changed orders, a delete or a finished apply.
             return f"crew-{agent['id']}-{applied.get('gen', 0)}-{kind}-{name}-{digest[:12]}"[:128]
 
         def retire(asset: str) -> None:
@@ -129,14 +129,11 @@ class Crew:
             orders = standing_orders(agent.get("orders", ""))
             orders_hash = hashlib.sha256(orders.encode()).hexdigest()
             if applied.get("ordersHash") != orders_hash:
-                old = applied.get("ordersAssetId")
-                applied["ordersAssetId"] = self._create_file_asset(
-                    space, "agents_md", {"agent_type": "GENERIC"}, "AGENTS.md", orders,
-                    token("orders", "agents", orders_hash))
+                applied["ordersAssetId"] = self._put_orders(
+                    space, applied.get("ordersAssetId"), orders, token("orders", "agents", orders_hash))
                 applied["ordersHash"] = orders_hash
+                applied["gen"] = applied.get("gen", 0) + 1
                 save()
-                if old:
-                    retire(old)
 
             wanted_skills = [s for s in agent.get("skills", []) if s in skills]
             for name in wanted_skills:
@@ -196,7 +193,10 @@ class Crew:
                     link["codeReview"] = review
                     save()
             for name in [r for r in applied["repos"] if r not in wanted_repos]:
-                self._disassociate(space, applied["repos"][name]["associationId"])
+                association = applied["repos"][name]["associationId"]
+                # A renamed repository keeps its association under the new name.
+                if not any(r != name and link["associationId"] == association for r, link in applied["repos"].items()):
+                    self._disassociate(space, association)
                 applied["repos"].pop(name)
                 save()
 
@@ -301,11 +301,19 @@ class Crew:
             self._disassociate(space, left)
         response = self.client.associate_service(agentSpaceId=space, serviceId=EVENT_CHANNEL,
                                                  configuration={"eventChannel": {}})
-        hook = response["webhook"]
+        association = response["association"]["associationId"]
+        hook = response.get("webhook") or {}
+        kind = hook.get("webhookType") or "hmac"
+        missing = [field for field in ("webhookUrl", "webhookSecret") if not hook.get(field)]
+        if missing or kind != "hmac":  # AWS promises none of these fields, and the relay signs with HMAC only
+            LOG.warning("agent %s: AWS gave no usable webhook (type %s, missing: %s)",
+                        agent.get("name"), kind, ", ".join(missing) or "nothing")
+            self._disassociate(space, association)
+            return
         prefix = self.env["NAME_PREFIX"]
         vault.save(self.secrets, vault.agent_webhook_name(prefix, agent["id"]), hook["webhookSecret"], {CREW_TAG: prefix})
-        applied["webhook"] = {"associationId": response["association"]["associationId"],
-                              "webhookId": hook["webhookId"], "url": hook["webhookUrl"]}
+        applied["webhook"] = {"associationId": association, "webhookId": hook.get("webhookId", ""),
+                              "url": hook["webhookUrl"]}
         save()
 
     def _slack_service(self) -> dict[str, str] | None:
@@ -367,6 +375,38 @@ class Crew:
         except ClientError as exc:
             if exc.response["Error"]["Code"] != "ResourceNotFoundException":
                 raise
+
+    def _put_orders(self, space: str, asset: str | None, text: str, client_token: str) -> str:
+        """Write the agent's AGENTS.md and return its asset id. AWS allows only one per
+        agent, so the one it has is updated; a new one is made only when there is none."""
+        if asset and self._update_file_asset(space, asset, "AGENTS.md", text, client_token):
+            return asset
+        left = self._find_orders(space)  # made by an apply that stopped before saving it
+        if left and self._update_file_asset(space, left, "AGENTS.md", text, client_token):
+            return left
+        return self._create_file_asset(space, "agents_md", {"agent_type": "GENERIC"}, "AGENTS.md", text, client_token)
+
+    def _find_orders(self, space: str) -> str | None:
+        kwargs: dict[str, Any] = {"agentSpaceId": space, "assetType": "agents_md"}
+        while True:
+            page = self.client.list_assets(**kwargs)
+            for asset in page["items"]:
+                if (asset.get("metadata") or {}).get("agent_type", "GENERIC") == "GENERIC":
+                    return asset["assetId"]
+            if not page.get("nextToken"):
+                return None
+            kwargs["nextToken"] = page["nextToken"]
+
+    def _update_file_asset(self, space: str, asset: str, path: str, text: str, client_token: str) -> bool:
+        """False when the asset is gone (deleted outside the app)."""
+        try:
+            self.client.update_asset(agentSpaceId=space, assetId=asset,
+                                     content={"file": {"path": path, "body": {"text": text}}}, clientToken=client_token)
+            return True
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ResourceNotFoundException":
+                raise
+            return False
 
     def _create_file_asset(self, space: str, kind: str, metadata: dict[str, Any], path: str, text: str,
                            client_token: str) -> str:
