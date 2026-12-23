@@ -9,8 +9,11 @@ root cause; this function only deals with the space.
 Steps:
 1. Find the EBS volume behind the mount path (read-only SSM document).
 2. Decide: grow only volumes tagged devops-agent-disk-auto-grow=true, within
-   DISK_MAX_GIB (or the volume's devops-agent-disk-max-gib tag), when AWS allows
-   a change (one modification per volume every 6 hours).
+   DISK_MAX_GIB (or the volume's devops-agent-disk-max-gib tag), when the server
+   can use the new space and AWS allows a change (the last one is completed, at
+   most four in 24 hours). A volume that is already bigger than its file system
+   is not resized again: only the file system step runs. When another run is
+   resizing the volume, this one waits for its result.
 3. Grow: snapshot first (a point-in-time copy, so nothing can be lost), then
    resize the volume in place (EBS Elastic Volumes: the data stays where it is,
    the instance keeps running), then grow the partition and file system
@@ -40,7 +43,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import projects, slack
+from . import incidents, projects, slack
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -58,7 +61,9 @@ MAX_GIB_BY_TYPE = {"standard": 1024}
 RESERVE_SECONDS = 45
 NEEDED_FOR_RESIZE_SECONDS = 600
 DEFAULT_MAX_GIB = 16384
-COOLDOWN = timedelta(hours=6)
+# A run lasts at most this long (the Lambda's timeout), so an older resize is nobody's work in progress.
+RUN_TIME = timedelta(minutes=15)
+GIB = 1024 ** 3
 
 _CLIENTS: dict[str, Any] = {}
 
@@ -82,7 +87,16 @@ def settings() -> dict[str, Any]:
 
 
 class Stop(Exception):
-    """Remediation cannot go on; the message tells the owner why."""
+    """Remediation cannot go on; the message tells the owner why, and todo what to do
+    when that is not simply "free up space or make the disk bigger"."""
+
+    def __init__(self, message: str, todo: list[str] | None = None):
+        super().__init__(message)
+        self.todo = todo or []
+
+
+class Busy(Exception):
+    """Another run is resizing this volume."""
 
 
 class Clock:
@@ -149,6 +163,37 @@ def check_layout(report: dict[str, str]) -> None:
         raise Stop(f"the file system is {fstype or 'unknown'}; only ext4 and XFS are grown automatically")
 
 
+def check_partition(report: dict[str, str]) -> None:
+    """Refuse, before anything is changed, a disk whose partition could not follow: it would be
+    made bigger, and paid for, at every alarm without helping."""
+    if report.get("layout") != "part":
+        return
+    if report.get("last_partition") != "yes":
+        raise Stop("the mount is not on the last partition of its disk, so it cannot use the space a bigger disk adds",
+                   ["Free up space on the server (old logs, caches, temporary files), or move the data to a disk of its own."])
+    if report.get("growpart") != "yes":
+        raise Stop("the server has no growpart, the tool that lets it use a bigger disk",
+                   ["Free up space on the server (old logs, caches, temporary files).",
+                    "Install growpart, so this can be fixed automatically next time: the package cloud-utils-growpart "
+                    "(Amazon Linux, Red Hat) or cloud-guest-utils (Ubuntu, Debian)."])
+
+
+def has_unused_space(report: dict[str, str], size_gib: int) -> bool:
+    """Is a disk of this size clearly bigger than what the file system uses of it? Every resize
+    adds at least 1 GiB, and a file system keeps up to about 5% of its partition for itself."""
+    try:
+        partition = size_gib * GIB
+        filesystem = int(report["size_kb"]) * 1024
+        if report.get("layout") == "part":
+            if partition - int(report["part_end_bytes"]) >= GIB:
+                return True
+            partition = int(report["part_bytes"])
+    except (KeyError, ValueError):
+        raise Stop("the server did not say how big the disk and its file system are") from None
+    gap = partition - filesystem
+    return gap >= GIB and gap > partition * 0.05
+
+
 # --- finding the volume -----------------------------------------------------------------
 
 def _base(device: str) -> str:
@@ -175,9 +220,15 @@ def tags_of(resource: dict[str, Any]) -> dict[str, str]:
     return {t["Key"]: t["Value"] for t in resource.get("Tags", [])}
 
 
+def in_progress(modifications: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return next((m for m in modifications if m.get("ModificationState") in ("modifying", "optimizing")), None)
+
+
 def decide(volume: dict[str, Any], modifications: list[dict[str, Any]], cfg: dict[str, Any],
-           now: datetime) -> tuple[str, int | str]:
-    """("grow", new size in GiB) or ("notify", why not)."""
+           now: datetime, unused: bool = False) -> tuple[str, int | str]:
+    """("grow", new size in GiB), ("finish", its size) when the volume is big enough already and
+    only the file system must follow (unused), ("wait", the size another run is making it), or
+    ("notify", why not)."""
     tags = tags_of(volume)
     size = int(volume["Size"])
     opt_in = tags.get(TAG_AUTO_GROW)
@@ -187,14 +238,16 @@ def decide(volume: dict[str, Any], modifications: list[dict[str, Any]], cfg: dic
         return "notify", f"the volume is tagged {TAG_AUTO_GROW}={opt_in!r}; the value must be exactly true"
     if volume.get("State") != "in-use":
         return "notify", f"the volume is {volume.get('State')}"
-    for mod in modifications:
-        state = mod.get("ModificationState")
-        if state in ("modifying", "optimizing"):
-            return "notify", f"the volume is already being resized ({state})"
-        started = mod.get("StartTime")
-        if isinstance(started, datetime) and now - started < COOLDOWN:
-            when = (started + COOLDOWN).strftime("%H:%M UTC")
-            return "notify", f"AWS allows one size change per volume every 6 hours; the next is possible after {when}"
+    mod = in_progress(modifications)
+    if mod:
+        started, target = mod.get("StartTime"), int(mod.get("TargetSize") or 0)
+        if isinstance(started, datetime) and now - started < RUN_TIME and target > int(mod.get("OriginalSize") or 0):
+            return "wait", target
+        if not unused or mod["ModificationState"] == "modifying":
+            return "notify", (f"AWS is still working on the last change of this volume ({mod['ModificationState']}). "
+                              "That can take hours, and it allows no new change until it is done")
+    if unused:
+        return "finish", size
     limit = min(cfg["max_gib"], MAX_GIB_BY_TYPE.get(volume.get("VolumeType", ""), DEFAULT_MAX_GIB))
     if TAG_MAX_GIB in tags:
         try:
@@ -254,6 +307,15 @@ def run_document(document: str, instance: str, path: str, wait_seconds: float) -
     return result
 
 
+def modifications_of(volume_id: str) -> list[dict[str, Any]]:
+    try:
+        return client("ec2").describe_volumes_modifications(VolumeIds=[volume_id])["VolumesModifications"]
+    except ClientError as exc:  # never modified: some regions answer "not found"
+        if "NotFound" not in exc.response["Error"]["Code"]:
+            raise
+        return []
+
+
 # --- growing --------------------------------------------------------------------------------
 
 def grow(alarm: dict[str, Any], volume: dict[str, Any], target: int, report: dict[str, str],
@@ -287,8 +349,12 @@ def grow(alarm: dict[str, Any], volume: dict[str, Any], target: int, report: dic
     try:
         ec2.modify_volume(VolumeId=vid, Size=target)
     except ClientError as exc:
-        if exc.response["Error"]["Code"] in ("IncorrectModificationState", "VolumeModificationRateExceeded"):
-            raise Stop("the volume is already being resized (another alarm or run got there first)") from exc
+        code = exc.response["Error"]["Code"]
+        if code == "IncorrectModificationState" or (
+                code == "VolumeModificationRateExceeded" and in_progress(modifications_of(vid))):
+            raise Busy from exc
+        if code == "VolumeModificationRateExceeded":  # AWS's message says when the next change is possible
+            raise Stop(f"AWS allows no new size change of this volume yet. {exc.response['Error'].get('Message', '')}".strip()) from exc
         raise
     progress["resized_to"] = target
 
@@ -304,6 +370,15 @@ def grow(alarm: dict[str, Any], volume: dict[str, Any], target: int, report: dic
         return state in ("optimizing", "completed")
 
     wait_until(resized, min(420, clock.left() - 120), f"{vid} to reach {target} GiB")
+    after = grow_file_system(alarm, report, cfg, clock)
+    progress["fs_grown"] = True
+    snaps = ec2.describe_snapshots(SnapshotIds=[snapshot])["Snapshots"]
+    progress["snapshot_state"] = snaps[0]["State"] if snaps else "unknown"
+    return after
+
+
+def grow_file_system(alarm: dict[str, Any], report: dict[str, str], cfg: dict[str, Any], clock: Clock) -> dict[str, str]:
+    """Let the partition and file system use the whole disk."""
     after = run_document(cfg["grow_document"], alarm["instance"], alarm["path"], wait_seconds=min(180, clock.left()))
     try:
         grew = int(after.get("size_kb", 0)) > int(report.get("size_kb", 0))
@@ -311,10 +386,33 @@ def grow(alarm: dict[str, Any], volume: dict[str, Any], target: int, report: dic
         grew = False
     if not grew:
         raise Stop("the partition or file system did not grow (is it the last partition on the disk?)")
-    progress["fs_grown"] = True
-    snaps = ec2.describe_snapshots(SnapshotIds=[snapshot])["Snapshots"]
-    progress["snapshot_state"] = snaps[0]["State"] if snaps else "unknown"
     return after
+
+
+def wait_for_other_run(alarm: dict[str, Any], volume_id: str, report: dict[str, str], cfg: dict[str, Any],
+                       clock: Clock) -> int:
+    """The new size, once the server uses it; the other run tells the owner. Only looks, because the
+    other run may be growing the file system right now. Stop when the disk still needs someone."""
+    for _ in range(20):
+        mods = modifications_of(volume_id)
+        target, before = (int(mods[0].get(k) or 0) for k in ("TargetSize", "OriginalSize")) if mods else (0, 0)
+        if target and not has_unused_space(report, target):
+            if int(report.get("used_kb") or 0) * 1024 > before * GIB:  # more data than the old disk could hold
+                raise Stop("the disk was made bigger a few minutes ago and is filling up again. AWS allows no new "
+                           "change until it is done with the last one",
+                           ["Free up space on the server (old logs, caches, temporary files) and check what fills the disk."])
+            return target
+        if clock.left() < 60:
+            break
+        time.sleep(20)
+        try:
+            report = {**report, **run_document(cfg["report_document"], alarm["instance"], alarm["path"],
+                                               wait_seconds=min(90, clock.left()))}
+        except Stop as exc:
+            LOG.info("could not look at the disk, trying again: %s", exc)
+    raise Stop("the disk was already being made bigger, by another alarm or by someone else, but the server "
+               "does not use the new space yet",
+               ["Check the disk on the server. If it is still full, free up space (old logs, caches, temporary files)."])
 
 
 # --- notifying -----------------------------------------------------------------------------
@@ -406,8 +504,51 @@ def finish_commands(alarm: dict[str, Any], report: dict[str, str]) -> list[str]:
     """What is left on the server when the volume was resized but the file system step did not finish."""
     fs = report.get("fstype", "")
     tool = f"xfs_growfs -d {alarm['path']}" if fs == "xfs" else f"resize2fs {report.get('source', '<device>')}"
-    commands = [f"sudo growpart /dev/{report.get('disk', '<disk>')} <partition number>"] if report.get("layout") == "part" else []
+    # growpart keeps its own files in memory: a full disk has no room for them.
+    commands = [f"sudo env TMPDIR=/dev/shm growpart /dev/{report.get('disk', '<disk>')} <partition number>"] if report.get("layout") == "part" else []
     return [*commands, f"sudo {tool}"]
+
+
+def remember_size(alarm: dict[str, Any], gib: int) -> None:
+    """Code fixes on: the fixer may not propose a disk smaller than it really is."""
+    if os.environ.get("CODE_FIXES_ENABLED") != "true" or not os.environ.get("CREW_TABLE_NAME") or not alarm.get("arn"):
+        return
+    try:
+        incidents.set_alarm_state(alarm["arn"], {"diskGib": gib})
+    except Exception:  # noqa: BLE001 - only guards a later code fix; the disk comes first
+        LOG.warning("could not note the disk size of %s", alarm["name"], exc_info=True)
+
+
+def finish(alarm: dict[str, Any], repo: str, owner: str, volume: dict[str, Any], report: dict[str, str],
+           cfg: dict[str, Any], clock: Clock, where: str) -> dict[str, Any]:
+    """The volume is already bigger than its file system: only that step is left, so nothing is
+    bought or copied again. A Stop here tells the owner as usual."""
+    size = volume["Size"]
+    try:
+        after = grow_file_system(alarm, report, cfg, clock)
+    except Stop as exc:
+        raise Stop(f"the disk is already {size} GB, but the server does not use all of it, and the step that fixes "
+                   f"that failed. {exc}",
+                   ["Finish on the server: " + ", then ".join(f"`{c}`" for c in finish_commands(alarm, report))]) from exc
+    tell_slack(alarm, repo, slack.FIXED, f"the disk on server {alarm['instance']} was almost full, and now has more space.", [
+        f"*What was wrong:* the disk at {alarm['path']} was almost full.",
+        f"*What we did:* the disk was already {size} GB, but the server used only a part of it. Now it uses all of it. "
+        "Nothing was moved or deleted.",
+        *([f"*Now:* {after['used_pct']} full."] if after.get("used_pct") else []),
+    ], [size_in_code(f"{size} GB")])
+    try:
+        notify(cfg, owner, f"Disk grown on {where}", [
+            "The disk was running out of space. The volume was already bigger than its file system, so the agent only "
+            "grew the file system; no data was moved or deleted.", "",
+            *summary_lines(alarm, report, volume), "",
+            f"Now:       {after.get('used_pct', '?')} used of {_gib(after.get('size_kb', ''))}", "",
+            "What to do now:",
+            f"- {size_in_code(f'{size} GiB')}",
+            "- Check why the disk filled up. The AWS DevOps Agent investigation for this alarm looks into it.",
+        ])
+    except (ClientError, BotoCoreError):  # the disk is fixed; do not report it as failed
+        LOG.exception("could not e-mail the owner")
+    return {"action": "file-system-grown", "volume": volume["VolumeId"], "size": size}
 
 
 # --- entry point -------------------------------------------------------------------------------
@@ -443,17 +584,26 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
         volume = ec2.describe_volumes(VolumeIds=[volume_id])["Volumes"][0]
         owner = tags_of(volume).get(TAG_OWNER, owner)
         repo = tagged or tags_of(volume).get(project_tag, "") or repo
-        try:
-            mods = ec2.describe_volumes_modifications(VolumeIds=[volume_id])["VolumesModifications"]
-        except ClientError as exc:  # never modified: some regions answer "not found"
-            if "NotFound" not in exc.response["Error"]["Code"]:
-                raise
-            mods = []
-        action, value = decide(volume, mods, cfg, now)
+        remember_size(alarm, int(volume["Size"]))
+        unused = has_unused_space(report, int(volume["Size"]))
+        action, value = decide(volume, modifications_of(volume_id), cfg, now, unused)
         if action == "notify":
             raise Stop(str(value))
-
-        after = grow(alarm, volume, int(value), report, cfg, clock, progress)
+        if action != "wait":
+            check_partition(report)
+        if action == "finish":
+            return finish(alarm, repo, owner, volume, report, cfg, clock, where)
+        if action == "grow":
+            try:
+                after = grow(alarm, volume, int(value), report, cfg, clock, progress)
+            except Busy:
+                action = "wait"
+        if action == "wait":
+            size = wait_for_other_run(alarm, volume_id, report, cfg, clock)
+            remember_size(alarm, size)
+            LOG.info("another run grew %s (snapshot left by this one: %s)", volume_id, progress.get("snapshot", "none"))
+            return {"action": "grown-by-another-run", "volume": volume_id, "size": size}
+        remember_size(alarm, int(value))
         grown_message(alarm, repo, volume, int(value), progress, after)
         progress["told_slack"] = True
         snapshot_note = ("" if progress.get("snapshot_state") == "completed"
@@ -481,6 +631,8 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
             LOG.info("disk not grown: %s", exc)
         reason = str(exc)
         size = progress.get("resized_to", "?")
+        if progress.get("resized_to"):
+            remember_size(alarm, int(size))
         if progress.get("fs_grown"):
             # The fix worked; only something after it failed (snapshot check, or the e-mail
             # itself). Report it as grown and do not raise: a retry must not grow it again.
@@ -518,6 +670,7 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
                 size_in_code(f"{size} GB")])
         else:
             snap = f"A safety snapshot {progress['snapshot']} was taken; the volume itself was not changed." if progress.get("snapshot") else "Nothing was changed."
+            todo = getattr(exc, "todo", [])
             advice = []
             if volume is not None and TAG_AUTO_GROW not in tags_of(volume):
                 advice = [f"To let the agent grow this volume next time, tag it {TAG_AUTO_GROW}=true "
@@ -526,7 +679,8 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
                 "A disk is running out of space and the agent did not grow it automatically. " + snap, "",
                 f"{'Error' if failed else 'Why not'}:   {reason}", "",
                 *summary_lines(alarm, report, volume), "",
-                "What to do: free space (old logs, caches, temporary files) or grow the volume.",
+                *(["What to do:", *(f"- {step}" for step in todo)] if todo else
+                  ["What to do: free space (old logs, caches, temporary files) or grow the volume."]),
                 *advice,
                 "The AWS DevOps Agent investigation for this alarm looks into the cause.",
             ])
@@ -534,7 +688,7 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
                 f"*What is wrong:* the disk at {alarm['path'] or '?'} is {report.get('used_pct') or 'almost'} full.",
                 f"*Why we could not fix it:* {reason}",
                 *(["The agent on this repository is looking for the cause."] if has_agent(repo) else []),
-            ], ["Free up space on the server (old logs, caches, temporary files), or make the disk bigger.", *advice])
+            ], [*(todo or ["Free up space on the server (old logs, caches, temporary files), or make the disk bigger."]), *advice])
         if failed:
             raise
         return {"action": "resized" if progress.get("resized_to") else "notified", "reason": reason}

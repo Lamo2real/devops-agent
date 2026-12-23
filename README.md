@@ -182,11 +182,11 @@ repositories without a token, write entries as `name:id`
 | `DevOpsAgentRole-AgentSpace-<prefix>` | `aidevops.amazonaws.com`, only this account's Agent Spaces | `AIDevOpsAgentAccessPolicy` (read only) + create the Resource Explorer service-linked role | main |
 | `DevOpsAgentRole-WebappAdmin-<prefix>` | `aidevops.amazonaws.com` (AssumeRole, TagSession) | `AIDevOpsOperatorAppAccessPolicy` | main |
 | `DevOpsAgentRole-SecondaryAccount-<suffix>` | Exactly this Agent Space ARN | `AIDevOpsAgentAccessPolicy` | module, per extra account |
-| `<prefix>-fn-alarm-trigger` | Lambda | Create and list investigations in this Agent Space and, with the crew room on, in Agent Spaces tagged `devops-agent-crew=<prefix>`; read alarm and resource tags; read the crew table (and record incidents with code fixes on); publish to the owner channels; its dead-letter queue | main |
+| `<prefix>-fn-alarm-trigger` | Lambda | Create, list and read investigations in this Agent Space and, with the crew room on, in Agent Spaces tagged `devops-agent-crew=<prefix>`; read alarm and resource tags; read the crew table (and record incidents and alarm state with code fixes on); publish to the owner channels; its dead-letter queue | main |
 | `<prefix>-fn-usage-guard` | Lambda | `aidevops:GetAccountUsage`, `cloudwatch:PutMetricData` in its namespace | main |
 | `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; its DynamoDB table; Slack topics and channel configurations; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
 | `<prefix>-fn-slack` | Amazon Q Developer in chat | None: it only posts notifications | main, `SLACK_TEAM_ID` |
-| `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic and owner channels | main, `DISK_REMEDIATION_ENABLED` |
+| `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic and owner channels; with code fixes on, note the disk's real size in the crew table | main, `DISK_REMEDIATION_ENABLED` |
 | `<prefix>-fn-fixer` | Lambda | Read findings of and chat with crew agents only; the crew table; read the `<prefix>-github-fixer` secret; describe alarms; publish to the owner channels | main, `CODE_FIXES_ENABLED` |
 | `<prefix>-github-deploy` | GitHub OIDC, only jobs in the GitHub environment `ENVIRONMENT` of your fork (limited to `DEPLOY_GITHUB_BRANCH`) | Scoped deploy permissions, see below | bootstrap |
 | `<prefix>-github-plan` | GitHub OIDC, only pull requests of your fork | Read-only refresh of the stack's own resources, and settings (never conversations or findings) of the account's agents, CloudFront addresses, log groups and alarms; state lock | bootstrap |
@@ -312,11 +312,15 @@ alarm on the CloudWatch agent metric `disk_used_percent` (dimensions `InstanceId
 | The disk | What happens |
 | --- | --- |
 | EBS volume tagged `devops-agent-disk-auto-grow=true` | Snapshot first (point-in-time copy), then the volume grows in place by `DISK_GROW_PERCENT` (EBS Elastic Volumes: no data is moved, the server keeps running), then the partition and file system grow. The owner gets what was done, before and after. |
-| Not tagged (the value must be exactly `true`), at its cap (`DISK_MAX_GIB` or tag `devops-agent-disk-max-gib`), resized in the last 6 hours, LVM, RAID, encrypted, not EBS, not ext4/XFS, Windows, a metric-math alarm | Nothing is changed (checked before the snapshot). The owner gets a summary: how full, the largest folders, why it was not grown and what to do. |
-| Resized, but the partition or file system could not grow (for example not the last partition) | The owner is told the new volume size, the snapshot, and the two commands to finish by hand. |
+| Not tagged (the value must be exactly `true`), at its cap (`DISK_MAX_GIB` or tag `devops-agent-disk-max-gib`), last size change not finished yet, not on the last partition, no `growpart` on the server, LVM, RAID, encrypted, not EBS, not ext4/XFS, Windows, a metric-math alarm | Nothing is changed (checked before the snapshot). The owner gets a summary: how full, the largest folders, why it was not grown and what to do. |
+| Four size changes in 24 hours (AWS's limit) | AWS refuses the change after the snapshot was taken. The owner is told. |
+| Volume already bigger than its file system (an earlier last step failed) | No new snapshot or resize: only the partition and file system grow. |
+| Resized, but the partition or file system could not grow | The owner is told the new volume size, the snapshot, and the two commands to finish by hand. |
 
 In both cases the alarm also starts an AWS DevOps Agent investigation, which looks for
-what filled the disk (skill `disk-space`). Nothing is ever deleted or shrunk.
+what filled the disk (skill `disk-space`). Nothing is ever deleted or shrunk. Two alarms
+on one disk (for example at 80 % and 90 %): the second waits for the first and stays quiet
+if that fixed it.
 
 **After an automatic resize, update the disk size in Terraform** (`size` on the
 `aws_ebs_volume`, or `volume_size` in the server's block device), or the next deploy tries
@@ -330,7 +334,8 @@ give it in GiB, Slack in GB.
   If a run itself fails, the owners get only the plain message; the failure details go
   to `ALERT_EMAILS`.
 - **Needs on the servers:** the SSM agent online (Linux), and `growpart`
-  (cloud-utils) for partitioned disks; ext4 and XFS are supported.
+  for partitioned disks (package `cloud-utils-growpart` on Amazon Linux and Red Hat,
+  `cloud-guest-utils` on Ubuntu and Debian; checked before anything is resized); ext4 and XFS are supported.
 - **Guardrails:** volumes can only be resized and snapshotted when they carry the
   tag (enforced by IAM, not only by the code); the function can run only the
   project's two SSM documents (one read-only, one that only grows file systems); it
@@ -372,7 +377,9 @@ the design system is described in [docs/design](docs/design/README.md).
   `devops-agent-repo=<repository name>`. The one agent on that repository then
   investigates it in its own Agent Space. Any other alarm (outside every project, or on
   a repository without a deployed agent) goes to the main Agent Space when its name
-  matches `ALARM_NAME_PREFIXES`, and is ignored otherwise. What it watches is found from
+  matches `ALARM_NAME_PREFIXES`, and is ignored otherwise. An alarm with such a name
+  also goes there when its project cannot be looked up, or the project's agent space
+  refuses it, so it is never lost. What it watches is found from
   the metric's dimensions: server (`InstanceId`), Auto Scaling group, volume, database
   and Aurora cluster, function, table, queue, topic, bucket, ElastiCache cluster, state
   machine, HTTP or WebSocket API (`ApiId`), Kinesis stream (`StreamName`), OpenSearch
@@ -474,7 +481,9 @@ Only symptom alarms should start investigations: user impact (ALB 5xx, no health
 application errors, pods not ready), and flap-safe (several consecutive periods, one alarm
 per problem). Name them with the prefix, for example `symptom-orders-5xx`. In the lab a
 flapping alarm caused 7 to 12 extra incidents; the Lambda also skips a new investigation
-while one for the same alarm is open (`DEDUP_WINDOW_MINUTES`). Close investigations when
+while one for the same alarm is open (`DEDUP_WINDOW_MINUTES`). While a code fix for the
+alarm waits to be merged, no new one starts until 24 hours after the last, and the owner
+is reminded at most once a day. Close investigations when
 the incident is solved, so a new incident gets its own investigation.
 
 ## Operations
@@ -485,7 +494,8 @@ the incident is solved, so a new incident gets its own investigation.
 | Agent hours against budget (`<prefix>-investigation-hours` alarm) | Automatic, e-mail via `ALERT_EMAILS` |
 | Agent hours this month: investigations, evaluations and chats together, without pull request reviews (`<prefix>-agent-hours` alarm, `MONTHLY_AGENT_HOURS_ALERT`, 40 by default) | Automatic, e-mail via `ALERT_EMAILS` |
 | Any usage type at 80 % of the account's monthly limit; past 100 % the agent stops until next month or a raised quota (`<prefix>-usage-limit` alarm) | Automatic, e-mail via `ALERT_EMAILS` |
-| Dead-letter queue (`<prefix>-automation-failures` alarm) | Automatic |
+| Dead-letter queue (`<prefix>-automation-failures` alarm). To replay an alarm: read the message in the queue, fix the cause, and invoke the function again with the original event | Automatic |
+| An alarm that could not reach its project's agent went to the main Agent Space instead (`<prefix>-routing-failures` alarm, crew room on) | Automatic, e-mail via `ALERT_EMAILS` |
 | Code fixes (`<prefix>-fixer-errors` alarm, `CODE_FIXES_ENABLED`): a fix run failed, or the hourly check could not handle an open fix. Fix failures do not go to the dead-letter queue | Automatic, e-mail via `ALERT_EMAILS` |
 | Tune noisy or flapping alarms | Monthly |
 | Review IAM roles and EKS access | Quarterly |

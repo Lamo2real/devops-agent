@@ -3,8 +3,12 @@ real devops-agent API model, so a wrong parameter name or type fails here."""
 
 from datetime import datetime, timezone
 
+import json
+import time
+
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from botocore.stub import ANY, Stubber
 
 from devops_agent_lambdas import alarm_trigger as at
@@ -435,7 +439,7 @@ def test_missing_permission_is_loud(crew, monkeypatch):
     def denied(ResourceARN):
         raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": ""}}, "ListTagsForResource")
     monkeypatch.setattr(tags, "list_tags_for_resource", denied)
-    with pytest.raises(ClientError):
+    with pytest.raises(ClientError):  # nobody else can take this alarm: Lambda tries again
         at.handler(disk_event())
 
 
@@ -511,6 +515,7 @@ def test_code_fixes_remember_the_investigation_for_the_fixer(stub, crew, monkeyp
     from devops_agent_lambdas import incidents, slack
     kept = []
     monkeypatch.setenv("CODE_FIXES_ENABLED", "true")
+    monkeypatch.setattr(incidents, "alarm_state", lambda arn: {})
     monkeypatch.setattr(incidents, "record", lambda task, alarm, project, execution="": kept.append((task, alarm["name"], project["repo"])))
     monkeypatch.setattr(slack, "tell_owner", lambda *a, **k: True)
     tags, _ = crew
@@ -526,6 +531,7 @@ def test_a_failed_incident_record_never_stops_the_investigation(stub, crew, monk
     def boom(*a, **k):
         raise RuntimeError("table gone")
     monkeypatch.setenv("CODE_FIXES_ENABLED", "true")
+    monkeypatch.setattr(incidents, "alarm_state", lambda arn: {})
     monkeypatch.setattr(incidents, "record", boom)
     tags, _ = crew
     tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
@@ -539,3 +545,147 @@ def test_with_code_fixes_the_agent_is_asked_for_the_exact_change(monkeypatch):
     assert "file, current value, new value" in at.build_task(
         alarm, {"agent_space_id": "s", "association_id": "a", "priority": "HIGH"},
         {"repo": "orders-service", "how": "alarm tag", "agent": {"name": "Pixel"}})["description"]
+
+
+# --- an alarm is never lost on its way to an agent -------------------------------------------------
+
+def failures(capsys):
+    """RoutingFailures data points, as CloudWatch reads them from the log (embedded metric format)."""
+    found = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"_aws"' in line]
+    for line in found:
+        rule = line["_aws"]["CloudWatchMetrics"][0]
+        assert rule["Namespace"] == "DevOpsAgent/Alarms" and rule["Metrics"][0]["Name"] == "RoutingFailures"
+        assert all(name in line for name in rule["Dimensions"][0]) and isinstance(line["_aws"]["Timestamp"], int)
+    return sum(line["RoutingFailures"] for line in found)
+
+
+@pytest.mark.parametrize("code", ["AccessDeniedException", "ThrottlingException"])
+def test_a_symptom_alarm_goes_to_the_main_space_when_its_project_cannot_be_looked_up(stub, crew, monkeypatch, capsys, code):
+    tags, _ = crew
+
+    def denied(ResourceARN):
+        raise ClientError({"Error": {"Code": code, "Message": ""}}, "ListTagsForResource")
+    monkeypatch.setattr(tags, "list_tags_for_resource", denied)
+    expect_create_in(stub, "space-1", "assoc-1")
+    assert at.handler(event())["status"] == "created"
+    assert failures(capsys) == 1
+
+
+def expect_refused(stub, code):
+    stub.add_response("list_backlog_tasks", {"tasks": []},
+                      {"agentSpaceId": "space-pixel", "filter": ANY, "limit": 100, "sortField": "CREATED_AT", "order": "DESC"})
+    stub.add_client_error("create_backlog_task", code)
+
+
+def test_a_symptom_alarm_goes_to_the_main_space_when_the_agents_space_refuses_it(stub, crew, capsys):
+    tags, _ = crew
+    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
+    expect_refused(stub, "ResourceNotFoundException")
+    expect_create_in(stub, "space-1", "assoc-1")
+    out = at.handler(event())
+    assert out["status"] == "created" and "repo" not in out and failures(capsys) == 1
+
+
+@pytest.mark.parametrize("name,code", [
+    ("symptom-orders-5xx", "InternalServerException"),  # a task may have been made: another one could be a duplicate
+    ("orders-5xx", "ResourceNotFoundException"),        # not for the main space
+])
+def test_other_failures_to_start_are_tried_again(stub, crew, capsys, name, code):
+    tags, _ = crew
+    tags.alarm_tags[f"arn:aws:cloudwatch:eu-north-1:123456789012:alarm:{name}"] = {"devops-agent-repo": "orders-service"}
+    expect_refused(stub, code)
+    with pytest.raises(ClientError):
+        at.handler(event(name=name))
+    assert failures(capsys) == 0
+
+
+# --- linked investigations ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("primary,status", [("IN_PROGRESS", "duplicate"), ("COMPLETED", "created")])
+def test_a_linked_investigation_is_open_only_while_its_primary_is(stub, primary, status):
+    expect_list(stub, [{**task("t-9", "LINKED"), "primaryTaskId": "t-0"}])
+    stub.add_response("get_backlog_task", {"task": task("t-0", primary)}, {"agentSpaceId": "space-1", "taskId": "t-0"})
+    if status == "created":
+        stub.add_response("create_backlog_task", {"task": task("t-10")}, None)
+    assert at.handler(event())["status"] == status
+
+
+# --- code fixes: retries, and a fix that waits ----------------------------------------------------------
+
+@pytest.fixture
+def fixes(crew, monkeypatch):
+    """Code fixes on, with the incidents and alarm records in memory and Slack's messages."""
+    from devops_agent_lambdas import incidents, slack
+    tags, _ = crew
+    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
+    monkeypatch.setenv("CODE_FIXES_ENABLED", "true")
+    monkeypatch.setattr(slack, "owner_of", lambda repo: {"channel": "C0123ABCD9", "mention": ""})
+    box = {"incidents": {}, "alarm": {}, "told": [], "reminded": set()}
+
+    def record(task_id, alarm, project, execution_id=""):
+        new = task_id not in box["incidents"]
+        box["incidents"].setdefault(task_id, alarm["name"])
+        return new
+
+    def remind(task_id):
+        first = task_id not in box["reminded"]
+        box["reminded"].add(task_id)
+        return first
+    monkeypatch.setattr(incidents, "record", record)
+    monkeypatch.setattr(incidents, "remind", remind)
+    monkeypatch.setattr(incidents, "alarm_state", lambda arn: dict(box["alarm"]))
+    monkeypatch.setattr(incidents, "set_alarm_state", lambda arn, fields: box["alarm"].update(fields))
+    monkeypatch.setattr(slack, "tell_owner", lambda repo, kind, headline, what, todo=None, thread="", waiting="":
+                        box["told"].append((kind, headline, waiting, todo)))
+    return box
+
+
+def expect_open_in_pixel(stub):
+    stub.add_response("list_backlog_tasks", {"tasks": [{**task("t-9"), "agentSpaceId": "space-pixel"}]},
+                      {"agentSpaceId": "space-pixel", "filter": ANY, "limit": 100, "sortField": "CREATED_AT", "order": "DESC"})
+
+
+def test_a_retry_after_a_failed_record_still_remembers_and_tells_once(stub, fixes, monkeypatch):
+    from devops_agent_lambdas import incidents
+    works = incidents.record
+
+    def throttled(*a, **k):
+        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException", "Message": ""}}, "PutItem")
+    monkeypatch.setattr(incidents, "record", throttled)
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    with pytest.raises(ClientError):  # so Lambda tries again
+        at.handler(event())
+    monkeypatch.setattr(incidents, "record", works)
+    for _ in range(2):  # the retry, and one more delivery
+        expect_open_in_pixel(stub)
+        assert at.handler(event())["status"] == "duplicate"
+    assert fixes["incidents"] == {"t-9": "symptom-orders-5xx"}
+    assert [t[0] for t in fixes["told"]] == ["working"] and "makes a fix in the code" in fixes["told"][0][2]
+
+
+def test_no_new_investigation_while_the_alarms_fix_waits(stub, fixes):
+    fixes["alarm"].update(openTask="t-1", openPrUrl="https://github.com/acme-ab/orders-service/pull/7",
+                          investigatedAt=int(time.time()) - 3600)
+    for _ in range(3):
+        stub.add_response("list_backlog_tasks", {"tasks": []}, None)
+        assert at.handler(event())["status"] == "fix-waiting"  # the stubber fails the test on a create call
+    assert len(fixes["told"]) == 1
+    kind, headline, _, todo = fixes["told"][0]
+    assert kind == "needs_you" and "waiting to be merged" in headline and "pull/7" in todo[0]
+
+
+def test_a_day_later_the_alarm_is_investigated_again_even_with_a_fix_waiting(stub, fixes):
+    fixes["alarm"].update(openTask="t-1", openPrUrl="https://x/pull/7", investigatedAt=int(time.time()) - 25 * 3600)
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    assert at.handler(event())["status"] == "created"
+    assert fixes["alarm"]["investigatedAt"] > time.time() - 60  # and then not again for a day
+
+
+def test_an_unreadable_alarm_record_never_stops_the_investigation(stub, fixes, monkeypatch):
+    from devops_agent_lambdas import incidents
+
+    def denied(arn):
+        raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": ""}}, "GetItem")
+    monkeypatch.setattr(incidents, "alarm_state", denied)
+    expect_create_in(stub, "space-pixel", "assoc-pixel")
+    assert at.handler(event())["status"] == "created"

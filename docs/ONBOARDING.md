@@ -248,10 +248,13 @@ With code fixes on, an alarm of a project ends in a fix, not just a finding:
 4. A person checks it and presses **Merge** (or, with `CODE_FIX_AUTO_MERGE=true`, it
    merges itself once the repository's required checks pass). The repository's own
    pipeline puts it live.
-5. When the alarm is back to normal, Slack says **Fixed**.
+5. When the fix is merged and the alarm is back to normal, Slack says **Fixed**. Check
+   that your pipeline finished putting it live.
 
 When there is no code fix (a one-off spike, a problem elsewhere, a decision only a
-person can make), Slack says so, with the steps to take.
+person can make), Slack says so, with the steps to take. When AWS joins an alarm to
+another one with the same cause, the message points to that one. After the disk fix made
+a disk bigger, a code fix never proposes a smaller size than it has now.
 
 **Safety.** Nothing is ever written to the default branch. The agent never gets a
 GitHub write key: the fixer holds it, limited to the alarm's own repository, and only

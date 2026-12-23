@@ -14,6 +14,8 @@
 
 locals {
   disk_count = var.disk_remediation_enabled ? 1 : 0
+  # The crew board: the owners' Slack channels, and the disk's real size for the code fixes.
+  disk_crew = local.slack_count == 1 || var.code_fixes_enabled
   owner_contacts = {
     for entry in var.owner_contacts : entry => {
       owner = split("=", entry)[0]
@@ -53,6 +55,15 @@ resource "aws_ssm_document" "disk_report" {
           "echo \"layout=$TYPE\"",
           "echo \"disk=$DISK\"",
           "echo \"serial=$(lsblk -dno SERIAL \"/dev/$DISK\" 2>/dev/null | tr -d ' -' || true)\"",
+          # Can the grow document finish on this disk, and is the disk already bigger than its partition?
+          "if [ \"$TYPE\" = part ]; then",
+          "  P=/sys/class/block/$(basename \"$SRC\")",
+          "  echo \"part_bytes=$(( $(cat \"$P/size\") * 512 ))\"",
+          "  echo \"part_end_bytes=$(( ($(cat \"$P/start\") + $(cat \"$P/size\")) * 512 ))\"",
+          "  LAST=$(cat /sys/class/block/\"$DISK\"/*/start | sort -n | tail -1)",
+          "  if [ \"$(cat \"$P/start\")\" = \"$LAST\" ]; then echo last_partition=yes; else echo last_partition=no; fi",
+          "  if command -v growpart >/dev/null; then echo growpart=yes; else echo growpart=no; fi",
+          "fi",
           "df -P -k \"$M\" | tail -1 | awk '{print \"size_kb=\"$2; print \"used_kb=\"$3; print \"used_pct=\"$5}'",
           "echo \"top=$(timeout 45 du -xk --max-depth=1 \"$M\" 2>/dev/null | sort -rn | sed -n '2,6p' | awk '{printf \"%s %.1fG;\", $2, $1/1048576}' || true)\"",
         ]
@@ -90,7 +101,8 @@ resource "aws_ssm_document" "disk_grow" {
           "  N=$(cat \"/sys/class/block/$(basename \"$SRC\")/partition\")",
           "  echo 1 > \"/sys/class/block/$PK/device/rescan\" 2>/dev/null || true",
           "  command -v growpart >/dev/null || { echo 'growpart is not installed (cloud-utils-growpart)'; exit 4; }",
-          "  growpart \"/dev/$PK\" \"$N\" || [ $? -eq 1 ]",
+          # growpart keeps its own files in memory: a full root disk has no room for them in /tmp.
+          "  TMPDIR=$([ -d /dev/shm ] && echo /dev/shm || echo /run) growpart \"/dev/$PK\" \"$N\" || [ $? -eq 1 ]",
           "elif [ \"$TYPE\" = disk ]; then echo 1 > \"/sys/class/block/$(basename \"$SRC\")/device/rescan\" 2>/dev/null || true",
           "else echo \"unsupported disk layout: $TYPE\"; exit 3; fi",
           "case \"$FST\" in ext2|ext3|ext4) resize2fs \"$SRC\" ;; xfs) xfs_growfs -d \"$M\" ;; *) echo \"unsupported file system: $FST\"; exit 3 ;; esac",
@@ -215,7 +227,7 @@ data "aws_iam_policy_document" "disk" {
     }
   }
   dynamic "statement" {
-    for_each = local.slack_count == 1 ? [1] : []
+    for_each = local.disk_crew ? [1] : []
     content {
       sid       = "FindTheProject"
       actions   = ["cloudwatch:ListTagsForResource"]
@@ -223,10 +235,18 @@ data "aws_iam_policy_document" "disk" {
     }
   }
   dynamic "statement" {
-    for_each = local.slack_count == 1 ? [1] : []
+    for_each = local.disk_crew ? [1] : []
     content {
       sid       = "FindTheOwner"
       actions   = ["dynamodb:GetItem"]
+      resources = [aws_dynamodb_table.crew[0].arn]
+    }
+  }
+  dynamic "statement" {
+    for_each = var.code_fixes_enabled ? [1] : []
+    content {
+      sid       = "RememberTheDiskSize"
+      actions   = ["dynamodb:UpdateItem"]
       resources = [aws_dynamodb_table.crew[0].arn]
     }
   }
@@ -274,7 +294,8 @@ resource "aws_lambda_function" "disk" {
       NAME_PREFIX          = local.name_prefix
       ACCOUNT_ID           = local.account_id
       PROJECT_TAG_KEY      = var.project_tag_key
-      CREW_TABLE_NAME      = local.slack_count == 1 ? aws_dynamodb_table.crew[0].name : ""
+      CREW_TABLE_NAME      = local.disk_crew ? aws_dynamodb_table.crew[0].name : ""
+      CODE_FIXES_ENABLED   = tostring(var.code_fixes_enabled)
       LOG_LEVEL            = "INFO"
     }
   }

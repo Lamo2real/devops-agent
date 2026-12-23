@@ -98,8 +98,14 @@ def test_volume_is_found_by_nvme_serial_or_device_name():
     (volume({"devops-agent-disk-auto-grow": "true", "devops-agent-disk-max-gib": "100"}), [], "allowed maximum of 100"),
     (volume({"devops-agent-disk-auto-grow": "true"}, size=2048), [], "allowed maximum of 2048"),
     (volume({"devops-agent-disk-auto-grow": "true"}, kind="standard", size=1000), [], ("grow", 1024)),
-    (volume({"devops-agent-disk-auto-grow": "true"}), [{"ModificationState": "optimizing", "StartTime": NOW}], "already being resized"),
-    (volume({"devops-agent-disk-auto-grow": "true"}), [{"ModificationState": "completed", "StartTime": NOW - timedelta(hours=2)}], "every 6 hours"),
+    (volume({"devops-agent-disk-auto-grow": "true"}), [{"ModificationState": "optimizing", "StartTime": NOW - timedelta(hours=1), "OriginalSize": 60, "TargetSize": 100}],
+     "still working on the last change"),
+    (volume({"devops-agent-disk-auto-grow": "true"}), [{"ModificationState": "modifying", "StartTime": NOW - timedelta(minutes=2), "OriginalSize": 100, "TargetSize": 150}],
+     ("wait", 150)),
+    # A new type or speed is no new space: nothing to wait for.
+    (volume({"devops-agent-disk-auto-grow": "true"}), [{"ModificationState": "optimizing", "StartTime": NOW, "OriginalSize": 100, "TargetSize": 100}],
+     "still working on the last change"),
+    (volume({"devops-agent-disk-auto-grow": "true"}), [{"ModificationState": "completed", "StartTime": NOW - timedelta(hours=2)}], ("grow", 150)),
     (volume({"devops-agent-disk-auto-grow": "true"}), [{"ModificationState": "completed", "StartTime": NOW - timedelta(hours=7)}], ("grow", 150)),
     (volume({"devops-agent-disk-auto-grow": "true"}, size=1), [], ("grow", 2)),
     (volume({"devops-agent-disk-auto-grow": "TRUE"}), [], "exactly true"),
@@ -365,3 +371,194 @@ def test_an_early_stop_still_reaches_the_alarms_project(sent, slack_sent, monkey
     evt["detail"]["configuration"]["metrics"].append({"id": "e1", "expression": "MAX(METRICS())", "returnData": True})
     assert dr.remediate(dr.parse_alarm(evt, ["symptom-"]), CFG, NOW)["action"] == "notified"
     assert slack_sent and slack_sent[0]["repo"] == "orders-service" and slack_sent[0]["kind"] == "needs_you"
+
+
+# --- a disk is never bought bigger without use ------------------------------------------------
+
+GIB = 1024 ** 3
+
+
+def part_report(disk_gib=100, part_gib=100, fs_gib=99, last="yes", growpart="yes", used_gib=92):
+    """A disk of disk_gib whose partition starts at 1 MiB."""
+    return ("source=/dev/nvme1n1p1\nfstype=ext4\nlayout=part\ndisk=nvme1n1\nserial=vol0123456789abcdef0\n"
+            f"part_bytes={part_gib * GIB - 2 ** 21}\npart_end_bytes={part_gib * GIB - 2 ** 20}\n"
+            f"last_partition={last}\ngrowpart={growpart}\n"
+            f"size_kb={fs_gib * 2 ** 20}\nused_kb={used_gib * 2 ** 20}\nused_pct=93%\n")
+
+
+def expect_volume(aws, size, mods=(), tags=TAGGED):
+    aws["ec2"].add_response("describe_volumes", {"Volumes": [volume(tags, size=size)]}, {"VolumeIds": [VOLUME]})
+    expect_mods(aws, *mods)
+
+
+def expect_mods(aws, *mods):
+    aws["ec2"].add_response("describe_volumes_modifications", {"VolumesModifications": list(mods)}, {"VolumeIds": [VOLUME]})
+
+
+def resizing(state="optimizing", minutes=2, before=100, after=150):
+    return {"ModificationState": state, "OriginalSize": before, "TargetSize": after, "StartTime": NOW - timedelta(minutes=minutes)}
+
+
+def clock(seconds=900):
+    """Every look at the clock is 20 seconds later."""
+    left = iter(range(seconds, -100000, -20))
+    return dr.Clock(lambda: next(left) * 1000)
+
+
+@pytest.mark.parametrize("over,why,todo", [
+    ({"growpart": "no"}, "no growpart", "cloud-guest-utils"),
+    ({"last": "no"}, "not on the last partition", "a disk of its own"),
+])
+def test_a_disk_whose_partition_cannot_follow_is_not_resized(aws, sent, slack_sent, over, why, todo):
+    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"}, report=part_report(**over))
+    result = run()  # the stubber fails the test on any snapshot or resize
+    assert result["action"] == "notified" and why in result["reason"]
+    assert "Nothing was changed" in sent[0][2] and todo in sent[0][2]
+    assert todo in " ".join(slack_sent[0]["todo"]) and "make the disk bigger" not in " ".join(slack_sent[0]["todo"])
+
+
+def test_a_partitioned_disk_that_can_follow_is_grown(aws, sent):
+    expect_up_to_decision(aws, report=part_report())
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", f"size_kb={148 * 2 ** 20}\nused_kb=1\nused_pct=62%\n", C2)
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "completed"}]}, {"SnapshotIds": ["snap-1"]})
+    assert run()["action"] == "grown"
+
+
+@pytest.mark.parametrize("report", [
+    part_report(disk_gib=150),                                # the partition never followed
+    part_report(disk_gib=150, part_gib=150, fs_gib=99),       # the partition did, the file system did not
+    REPORT,                                                   # no partition at all
+])
+@pytest.mark.parametrize("mods", [(), (resizing(minutes=120),), (resizing("completed", minutes=120),)])
+def test_a_volume_already_bigger_than_its_file_system_is_not_resized_again(aws, sent, slack_sent, report, mods):
+    expect_instance(aws)
+    expect_command(aws, "acme-pilot-disk-report", report, C1)
+    expect_volume(aws, 150, mods, {**TAGGED, "devops-agent-repo": "orders-service"})
+    expect_command(aws, "acme-pilot-disk-grow", f"size_kb={148 * 2 ** 20}\nused_kb=1\nused_pct=62%\n", C2)
+    assert run() == {"action": "file-system-grown", "volume": VOLUME, "size": 150}
+    assert [m["kind"] for m in slack_sent] == ["fixed"] and "already 150 GB" in slack_sent[0]["text"]
+    assert "Disk grown" in sent[0][1] and "62% used" in sent[0][2]
+
+
+def test_three_alarms_with_a_failing_last_step_buy_one_resize(aws, sent, slack_sent):
+    def failing_grow():
+        aws["ssm"].add_response("send_command", {"Command": {"CommandId": C2}}, {
+            "DocumentName": "acme-pilot-disk-grow", "InstanceIds": [INSTANCE], "Parameters": {"MountPath": ["/data"]},
+            "TimeoutSeconds": ANY, "Comment": ANY})
+        aws["ssm"].add_response("get_command_invocation", {"Status": "Failed", "StandardOutputContent": "growpart failed"},
+                                {"CommandId": C2, "InstanceId": INSTANCE})
+    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"}, report=part_report())
+    expect_snapshot_and_resize(aws)
+    failing_grow()
+    assert run()["action"] == "resized"
+    for _ in range(2):  # the stubber fails the test on a second snapshot or resize
+        expect_instance(aws)
+        expect_command(aws, "acme-pilot-disk-report", part_report(), C1)
+        expect_volume(aws, 150, [resizing("completed", minutes=24 * 60)], {**TAGGED, "devops-agent-repo": "orders-service"})
+        failing_grow()
+        result = run()
+        assert result["action"] == "notified" and "already 150 GB" in result["reason"]
+    assert "sudo env TMPDIR=/dev/shm growpart /dev/nvme1n1" in slack_sent[-1]["todo"][0]
+    assert "growpart failed" in sent[-1][2]
+
+
+@pytest.mark.parametrize("fs_gib,part_gib,unused", [
+    (98, 100, False),   # ext4 keeps about 2% for itself
+    (19, 20, False),
+    (0, 1, False),      # too small to tell, and less than any resize adds
+    (90, 100, True),    # the smallest growth, 10 percent
+])
+def test_normal_file_system_overhead_is_not_unused_space(fs_gib, part_gib, unused):
+    report = dr.parse_report(part_report(part_gib=part_gib, fs_gib=fs_gib))
+    assert dr.has_unused_space(report, part_gib) is unused
+
+
+# --- two alarms on one disk --------------------------------------------------------------------
+
+def test_a_second_alarm_waits_for_the_first_ones_resize_and_stays_quiet(aws, sent, slack_sent):
+    expect_instance(aws)
+    expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
+    expect_volume(aws, 100, [resizing("modifying")])
+    expect_mods(aws, resizing("modifying"))
+    expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
+    expect_mods(aws, resizing())
+    expect_command(aws, "acme-pilot-disk-report", AFTER, C1)
+    expect_mods(aws, resizing())
+    result = dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW, clock())  # never runs the grow document
+    assert result == {"action": "grown-by-another-run", "volume": VOLUME, "size": 150}
+    assert sent == [] and slack_sent == []
+
+
+def test_a_resize_by_someone_else_that_does_not_help_in_time_tells_the_owner(aws, sent, slack_sent):
+    expect_instance(aws, {"devops-agent-repo": "orders-service"})
+    expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
+    expect_volume(aws, 150, [resizing()])
+    expect_mods(aws, resizing())
+    expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
+    expect_mods(aws, resizing())
+    result = dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW, clock(160))
+    assert result["action"] == "notified" and "already being made bigger" in result["reason"]
+    assert slack_sent[0]["kind"] == "needs_you" and "If it is still full" in slack_sent[0]["todo"][0]
+
+
+def test_a_disk_filling_up_again_right_after_a_resize_is_not_hidden(aws, sent):
+    expect_instance(aws)
+    expect_command(aws, "acme-pilot-disk-report", f"{REPORT}size_kb={149 * 2 ** 20}\nused_kb={140 * 2 ** 20}\n", C1)
+    expect_volume(aws, 150, [resizing()])
+    expect_mods(aws, resizing())
+    result = run()
+    assert result["action"] == "notified" and "filling up again" in result["reason"] and len(sent) == 1
+
+
+@pytest.mark.parametrize("code", ["IncorrectModificationState", "VolumeModificationRateExceeded"])
+def test_losing_the_race_to_resize_waits_for_the_winner(aws, sent, slack_sent, code):
+    expect_up_to_decision(aws)
+    aws["ec2"].add_response("create_snapshot", {"SnapshotId": "snap-1", "State": "pending"},
+                            {"VolumeId": VOLUME, "Description": ANY, "TagSpecifications": ANY})
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "pending"}]}, {"SnapshotIds": ["snap-1"]})
+    aws["ec2"].add_client_error("modify_volume", code, "in progress")
+    if code == "VolumeModificationRateExceeded":
+        expect_mods(aws, resizing())
+    expect_mods(aws, resizing())
+    expect_command(aws, "acme-pilot-disk-report", AFTER, C2)
+    expect_mods(aws, resizing())
+    assert dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW, clock())["action"] == "grown-by-another-run"
+    assert sent == [] and slack_sent == []
+
+
+def test_the_aws_limit_on_changes_is_reported_in_its_own_words(aws, sent):
+    expect_up_to_decision(aws)
+    aws["ec2"].add_response("create_snapshot", {"SnapshotId": "snap-1", "State": "pending"},
+                            {"VolumeId": VOLUME, "Description": ANY, "TagSpecifications": ANY})
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "pending"}]}, {"SnapshotIds": ["snap-1"]})
+    aws["ec2"].add_client_error("modify_volume", "VolumeModificationRateExceeded", "Wait until 18:00 UTC.")
+    expect_mods(aws, resizing("completed", minutes=60))
+    result = run()
+    assert result["action"] == "notified" and "Wait until 18:00 UTC." in result["reason"]
+
+
+# --- the real size, for the code fixes -----------------------------------------------------------
+
+@pytest.mark.parametrize("fixes,kept", [("true", [100, 150]), ("false", [])])
+def test_the_new_size_is_kept_for_the_code_fix(aws, sent, monkeypatch, fixes, kept):
+    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
+    monkeypatch.setenv("CODE_FIXES_ENABLED", fixes)
+    monkeypatch.setattr(dr.projects, "alarm_repo", lambda arn: "")
+    noted = []
+    monkeypatch.setattr(dr.incidents, "set_alarm_state", lambda arn, fields: noted.append((arn, fields["diskGib"])))
+    expect_up_to_decision(aws)
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "completed"}]}, {"SnapshotIds": ["snap-1"]})
+    dr.remediate(dr.parse_alarm({**event(), "resources": ["arn:alarm"]}, ["symptom-"]), CFG, NOW)
+    assert noted == [("arn:alarm", gib) for gib in kept]
+
+
+def test_the_new_size_is_kept_even_when_the_last_step_failed(aws, sent, monkeypatch):
+    noted = []
+    monkeypatch.setattr(dr, "remember_size", lambda alarm, gib: noted.append(gib))
+    expect_up_to_decision(aws)
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", "size_kb=104857600\n", C2)
+    assert run()["action"] == "resized" and noted == [100, 150]
