@@ -25,11 +25,19 @@ jobs:
         run: |
           echo "::error::This release needs the bootstrap re-run. The AWS administrator runs 'make bootstrap' (see the pull request), then removes the needs-bootstrap label."
           exit 1
-      - name: project.env from repository variable
-        if: ${{ hashFiles('project.env') == '' && vars.PROJECT_ENV != '' }}
+      - name: project.env from the repository settings
+        # A public repository keeps it in a secret: its logs are public, and GitHub
+        # prints variables in them. The addresses in it are hidden one by one too.
+        if: ${{ hashFiles('project.env') == '' }}
         env:
-          PROJECT_ENV: ${{ vars.PROJECT_ENV }}
-        run: printf '%s\n' "$PROJECT_ENV" > project.env
+          PROJECT_ENV: ${{ secrets.PROJECT_ENV || vars.PROJECT_ENV }}
+        run: |
+          [ -n "$PROJECT_ENV" ] || exit 0
+          printf '%s\n' "$PROJECT_ENV" > project.env
+          { grep -oE '[^[:space:],="]+@[^[:space:],="]+' project.env || true; } | while read -r address; do
+            echo "::add-mask::$address"
+            echo "::add-mask::$(printf '%s' "$address" | tr '[:upper:]' '[:lower:]')"
+          done
       - uses: astral-sh/setup-uv@v10.4.2
       - name: Download the pinned release and check its sha256
         env:
@@ -53,11 +61,19 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
-      - name: project.env from repository variable
-        if: ${{ hashFiles('project.env') == '' && vars.PROJECT_ENV != '' }}
+      - name: project.env from the repository settings
+        # A public repository keeps it in a secret: its logs are public, and GitHub
+        # prints variables in them. The addresses in it are hidden one by one too.
+        if: ${{ hashFiles('project.env') == '' }}
         env:
-          PROJECT_ENV: ${{ vars.PROJECT_ENV }}
-        run: printf '%s\n' "$PROJECT_ENV" > project.env
+          PROJECT_ENV: ${{ secrets.PROJECT_ENV || vars.PROJECT_ENV }}
+        run: |
+          [ -n "$PROJECT_ENV" ] || exit 0
+          printf '%s\n' "$PROJECT_ENV" > project.env
+          { grep -oE '[^[:space:],="]+@[^[:space:],="]+' project.env || true; } | while read -r address; do
+            echo "::add-mask::$address"
+            echo "::add-mask::$(printf '%s' "$address" | tr '[:upper:]' '[:lower:]')"
+          done
       - uses: astral-sh/setup-uv@v10.4.2
       - uses: hashicorp/setup-terraform@v4
         with:

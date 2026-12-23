@@ -20,7 +20,7 @@ project.env: ## Create project.env from the release's documented example
 
 pull-env: ## Download project.env from the PROJECT_ENV repository variable (when it is not committed)
 	@if [ -f project.env ]; then echo "project.env already exists: delete it first to download the variable"; exit 1; fi
-	gh variable get PROJECT_ENV > project.env.tmp || { rm -f project.env.tmp; exit 1; }
+	gh variable get PROJECT_ENV > project.env.tmp || { rm -f project.env.tmp; echo "a public repository keeps project.env in a secret, which cannot be downloaded: copy the file from the machine that has it"; exit 1; }
 	mv project.env.tmp project.env
 	@echo "downloaded project.env from the PROJECT_ENV variable"
 

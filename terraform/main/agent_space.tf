@@ -154,7 +154,6 @@ resource "awscc_devopsagent_association" "monitor" {
       account_id         = local.account_id
       account_type       = "monitor"
       assumable_role_arn = aws_iam_role.agentspace.arn
-      resources          = []
     }
   }
 }

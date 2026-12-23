@@ -2,3 +2,11 @@
 # boto3 is bundled because the AWS DevOps Agent API (devops-agent) is newer than
 # the boto3 that some Lambda runtimes ship. 1.44.x includes it.
 boto3==1.44.11
+# What boto3 needs, pinned too: otherwise a new release of any of them changes the
+# package, and a deploy ships libraries that no test ran with.
+botocore==1.44.23
+jmespath==1.1.0
+python-dateutil==2.9.0.post0
+s3transfer==0.19.5
+six==1.17.0
+urllib3==2.8.1

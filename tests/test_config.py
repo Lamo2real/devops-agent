@@ -1,4 +1,6 @@
+import importlib.metadata
 import json
+import re
 import urllib.error
 
 import pytest
@@ -241,3 +243,39 @@ def test_slack_without_the_crew_room_is_flagged():
     assert any("SLACK_TEAM_ID is ignored unless CREW_ENABLED=true" in w for w in slack_only.warnings)
     with_crew = c.load(env(SLACK_TEAM_ID="T0123ABCD9", CREW_ENABLED="true", CREW_ADMIN_EMAILS="ops@acme.se"))
     assert not any("SLACK_TEAM_ID" in w for w in with_crew.warnings)
+
+
+def test_mask_hides_every_address_in_the_settings(tmp_path, capsys):
+    text = EXAMPLE
+    for line in ("ALERT_EMAILS=Ops@Example.com", "CREW_ENABLED=true", "CREW_ADMIN_EMAILS=ana@example.com,li@example.com",
+                 "FIRST_CONTACT_EMAILS=first@example.com", "OWNER_CONTACTS=payments=lead@example.com"):
+        key = line.split("=", 1)[0]
+        text = "\n".join(line if row.startswith(key + "=") else row for row in text.splitlines())
+    (tmp_path / "project.env").write_text(text)
+    assert c.main(["--env-file", str(tmp_path / "project.env"), "mask"]) == 0
+    masked = {row.removeprefix("::add-mask::") for row in capsys.readouterr().out.splitlines()}
+    assert masked == {"Ops@Example.com", "ops@example.com", "ana@example.com", "li@example.com",
+                      "first@example.com", "lead@example.com"}
+
+
+def test_workflows_never_print_project_env_from_a_variable_alone():
+    for folder, mask in ((".github", "config.py mask"), ("starter/.github", "::add-mask::$address")):
+        for name in ("ci", "deploy"):
+            text = (c.ROOT / folder / "workflows" / f"{name}.yml").read_text()
+            writes = text.count("> project.env\n")
+            assert writes == 2 and text.count("secrets.PROJECT_ENV || vars.PROJECT_ENV") == writes
+            assert text.count(mask) == writes
+
+
+def test_every_library_in_the_lambda_package_is_pinned():
+    lines = (c.ROOT / "src" / "requirements.txt").read_text().splitlines()
+    pinned = {line.split("==")[0] for line in lines if line and not line.startswith("#")}
+    needed, todo = set(), ["boto3"]
+    while todo:
+        name = todo.pop()
+        if name in needed:
+            continue
+        needed.add(name)
+        requires = importlib.metadata.requires(name) or []
+        todo += [re.match(r"[\w.-]+", r)[0].lower() for r in requires if "extra ==" not in r]
+    assert pinned == needed

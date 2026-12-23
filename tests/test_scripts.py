@@ -17,8 +17,8 @@ STUB = f"""#!{sys.executable}
 import json, os, sys
 command = [os.path.basename(sys.argv[0]), *sys.argv[1:]]
 line = " ".join(command)
-# Like gh: only `--input -` and `variable set` without --body read stdin.
-reads_stdin = "--input" in command or (command[1:3] == ["variable", "set"] and "--body" not in command)
+# Like gh: only `--input -` and `variable set` or `secret set` without --body read stdin.
+reads_stdin = "--input" in command or (command[1:3] in (["variable", "set"], ["secret", "set"]) and "--body" not in command)
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write(json.dumps({{"command": line, "stdin": sys.stdin.read() if reads_stdin else ""}}) + "\\n")
 with open(os.environ["STUB_RESPONSES"]) as f:
@@ -212,6 +212,16 @@ def test_github_setup_updates_an_existing_ruleset_and_uploads_project_env(setup)
     ]
     (upload,) = [c for c in setup.calls() if c["command"].startswith("gh variable set PROJECT_ENV")]
     assert upload["stdin"] == (setup.root / "project.env").read_text()
+
+
+def test_github_setup_keeps_project_env_out_of_a_public_repositorys_logs(setup):
+    setup.respond([("--jq .visibility", "public\n", 0), ("deployment-branch-policies --jq", "", 0), ("rulesets --jq", "", 0)])
+    assert setup.run("github_setup.sh").returncode == 0
+    (upload,) = [c for c in setup.calls() if c["command"].startswith("gh secret set PROJECT_ENV")]
+    lines = upload["stdin"].splitlines()
+    assert "ENVIRONMENT=pilot" in lines and not [line for line in lines if not line or line.startswith("#")]
+    assert not setup.commands("gh variable set PROJECT_ENV")
+    assert setup.commands("gh variable delete PROJECT_ENV")
 
 
 # --- bootstrap.sh --------------------------------------------------------------------------
