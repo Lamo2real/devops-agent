@@ -1,5 +1,5 @@
 """Crew room Lambda: serves the web app and its JSON API through a function URL,
-and runs chat turns in the background (asynchronous self-invocation).
+and runs chat turns and the check of all alarms in the background (asynchronous self-invocation).
 
 API (every /api route except /api/config needs a Cognito access token):
 
@@ -18,16 +18,14 @@ API (every /api route except /api/config needs a Cognito access token):
     POST   /api/repos          {name, id?}  import a repository (the id only when GitHub
                                             cannot show private ones)
     DELETE /api/repos/<name>                remove it (no agent may work on it)
-    PUT    /api/repos/<name>/owner {slackChannel, slackMention}
-                                            who hears about it in Slack ("" = nobody);
-                                            agentSlack says if the agent posts there too
-    POST   /api/repos/<name>/owner/test     send a test message to that channel
     POST   /api/agents         {name, ...}  recruit an agent (not deployed yet)
     PUT    /api/agents/<id>    {loadout}    save the loadout and apply it to AWS
     DELETE /api/agents/<id>                 dismiss: delete its Agent Space
     GET    /api/agents/<id>/messages?after= chat lines
     POST   /api/agents/<id>/messages {text} talk to the agent
     DELETE /api/agents/<id>/messages        start a new conversation
+
+Cases, alarms, who hears about them, pause, history, ServiceNow and setup: desk_routes.py.
 
 GitHub itself calls POST /hooks/github (no sign-in; each delivery is signed with
 the secret above). A failed workflow run goes to the agent on its repository.
@@ -42,6 +40,7 @@ is never deleted from under an agent.
 from __future__ import annotations
 
 import base64
+import importlib
 import json
 import logging
 import mimetypes
@@ -58,8 +57,8 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .. import slack
-from . import auth, github, relay, vault
+from .. import alarms, cases, projects, slack
+from . import auth, desk_routes, github, relay, vault
 from ..chat import ChatFailed
 from .agents import CREW_TAG, GITHUB_NOT_CONNECTED, ApplyError, Crew, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
@@ -137,6 +136,12 @@ def deps() -> dict[str, Any]:
             "slack_publish": lambda channel, body: slack.client("sns").publish(
                 TopicArn=slack.topic_arn(channel), Message=json.dumps(body)),
             "skills": available_skills,
+            "alarms": alarms.every,
+            "read_alarms": alarms.read,
+            "decide_alarm": lambda alarm: projects.decide_alarm(alarm),
+            # Loaded when first used: most requests need neither.
+            "teams": lambda: importlib.import_module("devops_agent_lambdas.teams"),
+            "servicenow": lambda: importlib.import_module("devops_agent_lambdas.servicenow"),
             "now_ms": lambda: int(time.time() * 1000),
         })
     return _DEPS
@@ -248,7 +253,9 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
         # Running an older text of a playbook it still has: Save changes uploads the new one.
         "staleSkills": stale_skills(deployed_skills, known),
         "agentSpaceId": space or "",
-        "slackChannel": (applied.get("slack") or {}).get("channel", ""),
+        "slackChannel": posts_in(applied),
+        "slackStatus": (applied.get("slack") or {}).get("status", ""),
+        "appUrl": applied.get("operatorAppUrl", ""),
         "webhook": bool(applied.get("webhook")),
         "consoleUrl": f"https://{region}.console.aws.amazon.com/aidevops/home?region={region}#/agentspaces/{space}" if space else "",
         "busy": _held(agent, "chatting", CHAT_STALE_MS),
@@ -256,6 +263,13 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
         # Goes up when what the agent is set up to do changes; a save sends the one it started from.
         "revision": agent.get("revision", 0),
     }
+
+
+def posts_in(applied: dict[str, Any]) -> str:
+    """The Slack channel the agent itself posts in, once AWS says that link works (older records
+    do not hold what AWS said)."""
+    link = applied.get("slack") or {}
+    return link.get("channel", "") if link.get("status", "") in ("", "valid") else ""
 
 
 def settle(line: dict[str, Any], live: str | None) -> dict[str, Any]:
@@ -367,7 +381,8 @@ def board() -> dict[str, Any]:
     agents = sorted(store.list("AGENT"), key=lambda a: a.get("createdAt", 0))
     known = skills()
     return {
-        "repos": sorted(store.list("REPO"), key=lambda r: r.get("importedAt", 0)),
+        **desk_routes.board_fields(deps()),
+        "repos": [desk_routes.public_repo(r) for r in sorted(store.list("REPO"), key=lambda r: r.get("importedAt", 0))],
         "agents": [public_agent(a, known) for a in agents],
         "skills": [public_skill(s) for s in known.values()],
         "codeFixes": os.environ.get("CODE_FIXES") == "true",
@@ -516,6 +531,8 @@ def relink_agent(repo: str) -> str:
 
         "none"         no started agent works on the repository
         "linked"       it posts in the owner channel (or, with no channel, nowhere)
+        "waiting"      it is linked, and posts once somebody presses Authorize on the
+                       message from AWS in the channel
         "later"        it is being deployed: it follows on its next deploy
         "failed"       AWS refused the move or could not be reached; saving again retries
         "unavailable"  it cannot post: Slack is not registered in AWS DevOps Agent.
@@ -531,13 +548,33 @@ def relink_agent(repo: str) -> str:
         return "later"
     repos = {r["name"]: r for r in store.list("REPO")}
     try:
-        posts_in = d["crew"].relink_slack(_clean(store.get("AGENT", agent_id)), repos)
+        linked_to, status = d["crew"].relink_slack(_clean(store.get("AGENT", agent_id)), repos)
     except (ClientError, BotoCoreError):
         LOG.warning("could not move %s to its new Slack channel", agent.get("name"), exc_info=True)
         return "failed"
     finally:
         store.release("AGENT", agent_id, "applying")
-    return "linked" if posts_in == repos[repo].get("slackChannel", "") else "unavailable"
+    if status == "pending-confirmation":
+        return "waiting"
+    return "linked" if status != "invalid" and linked_to == repos[repo].get("slackChannel", "") else "unavailable"
+
+
+def refresh_slack(agent: dict[str, Any]) -> dict[str, Any]:
+    """The agent, with what AWS now says about its Slack link: somebody may have pressed Authorize
+    since. A valid link, and an agent that is being deployed, are left as they are."""
+    d = deps()
+    link = (agent.get("applied") or {}).get("slack") or {}
+    if not link or link.get("status") == "valid":
+        return agent
+    if not d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
+        return agent
+    try:
+        return d["crew"].refresh_slack(_clean(d["store"].get("AGENT", agent["id"])))
+    except (ClientError, BotoCoreError):
+        LOG.warning("no answer about the Slack link of %s", agent.get("name"), exc_info=True)
+        return agent
+    finally:
+        d["store"].release("AGENT", agent["id"], "applying")
 
 
 # --- routes ------------------------------------------------------------------------------
@@ -545,6 +582,10 @@ def relink_agent(repo: str) -> str:
 def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str, Any]:
     d = deps()
     store = d["store"]
+
+    answer = desk_routes.route(method, path, event, user, d)
+    if answer:
+        return answer
 
     if path == "/api/board" and method == "GET":
         return respond(200, board())
@@ -572,6 +613,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         except (ClientError, BotoCoreError) as exc:
             LOG.warning("GitHub webhook secret not saved", exc_info=True)
             raise HttpError(502, "the secret could not be saved; ask your admin to check the app's permissions") from exc
+        _HOOK_SECRET.clear()
         store.upsert("HOOK", "github", {"secretSetAt": d["now_ms"](), "secretSetBy": user})
         return respond(201, {"url": hook_url(event), "secret": token})
 
@@ -612,41 +654,6 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             store.set_fields("REPO", repo["name"], {k: v for k, v in repo.items() if k != "agent"})
         return respond(201, repo)
 
-    match = re.fullmatch(r"/api/repos/([A-Za-z0-9_.-]{1,100})/owner(/test)?", path)
-    if match:
-        name, test = match.group(1), bool(match.group(2))
-        repo = store.get("REPO", name)
-        if not repo:
-            raise HttpError(404, "no such repository on the map")
-        if test and method == "POST":
-            owner = {"channel": repo.get("slackChannel", ""), "mention": repo.get("slackMention", "")}
-            if not owner["channel"]:
-                raise HttpError(409, f"{name} has no Slack owner yet")
-            try:
-                d["slack_publish"](owner["channel"], slack.test_message(name, owner))
-            except Exception as exc:
-                LOG.warning("test message for %s failed: %s", name, exc)
-                raise HttpError(502, "the test message could not be sent; check the Slack setup") from exc
-            return respond(200, {"sent": True})
-        if not test and method == "PUT":
-            data = _body(event)
-            channel = str(data.get("slackChannel", "")).strip().upper()
-            mention = str(data.get("slackMention", "")).strip().upper()
-            if channel and not slack.CHANNEL_ID.match(channel):
-                raise HttpError(400, "the Slack channel ID looks like C0123ABCD (in Slack: channel name > About, at the bottom)")
-            if mention and not slack.USER_ID.match(mention):
-                raise HttpError(400, "the person's Slack member ID looks like U0123ABCD (in Slack: their profile > ⋮ > Copy member ID)")
-            if mention and not channel:
-                raise HttpError(400, "pick the channel first, then the person to mention in it")
-            if channel:
-                try:
-                    d["slack_setup"](channel)
-                except slack.SlackSetupError as exc:
-                    raise HttpError(409, str(exc)) from exc
-            store.set_fields("REPO", name, {"slackChannel": channel, "slackMention": mention, "ownerSetBy": user})
-            return respond(200, {**_clean(store.get("REPO", name) or {}), "agentSlack": relink_agent(name)})
-        raise HttpError(405, "method not allowed")
-
     match = re.fullmatch(r"/api/repos/([A-Za-z0-9_.-]{1,100})", path)
     if match and method == "DELETE":
         name = match.group(1)
@@ -654,8 +661,11 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         if busy:
             raise HttpError(409, f"{busy[0]} still works on {name}. Move {busy[0]} off this project first.")
         release_left_behind(name)
+        teams = (store.get("REPO", name) or {}).get("teamsLabel")
         if not store.delete_unless_held("REPO", name, "agent"):
             raise HttpError(409, f"An agent was just sent to {name}. Move it off this project first.")
+        if teams:
+            desk_routes.forget_teams_link(d, d["teams"]().secret_name(os.environ["NAME_PREFIX"], name))
         return respond(200, {"removed": name})
 
     if path == "/api/skills" and method == "GET":
@@ -851,7 +861,8 @@ def hook_url(event: dict[str, Any]) -> str:
 
 def github_hook(event: dict[str, Any]) -> dict[str, Any]:
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
-    delivery = headers.get("x-github-delivery", "-")
+    delivery = headers.get("x-github-delivery", "")
+    delivery = delivery if re.fullmatch(r"[0-9A-Za-z-]{1,64}", delivery) else "-"  # anyone can call this address
     try:
         payload = verified_delivery(event, headers)
     except HttpError as exc:
@@ -859,10 +870,20 @@ def github_hook(event: dict[str, Any]) -> dict[str, Any]:
         raise
     now = deps()["now_ms"]()
     status, answer, alert = forward(headers.get("x-github-event", ""), payload, now)
-    LOG.info("github delivery %s repo %s: %s %s", delivery, (payload.get("repository") or {}).get("name", "-"),
-             status, json.dumps(answer))
+    LOG.info("github delivery %s repo %s: %s %s", delivery, str((payload.get("repository") or {}).get("name", "-"))[:100],
+             status, json.dumps(answer)[:500])
     note_delivery(now, alert)
     return respond(status, answer)
+
+
+# Anyone can send a delivery with a wrong signature, and each read of the secret costs money and time.
+HOOK_SECRET_TTL, HOOK_SECRET_AGAIN = 300, 60  # seconds
+_HOOK_SECRET: dict[str, Any] = {}
+
+
+def _signed(raw: bytes, signature: str) -> bool:
+    secret = _HOOK_SECRET.get("value")
+    return bool(secret) and relay.github_signature_ok(secret, raw, signature)
 
 
 def verified_delivery(event: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
@@ -870,10 +891,13 @@ def verified_delivery(event: dict[str, Any], headers: dict[str, str]) -> dict[st
     signature = headers.get("x-hub-signature-256")
     if not relay.github_signature_shaped(signature):
         raise HttpError(401, "the delivery carries no GitHub signature")
-    secret = vault.read(deps()["secrets"], vault.github_webhook_name(os.environ["NAME_PREFIX"]))
-    if secret is None:
+    now = deps()["now_ms"]() // 1000
+    age = now - _HOOK_SECRET.get("at", 0)
+    if age >= HOOK_SECRET_TTL or (age >= HOOK_SECRET_AGAIN and not _signed(raw, signature)):  # it may have been replaced
+        _HOOK_SECRET.update(value=vault.read(deps()["secrets"], vault.github_webhook_name(os.environ["NAME_PREFIX"])), at=now)
+    if _HOOK_SECRET["value"] is None:
         raise HttpError(503, "no webhook secret yet; make one in the Crew Room first")
-    if not relay.github_signature_ok(secret, raw, signature):
+    if not _signed(raw, signature):
         raise HttpError(401, "the signature does not match the webhook secret")
     try:
         payload = json.loads(raw)
@@ -911,6 +935,12 @@ def forward(kind: str, payload: dict[str, Any], now: int) -> tuple[int, dict[str
     if not webhook:
         return 200, {"ignored": f"{agent['name']} has no webhook yet"}, None
     alert = {"at": now, "repo": name, "agent": agent["name"]}
+    # An error, not a 200: GitHub shows the delivery as failed, and it can be sent again from there.
+    if cases.paused():
+        return 503, {"error": "the agent is paused"}, {**alert, "forwarded": False, "why": "paused"}
+    limit = int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20)
+    if not cases.count_run(limit, now / 1000):
+        return 503, {"error": f"the limit of {limit} investigations for today is reached"}, {**alert, "forwarded": False, "why": "daily-limit"}
     try:
         secret = vault.read(d["secrets"], vault.agent_webhook_name(os.environ["NAME_PREFIX"], agent["id"]))
         if secret is None:
@@ -978,6 +1008,8 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any] | None
     if "crew_task" in event:
         if event["crew_task"] == "chat":
             chat_task(event)
+        elif event["crew_task"] == "alarm-check":
+            desk_routes.alarm_check_task(deps())
         return None
 
     http = event.get("requestContext", {}).get("http", {})
@@ -1005,7 +1037,7 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any] | None
     except auth.Unauthorized as exc:
         return respond(401, {"error": "sign in again", "reason": str(exc)})
     except Exception:  # e.g. Cognito's signing keys could not be fetched
-        LOG.exception("sign-in check failed on %s %s", method, path)
+        LOG.exception("sign-in check failed on %s %s", method, path[:200])
         return respond(503, {"error": "could not check your sign-in; try again in a minute"})
 
     return answered(method, path, lambda: route(method, path, event, user))
@@ -1017,5 +1049,5 @@ def answered(method: str, path: str, run: Callable[[], dict[str, Any]]) -> dict[
     except HttpError as exc:
         return respond(exc.status, {"error": exc.message})
     except Exception:
-        LOG.exception("unhandled error on %s %s", method, path)
+        LOG.exception("unhandled error on %s %s", method, path[:200])
         return respond(500, {"error": "something broke on our side; it has been logged"})

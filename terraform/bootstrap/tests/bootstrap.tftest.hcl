@@ -95,6 +95,29 @@ run "switches_add_what_they_need" {
   }
 }
 
+# AWS refuses a managed policy of more than 6,144 characters (spaces not counted).
+run "the_lambda_boundary_fits_with_the_longest_names" {
+  command = plan
+  variables {
+    project_name             = "a23456789012345678901234567890"
+    environment              = "pilot"
+    aws_region               = "ap-southeast-2"
+    disk_remediation_enabled = true
+  }
+  assert {
+    condition = length(jsonencode({ Version = "2012-10-17", Statement = [
+      for st in data.aws_iam_policy_document.lambda_boundary.statement : merge(
+        { Sid = st.sid, Effect = "Allow", Action = st.actions, Resource = length(st.resources) == 1 ? one(st.resources) : jsonencode(st.resources) },
+      length(st.condition) == 0 ? {} : { Condition = { for c in st.condition : c.test => { (c.variable) = one(c.values) } } })
+    ] })) < 6144
+    error_message = "The permissions boundary is too long for AWS: put rights with the same resources into one statement."
+  }
+  assert {
+    condition     = contains(flatten([for st in data.aws_iam_policy_document.lambda_boundary.statement : st.actions]), "autoscaling:DescribeTags")
+    error_message = "The project of an Auto Scaling group is read from its tags."
+  }
+}
+
 run "second_environment_shares_bucket" {
   command = plan
   variables {

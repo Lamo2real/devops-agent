@@ -7,6 +7,8 @@
     pk = "CHAT#<agent id>" sk = "<ms>-<n>"        chat lines (expire after 30 days)
     pk = "HOOK"            sk = "github"          the GitHub Actions webhook: when its
                                                   secret was made, its last delivery
+
+Everything about cases is in the same table and goes through cases.py and table.py.
 """
 
 from __future__ import annotations

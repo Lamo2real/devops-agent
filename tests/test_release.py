@@ -44,6 +44,7 @@ def make_source(
     files = {
         "Makefile": "all:\n",
         "LICENSE": "license\n",
+        "THIRD_PARTY_NOTICES": "notices\n",
         "README.md": "readme\n",
         "project.env.example": (ROOT / "project.env.example").read_text(),
         "scripts/config.py": (ROOT / "scripts" / "config.py").read_text(),
@@ -160,7 +161,7 @@ def test_bundle_has_terraform_scripts_skills_but_no_tests_or_source(tmp_path):
     assert "terraform/bootstrap/main.tf" in paths
     assert "scripts/deploy.sh" in paths
     assert "knowledge/skills/disk-space/SKILL.md" in paths
-    assert "src/requirements.txt" in paths and "docs/ONBOARDING.md" in paths and "docs/START-HERE.md" in paths
+    assert "src/requirements.txt" in paths and "THIRD_PARTY_NOTICES" in paths and "docs/ONBOARDING.md" in paths and "docs/START-HERE.md" in paths
     for absent in (
         "terraform/main/tests/main.tftest.hcl",
         "tests/test_x.py",
@@ -250,6 +251,7 @@ def test_build_flags_a_bootstrap_change_in_the_notes(tmp_path):
     src, tracked, lam = make_source(tmp_path)
     same = pkg.build("v1.0.1", src, tracked, lam, tmp_path / "same", previous_bootstrap_digest=None)
     assert "bootstrap re-run" not in (tmp_path / "same" / "NOTES.md").read_text()
+    assert "gh variable get PROJECT_ENV > project.env" in (tmp_path / "same" / "NOTES.md").read_text()
     changed = pkg.build("v1.1.0", src, tracked, lam, tmp_path / "changed", previous_bootstrap_digest="0" * 64)
     assert changed["bootstrap_changed"] is True
     assert "Needs the bootstrap re-run" in (tmp_path / "changed" / "NOTES.md").read_text()

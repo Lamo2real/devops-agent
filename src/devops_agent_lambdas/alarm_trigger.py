@@ -10,16 +10,15 @@ Design notes (from the Norway lab, 30 Oct 2026):
   the alarm and the state change time, so a retry never creates a second task.
 * If the duplicate check itself fails (for example missing permission), we
   still start the investigation: a duplicate is cheaper than a missed incident.
-* For the same reason a symptom alarm goes to the main Agent Space when its
-  project cannot be looked up, or its agent's space refuses it.
 
-Projects (crew room on, CREW_TABLE_NAME set): every alarm is considered, of any
-kind. One that belongs to a project (projects.py: tagged devops-agent-repo, on
-the alarm or on what it watches) goes to the one agent on that repository, in
-its own Agent Space. Any other alarm, or one on a repository without a deployed
-agent, is handled as without the crew room: it starts an investigation in the
-main Agent Space when its name starts with one of ALARM_NAME_PREFIXES, and is
-ignored otherwise.
+Crew room on (CREW_TABLE_NAME set): every alarm of the account gets here, of any kind, and
+with an alarm over many tables or services each of those that goes off (a contributor).
+Each one becomes a case (cases.open_alarm), or, when AWS made it for scaling, when it
+watches the agent itself, or when a person said to ignore it, a line in the crew room.
+That is all this Lambda does then: the desk (desk.py) finds the project, starts the
+investigation with build_task() and tells people. Nothing is caught here: when the case
+cannot be stored, Lambda tries again, and then the dead-letter queue and its alarm know.
+Only this stack's own alarm (the smoke test) still goes the way described above.
 """
 
 from __future__ import annotations
@@ -28,7 +27,6 @@ import hashlib
 import json
 import logging
 import os
-import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -37,7 +35,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import incidents, projects, slack
+from . import alarms, cases, projects
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -46,9 +44,6 @@ LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 # adds later) is an investigation that is still open.
 CLOSED_STATUSES = {"COMPLETED", "FAILED", "TIMED_OUT", "CANCELED", "SKIPPED"}
 REFERENCE_SYSTEM = "CloudWatch"
-# create_backlog_task answers that prove no task was made, so another space may take the alarm.
-REFUSED = {"AccessDeniedException", "ResourceNotFoundException", "ValidationException", "InvalidParameterException",
-           "ServiceQuotaExceededException"}
 MAX_TITLE = 400
 MAX_DESCRIPTION = 10000
 MAX_REFERENCE_TITLE = 512
@@ -93,9 +88,16 @@ def console_url(region: str, alarm_name: str) -> str:
     return f"https://{region}.console.aws.amazon.com/cloudwatch/home?region={region}#alarmsV2:alarm/{quoted}"
 
 
+STATE_CHANGE = "CloudWatch Alarm State Change"
+# An alarm over many series (GROUP BY, or a log alarm split by a field) changes its own state only for
+# the first one that fails. Each later one sends just this event, and only this event names the series.
+CONTRIBUTOR_CHANGE = "CloudWatch Alarm Contributor State Change"
+
+
 def parse_alarm_event(event: dict[str, Any]) -> dict[str, Any] | None:
-    """Pull out what we need. Returns None for events we should ignore."""
-    if event.get("detail-type") != "CloudWatch Alarm State Change":
+    """The alarm of this event (alarms.py says what is in it), or None for events we should ignore.
+    Event shapes: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html"""
+    if event.get("detail-type") not in (STATE_CHANGE, CONTRIBUTOR_CHANGE):
         LOG.info("ignoring event with detail-type %r", event.get("detail-type"))
         return None
     detail = event.get("detail") or {}
@@ -123,7 +125,26 @@ def parse_alarm_event(event: dict[str, Any]) -> dict[str, Any] | None:
         "previous": previous,
         "description": config.get("description") or "",
         "metrics": config.get("metrics") or [],
+        "tags": alarms.event_tags(detail),
+        "holdUntil": alarms.hold_until(detail),
+        "alarmRule": config.get("alarmRule") or "",
+        "triggeringAlarms": _triggering(state.get("reasonData")),
+        "logGroups": config.get("logGroupIdentifiers") or [],
+        **({"contributor": _contributor(detail)} if event["detail-type"] == CONTRIBUTOR_CHANGE else {}),
     }
+
+
+def _contributor(detail: dict[str, Any]) -> dict[str, Any]:
+    raw = detail.get("alarmContributor") or {}
+    return {"id": str(raw.get("id") or ""), "attributes": {str(k): str(v) for k, v in (raw.get("attributes") or {}).items()}}
+
+
+def _triggering(reason_data: Any) -> list[str]:
+    """ARNs of the alarms that made a composite alarm change (state.reasonData, JSON in a string)."""
+    try:
+        return [a["arn"] for a in json.loads(reason_data)["triggeringAlarms"]]
+    except (KeyError, TypeError, ValueError):  # any other kind of alarm
+        return []
 
 
 def _metric_summary(metrics: list[dict[str, Any]]) -> str:
@@ -139,16 +160,19 @@ def _metric_summary(metrics: list[dict[str, Any]]) -> str:
     return "\n".join(lines) or "- (not included in the event)"
 
 
-# Alarms AWS creates and manages itself (scaling policies): they go to ALARM as part
-# of normal scaling, so they are never an incident.
-MANAGED_ALARM_PREFIXES = ("TargetTracking-", "AWSApplicationAutoScaling-", "AutoScaling-")
+def _case_lines(alarm: dict[str, Any]) -> list[str]:
+    """What a composite or a log alarm has in place of metrics, and which parts of an alarm over many went off."""
+    parts = [", ".join(f"{k}={v}" for k, v in c["attributes"].items()) for c in projects.contributors(alarm) if c.get("attributes")]
+    return [*(f"Part that is in ALARM: {' '.join(part.split())[:300]}" for part in parts[:10]),
+            *([f"Alarm rule: {alarm['alarmRule']}"] if alarm.get("alarmRule") else []),
+            *(f"Set off by: {arn}" for arn in (alarm.get("triggeringAlarms") or [])[:10]),
+            *(f"Log group: {group}" for group in (alarm.get("logGroups") or [])[:10])]
 
 
-def is_managed(alarm: dict[str, Any]) -> bool:
-    return alarm["name"].startswith(MANAGED_ALARM_PREFIXES) or "DO NOT EDIT OR DELETE" in alarm["description"]
-
-
-def build_task(alarm: dict[str, Any], settings: dict[str, Any], project: dict[str, Any] | None = None) -> dict[str, Any]:
+def build_task(alarm: dict[str, Any], settings: dict[str, Any], project: dict[str, Any] | None = None,
+               ref: str = "") -> dict[str, Any]:
+    """The create_backlog_task request. ref: cases.ref_of(case), so that the task can be found from its
+    case and the other way round, and so that every try of one attempt is one task."""
     url = console_url(alarm["region"], alarm["name"])
     title = f"CloudWatch alarm {alarm['name']} is in ALARM"[:MAX_TITLE]
     scope = [
@@ -157,7 +181,7 @@ def build_task(alarm: dict[str, Any], settings: dict[str, Any], project: dict[st
         "repository and the AWS resources it deploys.",
         "",
     ] if project else []
-    description = "\n".join(scope + [
+    description = "\n".join(([f"Case: {ref}", ""] if ref else []) + scope + [
         f"The symptom alarm **{alarm['name']}** changed from {alarm['previous']} to ALARM at {alarm['timestamp']}.",
         "",
         f"Account: {alarm['account']}  Region: {alarm['region']}",
@@ -165,6 +189,7 @@ def build_task(alarm: dict[str, Any], settings: dict[str, Any], project: dict[st
         f"Console: {url}",
         f"Alarm description: {alarm['description'] or '(none)'}",
         f"Reason: {alarm['reason']}",
+        *(_case_lines(alarm) if ref else []),
         "",
         "Metrics:",
         _metric_summary(alarm["metrics"]),
@@ -190,7 +215,7 @@ def build_task(alarm: dict[str, Any], settings: dict[str, Any], project: dict[st
             "referenceUrl": url,
             "associationId": settings["association_id"],
         },
-        "clientToken": client_token(alarm["arn"], alarm["timestamp"]),
+        "clientToken": hashlib.sha256(ref.encode()).hexdigest() if ref else client_token(alarm["arn"], alarm["timestamp"]),
     }
 
 
@@ -224,45 +249,15 @@ def find_open_task(agent_space_id: str, ref_id: str, window_minutes: int, now: d
     return None
 
 
-def remember(task: dict[str, Any], alarm: dict[str, Any], project: dict[str, Any]) -> bool | None:
-    """Code fixes on: keep what the fixer needs when this investigation ends. True when this
-    call made the record, False when it was there, None when there is none (fixes off)."""
-    if os.environ.get("CODE_FIXES_ENABLED") != "true":
-        return None
-    try:
-        made = incidents.record(task["taskId"], alarm, project, task.get("executionId") or "")
-    except (ClientError, BotoCoreError):
-        raise  # Lambda tries again; the open investigation is found then and only the record is made
-    except Exception:  # noqa: BLE001 - the investigation runs anyway; only the code fix is lost
-        LOG.warning("could not record the incident for %s", task.get("taskId"), exc_info=True)
-        return None
-    if made:
-        try:
-            incidents.set_alarm_state(alarm["arn"], {"investigatedAt": int(time.time())})
-        except (ClientError, BotoCoreError):  # only means one investigation more while a fix waits
-            LOG.warning("could not note the investigation of %s", alarm["name"], exc_info=True)
-    return made
-
-
-def waiting_fix(alarm: dict[str, Any], project: dict[str, Any]) -> str:
-    """The pull request that already fixes this alarm and waits to be merged, or "". A day after
-    the last investigation the alarm is looked into again: the cause may be another one."""
-    if os.environ.get("CODE_FIXES_ENABLED") != "true":
-        return ""
-    try:
-        state = incidents.alarm_state(alarm["arn"])
-        url = state.get("openPrUrl") or ""
-        if not url or int(state.get("investigatedAt") or 0) <= time.time() - 24 * 3600:
-            return ""
-        if state.get("openTask") and incidents.remind(state["openTask"]):
-            slack.tell_owner(project["repo"], slack.NEEDS_YOU,
-                             f"the alarm *{alarm['name']}* went off again. Its fix is waiting to be merged.",
-                             [f"*The fix:* <{url}|See the change>"], [f"Check and merge the fix: {url}"],
-                             thread=slack.thread_for(alarm["region"], alarm["account"] or "", alarm["name"], alarm["timestamp"]))
-        return url
-    except (ClientError, BotoCoreError):
-        LOG.warning("could not check for an open fix of %s, investigating", alarm["name"], exc_info=True)
-        return ""
+def find_task(agent_space_id: str, ref: str, since: float) -> dict[str, Any] | None:
+    """The investigation that was made for this case and attempt (build_task's ref) since then, also when
+    it has ended. None: there is none. Raises when AWS does not answer: that is not "none"."""
+    pages = client().get_paginator("list_backlog_tasks").paginate(
+        agentSpaceId=agent_space_id, sortField="CREATED_AT", order="DESC",
+        filter={"createdAfter": datetime.fromtimestamp(since - 1, timezone.utc), "taskType": ["INVESTIGATION"]})
+    return next((task for page in pages for task in page.get("tasks", [])
+                 if (task.get("description") or "").split("\n", 1)[0] == f"Case: {ref}"
+                 and alarms.epoch(task["createdAt"]) >= since), None)
 
 
 def symptom(name: str, prefixes: list[str]) -> bool:
@@ -270,63 +265,17 @@ def symptom(name: str, prefixes: list[str]) -> bool:
     return any(name.startswith(p) for p in prefixes)
 
 
-def disk_fix_will_answer(alarm: dict[str, Any], prefixes: list[str]) -> bool:
-    """True when the disk fix gets this same alarm and can act on it, so it will post
-    the next message: same name filter as its rule, one disk metric with server and path."""
-    if os.environ.get("DISK_FIX_ENABLED") != "true" or len(alarm["metrics"]) != 1 or not symptom(alarm["name"], prefixes):
-        return False
-    metric = ((alarm["metrics"][0] or {}).get("metricStat") or {}).get("metric") or {}
-    dims = metric.get("dimensions") or {}
-    return metric.get("name") == "disk_used_percent" and bool(dims.get("InstanceId")) and bool(dims.get("path"))
-
-
-def tell_working(alarm: dict[str, Any], project: dict[str, Any], prefixes: list[str]) -> None:
-    """'We're on it' in the repository's owner channel. Never fails the alarm."""
-    try:
-        metric = next((((m.get("metricStat") or {}).get("metric") or {}).get("name", "")
-                       for m in alarm["metrics"] if isinstance(m, dict)), "")
-        owner = slack.owner_of(project["repo"]) or {}
-        # Promise a next message only where one will come.
-        if disk_fix_will_answer(alarm, prefixes):
-            waiting = "We post here again when the disk is fixed, or if you need to act."
-        elif project.get("fixing"):
-            waiting = "When it knows the cause, it makes a fix in the code and we post it here."
-        elif owner.get("channel") and project["agent"].get("slackChannel") == owner["channel"]:
-            waiting = f"{project['agent']['name']} posts what it finds here."
-        else:
-            waiting = f"{project['agent']['name']}'s findings are in the AWS Ops Agent web app."
-        slack.tell_owner(project["repo"], slack.WORKING, f"the alarm *{alarm['name']}* went off.", [
-            f"*What happened:* {slack.plain_reason(alarm['reason'], alarm['reason_data'], metric)}",
-            f"*Who is on it:* {project['agent']['name']}, the agent on this repository, is finding out why "
-            f"and how to fix it. <{console_url(alarm['region'], alarm['name'])}|See the alarm>",
-        ], thread=slack.thread_for(alarm["region"], alarm["account"] or "", alarm["name"], alarm["timestamp"]),
-            waiting=waiting)
-    except Exception:  # noqa: BLE001 - Slack is a courtesy; the investigation already started
-        LOG.warning("could not tell the owner of %s", project.get("repo"), exc_info=True)
-
-
-def find_project(alarm: dict[str, Any]) -> dict[str, Any]:
-    """{"status": "project", repo, how, agent}, or why there is none, to log and return."""
-    if is_managed(alarm):
-        return {"status": "ignored", "why": "managed by AWS"}
-    repo, how = projects.project_of(alarm)
-    if not repo:
-        return {"status": "not-in-project", "why": how}
-    agent = projects.agent_for(repo)
-    if not agent:
-        return {"status": "no-agent", "repo": repo}
-    return {"status": "project", "repo": repo, "how": how, "agent": agent}
-
-
-def routing_failed(alarm: dict[str, Any], exc: Exception) -> None:
-    """Loud, because the run itself succeeds: a metric in the log line (CloudWatch embedded
-    metric format) that the routing-failures alarm watches."""
-    LOG.error("alarm %s goes to the main Agent Space, its project's agent could not take it: %s", alarm["name"], exc)
-    print(json.dumps({
-        "_aws": {"Timestamp": int(time.time() * 1000), "CloudWatchMetrics": [{
-            "Namespace": "DevOpsAgent/Alarms", "Dimensions": [["Deployment"]],
-            "Metrics": [{"Name": "RoutingFailures", "Unit": "Count"}]}]},
-        "Deployment": os.environ.get("NAME_PREFIX", ""), "RoutingFailures": 1}), flush=True)
+def open_case(alarm: dict[str, Any], dedup_minutes: int) -> dict[str, Any]:
+    """Crew room on: store the alarm. The desk does the rest."""
+    code = projects.ignore_code(alarm, cases.route_of(alarm["arn"]).get("decision"))
+    if code:
+        cases.ignore_alarm(alarm, code)
+        out = {"status": "ignored", "alarm": alarm["name"], "why": code}
+    else:
+        case, how = cases.open_alarm(alarm, dedup_minutes)
+        out = {"status": how, "alarm": alarm["name"], "caseId": case["sk"]}
+    LOG.info(json.dumps({"msg": "alarm stored", **out}))
+    return out
 
 
 def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
@@ -334,46 +283,20 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     alarm = parse_alarm_event(event)
     if alarm is None:
         return {"status": "ignored"}
-    project = None
     own = os.environ.get("OWN_ALARM_PREFIX", "")
-    is_symptom = symptom(alarm["name"], settings["prefixes"])
     # This stack's own alarms (the smoke test) always stay with the main Agent Space.
     if settings["projects"] and not (own and alarm["name"].startswith(own)):
-        try:
-            found = find_project(alarm)
-        except (ClientError, BotoCoreError) as exc:
-            if not is_symptom:
-                raise
-            routing_failed(alarm, exc)
-            found = {"status": "unknown"}
-        if found["status"] == "project":
-            project = found
-        elif found["status"] == "ignored" or not is_symptom:
-            LOG.info(json.dumps({"msg": "alarm ignored", "alarm": alarm["name"], **found}))
-            return {**found, "alarm": alarm["name"]}
-        else:
-            LOG.info(json.dumps({"msg": "alarm goes to the main Agent Space", "alarm": alarm["name"], **found}))
-    elif not is_symptom:
+        return open_case(alarm, settings["dedup_minutes"])
+    if "contributor" in alarm:  # without a case the alarm's own event says enough
+        return {"status": "ignored"}
+    if not symptom(alarm["name"], settings["prefixes"]):
         LOG.info("alarm %s does not match ALARM_NAME_PREFIXES, ignored", alarm["name"])
         return {"status": "ignored", "alarm": alarm["name"]}
-
-    if project:
-        try:
-            return investigate(alarm, {**settings, "agent_space_id": project["agent"]["agentSpaceId"],
-                                       "association_id": project["agent"]["associationId"]}, project)
-        except Refused as exc:
-            if not is_symptom:
-                raise exc.__cause__ from None
-            routing_failed(alarm, exc)
     return investigate(alarm, settings)
 
 
-class Refused(Exception):
-    """The agent's space answered that it made no task."""
-
-
-def investigate(alarm: dict[str, Any], settings: dict[str, Any], project: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Start the investigation in this Agent Space, unless one is open or a fix is waiting."""
+def investigate(alarm: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    """Start the investigation in the main Agent Space, unless one is open."""
     ref_id = reference_id(alarm["arn"])
     try:
         existing = find_open_task(settings["agent_space_id"], ref_id, settings["dedup_minutes"])
@@ -381,28 +304,8 @@ def investigate(alarm: dict[str, Any], settings: dict[str, Any], project: dict[s
         LOG.warning("duplicate check failed, starting investigation anyway: %s", exc)
         existing = None
     if existing:
-        # It may be this same event's, from a try that was cut off before it was remembered.
-        if project and remember(existing, alarm, project):
-            project["fixing"] = True
-            tell_working(alarm, project, settings["prefixes"])
         LOG.info(json.dumps({"msg": "open investigation exists", "alarm": alarm["name"], "taskId": existing["taskId"]}))
         return {"status": "duplicate", "alarm": alarm["name"], "taskId": existing["taskId"]}
-    waiting = waiting_fix(alarm, project) if project else ""
-    if waiting:
-        LOG.info(json.dumps({"msg": "a fix is waiting to be merged", "alarm": alarm["name"], "pr": waiting}))
-        return {"status": "fix-waiting", "alarm": alarm["name"], "pr": waiting}
-
-    try:
-        task = client().create_backlog_task(**build_task(alarm, settings, project))["task"]
-    except ClientError as exc:
-        if project and exc.response["Error"]["Code"] in REFUSED:
-            raise Refused(str(exc)) from exc
-        raise
-    routed = {"repo": project["repo"], "agent": project["agent"]["name"]} if project else {}
-    if project:
-        remembered = remember(task, alarm, project)
-        project["fixing"] = remembered is not None
-        if remembered is not False:  # False: a retry got its own task back, and the owner knows
-            tell_working(alarm, project, settings["prefixes"])
-    LOG.info(json.dumps({"msg": "investigation started", "alarm": alarm["name"], "taskId": task["taskId"], "status": task["status"], **routed}))
-    return {"status": "created", "alarm": alarm["name"], "taskId": task["taskId"], **routed}
+    task = client().create_backlog_task(**build_task(alarm, settings))["task"]
+    LOG.info(json.dumps({"msg": "investigation started", "alarm": alarm["name"], "taskId": task["taskId"], "status": task["status"]}))
+    return {"status": "created", "alarm": alarm["name"], "taskId": task["taskId"]}

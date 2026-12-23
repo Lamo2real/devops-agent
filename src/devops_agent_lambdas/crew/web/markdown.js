@@ -30,7 +30,7 @@ function inline(text, links = true) {
 }
 
 // `open` is the paragraph or list item the next line continues; `list` the list it is in.
-function prose(block) {
+function prose(block, links) {
   const out = [];
   let open = null, list = null, blank = false;
   for (const line of block.split("\n")) {
@@ -38,16 +38,16 @@ function prose(block) {
     const heading = line.match(HEADING);
     const item = line.match(ITEM);
     if (heading) {
-      out.push(h("p", null, h("strong", null, inline(heading[1]))));
+      out.push(h("p", { dir: "auto" }, h("strong", null, inline(heading[1], links))));
       open = list = null;
     } else if (item) {
       const tag = item[1] ? "OL" : "UL";
       if (list?.tagName !== tag) out.push(list = h(tag, { start: item[1] && item[1] !== "1" ? item[1] : null }));
-      list.append(open = h("li", null, inline(item[2])));
+      list.append(open = h("li", { dir: "auto" }, inline(item[2], links)));
     } else if (open && (!blank || (list && /^\s/.test(line)))) {
-      open.append(h("br"), ...inline(line).flat());
+      open.append(h("br"), ...inline(line, links).flat());
     } else {
-      out.push(open = h("p", null, inline(line)));
+      out.push(open = h("p", { dir: "auto" }, inline(line, links)));
       list = null;
     }
     blank = false;
@@ -55,6 +55,7 @@ function prose(block) {
   return out;
 }
 
-export function renderMarkdownLite(text) {
-  return text.split(/```[a-zA-Z0-9_-]*\n?/).flatMap((block, i) => (i % 2 ? h("pre", null, block.replace(/\n$/, "")) : prose(block)));
+// `links: false`: for text that may quote a ticket or a log, where an address is somebody else's.
+export function renderMarkdownLite(text, { links = true } = {}) {
+  return text.split(/```[a-zA-Z0-9_-]*\n?/).flatMap((block, i) => (i % 2 ? h("pre", null, block.replace(/\n$/, "")) : prose(block, links)));
 }

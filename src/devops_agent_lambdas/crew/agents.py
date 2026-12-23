@@ -109,9 +109,13 @@ class Crew:
                 applied["agentSpaceId"] = space
                 found["all"] = []  # a new space has no associations to look up
                 save()
-            if not applied.get("operatorApp") and self._enable_operator_app(space):
-                applied["operatorApp"] = True
-                save()
+            if not applied.get("operatorApp"):
+                url = self._enable_operator_app(space)
+                if url is not None:
+                    applied.update(operatorApp=True, operatorAppUrl=url)
+                    save()
+            elif not applied.get("operatorAppUrl"):  # an agent from before the address was kept
+                applied["operatorAppUrl"] = self._operator_app_url(space)
 
             existing = self._finder(space, found)
 
@@ -227,10 +231,11 @@ class Crew:
         save(status="ready", error="")
         return {**agent, "applied": applied, "status": "ready", "error": ""}
 
-    def relink_slack(self, agent: dict[str, Any], repos: dict[str, dict[str, Any]]) -> str:
+    def relink_slack(self, agent: dict[str, Any], repos: dict[str, dict[str, Any]]) -> tuple[str, str]:
         """Move only the agent's own Slack link to its repository's owner channel,
-        leaving the rest of its deploy and its status alone. Returns the channel it
-        now posts in ("" for none); raises ClientError or BotoCoreError."""
+        leaving the rest of its deploy and its status alone. Returns the channel it is
+        now linked to ("" for none) and what AWS says about the link ("valid", "invalid",
+        "pending-confirmation" or ""); raises ClientError or BotoCoreError."""
         applied: dict[str, Any] = dict(agent.get("applied") or {})
         space = applied["agentSpaceId"]
 
@@ -239,7 +244,21 @@ class Crew:
 
         wanted_repos = [r for r in agent.get("repos", []) if r in repos]
         self._link_slack(space, agent, applied, repos, wanted_repos, self._finder(space, {}), save)
-        return (applied.get("slack") or {}).get("channel", "")
+        link = applied.get("slack") or {}
+        return link.get("channel", ""), link.get("status", "")
+
+    def refresh_slack(self, agent: dict[str, Any]) -> dict[str, Any]:
+        """The agent, with the status AWS gives its Slack link now stored on it."""
+        applied = dict(agent.get("applied") or {})
+        link = applied.get("slack")
+        if not link:
+            return agent
+        found = self.client.get_association(agentSpaceId=applied["agentSpaceId"], associationId=link["associationId"])
+        status = found["association"].get("status", "")
+        if status != link.get("status", ""):
+            applied["slack"] = {**link, "status": status}
+            self.store.set_fields("AGENT", agent["id"], {"applied": applied})
+        return {**agent, "applied": applied}
 
     def _finder(self, space: str, found: dict[str, list[dict[str, Any]]]) -> Callable[..., str | None]:
         """Looks up an association of the space, listing them once (into found["all"])."""
@@ -279,14 +298,15 @@ class Crew:
             association = have.get("associationId") or existing(slack["serviceId"], lambda c: "slack" in c)
             if association:
                 try:
-                    self.client.update_association(agentSpaceId=space, associationId=association, configuration=config)
+                    link = self.client.update_association(
+                        agentSpaceId=space, associationId=association, configuration=config)["association"]
                 except ClientError as exc:
                     if exc.response["Error"]["Code"] != "ResourceNotFoundException":
                         raise
-                    association = self._associate(space, slack["serviceId"], config)  # removed outside the app
+                    link = self._new_association(space, slack["serviceId"], config)  # removed outside the app
             else:
-                association = self._associate(space, slack["serviceId"], config)
-            applied["slack"] = {"associationId": association, "channel": channel}
+                link = self._new_association(space, slack["serviceId"], config)
+            applied["slack"] = {"associationId": link["associationId"], "channel": channel, "status": link.get("status", "")}
             save()
         elif not channel and have.get("associationId"):
             self._disassociate(space, have["associationId"])
@@ -336,28 +356,38 @@ class Crew:
             self._cache["slack"] = found
         return self._cache["slack"]
 
-    def _enable_operator_app(self, space: str) -> bool:
-        """Lets operators open this agent in the AWS web app too. Optional:
-        a failure here does not stop the agent from working."""
+    def _enable_operator_app(self, space: str) -> str | None:
+        """Lets operators open this agent in the AWS web app too. Returns its address ("" when
+        AWS gives none), or None: a failure here does not stop the agent from working."""
         try:
-            self.client.enable_operator_app(agentSpaceId=space, authFlow="iam",
-                                            operatorAppRoleArn=self.env["OPERATOR_ROLE_ARN"])
-            return True
+            return self.client.enable_operator_app(agentSpaceId=space, authFlow="iam",
+                                                   operatorAppRoleArn=self.env["OPERATOR_ROLE_ARN"]).get("operatorAppUrl") or ""
         except ClientError as exc:
             code = exc.response["Error"]["Code"]
             if code == "ConflictException":  # already enabled
-                return True
+                return self._operator_app_url(space)
             if code == "ValidationException":  # retried on the next deploy
                 LOG.warning("operator app not enabled for %s: %s", space, _error(exc))
-                return False
+                return None
             raise
+
+    def _operator_app_url(self, space: str) -> str:
+        try:
+            return self.client.get_operator_app(agentSpaceId=space).get("operatorAppUrl") or ""
+        except (ClientError, BotoCoreError):
+            LOG.warning("no address of the operator app of %s", space, exc_info=True)
+            return ""
 
     def _associate(self, space: str, service: str, configuration: dict[str, Any],
                    capabilities: dict[str, Any] | None = None) -> str:
+        return self._new_association(space, service, configuration, capabilities)["associationId"]
+
+    def _new_association(self, space: str, service: str, configuration: dict[str, Any],
+                         capabilities: dict[str, Any] | None = None) -> dict[str, Any]:
         kwargs: dict[str, Any] = {"agentSpaceId": space, "serviceId": service, "configuration": configuration}
         if capabilities:
             kwargs["capabilities"] = capabilities
-        return self.client.associate_service(**kwargs)["association"]["associationId"]
+        return self.client.associate_service(**kwargs)["association"]
 
     def _list_associations(self, space: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

@@ -120,57 +120,27 @@ data "aws_iam_policy_document" "alarm_trigger" {
     actions   = ["aidevops:CreateBacklogTask", "aidevops:ListBacklogTasks", "aidevops:GetBacklogTask"]
     resources = [local.agentspace_arn]
   }
-  # Crew room on: an alarm goes to the agent on its project's repository, in that
-  # agent's own Agent Space (only spaces this project's crew room made).
+  # Crew room on: every alarm becomes a case in the crew table, and the desk does the rest.
   dynamic "statement" {
     for_each = var.crew_enabled ? [1] : []
     content {
-      sid       = "StartInvestigationsForCrewAgents"
-      actions   = ["aidevops:CreateBacklogTask", "aidevops:ListBacklogTasks", "aidevops:GetBacklogTask"]
-      resources = ["arn:${local.partition}:aidevops:${var.aws_region}:${local.account_id}:agentspace/*"]
-      condition {
-        test     = "StringEquals"
-        variable = "aws:ResourceTag/devops-agent-crew"
-        values   = [local.name_prefix]
-      }
-    }
-  }
-  dynamic "statement" {
-    for_each = var.crew_enabled ? [1] : []
-    content {
-      sid       = "FindTheProject"
-      actions   = ["cloudwatch:ListTagsForResource", "tag:GetResources"]
-      resources = ["*"]
-    }
-  }
-  dynamic "statement" {
-    for_each = local.slack_count == 1 ? [1] : []
-    content {
-      sid       = "TellTheOwnerInSlack"
-      actions   = ["sns:Publish"]
-      resources = [local.slack_topic_glob]
-    }
-  }
-  dynamic "statement" {
-    for_each = var.crew_enabled ? [1] : []
-    content {
-      sid       = "FindTheAgent"
-      actions   = ["dynamodb:GetItem"]
+      sid       = "Cases"
+      actions   = local.case_table_actions
       resources = [aws_dynamodb_table.crew[0].arn]
+    }
+  }
+  dynamic "statement" {
+    for_each = var.crew_enabled ? [1] : []
+    content {
+      sid       = "WakeTheDesk"
+      actions   = ["lambda:InvokeFunction"]
+      resources = [local.desk_arn]
     }
   }
   statement {
     sid       = "Logs"
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.alarm_trigger.arn}:*"]
-  }
-  dynamic "statement" {
-    for_each = var.code_fixes_enabled ? [1] : []
-    content {
-      sid       = "RememberIncidents"
-      actions   = ["dynamodb:PutItem", "dynamodb:UpdateItem"]
-      resources = [aws_dynamodb_table.crew[0].arn]
-    }
   }
   statement {
     sid       = "DeadLetters"
@@ -206,26 +176,22 @@ resource "aws_lambda_function" "alarm_trigger" {
   reserved_concurrent_executions = var.alarm_trigger_reserved_concurrency
 
   environment {
-    variables = {
+    variables = merge({
       AGENT_SPACE_ID         = local.agentspace_id
       ASSOCIATION_ID         = awscc_devopsagent_association.monitor.association_id
       INVESTIGATION_PRIORITY = var.investigation_priority
       DEDUP_WINDOW_MINUTES   = tostring(var.dedup_window_minutes)
       ALARM_NAME_PREFIXES    = join(",", var.alarm_name_prefixes)
-      # Crew room on: route every alarm of a project to the agent on its repository.
+      # Crew room on: every alarm becomes a case in this table.
       CREW_TABLE_NAME = var.crew_enabled ? aws_dynamodb_table.crew[0].name : ""
       PROJECT_TAG_KEY = var.project_tag_key
       # This stack's own alarms (the smoke test) keep going to the main Agent Space.
-      OWN_ALARM_PREFIX = "${var.alarm_name_prefixes[0]}${local.name_prefix}-"
-      # Slack messages to the repository's owner channel (topic per channel).
-      NAME_PREFIX = local.name_prefix
-      ACCOUNT_ID  = local.account_id
-      # Disk alarms get a second message from the disk fix, so "we post again" is true.
-      DISK_FIX_ENABLED = tostring(var.disk_remediation_enabled)
-      # Code fixes on: remember each project alarm's investigation for the fixer.
+      OWN_ALARM_PREFIX   = "${var.alarm_name_prefixes[0]}${local.name_prefix}-"
+      NAME_PREFIX        = local.name_prefix
+      ACCOUNT_ID         = local.account_id
       CODE_FIXES_ENABLED = tostring(var.code_fixes_enabled)
       LOG_LEVEL          = "INFO"
-    }
+    }, local.case_env)
   }
 
   dead_letter_config {
@@ -244,13 +210,13 @@ resource "aws_lambda_function_event_invoke_config" "alarm_trigger" {
 resource "aws_cloudwatch_event_rule" "alarm_state" {
   name        = "${local.name_prefix}-alarm-to-investigation"
   state       = "ENABLED"
-  description = var.crew_enabled ? "Any alarm entering ALARM; the Lambda passes those of a project to its agent, and symptom alarms to the main Agent Space" : "Symptom alarms entering ALARM start an AWS DevOps Agent investigation"
-  # Crew room on: every alarm, of any kind. The Lambda sends one of a project (tag
-  # devops-agent-repo) to its agent, any other symptom alarm to the main Agent
-  # Space, and ignores the rest of the account.
+  description = var.crew_enabled ? "Any alarm entering ALARM; each one becomes a case in the crew room" : "Symptom alarms entering ALARM start an AWS DevOps Agent investigation"
+  # Crew room on: every alarm, of any kind. The desk (desk.tf) finds its project and agent,
+  # and a person is told about one that has none. An alarm that watches many tables, services
+  # or series changes its own state for the first one only; the others come as contributors.
   event_pattern = var.crew_enabled ? jsonencode({
     source        = ["aws.cloudwatch"]
-    "detail-type" = ["CloudWatch Alarm State Change"]
+    "detail-type" = ["CloudWatch Alarm State Change", "CloudWatch Alarm Contributor State Change"]
     detail        = { state = { value = ["ALARM"] } }
     }) : jsonencode({
     source        = ["aws.cloudwatch"]
@@ -492,11 +458,11 @@ resource "aws_cloudwatch_metric_alarm" "alarm_trigger_errors" {
   alarm_actions       = [aws_sns_topic.alerts.arn]
 }
 
-# The run itself succeeds then, so the errors alarm above stays quiet (alarm_trigger.py, routing_failed).
+# The run itself succeeds then, so no errors alarm fires (desk.py, routing_failed).
 resource "aws_cloudwatch_metric_alarm" "routing_failures" {
   count               = var.crew_enabled ? 1 : 0
   alarm_name          = "${local.name_prefix}-routing-failures"
-  alarm_description   = "An alarm could not be given to the agent on its project, so the main Agent Space got it. See the logs of ${aws_lambda_function.alarm_trigger.function_name}."
+  alarm_description   = "The project of an alarm could not be looked up, so the main Agent Space got it. See the logs of ${local.desk_name}."
   namespace           = "DevOpsAgent/Alarms"
   metric_name         = "RoutingFailures"
   dimensions          = { Deployment = local.name_prefix }

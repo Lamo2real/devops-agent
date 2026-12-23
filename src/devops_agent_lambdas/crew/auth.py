@@ -109,6 +109,8 @@ def verify(
     if not authorization or not authorization.startswith("Bearer "):
         raise Unauthorized("missing token")
     token = authorization[len("Bearer "):].strip()
+    if len(token) > 8192:  # Cognito's are about 1,000 characters; do not decode or hash whatever is sent
+        raise Unauthorized("malformed token")
     now = time.time() if now is None else now
 
     region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION", "")

@@ -11,6 +11,8 @@ import pytest
 from botocore.exceptions import ClientError, ReadTimeoutError
 
 import crew_dev
+import crew_samples
+from devops_agent_lambdas import cases
 from devops_agent_lambdas.crew import app, auth, github
 from devops_agent_lambdas.crew.agents import GITHUB_NOT_CONNECTED, REVIEW
 
@@ -20,9 +22,14 @@ def d():
     auth._CACHE.clear()
     app._USAGE.clear()
     app._GITHUB.clear()
+    app._HOOK_SECRET.clear()
+    env = dict(os.environ)
     deps = crew_dev.wire()
     yield deps
     app._DEPS.clear()
+    cases.use(None)
+    os.environ.clear()
+    os.environ.update(env)
 
 
 def call(method, path, body=None, token="valid", query=None, headers=None):
@@ -1394,6 +1401,55 @@ def test_a_signed_run_missing_what_the_alert_needs_is_ignored(d):
 def test_deliveries_before_the_secret_exists_are_unavailable(d):
     started(d)
     assert deliver("ping", {}, "anything")[0] == 503
+    assert deliver("ping", {}, webhook_secret(d))[0] == 200  # at once
+
+
+def test_forged_deliveries_do_not_read_the_secret_every_time(d, monkeypatch):
+    secret, clock, reads = webhook_secret(d), [time.time()], []
+    d["now_ms"] = lambda: int(clock[0] * 1000)
+    real = app.vault.read
+    monkeypatch.setattr(app.vault, "read", lambda client, name: reads.append(name) or real(client, name))
+    for _ in range(100):
+        assert deliver("ping", {}, "forged")[0] == 401
+    assert deliver("ping", {}, secret)[0] == 200 and len(reads) == 1
+    # Replaced through another copy of this Lambda, which cannot clear this one's memory.
+    d["secrets"].secrets["acme-pilot-crew-github-webhook"]["value"] = "the-new-one"
+    clock[0] += 61
+    assert deliver("ping", {}, "the-new-one")[0] == 200 and len(reads) == 2
+    assert deliver("ping", {}, secret)[0] == 401 and len(reads) == 2
+
+
+def test_a_forged_delivery_cannot_fill_the_log(d, caplog):
+    webhook_secret(d)
+    app.handler({"rawPath": "/hooks/github", "requestContext": {"http": {"method": "POST"}}, "body": "{}",
+                 "headers": {"x-github-delivery": "spam\n" * 9000, "x-hub-signature-256": "sha256=" + "0" * 64}})
+    assert "refused" in caplog.text and "spam" not in caplog.text and len(caplog.text) < 1000
+
+
+def test_a_very_long_token_is_refused_unread(d, monkeypatch):
+    monkeypatch.setattr(auth, "_segments", lambda token: pytest.fail("read"))
+    assert call("GET", "/api/board", token="a" * 8193)[1]["reason"] == "malformed token"
+
+
+def test_a_failed_run_waits_while_the_agent_is_paused(d):
+    secret = webhook_secret(d)
+    started(d)
+    cases.set_pause(True, "operator@example.com")
+    assert deliver("workflow_run", run_payload(), secret) == (503, {"error": "the agent is paused"})
+    assert call("GET", "/api/github/webhook")[1]["lastDelivery"]["alert"]["why"] == "paused" and d["devops"].alerts == []
+    cases.set_pause(False, "operator@example.com")
+    assert deliver("workflow_run", run_payload(), secret)[0] == 202  # Redeliver on GitHub
+
+
+def test_failed_runs_count_for_the_daily_limit(d, monkeypatch):
+    monkeypatch.setenv("MAX_INVESTIGATIONS_PER_DAY", "2")
+    secret = webhook_secret(d)
+    started(d)
+    assert [deliver("workflow_run", run_payload(), secret)[0] for _ in range(3)] == [202, 202, 503]
+    assert len(d["devops"].alerts) == 2
+    assert call("GET", "/api/github/webhook")[1]["lastDelivery"]["alert"]["why"] == "daily-limit"
+    case, _ = cases.open_ticket(crew_samples.ticket(1, "Slow", time.time()))
+    assert not cases.reserve(case["sk"], 2)  # one limit for all of them
 
 
 def test_github_ping_is_answered_and_noted(d):
@@ -1698,3 +1754,17 @@ def test_without_a_credential_a_private_project_is_added_with_its_number(d):
     status, repo, _ = call("POST", "/api/repos", {"name": "billing-private", "id": "1201"})
     assert status == 201 and repo["private"] and repo["id"] == "1201"
     assert call("POST", "/api/repos", {"name": "billing-private", "id": "12a"})[0] == 400
+
+
+def test_the_address_of_the_agents_own_web_app_is_kept(d):
+    agent = recruit()
+    status, out, _ = call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    assert status == 200 and out["appUrl"] == f"https://{out['agentSpaceId']}.aidevops.example"
+    # An agent from before the address was kept gets it with the next save.
+    applied = d["store"].get("AGENT", agent["id"])["applied"]
+    del applied["operatorAppUrl"]
+    d["store"].set_fields("AGENT", agent["id"], {"applied": applied})
+    d["devops"].fail_on = "get_operator_app"  # optional: the save works without it
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[1]["appUrl"] == ""
+    d["devops"].fail_on = None
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[1]["appUrl"] == out["appUrl"]

@@ -1,4 +1,4 @@
-// Cognito sign-in: the browser talks to Cognito directly; tokens live in sessionStorage.
+// Cognito sign-in: the browser talks to Cognito directly; tokens live in sessionStorage, so in one tab.
 
 /** Filled once from /api/config: region, clientId, project, dev. */
 export const config = {};
@@ -14,6 +14,37 @@ export const session = {
   },
   clear() { ["crew.access", "crew.refresh", "crew.email"].forEach((k) => sessionStorage.removeItem(k)); },
 };
+
+// A link in a message opens a new tab. It gets the sign-in from a tab that is open already, and
+// signing out in one of them signs out all that share it. Only pages of this address can listen.
+let tabs = null;
+let borrowed = null; // set while this tab waits for an answer
+
+export function joinTabs(onSignedOut) {
+  if (!("BroadcastChannel" in globalThis)) return;
+  tabs = new BroadcastChannel("crew.session");
+  tabs.onmessage = ({ data }) => {
+    if (data.what === "ask" && session.access) tabs.postMessage({ what: "session", access: session.access, refresh: session.refresh, email: session.email });
+    if (data.what === "session" && borrowed) {
+      session.save({ AccessToken: data.access, RefreshToken: data.refresh }, data.email);
+      borrowed();
+    }
+    if (data.what === "out" && session.access && session.refresh === data.refresh) onSignedOut();
+  };
+}
+
+// Waits a moment for a tab that is signed in. Afterwards session.access says whether there was one.
+export async function borrowSession(wait = 200) {
+  if (!tabs || session.access) return;
+  await new Promise((done) => {
+    borrowed = done;
+    tabs.postMessage({ what: "ask" });
+    setTimeout(done, wait);
+  });
+  borrowed = null;
+}
+
+export const tellSignedOut = (refresh) => tabs?.postMessage({ what: "out", refresh });
 
 export async function cognito(action, body) {
   let res;

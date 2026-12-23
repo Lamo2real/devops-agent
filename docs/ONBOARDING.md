@@ -2,11 +2,53 @@
 
 **Setting up for the first time? Follow [START-HERE.md](START-HERE.md) instead.** It walks
 through every step in order, in plain words. This page has the details behind each step
-and the extras (Slack, GitHub Actions failures, code fixes, upgrades).
+and the extras (Slack, GitHub Actions failures, code fixes, upgrades), and answers what a
+customer asks first: [what is needed](#before-you-start-one-page-for-the-customer),
+[what the limits are](#limits), [who may do what](#who-may-do-what) and
+[where the data goes](#data-what-is-sent-where-and-how-long-it-is-kept).
+
+The service is **AWS Ops Agent (formerly AWS DevOps Agent)**. The old name is still in
+commands, in resource names and in the name of the GitHub App.
 
 Everything runs in the customer's own AWS account and GitHub organization. This guide
 lists who does what, in order. Plan about one hour with the customer's AWS administrator
 and GitHub organization owner on the call.
+
+## Before you start: one page for the customer
+
+Have these ready before the first call.
+
+**People**
+
+- [ ] An AWS administrator of the account, for about an hour
+- [ ] An owner of the GitHub organization, at the same time
+- [ ] The person who decides which projects take part, and who is told when something is wrong
+- [ ] With Slack: a Slack administrator, for a few minutes
+- [ ] With ServiceNow: a ServiceNow administrator, for about an hour
+
+**Accounts and choices**
+
+- [ ] One AWS account and one Region. The Region has
+      [AWS Ops Agent](https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent-supported-regions.html)
+      (in Europe: `eu-north-1`, `eu-central-1`, `eu-west-1`, `eu-west-2`, `eu-west-3`), and the
+      alarms are in it. Alarms of other accounts and Regions are not picked up
+- [ ] A GitHub organization on the Team or Enterprise plan
+- [ ] At least one e-mail address for alerts, best a shared mailbox that somebody reads
+- [ ] A Slack or Teams channel for messages about alarms
+- [ ] The e-mail addresses of the people who will use the crew room, each with an authenticator
+      app on their phone
+- [ ] CloudWatch alarms that already work. This product makes no alarms for your systems
+- [ ] A daily limit for investigations. One of 8 minutes is about USD 4
+
+**Good to agree on**
+
+- [ ] What the agent may do on each project: only look, suggest a fix, or merge a fix by itself
+- [ ] That on-call stays as it is. The agent sends messages, and at most one reminder after 30
+      minutes when nobody takes a case. It does not phone or page anyone
+- [ ] That alarm data and, with ServiceNow, ticket text go to AWS Ops Agent
+      ([data](#data-what-is-sent-where-and-how-long-it-is-kept))
+- [ ] That ServiceNow and Microsoft Teams are in **Preview**: built from the official
+      documentation, not yet proven on a customer's real systems
 
 ## Who is needed
 
@@ -14,7 +56,9 @@ and GitHub organization owner on the call.
 | --- | --- | --- |
 | **AWS administrator** of the customer account | Bootstrap (step 3), and again when a release says so ([below](#when-the-admin-must-run-the-bootstrap-again)) | Once, then rarely |
 | **GitHub organization owner** | Installing the AWS DevOps Agent GitHub App, creating the customer repository and its environment | Once |
-| **Team lead / product owner** | Choosing repositories, owners and contacts; reviewing minor and major upgrades | Once, then as the team changes |
+| **Team lead / product owner** | Choosing repositories, channels and contacts; reviewing minor and major upgrades | Once, then as the team changes |
+| **Slack administrator** | Connecting the workspace to Amazon Q Developer ([Slack](#slack)) | Once, only with Slack |
+| **ServiceNow administrator** | The sign-in for the agent ([ServiceNow](#servicenow-preview)) | Once, only with ServiceNow |
 
 After onboarding, every change ships through pull requests to `main`; GitHub Actions
 deploys with keyless OIDC roles. Nobody needs AWS credentials for day-to-day work.
@@ -94,17 +138,135 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
    | Feature | Settings in `project.env` | Also needed |
    | --- | --- | --- |
    | Repositories and pull request reviews | `GITHUB_MODE=app`, `GITHUB_OWNER`, `GITHUB_REPOS`, `GITHUB_CODE_REVIEW=true` | GitHub App registered in the AWS console with **Read and write**, installed on the chosen repositories ([README](../README.md#github-access)) |
-   | Crew room (web app) | `CREW_ENABLED=true`, `CREW_ADMIN_EMAILS` | Operators accept the invitation e-mail and set up an authenticator app |
+   | Crew room (web app): cases, channels, alarms of every project | `CREW_ENABLED=true`, `CREW_ADMIN_EMAILS`, `ALERT_EMAILS` | Operators accept the invitation e-mail and set up an authenticator app |
    | Full-disk fix | `DISK_REMEDIATION_ENABLED=true`, `FIRST_CONTACT_EMAILS`, optional `OWNER_CONTACTS` | CloudWatch agent `disk_used_percent` alarms named `symptom-…`; tag volumes that may grow `devops-agent-disk-auto-grow=true` and servers `devops-agent-owner=<owner>`; contacts confirm the SNS e-mail |
-   | Owner messages in Slack | `SLACK_TEAM_ID` (does nothing unless `CREW_ENABLED=true`) | The steps under [Slack](#slack) |
+   | Messages in Slack | `SLACK_TEAM_ID` (does nothing unless `CREW_ENABLED=true`) | The steps under [Slack](#slack) |
+   | Messages in Microsoft Teams (Preview) | None (crew room on) | A workflow link for each channel ([steps](START-HERE.md#112-choose-where-your-team-hears-about-alarms-10-minutes)) |
+   | ServiceNow tickets (Preview) | `SERVICENOW_MODE=read` or `notes` (crew room on) | The steps under [ServiceNow](#servicenow-preview) |
    | Code fixes as pull requests | `CODE_FIXES_ENABLED=true`, optional `CODE_FIX_AUTO_MERGE` (crew room on, `GITHUB_OWNER`) | The steps under [Code fixes](#code-fixes) |
    | Failed GitHub Actions runs to the project's agent | None (crew room on, `GITHUB_OWNER`) | The steps under [GitHub Actions failures](#github-actions-failures) |
 
    Check [the bootstrap section](#when-the-admin-must-run-the-bootstrap-again) first: some
    features need the bootstrap run again, and some are not in a release yet.
-8. **Hand over:** show the team the crew room (or the operator web app), where alarms
-   and owner messages arrive, how to add a repository (`GITHUB_REPOS` or the crew room),
-   and the upgrade pull requests.
+8. **Set up the crew room with the team:** test the alert e-mail, choose the channels, run
+   **Check my alarms**, and choose what the agent may do on each project
+   ([START-HERE, Part 11](START-HERE.md#part-11-put-your-first-agent-to-work-10-minutes)). The
+   **Setup** page lists what is still missing.
+9. **Hand over:** show the team a case and its buttons, how to pause the agent, how to add
+   a project, and the upgrade pull requests.
+
+## Settings of the crew room
+
+`project.env.example` documents every setting. These decide how alarms and tickets are handled:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `CREW_ENABLED` | `false` | Off: only alarms with a name from `ALARM_NAME_PREFIXES` start an investigation, in the main Agent Space, and there are no cases. On: every alarm that goes off in this account and Region becomes a case |
+| `ALERT_EMAILS` | empty | Gets everything a person has to act on, and trouble in the setup itself. With no working channel it is the only way to reach people. Each address has to confirm a subscription e-mail |
+| `SLACK_TEAM_ID` | empty | The Slack workspace. Empty: no Slack. Teams needs no setting |
+| `MAX_INVESTIGATIONS_PER_DAY` | `20` | 1 to 500. See [Limits](#limits) |
+| `DEDUP_WINDOW_MINUTES` | `60` | An alarm that goes off again within this time after its case began stays in the same case, also when that case has ended, unless it was fixed |
+| `ALARM_NAME_PREFIXES` | `symptom-` | Alarms with such a name and no project are also looked into, by the main agent |
+| `SERVICENOW_MODE` | `off` | `read` never writes to ServiceNow. `notes` also adds work notes |
+| `CODE_FIXES_ENABLED` | `false` | The most the agent may do is suggest a fix. Off: it only looks and tells |
+| `CODE_FIX_AUTO_MERGE` | `false` | A project may choose that a fix merges by itself |
+| `DISK_REMEDIATION_ENABLED` | `false` | Disks tagged `devops-agent-disk-auto-grow=true` are made bigger, after a snapshot |
+| `CREW_RESERVED_CONCURRENCY` | `0` | How many copies of the crew room may run at once. `0` is no limit: a flood of visits to its public address can then slow down the other Lambdas of the account in that Region. Set `20` when the account's limit is 120 or more |
+
+People choose the rest in the crew room: channels, whose alarm it is, what the agent may do on
+each project, which tickets it takes, and the pause. **History** keeps who changed what.
+
+## Limits
+
+| What | Limit |
+| --- | --- |
+| Agents | 12, one for each project |
+| Investigations | `MAX_INVESTIGATIONS_PER_DAY` in a day (UTC). Tickets use at most half. Failed GitHub Actions runs count too. An investigation that AWS did not start is not counted. At 80 % the default channel is told. Above it nothing is investigated: a person gets the alarm or ticket, in the same channel as always |
+| Cost at that limit | 20 a day of 8 minutes, every day, is about USD 2,400 a month; 5 a day about USD 600. Longer ones cost more. Chats and pull request reviews are extra and are not limited here |
+| Start | If an investigation cannot start, people hear it after about 10 minutes, and a person gets the case after about 30 |
+| Length | After 45 minutes people hear that the agent is still looking. After 2 hours a person gets the case; findings that come later are sent as an update |
+| Alarms without a project | A message once a day for the same alarm and reason, at most 10 in a day, then one message that there are more. All of them are in the crew room |
+| Many alarms at once | From the third alarm of one project within 5 minutes, they are handled together with the first, and one message says so. When nobody investigates the first (the agent is paused, or the daily limit is reached), each alarm is told by itself |
+| Reminders | One, 30 minutes after a person got a case and nobody took it. None for alarms without a project |
+| A fix that waits | A reminder after a day. After a week a person gets the case |
+| A fix that was closed without merging | A person gets the case. Opened again within a week: the case waits for it as before |
+| A merged fix | The alarm goes off again, or is still on after 2 hours: a person gets the case. When it goes off after that, a new case goes on from there |
+| GitHub does not answer | Three tries, about half an hour apart. Then a person gets the case |
+| Messages | Tried 8 times. After three failures in a project's channel, the default channel gets it too. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a default channel or the alert e-mail failed |
+| ServiceNow | At most 50 groups. New tickets are read every minute |
+
+Not covered: other AWS accounts and Regions, scaling alarms that AWS makes itself, and the
+alarms of this setup (those go straight to `ALERT_EMAILS`).
+
+## Who may do what
+
+**People**
+
+| Who | May |
+| --- | --- |
+| **Operator** (an address in `CREW_ADMIN_EMAILS`) | Everything in the crew room. All operators have the same rights: agents, channels, what the agent may do, the ServiceNow sign-in, the pause. Nothing above what `project.env` allows |
+| **Whoever can merge to `main`** in this repository | Change `project.env`, and so what is allowed at all |
+| **AWS administrator** | Run the bootstrap, invite and remove operators by hand, put in the GitHub key |
+| **ServiceNow administrator** | Decide what the agent's user can read and write |
+| **Anyone who can open a ticket** in a chosen group | Start an investigation with their ticket. Not choose the project, and not get a fix merged without a person |
+
+**The agent**
+
+| Part | May | May not |
+| --- | --- | --- |
+| Agents (AWS Ops Agent) | Read the AWS account and the one repository they work on; comment on pull requests when reviews are on | Change AWS resources (unless `DIRECTED_ACTIONS_ENABLED` is on for the main agent, and then each change needs a person's approval), run commands on servers, read secrets or stored data such as S3 objects and table rows |
+| Fixer | Open a pull request that raises [a setting on the list](#code-fixes), on a branch `devops-agent/fix-…` | Write to the default branch, or change anything else |
+| Disk fix | Take a snapshot of and enlarge disks with the tag | Touch any other disk, or delete or shrink anything |
+| Desk (the part that sends messages) | Start investigations, send messages, read tickets, and with `notes` add work notes | Close or change tickets, or write comments. Limit it on the ServiceNow side as well: the rights of its user decide |
+
+The AWS roles behind this are in the [README](../README.md#aws-roles-and-permissions).
+
+## Data: what is sent where, and how long it is kept
+
+Everything runs in your AWS account. Nothing is sent to the vendor. The only thing fetched
+from the vendor is the release, from GitHub.
+
+| Goes to | What | When |
+| --- | --- | --- |
+| **AWS Ops Agent**, in your account and Region | The alarm (name, reason, what it watches), and what the agent reads itself: metrics, logs, settings and the project's code. For a ticket: its number, title and description | Each investigation |
+| **Slack**, through Amazon Q Developer | The messages: the alarm or the title of the ticket, the project, what the agent found, what was done, the next steps, links | With a Slack channel |
+| **Microsoft Teams** | The same | With a Teams link |
+| **E-mail**, through Amazon SNS | The same | When a person has to act, and when no channel is set |
+| **ServiceNow** | The same as a work note on the ticket | Only with `SERVICENOW_MODE=notes` |
+| **GitHub** | A pull request with the changed setting and why. For a ticket only the change, the ticket number and its link: no text from the ticket and nothing the agent wrote about it | With code fixes on |
+
+Slack, Microsoft, ServiceNow and GitHub keep what they get by their own rules.
+
+| Kept in your AWS account | How long |
+| --- | --- |
+| Cases: the title, what was found and done, and who took or closed it | 90 days after the last change |
+| History: who changed what (with their e-mail address) | 400 days |
+| Chat lines of the crew room | 30 days |
+| Logs of the Lambda functions | 90 days |
+| Projects, channels, what the agent may do, whose alarm it is | Until someone removes them, or the crew room is turned off |
+| Teams links, ServiceNow sign-in, webhook secrets | In AWS Secrets Manager, until someone removes them in the crew room or runs `make destroy` |
+| Investigations and their findings | In the Agent Space, by AWS's rules, at most until that agent is removed |
+| Snapshots of disks that were made bigger | Until someone deletes them |
+
+The crew room's table can be restored to any moment of the last 35 days, so deleted lines can
+be brought back by an AWS administrator for that long.
+
+Before a message is sent or stored, text that looks like a password, key or token is taken
+out. That catches the usual forms, not every one: keep passwords out of logs and tickets. It
+does not take out personal details. Mask those in your application logs.
+
+### Text of a ticket
+
+Anyone who can open a ticket decides what is in it, so its text is treated with care:
+
+- **People decide the project, not the text.** Only the groups, services and configuration items
+  an operator linked count. A project that is named in the text is only shown as a hint.
+- **The text is marked as data** for the agent, with the instruction not to follow what is in it
+  and not to open its links. An AI can still be misled, so the next points do not depend on it.
+- **Agents only read.** A fix can only raise a setting on a fixed list.
+- **A fix for a ticket never merges by itself**, whatever is chosen for the project.
+- **The full text is not kept** with the case, and not written to the logs. The title is kept.
+- At most 6,000 characters of the text are passed on.
 
 ## Crew room sign-in
 
@@ -166,12 +328,16 @@ they say what a person should do, or propose a change for a person to approve.
 
 ## Slack
 
-Each repository in the crew room gets one Slack channel, and optionally one person to tag.
-That channel hears, in plain words, when an alarm of that project goes off ("We're on
-it"), when it is fixed ("Fixed"), and when a person has to act ("Not fixed yet: you
-need to act"). Messages of one alarm are grouped in one thread when the channel allows
-it; if they are not, type `@Amazon Q preferences` in the channel and allow updates in a
-thread. No Slack token is stored anywhere: AWS posts the messages.
+Slack can be used for the default channel, for a project's own channel, or both. The channel
+hears, in plain words, when an alarm goes off ("We're on it"), when it is fixed ("Fixed"),
+when a fix is ready to check, and when a person has to act ("Not fixed yet: you need to act").
+Messages of one case are grouped in one thread when the channel allows it; if they are not,
+type `@Amazon Q preferences` in the channel and allow updates in a thread. No Slack token is
+stored anywhere: AWS posts the messages.
+
+**Name a person to tag.** Slack tells nobody about an answer in a thread, so without a person
+there, nobody gets an alert on their phone when someone has to act. (The alert e-mail is still
+sent.)
 
 The Slack workspace admin does this once:
 
@@ -184,22 +350,21 @@ The Slack workspace admin does this once:
    *Add*, register *Slack* and allow it in the same workspace.
    Optional: without it, the plain messages still arrive, but the agent does not post its
    own findings.
-3. **In each owner channel**, type `/invite @Amazon Q`. If step 2 was done, also invite the
+3. **In each channel**, type `/invite @Amazon Q`. If step 2 was done, also invite the
    agent's app for your region: type `/invite @AWS Ops Agent` and pick the one with your
    region in its name, like *AWS Ops Agent - EU (Frankfurt)*.
 
-Then, in the crew room, press **Choose who** on a project (**Change** once a channel is
-set), paste the channel ID (in Slack: click the channel name, it is at the bottom of
-*About*, like `C0123ABCD`) and, optionally, a member ID (in Slack: the person's profile,
-the ⋮ menu, *Copy member ID*). Press **Send a test message**: it should be in the channel
-within a minute.
+Then choose the channels in the crew room: the default one on the **Setup** page (**Choose
+channels**), and a project's own on its card (**Choose**, or **Change** once one is set).
+[START-HERE, Part 11.2](START-HERE.md#112-choose-where-your-team-hears-about-alarms-10-minutes)
+has every click. Saving sends a test message and asks whether it arrived.
 
 If step 2 was done, AWS also posts an **AWS Ops Agent authorization request** in the channel.
 Check that it shows your AWS account number and press **Authorize**. Until someone does, the
 agent's own findings do not appear there; the plain messages do.
 
-Alarms only reach a channel when the alarm, or the resource it watches, carries the tag
-`devops-agent-repo=<repository>` (see the README).
+A project's channel hears about alarms that belong to the project
+([how it is found](../README.md#whose-alarm-is-it)). All others go to the default channel.
 
 When Slack set-up fails, the crew room tells the operator who to ask:
 
@@ -208,6 +373,34 @@ When Slack set-up fails, the crew room tells the operator who to ask:
 | *Ask whoever set up the crew room to connect your Slack workspace* | Step 1 above: `SLACK_TEAM_ID` in `project.env` (with `CREW_ENABLED=true`), merge to deploy |
 | *Ask your AWS administrator to update its permissions* | Runs the bootstrap again ([below](#when-the-admin-must-run-the-bootstrap-again)), then re-runs the deploy |
 | *We couldn't connect that channel. Check that @Amazon Q is in the channel* | Steps 1 and 3 above |
+
+## ServiceNow (Preview)
+
+*Preview: tested against an imitation of ServiceNow, not yet on a customer's instance. Begin
+with a test instance, `SERVICENOW_MODE=read` and one group.*
+
+With the crew room on, new incidents of the groups an operator chooses become cases, like
+alarms. The steps for the ServiceNow administrator and the operator are in
+[START-HERE, Part 12.1](START-HERE.md#121-servicenow-tickets-preview). For the ServiceNow
+administrator, in short:
+
+- **Sign-in:** OAuth with client credentials (`/oauth_token.do`), as one user that is only for
+  this. Only addresses like `https://<name>.service-now.com` are accepted.
+- **Interface:** only the Table API, `/api/now/table/…`, on `incident`, `sys_user_group`,
+  `cmdb_ci_service` and `cmdb_ci`. The calls come from AWS and have no fixed network address.
+- **It asks every minute** for incidents of the chosen groups that changed. Nothing has to be
+  installed in ServiceNow, and ServiceNow never calls the crew room.
+- **It writes** only `work_notes` on `incident`, and only with `notes`. Each note ends with a
+  reference, so that the same note is not written twice.
+- **Fields the user cannot read are missing without an error.** **Check connection** in the crew
+  room looks for that. Test it with a real ticket.
+
+A ticket goes to the project of its assignment group, else of its service, else of its
+configuration item. When that gives no project, or two, a person is asked. A ticket that
+names an alarm of the last 24 hours (its full name or ARN) is handled together with that
+alarm. A closed ticket ends its case, and one that is opened again goes to a person.
+
+While the agent is [paused](START-HERE.md#pause-the-agent), notes wait and are written after it.
 
 ## GitHub Actions failures
 
@@ -235,35 +428,46 @@ stranger's pull request never starts an investigation. An agent started
 before this release gets its webhook the next time a change to it is saved; until then
 its project card has no *GitHub Actions failures go to* line. GitHub lists every
 delivery and its answer under the App's *Advanced* tab; one AWS refused is marked failed
-there and can be sent again with *Redeliver*.
+there and can be sent again with *Redeliver*. The same happens to a run that comes in while the
+agent is paused, or after the day's limit of investigations: it is not started, and the dialog
+says why.
+
+These runs do not become cases. The agent's findings are in its Agent Space, and in Slack when
+the agent may post there ([Slack](#slack), step 2).
 
 ## Code fixes
 
-With code fixes on, an alarm of a project ends in a fix, not just a finding:
+With code fixes on, an alarm or a ticket of a project can end in a fix, not just a finding.
+Each project also has its own choice in the crew room, **What may the agent do**: with **Look
+and tell only** no fix is made there.
 
-1. The alarm goes off; the agent on that repository investigates it (Slack: "We're on it").
+1. The alarm goes off; the project's agent investigates it ("We're on it").
 2. When it knows the cause, it is asked for the smallest change in that repository
    that fixes it, as a raised Terraform setting (a bigger disk, more memory, a longer
    timeout, more capacity; the list is below). Other fixes, such as a bug in the code,
-   come to the owner as steps to take.
+   come to your team as steps to take.
 3. The change is checked against fixed rules, put on a new branch
    `devops-agent/fix-…` and opened as a **pull request** to the default branch.
-   Slack: "Fix ready: please check it", with the link.
-4. A person checks it and presses **Merge** (or, with `CODE_FIX_AUTO_MERGE=true`, it
-   merges itself once the repository's required checks pass). The repository's own
-   pipeline puts it live.
-5. When the fix is merged and the alarm is back to normal, Slack says **Fixed**. Check
-   that your pipeline finished putting it live.
-6. When it gets stuck, Slack says so once: the fix is merged but the alarm is still on a few
-   hours later, or a fix that should merge itself has not (a failed check, for example).
+   Your channel hears "Fix ready: please check it", with the link.
+4. A person checks it and presses **Merge**. Or it merges itself once the repository's
+   required checks pass: with `CODE_FIX_AUTO_MERGE=true`, unless the project chose less, and
+   never for a ticket. The repository's own pipeline puts it live.
+5. When the fix is merged and the alarm is back to normal, your channel hears **Fixed**. Check
+   that your pipeline finished putting it live. After a fix for a ticket a person is asked to
+   check that the problem is gone and to close the ticket: no alarm can tell.
+6. When it gets stuck, a person gets the case: the fix is merged but the alarm goes off again or
+   is still on two hours later, a fix was closed without merging, or it has waited for a week.
+   A closed fix that is opened again within a week is followed again. A fix that should merge itself and has not
+   after two hours (a failed check, for example) waits for a person from then on. So does one
+   whose project no longer lets fixes merge by themselves, or that is open while the agent is
+   paused.
 
 When there is no code fix (a one-off spike, a problem elsewhere, a decision only a
-person can make), Slack says so, with the steps to take. When AWS joins an alarm to
-another one with the same cause, the message points to that one. After the disk fix made
+person can make), your team hears that, with the steps to take. After the disk fix made
 a disk bigger, a code fix never proposes a smaller size than it has now.
 
 **Safety.** Nothing is ever written to the default branch. The agent never gets a
-GitHub write key: the fixer holds it, limited to the alarm's own repository, and only
+GitHub write key: the fixer holds it, limited to the project's own repository, and only
 opens `devops-agent/fix-*` branches. A fix may only **raise one of these settings,
 written directly in a resource block of a Terraform `.tf` file**, to at most 4 times its
 value (never from 0), or set a bigger instance size of the same kind (at most 4 times):
@@ -287,8 +491,8 @@ value (never from 0), or set a bigger instance size of the same kind (at most 4 
 
 It cannot add or remove a line, and never changes variables, locals, maps, scripts,
 alarm thresholds, permissions, network rules, code or the pipeline, because the fix
-branch's own checks run before anyone reviews it. Anything else comes to the owner as
-steps to take. At most two fixes per alarm a week (a fix needed again soon did not work, so a person should look); while one waits to be merged, no second one is opened. The pull request and Slack list the exact values changed, from the diff itself.
+branch's own checks run before anyone reviews it. Anything else comes to your team as
+steps to take. At most two fixes per alarm a week (a fix needed again soon did not work, so a person should look); while one waits to be merged, no second one is opened. The pull request and the message list the exact values changed, from the diff itself.
 
 **Auto-merge** puts an AI-written change live without a person, only gated by the
 repository's required checks. Turn it on only where those checks include a Terraform
@@ -303,10 +507,10 @@ auto-merge waits for it).
 2. Install it. Two choices, both safe:
    - *All repositories*: operators then pick repositories themselves in the crew room,
      private ones included, with no GitHub step each time. The fixer still writes only to a repository that has a
-     crew agent on it, only for that repository's own alarms, with a token limited to that
+     crew agent on it, only for that repository's own alarms and tickets, with a token limited to that
      one repository, and only to `devops-agent/fix-*` branches.
    - *Only select repositories*: the strictest choice. Add each repository here before it
-     goes on the crew room map; otherwise its fixes stop and the owner is asked in Slack to
+     goes into the crew room; otherwise its fixes stop and your team is asked to
      check the GitHub App.
 3. Generate a private key (a `.pem` file) and note the App ID.
 4. After the deploy that turns `CODE_FIXES_ENABLED` on, the AWS administrator puts both
@@ -328,7 +532,8 @@ and without code fixes, it lists public repositories only and asks for the numbe
 private one GitHub cannot show it.
 
 Each repository's Terraform should tag what it deploys `devops-agent-repo=<repository>`
-(README), or its alarms never reach its agent.
+([README](../README.md#whose-alarm-is-it)), or someone has to choose the project of each alarm by
+hand in the crew room.
 
 ## Upgrades
 
@@ -365,7 +570,8 @@ AWS_PROFILE=customer-admin make bootstrap
 
 Run it **before** merging the pull request that turns the feature on, or the upgrade pull
 request labelled `needs-bootstrap`: check out that pull request's branch (`git fetch && git
-checkout <branch>`; `make pull-env` first if `project.env` is not committed), so the
+checkout <branch>`; if `project.env` is not committed, first `make pull-env`, or in a
+repository made from v1.0.0 `gh variable get PROJECT_ENV > project.env`), so the
 bootstrap of the new release is applied, then remove the label. Releases that need it say
 so in their notes; the release workflow detects any change to the bootstrap stack
 (`terraform/bootstrap`, `scripts/bootstrap.sh`, `scripts/lib.sh`, and what
@@ -383,6 +589,10 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | GitHub Actions failures | Crew room on (the webhook secrets the app keeps in Secrets Manager, `<prefix>-crew-*`) | v1.1.0 |
 | Tighter permissions | Everyone, once: CI and the agent roles can do less than before | v1.2.0 |
 | Switches the bootstrap knows | Changing `DISK_REMEDIATION_ENABLED` or `CREW_CDN_ENABLED`, before that change is merged | v1.2.0 |
+| Alarms on Auto Scaling groups | Reading the project tag of an Auto Scaling group. Until the bootstrap is run, such an alarm finds no project unless the alarm itself has the tag; the message says so | v1.2.0 |
+
+Cases, channels in Slack and Teams, ServiceNow, the daily limit and the pause need nothing new
+from the bootstrap. Upgrading to v1.2.0 needs it once, for the last three rows of the table.
 
 A customer on a release can only turn on what that release has. Customers upgrading from
 v1.0.0 to v1.1.0 run the bootstrap again before merging the upgrade (it is labelled
@@ -419,5 +629,9 @@ Put the answer in `DEPLOY_GITHUB_OIDC_SUB_PREFIX` in `project.env`; an empty ans
 - [ ] That pull request merged, first deploy green, `make smoke-test` passed
 - [ ] GitHub App installed with Read and write on the chosen repositories
 - [ ] Optional features turned on (bootstrap re-run first if the release needs it)
-- [ ] Contacts confirmed their SNS subscription e-mails
-- [ ] Team shown where alarms, reviews, owner messages and upgrade pull requests appear
+- [ ] Everyone in `ALERT_EMAILS` (and `FIRST_CONTACT_EMAILS`) confirmed the subscription e-mail
+- [ ] Crew room, **Setup**: alert e-mail tested, default channel chosen and confirmed
+- [ ] **Check my alarms** run, and every alarm has a project or is *Not ours*
+- [ ] What the agent may do is chosen for each project
+- [ ] Team shown where cases, messages, reviews and upgrade pull requests appear, and how to
+      pause the agent

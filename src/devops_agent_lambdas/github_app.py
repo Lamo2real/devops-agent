@@ -254,17 +254,25 @@ class Repo:
                 raise
             self.api("PATCH", f"/git/refs/heads/{branch}", {"sha": sha, "force": True})
 
+    def stop_auto_merge(self, pull: dict[str, Any]) -> bool:
+        """Take that back: the pull request waits for a person. False when GitHub did not do it."""
+        query = "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }"
+        return self._mutate(query, pull, "turned off")
+
     def auto_merge(self, pull: dict[str, Any]) -> bool:
         """Ask GitHub to merge the pull request once the required checks pass. False when
         the repository does not allow it (no branch protection, or auto-merge off)."""
         query = ("mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) "
                  "{ clientMutationId } }")
+        return self._mutate(query, pull, "turned on")
+
+    def _mutate(self, query: str, pull: dict[str, Any], what: str) -> bool:
         try:
             out = self._call("POST", f"{API}/graphql", self.token, {"query": query, "variables": {"id": pull["node_id"]}})
         except GitHubError:
-            LOG.warning("auto-merge could not be turned on for %s", pull.get("html_url"), exc_info=True)
+            LOG.warning("auto-merge could not be %s for %s", what, pull.get("html_url"), exc_info=True)
             return False
         if out.get("errors"):
-            LOG.warning("auto-merge refused for %s: %s", pull.get("html_url"), out["errors"])
+            LOG.warning("auto-merge not %s for %s: %s", what, pull.get("html_url"), out["errors"])
             return False
         return True

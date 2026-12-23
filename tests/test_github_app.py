@@ -138,6 +138,18 @@ def test_app_credentials_ask_for_a_token_limited_to_the_repository(monkeypatch):
         "repositories": ["orders-service"], "permissions": {"contents": "write", "pull_requests": "write"}})
 
 
+def test_auto_merge_is_turned_on_and_off():
+    sent = []
+
+    def call(method, url, token, body=None):
+        sent.append((url, body))
+        return {"errors": [{"message": "no"}]} if len(sent) == 3 else {}
+    repo, pull = gh.Repo("acme-ab/orders-service", "t", call), {"node_id": "PR_1", "html_url": "https://github.com/x"}
+    assert repo.auto_merge(pull) and repo.stop_auto_merge(pull) and not repo.stop_auto_merge(pull)
+    assert [("enablePull" in b["query"], "disablePull" in b["query"], b["variables"]) for _, b in sent[:2]] == [
+        (True, False, {"id": "PR_1"}), (False, True, {"id": "PR_1"})]
+
+
 def test_a_missing_file_reads_as_none():
     assert gh.Repo("acme-ab/orders-service", "t", FakeGitHub()).read("nope.tf", "c0") is None
 

@@ -7,89 +7,17 @@ import boto3
 import pytest
 from botocore.stub import ANY, Stubber
 
-from devops_agent_lambdas import slack
+from devops_agent_lambdas import notify, slack
 
 ENV = {"AWS_REGION": "eu-north-1", "ACCOUNT_ID": "123456789012", "NAME_PREFIX": "acme-pilot",
        "SLACK_TEAM_ID": "T0DEVTEAM1", "SLACK_ROLE_ARN": "arn:aws:iam::123456789012:role/acme-pilot-fn-slack"}
 TOPIC = "arn:aws:sns:eu-north-1:123456789012:acme-pilot-slack-C0123ABCD9"
 
 
-class Table:
-    def __init__(self, item):
-        self.item = item
-
-    def get_item(self, Key, ConsistentRead=False):
-        return {"Item": self.item} if self.item and Key == {"pk": "REPO", "sk": "orders-service"} else {}
-
-
 @pytest.fixture
 def env(monkeypatch):
-    for k, v in {**ENV, "CREW_TABLE_NAME": "acme-pilot-crew"}.items():
+    for k, v in ENV.items():
         monkeypatch.setenv(k, v)
-
-
-def test_three_kinds_read_plainly():
-    working = slack.message(slack.WORKING, "orders-service", "the alarm went off.", ["*What happened:* x"])
-    fixed = slack.message(slack.FIXED, "orders-service", "made it bigger.", ["*What we did:* y"])
-    needs = slack.message(slack.NEEDS_YOU, "orders-service", "could not fix it.", ["*Why:* z"],
-                          ["Free up space."], mention="U0456EFGH7", thread="alarm-1")
-    assert working["version"] == "1.0" and working["source"] == "custom"
-    assert working["content"]["title"] == ":mag: We're on it: orders-service"
-    assert "nothing yet" in working["content"]["description"]
-    assert fixed["content"]["title"].startswith(":white_check_mark: Fixed")
-    assert "*What you need to do:* nothing." in fixed["content"]["description"]
-    assert needs["content"]["title"].startswith(":warning: Not fixed yet")
-    assert "<@U0456EFGH7>" in needs["content"]["description"] and needs["content"]["nextSteps"] == ["Free up space."]
-    assert needs["metadata"]["threadId"] == "alarm-1" and needs["metadata"]["enableCustomActions"] is False
-    assert "nextSteps" not in fixed["content"]
-
-
-def test_a_fix_with_something_left_to_tidy_up_lists_it():
-    msg = slack.message(slack.FIXED, "orders-service", "made it bigger.", ["*What we did:* y"],
-                        ["Set the disk size to 150 GB in Terraform."], mention="U0456EFGH7")
-    assert msg["content"]["title"].startswith(":white_check_mark: Fixed")
-    assert "nothing." not in msg["content"]["description"] and "<@U0456EFGH7>" in msg["content"]["description"]
-    assert msg["content"]["nextSteps"] == ["Set the disk size to 150 GB in Terraform."]
-
-
-def test_limits_are_respected():
-    msg = slack.message(slack.NEEDS_YOU, "r" * 300, "h", ["x" * 9000], ["s" * 500] * 20)
-    assert len(msg["content"]["title"]) <= 250 and len(msg["content"]["description"]) <= 8000
-    assert len(msg["content"]["nextSteps"]) == 10 and all(len(s) <= 350 for s in msg["content"]["nextSteps"])
-
-
-def test_tell_owner_publishes_to_the_channels_topic(env, monkeypatch):
-    sns = boto3.client("sns", region_name="eu-north-1")
-    monkeypatch.setattr(slack, "_CLIENTS", {"sns": sns, "table": Table({"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7"})})
-    with Stubber(sns) as s:
-        s.add_response("publish", {"MessageId": "m"}, {"TopicArn": TOPIC, "Message": ANY})
-        assert slack.tell_owner("orders-service", slack.NEEDS_YOU, "h", ["w"], ["t"]) is True
-
-
-def test_message_body_is_the_custom_notification_json(env, monkeypatch):
-    published = []
-
-    class Sns:
-        def publish(self, **kw):
-            published.append(kw)
-    monkeypatch.setattr(slack, "_CLIENTS", {"sns": Sns(), "table": Table({"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7"})})
-    slack.tell_owner("orders-service", slack.NEEDS_YOU, "h", ["w"], ["t"], thread="alarm-9")
-    body = json.loads(published[0]["Message"])
-    assert body["content"]["textType"] == "client-markdown" and body["metadata"]["threadId"] == "alarm-9"
-
-
-@pytest.mark.parametrize("item", [None, {}, {"slackChannel": ""}, {"slackChannel": "not-an-id"}])
-def test_no_owner_means_no_message(env, monkeypatch, item):
-    monkeypatch.setattr(slack, "_CLIENTS", {"table": Table(item)})
-    assert slack.tell_owner("orders-service", slack.FIXED, "h", ["w"]) is False
-
-
-def test_a_broken_slack_never_breaks_the_caller(env, monkeypatch):
-    class Boom:
-        def publish(self, **kw):
-            raise RuntimeError("SNS down")
-    monkeypatch.setattr(slack, "_CLIENTS", {"sns": Boom(), "table": Table({"slackChannel": "C0123ABCD9"})})
-    assert slack.tell_owner("orders-service", slack.FIXED, "h", ["w"]) is False
 
 
 def test_plain_reason_reads_the_numbers():
@@ -98,16 +26,103 @@ def test_plain_reason_reads_the_numbers():
     assert slack.plain_reason("Threshold Crossed: 3 datapoints", "") == "Threshold Crossed: 3 datapoints"
 
 
-def test_one_thread_per_time_an_alarm_goes_off():
-    t = slack.thread_for("eu-north-1", "1", "a", "2026-12-10T11:59:00Z")
-    assert t == slack.thread_for("eu-north-1", "1", "a", "2026-12-10T11:59:00Z")
-    assert t != slack.thread_for("eu-north-1", "1", "b", "2026-12-10T11:59:00Z")
-    assert t != slack.thread_for("eu-north-1", "1", "a", "2026-12-11T08:00:00Z")
+# --- a note about a case --------------------------------------------------------------------------
+
+CASE = {"sk": "20261223T030000Z-a-0123456789ab", "source": "alarm", "title": "orders-disk", "repo": "orders-service", "firedCount": 1,
+        "found": "x", "links": {"alarm": "https://alarm.example/?a=1&b=2", "investigation": "https://agent.example/2"}}
 
 
-def test_test_message_does_not_say_fixed():
-    msg = slack.test_message("orders-service", {"mention": ""})
-    assert msg["content"]["title"] == ":bell: Test message: orders-service"
+def test_the_whole_notification():
+    note = notify.note("hand-over", notify.NEEDS_YOU, "The disk is almost full.", happened="It is 91 % full.", found="Old logs fill it.",
+                       did="Nothing was changed.", why="The agent may not change this.", todo=["Delete old logs.", "Turn on log rotation."])
+    assert slack.render(note, CASE, "U0456EFGH7") == {
+        "version": "1.0", "source": "custom", "content": {
+            "textType": "client-markdown",
+            "title": ":warning: Not fixed yet: you need to act - orders-service",
+            "description": """*The disk is almost full.*
+orders-service | Alarm orders-disk | went off 23 Dec 2026, 03:00 UTC
+
+*What happened*
+It is 91 % full.
+
+*What the agent found*
+Old logs fill it.
+
+*What we did*
+Nothing was changed.
+
+*Why it was not fixed*
+The agent may not change this.
+
+*Links*
+<https://agent.example/2|Investigation> | <https://alarm.example/?a=1&amp;b=2|Alarm>
+
+_Written with an AI agent. Check before you act._
+
+*What you need to do* <@U0456EFGH7>""",
+            "nextSteps": ["Delete old logs.", "Turn on log rotation."]},
+        "metadata": {"enableCustomActions": False, "threadId": CASE["sk"],
+                     "summary": "You need to act: orders-disk (orders-service)"}}
+
+
+@pytest.mark.parametrize("kind", list(notify.HEADS))
+def test_a_person_is_only_mentioned_when_they_have_to_act(kind):
+    body = slack.render(notify.note("k", kind, "h", todo=["Do it."]), CASE, "U0456EFGH7")
+    assert ("<@U0456EFGH7>" in body["content"]["description"]) is (kind in notify.ASKS)
+    assert notify.HEADS[kind] in body["content"]["title"] and body["content"]["nextSteps"] == ["Do it."]
+
+
+@pytest.mark.parametrize("kind, mention, threaded", [
+    (notify.WORKING, "", True), (notify.UPDATE, "", True), (notify.NEEDS_YOU, "", False), (notify.PR_READY, "", False),
+    (notify.NEEDS_YOU, "U0456EFGH7", True)])
+def test_a_call_to_act_is_never_a_silent_reply_in_a_thread(kind, mention, threaded):
+    metadata = slack.render(notify.note("k", kind, "h"), CASE, mention)["metadata"]
+    assert metadata.get("threadId") == (CASE["sk"] if threaded else None)
+
+
+def test_a_quiet_message_says_that_there_is_nothing_to_do():
+    content = slack.render(notify.note("working", notify.WORKING, "h", waiting="You hear from us in two hours at most."), CASE)["content"]
+    assert "*What you need to do*\nNothing yet." in content["description"] and "nextSteps" not in content
+    assert "*What happens next*\nYou hear from us" in content["description"]
+
+
+def test_a_test_message_without_a_case():
+    body = slack.render(notify.note("test", notify.TEST, "This is a test."), {})
+    assert body["content"]["title"] == ":bell: Test message" and "threadId" not in body["metadata"]
+    assert "Links" not in body["content"]["description"]
+
+
+def test_text_of_others_cannot_mention_or_link():
+    evil = "<!channel> @channel @here <@U0AAAAAAA1> <http://evil.example|Pull request> &"
+    note = notify.note("k", notify.NEEDS_YOU, evil, happened=evil, found=evil, did=evil, why=evil, todo=[evil], waiting=evil)
+    case = {**CASE, "title": evil, "links": {"pr": "http://evil.example", "ticket": "https://x.example/|<!channel>"}}
+    text = json.dumps(slack.render(note, case), ensure_ascii=False)
+    for bad in ("<", "@channel", "@here"):
+        assert bad not in text
+
+
+@pytest.mark.parametrize("char", ["x", "&", "\u6771"])
+def test_amazon_q_limits_hold_and_nothing_is_cut_in_half(char):
+    note = notify.note("k", notify.NEEDS_YOU, char * 400, happened=char * 2000, found=char * 2000, did=char * 2000, why=char * 900,
+                       todo=[char * 500] * 12, waiting=char * 400)
+    body = slack.render(note, {**CASE, "title": char * 400, "repo": "r" * 100}, "U0456EFGH7")
+    content = body["content"]
+    assert len(content["title"]) <= 250 and len(body["metadata"]["summary"]) <= 250 and len(content["description"]) <= 8000
+    assert len(content["nextSteps"]) == 10 and all(len(s) <= 350 for s in content["nextSteps"])
+    assert content["description"].endswith("<@U0456EFGH7>") and "|Alarm>" in content["description"]
+    for text in (body["metadata"]["summary"], *content["nextSteps"]):
+        assert "&" not in text.replace("&amp;", "")
+
+
+def test_publish_raises(env, monkeypatch):
+    sns = boto3.client("sns", region_name="eu-north-1")
+    monkeypatch.setattr(slack, "_CLIENTS", {"sns": sns})
+    with Stubber(sns) as s:
+        s.add_response("publish", {"MessageId": "m"}, {"TopicArn": TOPIC, "Message": '{"a": 1}'})
+        assert slack.publish("C0123ABCD9", {"a": 1}) is None
+        s.add_client_error("publish", "NotFound", "no topic")
+        with pytest.raises(sns.exceptions.ClientError):
+            slack.publish("C0123ABCD9", {"a": 1})
 
 
 # --- channel setup (crew app) ---------------------------------------------------------------

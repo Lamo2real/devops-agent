@@ -40,6 +40,7 @@ const RULES = [
   [/comes with the app/i, "This playbook comes with the app, so it can't be changed or deleted here."],
   [/the crew is full/i, "Your team is full (12 agents). Remove one to add another."],
   [/already works on|another agent just took/i, "That project already has an agent, and each project has one."],
+  [/not accessible to this GitHub App/i, "AWS can't see this project on GitHub yet. Ask your GitHub owner to add it to the AWS DevOps Agent app (GitHub settings, Installed GitHub Apps, Configure, Repository access). Then press Try again."],
   [/could not be deployed/i, (m) => `${m.split(" could not")[0]} couldn't get started. Please try again. If it keeps happening, ask your admin.`],
   [/could not be dismissed/i, (m) => `${m.split(" could not")[0]} couldn't be removed just now. Please try again.`],
   [/is already being deployed|is being deployed/i, "That agent is still starting up. Give it a moment."],
@@ -54,7 +55,7 @@ const RULES = [
   [/Slack could not be set up/i, "We couldn't connect that channel. Check that @Amazon Q is in the channel, or ask your admin."],
   [/secret could not be saved/i, "The secret couldn't be made just now. Please try again. If it keeps happening, ask your admin."],
   [/could not check your sign-in/i, "We couldn't check your sign-in just now. Please try again in a minute."],
-  [/GITHUB_|project\.env|Terraform|Agent Space|ARN|SLACK_TEAM_ID/i, "This needs a quick change by your admin. Please let them know."],
+  [/GITHUB_|project\.env|Terraform|Agent Space|\bARN\b|SLACK_TEAM_ID/i, "This needs a quick change by your admin. Please let them know."],
   // What only a broken page or a server problem would send.
   [/something broke|see the logs|\b[A-Z][A-Za-z]+Exception\b|^request too large|^body must be|must be a list of names|works on one repository|^acts: /i, GENERIC],
   [/^Request failed/i, "Something went wrong. Please try again."],

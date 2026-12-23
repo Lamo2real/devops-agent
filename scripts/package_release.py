@@ -50,6 +50,7 @@ BUNDLE_PREFIXES = ("terraform/", "scripts/", "knowledge/")
 BUNDLE_FILES = (
     "Makefile",
     "LICENSE",
+    "THIRD_PARTY_NOTICES",
     "README.md",
     "project.env.example",
     "requirements-dev.txt",
@@ -238,7 +239,8 @@ def build(
     notes += [
         "**Was your repository made from v1.0.0?** Upgrades then change only `VERSION`, not the",
         "workflows. Copy the newer files over once: docs/START-HERE.md, Part 13, \"Repositories",
-        "made from v1.0.0\".",
+        "made from v1.0.0\". No `project.env` in the folder? Run",
+        "`gh variable get PROJECT_ENV > project.env` before `make bootstrap`.",
         "",
         f"Customers pin `version={version}` in `VERSION`; the deploy workflow downloads",
         f"`{name}.tar.gz` and checks it against `sha256` in `VERSION` and the `.sha256` asset.",

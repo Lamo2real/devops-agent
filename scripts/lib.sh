@@ -35,8 +35,11 @@ check_aws_account() {
   expected="$(cfg AWS_ACCOUNT_ID)"
   actual="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" \
     || die "no valid AWS credentials (set AWS_PROFILE or run aws sso login)"
-  [[ "$actual" == "$expected" ]] \
-    || die "credentials are for account $actual but project.env says AWS_ACCOUNT_ID=$expected"
+  if [[ "$actual" != "$expected" ]]; then
+    # The log on GitHub can be public. On an administrator's own computer the numbers help.
+    [[ "${GITHUB_ACTIONS:-}" != true ]] || die "the credentials are for another account than the AWS_ACCOUNT_ID in project.env"
+    die "credentials are for account $actual but project.env says AWS_ACCOUNT_ID=$expected"
+  fi
   export AWS_REGION="$(cfg AWS_REGION)"
   export AWS_DEFAULT_REGION="$AWS_REGION"
   log "AWS account $actual, region $AWS_REGION"

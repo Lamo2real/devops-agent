@@ -1,6 +1,7 @@
 import importlib.metadata
 import json
 import re
+import subprocess
 import urllib.error
 from types import SimpleNamespace as NS
 
@@ -110,6 +111,32 @@ def test_warnings_for_non_eu_region_and_directed_actions():
     cfg = c.load(env(AWS_REGION="us-east-1", DIRECTED_ACTIONS_ENABLED="true"))
     assert any("outside the EU" in w for w in cfg.warnings)
     assert any("DIRECTED_ACTIONS_ENABLED" in w for w in cfg.warnings)
+
+
+@pytest.mark.parametrize("region, unknown, outside", [
+    ("eu-north-1", False, False), ("eu-west-3", False, False), ("us-east-1", False, True),
+    ("eu-south-1", True, False),  # a real Region, without the agent service
+    ("eu-nort-1", True, False),   # a typing mistake is not "outside the EU"
+    ("us-west-1", True, True),
+])
+def test_a_region_the_agent_is_not_in_is_a_warning(region, unknown, outside):
+    warnings = c.load(env(AWS_REGION=region)).warnings  # not an error: AWS adds Regions
+    assert [f"not known to be available in {region}" in w for w in warnings].count(True) == unknown
+    assert ["outside the EU" in w for w in warnings].count(True) == outside
+
+
+@pytest.mark.parametrize("key, value, words", [
+    ("ENVIRONMENT", "Production", "starts with a letter, at most 16 characters, like prod"),
+    ("AWS_REGION", "Stockholm", "a Region code, like eu-north-1"),
+    ("PROJECT_NAME", "3m-ops", "starts with a letter"),
+    ("MAX_INVESTIGATIONS_PER_DAY", "ten", "'ten' is not a whole number"),
+])
+def test_a_refused_value_comes_with_what_is_allowed(key, value, words):
+    assert words in errors_of(env(**{key: value}))
+
+
+def test_every_setting_with_a_format_says_which():
+    assert [v.key for v in c.SCHEMA if v.pattern and not v.help] == []
 
 
 def test_bool_parsing():
@@ -256,7 +283,17 @@ def test_mask_hides_every_address_in_the_settings(tmp_path, capsys):
     assert c.main(["--env-file", str(tmp_path / "project.env"), "mask"]) == 0
     masked = {row.removeprefix("::add-mask::") for row in capsys.readouterr().out.splitlines()}
     assert masked == {"Ops@Example.com", "ops@example.com", "ana@example.com", "li@example.com",
-                      "first@example.com", "lead@example.com"}
+                      "first@example.com", "lead@example.com", "123456789012"}
+
+
+def test_mask_hides_every_account_number_in_the_settings(tmp_path, capsys):
+    """The log of a deploy is full of ARNs, and a public repository's log is public."""
+    path = tmp_path / "project.env"
+    path.write_text("# 999999999999\nexport AWS_ACCOUNT_ID='111122223333' # ours\nGITHUB_REPOS=orders:1471741576\n"
+                    "TF_STATE_BUCKET=acme-tfstate-111122223333\nno setting\n"
+                    "SOURCE_ACCOUNT_ROLE_ARNS=arn:aws:iam::444455556666:role/a,arn:aws:iam::777788889999:role/b\n")
+    assert c.main(["--env-file", str(path), "mask"]) == 0
+    assert capsys.readouterr().out.splitlines() == [f"::add-mask::{n}" for n in ("111122223333", "444455556666", "777788889999")]
 
 
 def test_mask_hides_the_addresses_of_a_file_with_mistakes_too(tmp_path, capsys):
@@ -295,6 +332,16 @@ def test_workflows_never_print_project_env_from_a_variable_alone():
             assert text.count(mask) == writes
 
 
+def test_the_starter_hides_every_account_number_in_the_log(tmp_path):
+    (tmp_path / "project.env").write_text("# 999988887777\nAWS_ACCOUNT_ID=111122223333\nPEERS=444455556666,777788889999\nROLE=arn:aws:iam::111122223333:role/x\nNOT=1234567890123\n")
+    for name in ("ci", "deploy"):
+        text = (c.ROOT / "starter/.github/workflows" / f"{name}.yml").read_text()
+        steps = re.findall(r"( +\{ grep -v .*?done\n)", text, re.DOTALL)
+        assert len(steps) == 2 and steps[0] == steps[1]
+        run = subprocess.run(["bash", "-eo", "pipefail", "-c", steps[0]], cwd=tmp_path, capture_output=True, text=True, check=True)
+        assert {row.removeprefix("::add-mask::") for row in run.stdout.splitlines()} == {"111122223333", "444455556666", "777788889999"}
+
+
 def test_every_library_in_the_lambda_package_is_pinned():
     lines = (c.ROOT / "src" / "requirements.txt").read_text().splitlines()
     pinned = {line.split("==")[0] for line in lines if line and not line.startswith("#")}
@@ -319,7 +366,86 @@ def test_cost_and_concurrency_settings_reach_terraform():
     assert [w for w in c.load(env()).warnings if "ALERT_EMAILS is empty" in w]
 
 
+def test_the_case_settings_have_safe_defaults_and_limits():
+    out = c.render_tfvars(c.load(env()), resolve_github=False)
+    assert (out["servicenow_mode"], out["max_investigations_per_day"]) == ("off", 20)
+    crew = {"CREW_ENABLED": "true", "CREW_ADMIN_EMAILS": "ops@example.com"}
+    out = c.render_tfvars(c.load(env(**crew, SERVICENOW_MODE="notes", MAX_INVESTIGATIONS_PER_DAY=500)), resolve_github=False)
+    assert (out["servicenow_mode"], out["max_investigations_per_day"]) == ("notes", 500)
+    for wrong in (0, 501):
+        assert "MAX_INVESTIGATIONS_PER_DAY" in errors_of(env(MAX_INVESTIGATIONS_PER_DAY=wrong))
+    assert "SERVICENOW_MODE" in errors_of(env(**crew, SERVICENOW_MODE="resolve"))
+    assert "needs CREW_ENABLED=true" in errors_of(env(SERVICENOW_MODE="read"))
+
+
+def test_no_alert_email_with_the_crew_room_on_is_a_warning_not_an_error():
+    crew = {"CREW_ENABLED": "true", "CREW_ADMIN_EMAILS": "ops@example.com"}
+    (warning,) = [w for w in c.load(env(**crew)).warnings if "ALERT_EMAILS is empty" in w]
+    assert "nobody hears about an alarm or ticket" in warning
+    assert not [w for w in c.load(env(**crew, ALERT_EMAILS="ops@example.com")).warnings if "ALERT_EMAILS" in w]
+    (warning,) = [w for w in c.load(env()).warnings if "ALERT_EMAILS is empty" in w]
+    assert "ticket" not in warning
+
+
+def test_every_right_of_a_lambda_is_inside_the_permissions_boundary():
+    """AWS drops a right the boundary lacks without a word, and only an administrator can change the boundary."""
+    def policies(folder):
+        text = "\n".join(path.read_text() for path in sorted((c.ROOT / "terraform" / folder).glob("*.tf")))
+        return dict(re.findall(r'(?ms)^data "aws_iam_policy_document" "(\w+)" \{\n(.*?)^\}', text)), text
+
+    def actions(text):
+        return set(re.findall(r'"([a-z][a-z-]+:[A-Z*][A-Za-z*]*)"', re.sub(r"(?m)#.*$", "", text)))
+
+    boundary = actions(policies("bootstrap")[0]["lambda_boundary"])
+    main, text = policies("main")
+    blocks = re.findall(r'(?ms)^resource "aws_iam_role" "(\w+)" \{\n(.*?)^\}', text)
+    roles = {name for name, body in blocks if "lambda_trust.json" in body}
+    assert {"alarm_trigger", "desk", "fixer", "disk", "crew", "usage_guard"} == roles
+    shared = actions(re.search(r"case_table_actions = \[.*?\]", text)[0])
+    for role in roles:
+        wanted = actions(main[role]) | (shared if "local.case_table_actions" in main[role] else set())
+        missing = {a for a in wanted if a not in boundary and f"{a.split(':')[0]}:*" not in boundary}
+        assert wanted and not missing, f"{role}: {sorted(missing)}"
+
+
 def test_the_bootstrap_knows_which_optional_parts_are_on():
     cfg = c.load(env(DISK_REMEDIATION_ENABLED="true", FIRST_CONTACT_EMAILS="ops@example.com"))
     tfvars = c.render_bootstrap_tfvars(cfg)
     assert tfvars["disk_remediation_enabled"] is True and tfvars["crew_cdn_enabled"] is False
+
+
+WEB = c.ROOT / "src/devops_agent_lambdas/crew/web"
+
+
+@pytest.mark.parametrize("font, owner", [
+    ("Inter", "Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)"),
+    ("Silkscreen", "Copyright 2001 The Silkscreen Project Authors (https://github.com/googlefonts/silkscreen)"),
+])
+def test_the_fonts_come_with_their_licence(font, owner):
+    text = (WEB / "fonts" / f"OFL-{font}.txt").read_text()  # in the folder that is copied into lambda.zip
+    assert text.startswith(owner + "\n") and "SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007" in text
+    assert "PERMISSION & CONDITIONS" in text and text.rstrip().endswith("OTHER DEALINGS IN THE FONT SOFTWARE.")
+    assert f"OFL-{font}.txt" in (WEB / "fonts/README.md").read_text() and owner in (c.ROOT / "THIRD_PARTY_NOTICES").read_text()
+
+
+def test_the_qr_code_names_the_library_it_follows():
+    head = (WEB / "qr.js").read_text().split("\nconst ", 1)[0]
+    for text in (head, (c.ROOT / "THIRD_PARTY_NOTICES").read_text()):
+        flat = " ".join(re.sub(r"(?m)^// ?", "", text).split())
+        assert "Copyright (c) Project Nayuki. (MIT License)" in flat
+        assert "Permission is hereby granted, free of charge" in flat and 'The Software is provided "as is"' in flat
+    assert "no outside code" not in head
+
+
+def test_the_example_says_what_the_limits_cost_and_protect():
+    comments = {}
+    for block in EXAMPLE.split("\n\n"):
+        lines = []
+        for line in block.splitlines():
+            if line.startswith("#"):
+                lines.append(line.lstrip("# "))
+            else:
+                comments[line.split("=")[0]], lines = " ".join(lines), []
+    assert "about USD 2,400 a month" in comments["MAX_INVESTIGATIONS_PER_DAY"]
+    assert "Failed GitHub Actions runs count too" in comments["MAX_INVESTIGATIONS_PER_DAY"]
+    assert "public" in comments["CREW_RESERVED_CONCURRENCY"] and "ask AWS for a higher limit" in comments["CREW_RESERVED_CONCURRENCY"]

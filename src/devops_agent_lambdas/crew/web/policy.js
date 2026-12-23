@@ -1,0 +1,73 @@
+// What the agent may do on one project: look, suggest a fix, or fix by itself.
+
+import { h } from "./dom.js";
+import * as rules from "./rules.js";
+import { api, banner, busyButton, drawerBack, focusOn, shell, toast } from "./ui.js";
+
+const s = { repo: "", picked: "", busy: false, error: "" };
+
+const repoOf = (name) => shell.state.board.repos.find((r) => r.name === name);
+const ceiling = () => shell.state.board.policyCeiling || "look";
+
+export const isOpen = () => Boolean(s.repo);
+export function reset() { Object.assign(s, { repo: "", busy: false, error: "" }); }
+
+export function open(name) {
+  Object.assign(s, { repo: name, picked: rules.policyNow(repoOf(name)?.policy, ceiling()), busy: false, error: "" });
+  shell.render();
+  focusOn(".policy-dialog input:checked");
+}
+
+export function close() {
+  if (s.busy) return; // the answer belongs to this dialog
+  const name = s.repo;
+  s.repo = "";
+  shell.render();
+  focusOn(`[data-keep="policy-${CSS.escape(name)}"]`);
+}
+
+// The line on a project's card.
+export function line(repo) {
+  return h("div", { class: "owner-line" }, h("span", null, rules.policyTitle(rules.policyNow(repo.policy, ceiling()))),
+    h("button", { class: "btn ghost small", type: "button", "data-keep": `policy-${repo.name}`, "aria-label": `Change what the agent may do on ${repo.name}`, onclick: () => open(repo.name) }, "Change"));
+}
+
+async function save(event) {
+  event.preventDefault();
+  if (s.busy) return;
+  Object.assign(s, { busy: true, error: "" }); shell.render();
+  try {
+    const saved = await api("PUT", `/api/repos/${encodeURIComponent(s.repo)}/policy`, { policy: s.picked });
+    Object.assign(repoOf(s.repo) || {}, saved);
+    shell.changes++;
+    toast(`Saved. On ${s.repo}: ${rules.policyTitle(s.picked).toLowerCase()}.`, "good");
+    s.busy = false;
+    close();
+  } catch (e) {
+    Object.assign(s, { busy: false, error: e.signedOut ? "" : e.message });
+    shell.render();
+  }
+}
+
+export function render() {
+  const repo = repoOf(s.repo);
+  if (!repo) { s.repo = ""; return null; }
+  const { board } = shell.state;
+  // Without a choice of its own a project follows the admin's settings, and the disk fix still runs.
+  const undecided = !repo.policy && ceiling() === "look" && board.skills.some((k) => k.acts === "fixes");
+  return drawerBack(close, h("div", { class: "drawer frame policy-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "policy-title" },
+    h("header", null, h("h2", { id: "policy-title" }, `What may the agent do on ${repo.name}?`), h("button", { class: "btn ghost small", type: "button", onclick: close }, "Close")),
+    h("form", { class: "drawer-body", onsubmit: save },
+      h("fieldset", { class: "choices" }, h("legend", { class: "sr" }, "What the agent may do"),
+        rules.POLICIES.map(([id, label, about]) => {
+          const allowed = rules.policyAllowed(id, ceiling());
+          return h("label", { class: `choice ${allowed ? "" : "off"}` },
+            h("input", { type: "radio", name: "policy", value: id, checked: s.picked === id, disabled: !allowed, "data-keep": `policy-pick-${id}`,
+              onchange: () => { s.picked = id; } }),
+            h("span", null, h("strong", null, label), h("span", { class: "hint" }, about),
+              allowed ? null : h("span", { class: "hint why-off" }, "Your admin has not turned this on.")));
+        })),
+      undecided ? banner("", h("p", null, "Nothing is chosen for this project yet, so a full disk that your admin opted in is still made bigger. Press Save to stop that too.")) : null,
+      s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,
+      h("div", { class: "foot-row" }, busyButton({ busy: s.busy, type: "submit", kind: "go", label: "Save", busyLabel: "Saving…", "data-keep": "policy-save" })))));
+}

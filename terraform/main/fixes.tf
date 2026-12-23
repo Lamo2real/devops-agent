@@ -2,6 +2,9 @@
 # the fixer asks it for the change that fixes the cause and opens a pull request
 # with it on that repository (src/devops_agent_lambdas/fixer.py). It never writes
 # to the default branch; the repository's own checks, reviewers and pipeline decide.
+#
+# The fixer handles the end of every investigation, so it is there whenever the crew room
+# is on. Without code fixes it has no GitHub key and hands what was found to a person.
 
 locals {
   fixes_count = var.code_fixes_enabled ? 1 : 0
@@ -22,7 +25,7 @@ resource "aws_secretsmanager_secret" "github_fixer" {
 }
 
 resource "aws_iam_role" "fixer" {
-  count                = local.fixes_count
+  count                = local.crew_count
   name                 = "${local.name_prefix}-fn-fixer"
   description          = "Fixer: turns a finished investigation into a fix pull request on the project's repository"
   assume_role_policy   = data.aws_iam_policy_document.lambda_trust.json
@@ -30,7 +33,7 @@ resource "aws_iam_role" "fixer" {
 }
 
 data "aws_iam_policy_document" "fixer" {
-  count = local.fixes_count
+  count = local.crew_count
   # Only the crew's agents: read what they found and ask them for the change.
   statement {
     sid = "AskCrewAgents"
@@ -45,10 +48,21 @@ data "aws_iam_policy_document" "fixer" {
       values   = [local.name_prefix]
     }
   }
+  # Alarms without a project are investigated in the main Agent Space: read what it found.
   statement {
-    sid       = "Incidents"
-    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"]
+    sid       = "ReadMainInvestigations"
+    actions   = ["aidevops:GetBacklogTask", "aidevops:ListJournalRecords", "aidevops:ListExecutions"]
+    resources = [local.agentspace_arn]
+  }
+  statement {
+    sid       = "Cases"
+    actions   = local.case_table_actions
     resources = [aws_dynamodb_table.crew[0].arn]
+  }
+  statement {
+    sid       = "WakeTheDesk"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [local.desk_arn]
   }
   # Says "Fixed" for a fix merged after its alarm was already back to normal.
   statement {
@@ -56,17 +70,12 @@ data "aws_iam_policy_document" "fixer" {
     actions   = ["cloudwatch:DescribeAlarms"]
     resources = ["*"]
   }
-  statement {
-    sid       = "GitHubKey"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [aws_secretsmanager_secret.github_fixer[0].arn]
-  }
   dynamic "statement" {
-    for_each = local.slack_count == 1 ? [1] : []
+    for_each = local.fixes_count == 1 ? [1] : []
     content {
-      sid       = "TellTheOwnerInSlack"
-      actions   = ["sns:Publish"]
-      resources = [local.slack_topic_glob]
+      sid       = "GitHubKey"
+      actions   = ["secretsmanager:GetSecretValue"]
+      resources = [aws_secretsmanager_secret.github_fixer[0].arn]
     }
   }
   statement {
@@ -77,20 +86,20 @@ data "aws_iam_policy_document" "fixer" {
 }
 
 resource "aws_iam_role_policy" "fixer" {
-  count  = local.fixes_count
+  count  = local.crew_count
   name   = "fixer"
   role   = aws_iam_role.fixer[0].id
   policy = data.aws_iam_policy_document.fixer[0].json
 }
 
 resource "aws_cloudwatch_log_group" "fixer" {
-  count             = local.fixes_count
+  count             = local.crew_count
   name              = "/aws/lambda/${local.fixer_name}"
   retention_in_days = 90
 }
 
 resource "aws_lambda_function" "fixer" {
-  count            = local.fixes_count
+  count            = local.crew_count
   function_name    = local.fixer_name
   description      = "Opens a pull request with the fix the crew agent proposes after an investigation"
   role             = aws_iam_role.fixer[0].arn
@@ -104,24 +113,25 @@ resource "aws_lambda_function" "fixer" {
   memory_size = 512
 
   environment {
-    variables = {
-      CREW_TABLE_NAME   = aws_dynamodb_table.crew[0].name
-      GITHUB_OWNER      = var.github_owner
-      GITHUB_SECRET_ARN = aws_secretsmanager_secret.github_fixer[0].arn
-      AUTO_MERGE        = tostring(var.code_fix_auto_merge)
-      NAME_PREFIX       = local.name_prefix
-      ACCOUNT_ID        = local.account_id
-      LOG_LEVEL         = "INFO"
-    }
+    variables = merge({
+      CREW_TABLE_NAME    = aws_dynamodb_table.crew[0].name
+      GITHUB_OWNER       = var.github_owner
+      GITHUB_SECRET_ARN  = local.fixes_count == 1 ? aws_secretsmanager_secret.github_fixer[0].arn : ""
+      CODE_FIXES_ENABLED = tostring(var.code_fixes_enabled)
+      AUTO_MERGE         = tostring(var.code_fix_auto_merge)
+      NAME_PREFIX        = local.name_prefix
+      ACCOUNT_ID         = local.account_id
+      LOG_LEVEL          = "INFO"
+    }, local.case_env)
   }
 
   depends_on = [aws_iam_role_policy.fixer, aws_cloudwatch_log_group.fixer]
 }
 
-# One try per event and no dead-letter queue: the hourly sweep picks up any failed or cut-off
+# One try per event and no dead-letter queue: the sweep picks up any failed or cut-off
 # run, and a failure shows on the fixer's own errors alarm, not on the automation one.
 resource "aws_lambda_function_event_invoke_config" "fixer" {
-  count                        = local.fixes_count
+  count                        = local.crew_count
   function_name                = aws_lambda_function.fixer[0].function_name
   maximum_retry_attempts       = 0
   maximum_event_age_in_seconds = 3600
@@ -129,36 +139,37 @@ resource "aws_lambda_function_event_invoke_config" "fixer" {
 
 # AWS DevOps Agent reports finished investigations on the default bus.
 resource "aws_cloudwatch_event_rule" "fixer_investigations" {
-  count       = local.fixes_count
+  count       = local.crew_count
   name        = "${local.name_prefix}-investigation-to-fix"
   state       = "ENABLED"
-  description = "Finished AWS DevOps Agent investigations; the fixer keeps those of a project's alarm"
+  description = "Ended, joined and skipped AWS DevOps Agent investigations; the fixer keeps those of a case"
   event_pattern = jsonencode({
-    source        = ["aws.aidevops"]
-    "detail-type" = ["Investigation Completed", "Investigation Failed", "Investigation Timed Out", "Investigation Cancelled"]
+    source = ["aws.aidevops"]
+    "detail-type" = ["Investigation Completed", "Investigation Failed", "Investigation Timed Out", "Investigation Cancelled",
+    "Investigation Linked", "Investigation Skipped"]
   })
 }
 
-# An alarm back to OK: if its fix was merged, the owner hears "Fixed".
+# An alarm back to OK, also by way of INSUFFICIENT_DATA: its case may be fixed or settled.
 resource "aws_cloudwatch_event_rule" "fixer_alarm_ok" {
-  count       = local.fixes_count
+  count       = local.crew_count
   name        = "${local.name_prefix}-alarm-ok-to-fix"
   state       = "ENABLED"
-  description = "Alarms back to OK; the fixer tells the owner when its fix was merged"
+  description = "Alarms back to OK; the fixer updates their cases"
   event_pattern = jsonencode({
     source        = ["aws.cloudwatch"]
     "detail-type" = ["CloudWatch Alarm State Change"]
-    detail        = { state = { value = ["OK"] }, previousState = { value = ["ALARM"] } }
+    detail        = { state = { value = ["OK"] }, previousState = { value = ["ALARM", "INSUFFICIENT_DATA"] } }
   })
 }
 
-# Backstop for missed events and runs cut off midway.
+# Backstop for missed events and runs cut off midway, and the time limits of every case.
 resource "aws_cloudwatch_event_rule" "fixer_sweep" {
-  count               = local.fixes_count
+  count               = local.crew_count
   name                = "${local.name_prefix}-fix-sweep"
   state               = "ENABLED"
-  description         = "Hourly: finished investigations whose event never arrived"
-  schedule_expression = "rate(1 hour)"
+  description         = "Every 15 minutes: time limits of cases, and investigations whose event never arrived"
+  schedule_expression = "rate(15 minutes)"
 }
 
 locals {
@@ -172,7 +183,7 @@ locals {
 }
 
 resource "aws_cloudwatch_event_target" "fixer" {
-  for_each = var.code_fixes_enabled ? toset(["investigations", "alarm_ok", "sweep"]) : toset([])
+  for_each = var.crew_enabled ? toset(["investigations", "alarm_ok", "sweep"]) : toset([])
   rule     = local.fixer_rules[each.key].name
   arn      = aws_lambda_function.fixer[0].arn
   retry_policy {
@@ -185,7 +196,7 @@ resource "aws_cloudwatch_event_target" "fixer" {
 }
 
 resource "aws_lambda_permission" "fixer" {
-  for_each      = var.code_fixes_enabled ? toset(["investigations", "alarm_ok", "sweep"]) : toset([])
+  for_each      = var.crew_enabled ? toset(["investigations", "alarm_ok", "sweep"]) : toset([])
   statement_id  = "AllowEventBridge-${each.key}"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.fixer[0].function_name
@@ -193,11 +204,11 @@ resource "aws_lambda_permission" "fixer" {
   source_arn    = local.fixer_rules[each.key].arn
 }
 
-# Covers both a crashed run and an hourly sweep that could not handle every open fix.
+# Covers both a crashed run and a sweep that could not handle every open case.
 resource "aws_cloudwatch_metric_alarm" "fixer_errors" {
-  count               = local.fixes_count
+  count               = local.crew_count
   alarm_name          = "${local.fixer_name}-errors"
-  alarm_description   = "The fixer failed: an investigation may not get its fix pull request, or a merged fix may not be reported."
+  alarm_description   = "The fixer failed: what an investigation found, its fix or a merged fix may not be reported."
   namespace           = "AWS/Lambda"
   metric_name         = "Errors"
   dimensions          = { FunctionName = aws_lambda_function.fixer[0].function_name }

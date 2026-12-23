@@ -273,10 +273,11 @@ def test_owner_news_promises_only_what_was_set_up(tmp_path):
 import { ownerNews, slackGap } from "./rules.mjs";
 assert.equal(ownerNews("shop", "C1", "none", "Ann"), "Saved. Updates about shop will go to your Slack channel.");
 assert.match(ownerNews("shop", "C1", "linked", "Ann"), /Ann posts there too\\.$/);
+assert.match(ownerNews("shop", "C1", "waiting", "Ann"), /once somebody presses Authorize/);
 assert.match(ownerNews("shop", "C1", "later", "Ann"), /after you next press Save changes on Ann/);
 assert.match(ownerNews("shop", "C1", "unavailable", "Ann"), /can't post there itself until your admin/);
 assert.doesNotMatch(ownerNews("shop", "C1", "unavailable", "Ann"), /posts there too/);
-assert.equal(ownerNews("shop", "", "linked", "Ann"), "Saved. No one is notified about shop any more.");
+assert.equal(ownerNews("shop", "", "linked", "Ann"), "Saved. Updates about shop no longer go to Slack.");
 assert.match(ownerNews("shop", "", "later", "Ann"), /Ann stops posting there/);
 assert.match(ownerNews("shop", "C1", "failed", "Ann"), /Press Save again/);
 assert.doesNotMatch(ownerNews("shop", "C1", "failed", "Ann"), /Save changes on Ann/);
@@ -287,6 +288,159 @@ assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "C1"
 assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "", slackChannel: "" }), "");  // not started yet
 assert.equal(slackGap({ slackChannel: "" }, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), "");
 assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), /^Ann doesn't post in this channel yet/);
+assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "", slackStatus: "pending-confirmation" }), /Press Authorize/);
+""")
+
+
+@needs_node
+def test_a_case_offers_only_what_the_server_accepts(tmp_path):
+    run_js(tmp_path, """
+import { caseActions, caseMarks, lookOf, placeToChoose, safeLinks, wantsProject, whyOf } from "./rules.mjs";
+const can = (c, paused) => { const { take, done, again } = caseActions(c, paused); return [take, done, again]; };
+assert.deepEqual(can({ state: "HANDED_OVER" }), [true, true, true]);
+assert.deepEqual(can({ state: "HANDED_OVER", takenBy: "a" }), [false, true, true]);
+assert.ok(caseActions({ state: "HANDED_OVER", takenBy: "a" }, false, "b").over);          // a colleague has it
+assert.ok(!caseActions({ state: "HANDED_OVER", takenBy: "a" }, false, "a").over && !caseActions({ state: "HANDED_OVER", takenBy: "" }, false, "a").over);
+for (const state of ["NEW", "INVESTIGATING", "PR_OPEN", "MERGED"]) assert.deepEqual(can({ state }), [false, false, false]);
+for (const state of ["FIXED", "SETTLED", "IGNORED"]) assert.deepEqual(can({ state }), [false, false, true]);
+assert.deepEqual(can({ state: "JOINED", outcome: "" }), [false, false, false]);           // the case it follows is open
+assert.deepEqual(can({ state: "JOINED", outcome: "HANDED_OVER" }), [false, false, true]);
+assert.match(caseActions({ state: "FIXED" }, true).againBlocked, /paused/);
+
+const lost = { source: "alarm", state: "HANDED_OVER", reason: "no-project" };
+assert.ok(wantsProject(lost));
+assert.ok(!wantsProject({ ...lost, source: "ticket" }) && !wantsProject({ ...lost, state: "SETTLED" }) && !wantsProject({ ...lost, reason: "needs-human" }));
+assert.equal(placeToChoose(lost), "#alarms");
+assert.equal(placeToChoose({ ...lost, source: "ticket" }), "#setup/servicenow");
+assert.equal(placeToChoose({ ...lost, source: "ticket", reason: "not-on-board" }), "");   // the project has to be added first
+const placed = { ...lost, reasonText: "We do not know which project this belongs to.", decidedRepo: "shop" };
+assert.equal(placeToChoose(placed), "");
+assert.equal(whyOf(placed), "It belongs to shop now. Press Investigate again to have it looked at.");
+assert.equal(whyOf({ ...placed, state: "NEW", reasonText: "" }), "The agent starts in a moment.");
+
+assert.equal(whyOf({ state: "PR_OPEN", reasonText: "Said by the server." }), "Said by the server.");
+assert.match(whyOf({ state: "PR_OPEN" }), /merge it/);
+assert.match(whyOf({ state: "PR_OPEN", autoMerge: true }), /when your checks pass/);
+assert.equal(whyOf({ state: "SOMETHING" }), "");
+assert.equal(lookOf("Something new").tone, "working");
+assert.deepEqual(caseMarks({ state: "HANDED_OVER", takenBy: "me", firedCount: 3, delivery: "failed" }, "me").map((m) => m.text), ["Went off 3 times", "You have it", "Nobody was reached"]);
+assert.deepEqual(caseMarks({ state: "SETTLED", takenBy: "x", firedCount: 1 }), []);
+
+assert.deepEqual(safeLinks([["a", "https://x.example/1"], ["b", "javascript:alert(1)"], ["c", "http://x.example"], ["d", "https://x.example/ y"], ["e", undefined]]).map(([l]) => l), ["a"]);
+assert.deepEqual(safeLinks(null), []);
+""")
+
+
+@needs_node
+def test_a_page_of_a_list_replaces_its_own_stretch_only(tmp_path):
+    run_js(tmp_path, """
+import { inFilter, withPage } from "./rules.mjs";
+const list = (ids, next = "") => ({ rows: [...ids].map((id) => ({ id })), next });
+const ids = ({ rows, next }) => [rows.map((r) => r.id).join(""), next];
+assert.deepEqual(ids(withPage(null, list("ih", "h"))), ["ih", "h"]);
+assert.deepEqual(ids(withPage(list("ih", "h"), list("gf", "f"), "h")), ["ihgf", "f"]);         // one more page
+assert.deepEqual(ids(withPage(list("ihgf", "f"), list("ed"), "f")), ["ihgfed", ""]);          // the last one
+assert.deepEqual(ids(withPage(list("ihgfed"), list("jih", "h"))), ["jihgfed", ""]);           // a new row on top
+assert.deepEqual(ids(withPage(list("ihgfed", "d"), list("ihf", "f"))), ["ihfed", "d"]);       // g has left the first page
+assert.deepEqual(ids(withPage(list("ihgfed", "d"), list("gd", "d"), "h")), ["ihgd", "d"]);    // e and f have left a later page
+assert.deepEqual(ids(withPage(list("cba"), list("ihg", "g"))), ["ihg", "g"]);                 // more is new than fits on a page
+assert.deepEqual(ids(withPage(list("cba"), list("", "g"))), ["cba", ""]);                     // a page of finished cases can be empty
+assert.deepEqual(ids(withPage(list("ihg"), list("h"))), ["h", ""]);                           // all there is
+assert.ok(inFilter("all", "Fixed") && inFilter("done", "Fixed") && inFilter("waiting", "Waiting for you"));
+assert.ok(!inFilter("waiting", "Closed") && !inFilter("done", "Working on it") && !inFilter("working", "Closed"));
+""")
+
+
+@needs_node
+def test_times_come_in_every_form_the_server_uses(tmp_path):
+    run_js(tmp_path, """
+import { howLong, ms } from "./rules.mjs";
+const at = Date.UTC(2026, 11, 23, 8, 0, 0);
+for (const same of [at, at / 1000, "2026-12-23T08:00:00Z", "2026-12-23T08:00:00.000+0000", "2026-12-23T09:00:00.000+0100"]) assert.equal(ms(same), at, String(same));
+for (const none of [0, "", null, undefined, "soon"]) assert.equal(ms(none), 0);
+assert.deepEqual([0.2, 14, 60, 125, 24 * 60, 3 * 24 * 60].map(howLong), ["under a minute", "14 min", "1 h", "2 h 5 min", "1 day", "3 days"]);
+""")
+
+
+@needs_node
+def test_alarms_of_the_check_join_the_list_once(tmp_path):
+    run_js(tmp_path, """
+import { checkWords, needsProject, projectChoices } from "./rules.mjs";
+const data = { needsProject: [{ arn: "a", why: "Said by the server." }], ignored: [{ arn: "b" }], decided: [{ arn: "c" }],
+  lastCheck: { state: "running", unplaced: [{ arn: "a" }, { arn: "b" }, { arn: "c" }, { arn: "d", why: "We do not know." }, { arn: "e", why: "More than one.", candidates: ["x", "y"] }] } };
+const found = needsProject(data);   // also while the next check runs, so nothing jumps away
+assert.deepEqual(found.map((a) => a.arn), ["a", "d", "e"]);
+assert.equal(found[0].why, "Said by the server.");
+assert.equal(found[2].why, "More than one.");
+assert.deepEqual(needsProject({ needsProject: [], ignored: [], decided: [], lastCheck: null }), []);
+
+assert.match(checkWords(null).text, /not been checked/);
+assert.equal(checkWords({ state: "failed" }).tone, "bad");
+assert.match(checkWords({ state: "done", total: 0, placed: 0 }).text, /no alarms/);
+assert.equal(checkWords({ state: "done", total: 1, placed: 1 }).text, "1 of 1 alarm has a project.");
+assert.deepEqual(projectChoices(["x", "y"], ["y", "gone"]), { likely: ["y"], others: ["x"] });
+""")
+
+
+@needs_node
+def test_a_project_never_shows_more_than_the_admin_allows(tmp_path):
+    run_js(tmp_path, """
+import { policyAllowed, policyNow } from "./rules.mjs";
+assert.equal(policyNow("", "suggest"), "suggest");
+assert.equal(policyNow("look", "auto"), "look");
+assert.equal(policyNow("auto", "suggest"), "suggest");
+assert.deepEqual(["look", "suggest", "auto"].map((p) => policyAllowed(p, "look")), [true, false, false]);
+""")
+
+
+@needs_node
+def test_only_changed_channels_are_sent(tmp_path):
+    run_js(tmp_path, """
+import { channelEdits, channelLine } from "./rules.mjs";
+const saved = { slackChannel: "C1", slackMention: "U1" };
+const typed = { ...saved, teamsUrl: "", teamsLabel: "" };
+assert.deepEqual(channelEdits(saved, typed), {});
+assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "" }), { slackChannel: "", slackMention: "" });
+assert.deepEqual(channelEdits(saved, { ...typed, slackMention: " U2 " }), { slackMention: "U2" });
+assert.deepEqual(channelEdits(saved, { ...typed, teamsLabel: "Ops" }), {});  // a name without a link is no channel
+assert.deepEqual(channelEdits(saved, { ...typed, teamsUrl: " https://t " }), { teamsUrl: "https://t", teamsLabel: "Teams channel" });
+assert.deepEqual(channelLine({ channels: [] }), { missing: true, text: "No channel chosen" });
+assert.equal(channelLine({ channels: [{ kind: "slack", confirmedAt: 5 }, { kind: "teams", confirmedAt: 0 }] }).text, "Slack and Teams, not confirmed");
+assert.equal(channelLine({ slackChannel: "C1" }).text, "Slack, not confirmed");  // stored before channels were
+""")
+
+
+@needs_node
+def test_routes_and_history_are_worded(tmp_path):
+    run_js(tmp_path, """
+import { historyChanges, routeFor, withRoute } from "./rules.mjs";
+const routes = [{ kind: "group", sysId: "1", name: "Web", repo: "shop" }, { kind: "service", sysId: "1", name: "Web", repo: "blog" }];
+assert.equal(routeFor(withRoute(routes, "group", { sysId: "1", name: "Web" }, "docs"), "group", "1"), "docs");
+assert.deepEqual(withRoute(routes, "group", { sysId: "1" }, ""), [routes[1]]);  // the service with the same id stays
+const said = (old, now) => historyChanges({ old: typeof old === "string" ? old : JSON.stringify(old), new: typeof now === "string" ? now : JSON.stringify(now) });
+assert.deepEqual(said({ policy: "" }, { policy: "look" }), [["What the agent may do", "nothing", "Look and tell only"]]);
+assert.deepEqual(said({ channelsConfirmedAt: {} }, { channelsConfirmedAt: { slack: 5, teams: 0 } }), [["Messages arrive", "nothing", "Slack"]]);
+assert.deepEqual(said({ on: false, by: "a", at: 1 }, { on: true, by: "b", at: 2 }), []);
+assert.deepEqual(said("", ""), []);
+assert.deepEqual(said({ state: "done", at: 1 }, { state: "running", at: 2 }), []);  // Check my alarms: the title says it
+assert.deepEqual(said({ groups: [], enabledAt: null }, { groups: [{ name: "Web" }], enabledAt: 5 }), [["Ticket groups", "nothing", "Web"]]);
+assert.deepEqual(said("not json", "{broken"), [["", "not json", "{broken"]]);  // cut-off text is shown as it is
+""")
+
+
+@needs_node
+def test_findings_never_become_links(tmp_path):
+    """They can quote a ticket that anybody wrote."""
+    (tmp_path / "dom.js").write_text("export const h = (tag, attrs, ...kids) => ({ tag, attrs, kids: kids.flat(9) });")
+    (tmp_path / "package.json").write_text('{"type": "module"}')
+    (tmp_path / "markdown.js").write_text((WEB / "markdown.js").read_text())
+    run_js(tmp_path, """
+globalThis.document = { createTextNode: (text) => text };
+const { renderMarkdownLite } = await import("./markdown.js");
+const text = "See https://attacker.example/login and [here](https://attacker.example).";
+const tags = (options) => JSON.stringify(renderMarkdownLite(text, options)).match(/"tag":"a"/g);
+assert.ok(tags());
+assert.equal(tags({ links: false }), null);
 """)
 
 
@@ -363,16 +517,20 @@ assert.deepEqual(rules.lastDelivery({ at: now, alert }, now), { tone: "good", te
 const refused = rules.lastDelivery({ at: now, alert: { ...alert, forwarded: false } }, now);
 assert.equal(refused.tone, "bad");  // not drawn with the green dot of a delivered alert
 assert.match(refused.text, /from shop\\. It couldn't be passed to Ann/);
+const kept = (why) => rules.lastDelivery({ at: now, alert: { ...alert, forwarded: false, why } }, now);
+assert.match(kept("paused").text, /The agent is paused, so it was not started\\. .*send it again/);
+assert.match(kept("daily-limit").text, /limit of investigations/);
+assert.equal(kept("paused").tone, "bad");
 """)
 
 
 def server_messages() -> list[str]:
     """Every error text the crew API can send, with placeholders filled in."""
     crew = WEB.parent
-    sources = [crew / "app.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew.parent / "slack.py"]
+    sources = [crew / "app.py", crew / "desk_routes.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew.parent / "slack.py"]
     found = []
     for path in sources:
-        for text in re.findall(r'(?:HttpError\(\d+,|Error\()\s*f?"([^"]+)"', path.read_text()):
+        for text in re.findall(r'(?:HttpError\(\d+,|refuse\(\d+,|Error\()\s*f?"([^"]+)"', path.read_text()):
             text = re.sub(r"\{MAX_\w+\}", "60", text)
             found.append(re.sub(r"\{[^}]*\}", "Ann", text))
     return [m for m in found if m not in ("method not allowed", "not found")]
@@ -399,6 +557,10 @@ def test_plain_keeps_names_and_hides_aws_codes(tmp_path):
 import { plain } from "./copy.mjs";
 assert.equal(plain("Ann could not be deployed: ValidationException: bad"),
   "Ann couldn't get started. Please try again. If it keeps happening, ask your admin.");
+for (const said of ["GitHub repository 'shop' (ID: 1) is not accessible to this GitHub App installation",
+  "Ann could not be deployed: ValidationException: GitHub repository 'shop' (ID: 1) is not accessible to this GitHub App installation"]) {
+  assert.match(plain(said), /^AWS can't see this project on GitHub yet.*Repository access.*press Try again\\.$/);
+}
 assert.equal(plain("ValidationException: CreateAgentSpace refused"), "Something went wrong on our side. Please try again in a moment.");
 assert.equal(plain("deploy failed; see the logs"), "Something went wrong on our side. Please try again in a moment.");
 assert.equal(plain("at most 60 repositories"), "You can have up to 60 projects. Remove one to add another.");
@@ -520,6 +682,37 @@ serve([reply(401)], reply(400, { __type: "TooManyRequestsException", message: "R
 kept(await failure(() => auth.callApi("GET", "/api/board")));
 globalThis.fetch = async (url) => { if (url.startsWith("https://cognito-idp.")) throw new TypeError("Failed to fetch"); return reply(401); };
 kept(await failure(() => auth.callApi("GET", "/api/board")));
+""")
+
+
+@needs_node
+def test_tabs_share_one_sign_in(tmp_path):
+    run_js(tmp_path, API + """
+const heard = [];
+const other = new BroadcastChannel("crew.session");
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+let signedIn = true, out = 0;
+other.onmessage = ({ data }) => { heard.push(data); if (data.what === "ask" && signedIn) other.postMessage({ what: "session", access: "a2", refresh: "r2", email: "ann@example.com" }); };
+auth.joinTabs(() => { out++; });
+other.postMessage({ what: "ask" });           // a signed-in tab answers a new one
+other.postMessage({ what: "session", access: "x", refresh: "x", email: "x" });   // nobody asked for that
+await wait(50);
+assert.deepEqual(heard, [{ what: "session", access: "old", refresh: "refresh", email: "" }]);
+assert.equal(auth.session.access, "old");
+other.postMessage({ what: "out", refresh: "of somebody else" });
+await wait(50);
+assert.equal(out, 0);
+other.postMessage({ what: "out", refresh: "refresh" });
+await wait(50);
+assert.equal(out, 1);
+auth.session.clear();
+await auth.borrowSession();
+assert.deepEqual([auth.session.access, auth.session.refresh, auth.session.email], ["a2", "r2", "ann@example.com"]);
+auth.session.clear();
+signedIn = false;
+await auth.borrowSession(20);                 // nobody is signed in: the wait ends by itself
+assert.equal(auth.session.access, null);
+process.exit(0);
 """)
 
 

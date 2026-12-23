@@ -27,7 +27,7 @@ jobs:
           exit 1
       - name: project.env from the repository settings
         # A public repository keeps it in a secret: its logs are public, and GitHub
-        # prints variables in them. The addresses in it are hidden one by one too.
+        # prints variables in them. The addresses and account numbers in it are hidden one by one too.
         if: ${{ hashFiles('project.env') == '' }}
         env:
           PROJECT_ENV: ${{ secrets.PROJECT_ENV || vars.PROJECT_ENV }}
@@ -37,6 +37,9 @@ jobs:
           { grep -oE '[^[:space:],="]+@[^[:space:],="]+' project.env || true; } | while read -r address; do
             echo "::add-mask::$address"
             echo "::add-mask::$(printf '%s' "$address" | tr '[:upper:]' '[:lower:]')"
+          done
+          { grep -v '^[[:space:]]*#' project.env | tr -c '0-9' '\n' | grep -xE '[0-9]{12}' || true; } | while read -r number; do
+            echo "::add-mask::$number"
           done
       - uses: astral-sh/setup-uv@v10.4.2
       - name: Download the pinned release and check its sha256
@@ -68,7 +71,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: project.env from the repository settings
         # A public repository keeps it in a secret: its logs are public, and GitHub
-        # prints variables in them. The addresses in it are hidden one by one too.
+        # prints variables in them. The addresses and account numbers in it are hidden one by one too.
         if: ${{ hashFiles('project.env') == '' }}
         env:
           PROJECT_ENV: ${{ secrets.PROJECT_ENV || vars.PROJECT_ENV }}
@@ -78,6 +81,9 @@ jobs:
           { grep -oE '[^[:space:],="]+@[^[:space:],="]+' project.env || true; } | while read -r address; do
             echo "::add-mask::$address"
             echo "::add-mask::$(printf '%s' "$address" | tr '[:upper:]' '[:lower:]')"
+          done
+          { grep -v '^[[:space:]]*#' project.env | tr -c '0-9' '\n' | grep -xE '[0-9]{12}' || true; } | while read -r number; do
+            echo "::add-mask::$number"
           done
       - uses: astral-sh/setup-uv@v10.4.2
       - uses: hashicorp/setup-terraform@v4

@@ -48,6 +48,9 @@ if [[ "$(cfg CREW_ENABLED)" != "true" ]]; then
     if (( ${#CREW_SPACES[@]} )); then
       die "CREW_ENABLED is off, but the crew room still has ${#CREW_SPACES[@]} agent(s). Set it to true, deploy, remove the agents in the crew room, then turn it off."
     fi
+    # The app made these secrets, not Terraform, so they stay behind. Said in the plan, while the crew room is still there.
+    warn "Turning the crew room off deletes its board, all cases and their history."
+    warn "Sign-ins saved in the crew room (ServiceNow, Teams, GitHub webhook) can stay in Secrets Manager as $(cfg NAME_PREFIX)-crew-*. Disconnect ServiceNow and Teams in the crew room before you merge this, or have an AWS administrator delete those secrets afterwards."
   fi
 fi
 "${TF[@]}" plan -input=false "${LOCK[@]}" -var-file="$BUILD/terraform.tfvars.json" -out="$BUILD/main.tfplan"

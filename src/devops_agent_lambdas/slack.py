@@ -6,13 +6,7 @@ chat applications (formerly AWS Chatbot): the project publishes a "custom
 notification" to an SNS topic per Slack channel, and Amazon Q posts it. No Slack
 token is stored anywhere.
 
-Every message says at a glance which kind it is (HEADS):
-
-    WORKING     something went wrong, the agent is on it, nothing to do yet
-    FIXED       what was wrong and what was done; anything left to tidy up
-    NEEDS_YOU   what is wrong, why it was not fixed, and what to do now
-    PR_READY    a fix is ready as a pull request; check and merge it
-    TEST        the crew room's test message for a new owner channel
+What a message says and which kind it is comes from notify.py; this module gives it Slack's form.
 
 One-time setup by the customer's Slack admin (docs/ONBOARDING.md): authorize the
 Slack workspace in Amazon Q Developer in chat applications, and /invite
@@ -21,7 +15,6 @@ Slack workspace in Amazon Q Developer in chat applications, and /invite
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -32,6 +25,8 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from . import notify
+
 LOG = logging.getLogger(__name__)
 
 CHANNEL_ID = re.compile(r"^[CG][A-Z0-9]{8,12}$")  # public C…, private G… (older)
@@ -39,24 +34,13 @@ USER_ID = re.compile(r"^[UW][A-Z0-9]{8,12}$")
 TEAM_ID = re.compile(r"^T[A-Z0-9]{8,12}$")
 CHATBOT_REGION = "us-east-2"  # the Amazon Q Developer in chat applications API is served here
 
-WORKING, FIXED, NEEDS_YOU, TEST, PR_READY = "working", "fixed", "needs_you", "test", "pr_ready"
-HEADS = {
-    WORKING: (":mag:", "We're on it"),
-    FIXED: (":white_check_mark:", "Fixed"),
-    NEEDS_YOU: (":warning:", "Not fixed yet: you need to act"),
-    TEST: (":bell:", "Test message"),
-    PR_READY: (":hammer_and_wrench:", "Fix ready: please check it"),
-}
-
 _CLIENTS: dict[str, Any] = {}
 
 
 def client(name: str) -> Any:
     if name not in _CLIENTS:
         cfg = Config(retries={"mode": "standard", "max_attempts": 5}, connect_timeout=5, read_timeout=20)
-        if name == "table":
-            _CLIENTS[name] = boto3.resource("dynamodb").Table(os.environ["CREW_TABLE_NAME"])
-        elif name == "chatbot":
+        if name == "chatbot":
             _CLIENTS[name] = boto3.client("chatbot", region_name=CHATBOT_REGION, config=cfg)
         else:
             _CLIENTS[name] = boto3.client(name, config=cfg)
@@ -75,25 +59,7 @@ def topic_arn(channel: str, env: dict[str, str] | None = None) -> str:
     return f"arn:{partition}:sns:{env['AWS_REGION']}:{env['ACCOUNT_ID']}:{topic_name(env['NAME_PREFIX'], channel)}"
 
 
-def owner_of(repo: str) -> dict[str, str] | None:
-    """The repository's Slack owner from the crew board, or None."""
-    if not os.environ.get("CREW_TABLE_NAME") or not repo:
-        return None
-    item = client("table").get_item(Key={"pk": "REPO", "sk": repo}, ConsistentRead=True).get("Item") or {}
-    channel = str(item.get("slackChannel") or "")
-    if not CHANNEL_ID.match(channel):
-        return None
-    mention = str(item.get("slackMention") or "")
-    return {"channel": channel, "mention": mention if USER_ID.match(mention) else ""}
-
-
 # --- the message ------------------------------------------------------------------------
-
-def thread_for(region: str, account: str, alarm_name: str, since: str) -> str:
-    """One thread per time an alarm goes off ('since' is CloudWatch's state timestamp,
-    the same in every rule's copy of the event): 'we're on it' and 'fixed' read as one story."""
-    return "alarm-" + hashlib.sha256(f"{region}|{account}|{alarm_name}|{since}".encode()).hexdigest()[:32]
-
 
 def plain_reason(reason: str, reason_data: str = "", metric: str = "") -> str:
     """'disk_used_percent is 85.3, over the limit of 80' from CloudWatch's state reason."""
@@ -111,51 +77,63 @@ def plain_reason(reason: str, reason_data: str = "", metric: str = "") -> str:
     return reason or "the alarm went off."
 
 
-def message(kind: str, repo: str, headline: str, what: list[str], todo: list[str] | None = None,
-            mention: str = "", thread: str = "", waiting: str = "") -> dict[str, Any]:
-    """A custom notification in Amazon Q's format. `what` explains, `todo` lists the
-    steps the owner must take: always for NEEDS_YOU and PR_READY, and for FIXED when
-    something is left to tidy up (for the rest it says there is nothing to do)."""
-    emoji, label = HEADS[kind]
-    lines = [f"*{label}* on *{repo}*: {headline}", ""]
-    lines += what
-    lines.append("")
-    asks = kind in (NEEDS_YOU, PR_READY) or (kind == FIXED and bool(todo))
-    if asks:
-        lines.append("*What you need to do:*" + (f" <@{mention}>" if mention else ""))
-    elif kind == WORKING:
-        lines.append("*What you need to do:* nothing yet." + (f" {waiting}" if waiting else ""))
-    else:
-        lines.append("*What you need to do:* nothing.")
+EMOJI = {notify.WORKING: ":mag:", notify.FIXED: ":white_check_mark:", notify.SETTLED: ":white_check_mark:", notify.NEEDS_YOU: ":warning:",
+         notify.PR_READY: ":hammer_and_wrench:", notify.TEST: ":bell:", notify.UPDATE: ":information_source:", notify.NOT_STARTED: ":hourglass:"}
+
+
+def reason_of(alarm: dict[str, Any]) -> str:
+    """plain_reason() of the alarm on a case."""
+    metric = next((((m.get("metricStat") or {}).get("metric") or {}).get("name", "") for m in alarm.get("metrics") or []), "")
+    return plain_reason(alarm.get("reason") or "", alarm.get("reason_data") or "", metric)
+
+
+def escape(text: Any) -> str:
+    """Text for Slack: no mentions, no <!channel>, no disguised links. Slack has no way to escape its
+    bold and code marks; they change how a word looks and nothing else."""
+    text = str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"@(?=(?:channel|here|everyone)\b)", "@\u200b", text)
+
+
+def render(note: dict[str, Any], case: dict[str, Any], mention: str = "") -> dict[str, Any]:
+    """The note as a custom notification of Amazon Q, in one Slack thread per case. Amazon Q shows
+    nextSteps as a list below the description, so the description ends with their heading.
+    Slack tells nobody about a reply in a thread unless it mentions them. So a message that asks someone
+    to act, with nobody to mention, goes in the channel itself, where people see it."""
+    head, act = notify.heading(note), notify.asks(note)
+    headline = notify.headline(case, note)
+    steps: list[str] = []
+    for found, rest in notify.CUTS:
+        blocks = ["\n".join(t for t in (f"*{escape(headline)}*", escape(notify.about(case))) if t)]
+        for part, heading, value in notify.sections(case, note, found, rest):
+            if isinstance(value, list):
+                steps = [notify.fit(step, 350, escape) for step in value][:10]
+            else:
+                blocks.append(f"*{heading}*\n{escape(value)}")
+        links = notify.links_of(case, note)
+        if links:
+            blocks.append("*Links*\n" + " | ".join(f"<{escape(url)}|{escape(label)}>" for label, url in links))
+        blocks.append(f"_{escape(notify.last_line(note))}_")
+        if steps:
+            blocks.append("*What you need to do*" + (f" <@{mention}>" if mention and act else ""))
+        description = "\n\n".join(blocks)
+        if len(description) <= 8000:
+            break
     content: dict[str, Any] = {
         "textType": "client-markdown",
-        "title": f"{emoji} {label}: {repo}"[:250],
-        "description": "\n".join(lines)[:8000],
+        "title": notify.fit(f"{EMOJI[notify.look(note)]} {head}" + (f" - {case['repo']}" if case.get("repo") else ""), 250, escape),
+        "description": description,
     }
-    if asks:
-        content["nextSteps"] = [step[:350] for step in (todo or ["Look at it and decide what to do."])][:10]
-    msg: dict[str, Any] = {"version": "1.0", "source": "custom", "content": content,
-                           "metadata": {"enableCustomActions": False, "summary": f"{label}: {repo}"[:250]}}
-    if thread:
-        msg["metadata"]["threadId"] = thread[:200]
-    return msg
+    if steps:
+        content["nextSteps"] = steps
+    metadata: dict[str, Any] = {"enableCustomActions": False, "summary": notify.fit(notify.summary(case, note, f"{head}: {headline}"), 250, escape)}
+    if case.get("sk") and (mention or not act):
+        metadata["threadId"] = case["sk"]
+    return {"version": "1.0", "source": "custom", "content": content, "metadata": metadata}
 
 
-def tell_owner(repo: str, kind: str, headline: str, what: list[str], todo: list[str] | None = None,
-               thread: str = "", waiting: str = "") -> bool:
-    """Post to the repository's owner channel. False when it has no owner in Slack.
-    Never raises: a message that cannot be sent must not stop the fix itself."""
-    try:
-        owner = owner_of(repo)
-        if not owner:
-            LOG.info("no Slack owner for %s; message not sent", repo)
-            return False
-        body = message(kind, repo, headline, what, todo, owner["mention"], thread, waiting)
-        client("sns").publish(TopicArn=topic_arn(owner["channel"]), Message=json.dumps(body))
-        return True
-    except Exception:  # noqa: BLE001 - logged only; Slack is a courtesy and must not stop the fix
-        LOG.exception("could not tell the owner of %s in Slack", repo)
-        return False
+def publish(channel: str, body: dict[str, Any]) -> None:
+    """Hand the notification to Amazon Q. Raises when AWS does not take it."""
+    client("sns").publish(TopicArn=topic_arn(channel), Message=json.dumps(body))
 
 
 # --- setting a channel up (crew app) --------------------------------------------------------
@@ -210,9 +188,3 @@ def ensure_channel(channel: str, env: dict[str, str] | None = None) -> str:
         raise SlackSetupError("Slack could not be set up for this channel right now. Try again in a minute.") from exc
     return arn
 
-
-def test_message(repo: str, owner: dict[str, str]) -> dict[str, Any]:
-    return message(TEST, repo, "this is a test message from the crew room.", [
-        "If you can read this, this channel will hear about every problem on this repository: "
-        "when an agent starts working on it, when it is fixed, and when you need to act."],
-        mention=owner.get("mention", ""))

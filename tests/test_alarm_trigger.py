@@ -1,17 +1,15 @@
 """alarm_trigger tests. botocore's Stubber validates every request against the
 real devops-agent API model, so a wrong parameter name or type fails here."""
 
-from datetime import datetime, timezone
-
-import json
-import time
+from datetime import datetime, timedelta, timezone
 
 import boto3
 import pytest
 from botocore.exceptions import ClientError
 from botocore.stub import ANY, Stubber
 
-from devops_agent_lambdas import alarm_trigger as at
+from devops_agent_lambdas import alarm_trigger as at, alarms, cases
+from memory_db import Crash, db  # noqa: F401 - the db fixture
 
 ALARM_ARN = "arn:aws:cloudwatch:eu-north-1:123456789012:alarm:symptom-orders-5xx"
 
@@ -23,6 +21,8 @@ def lambda_env(monkeypatch):
     monkeypatch.setenv("INVESTIGATION_PRIORITY", "HIGH")
     monkeypatch.setenv("DEDUP_WINDOW_MINUTES", "60")
     monkeypatch.setenv("ALARM_NAME_PREFIXES", "symptom-,sym2-")
+    for name in ("CREW_TABLE_NAME", "OWN_ALARM_PREFIX", "NAME_PREFIX", "CODE_FIXES_ENABLED"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -185,421 +185,7 @@ def test_find_open_task_uses_window(stub):
     assert at.find_open_task("space-1", "r", 30, now=now) is None
 
 
-# --- projects: an alarm goes only to the agent on its own repository -----------------------
-
-class FakeTags:
-    """cloudwatch + resourcegroupstaggingapi, the calls projects.py makes."""
-
-    def __init__(self, alarm_tags=None, resource_tags=None):
-        self.alarm_tags = alarm_tags or {}
-        self.resource_tags = resource_tags or {}
-        self.asked = []
-
-    def list_tags_for_resource(self, ResourceARN):
-        return {"Tags": [{"Key": k, "Value": v} for k, v in self.alarm_tags.get(ResourceARN, {}).items()]}
-
-    def get_resources(self, ResourceARNList=None, ResourceTypeFilters=None, TagFilters=None):
-        if ResourceTypeFilters:  # listing by type and tag key
-            kind = ResourceTypeFilters[0].split(":")[1]
-            wanted = [arn for arn, tags in self.resource_tags.items()
-                      if f":{kind}:" in arn and TagFilters[0]["Key"] in tags]
-        else:
-            self.asked.extend(ResourceARNList)
-            wanted = [arn for arn in ResourceARNList if arn in self.resource_tags]
-        return {"ResourceTagMappingList": [
-            {"ResourceARN": arn, "Tags": [{"Key": k, "Value": v} for k, v in self.resource_tags[arn].items()]}
-            for arn in wanted]}
-
-
-class FakeTable:
-    def __init__(self, items):
-        self.items = items
-
-    def get_item(self, Key, ConsistentRead=False):
-        item = self.items.get((Key["pk"], Key["sk"]))
-        return {"Item": item} if item else {}
-
-
-PIXEL = {"name": "Pixel", "repos": ["orders-service"],
-         "applied": {"agentSpaceId": "space-pixel", "monitorAssociationId": "assoc-pixel", "repos": {"orders-service": {}}}}
-
-
-@pytest.fixture
-def crew(monkeypatch):
-    from devops_agent_lambdas import projects
-    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
-    tags = FakeTags()
-    table = FakeTable({("REPO", "orders-service"): {"name": "orders-service", "agent": "a1"}, ("AGENT", "a1"): PIXEL})
-    monkeypatch.setattr(projects, "_CLIENTS", {"cloudwatch": tags, "resourcegroupstaggingapi": tags, "dynamodb": table})
-    return tags, table
-
-
-def expect_create_in(stub, space, association):
-    stub.add_response("list_backlog_tasks", {"tasks": []},
-                      {"agentSpaceId": space, "filter": ANY, "limit": 100, "sortField": "CREATED_AT", "order": "DESC"})
-    now = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)
-    stub.add_response("create_backlog_task", {"task": {
-        "agentSpaceId": space, "taskId": "t-9", "title": "x", "taskType": "INVESTIGATION", "priority": "HIGH",
-        "status": "PENDING_START", "createdAt": now, "updatedAt": now, "version": 1}},
-        {"agentSpaceId": space, "taskType": "INVESTIGATION", "title": ANY, "description": ANY, "priority": "HIGH",
-         "reference": {"system": "CloudWatch", "title": ANY, "referenceId": ANY, "referenceUrl": ANY, "associationId": association},
-         "clientToken": ANY})
-
-
-def disk_event(name="orders-disk-80", **dims):
-    evt = event(name=name)
-    evt["detail"]["configuration"]["metrics"][0]["metricStat"]["metric"] = {
-        "namespace": "CWAgent", "name": "disk_used_percent", "dimensions": dims or {"InstanceId": "i-0abc", "path": "/"}}
-    return evt
-
-
-def test_any_alarm_tagged_with_a_repo_goes_to_its_agent(stub, crew):
-    tags, _ = crew
-    arn = "arn:aws:cloudwatch:eu-north-1:123456789012:alarm:no-prefix-at-all"
-    tags.alarm_tags[arn] = {"devops-agent-repo": "orders-service"}
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    out = at.handler(event(name="no-prefix-at-all"))
-    assert out["status"] == "created" and out["repo"] == "orders-service" and out["agent"] == "Pixel"
-    assert tags.asked == []  # the alarm's own tag is enough
-
-
-def test_alarm_on_a_tagged_resource_goes_to_its_agent(stub, crew):
-    tags, _ = crew
-    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"] = {"devops-agent-repo": "orders-service"}
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    assert at.handler(disk_event())["status"] == "created"
-
-
-def test_the_task_tells_the_agent_its_repository(crew):
-    alarm = at.parse_alarm_event(disk_event())
-    request = at.build_task(alarm, {**at._settings(), "agent_space_id": "space-pixel", "association_id": "assoc-pixel"},
-                            {"repo": "orders-service", "how": "resource tag", "agent": {}})
-    assert "**orders-service**" in request["description"] and request["agentSpaceId"] == "space-pixel"
-
-
-def test_alarm_outside_every_project_is_ignored(crew):
-    out = at.handler(disk_event())  # no stub: nothing may be called on DevOps Agent
-    assert out["status"] == "not-in-project" and "devops-agent-repo" in out["why"]
-
-
-def test_alarm_on_resources_of_two_projects_is_ignored(crew):
-    tags, _ = crew
-    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"] = {"devops-agent-repo": "orders-service"}
-    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:volume/vol-1"] = {"devops-agent-repo": "billing"}
-    out = at.handler(disk_event(InstanceId="i-0abc", VolumeId="vol-1"))
-    assert out["status"] == "not-in-project" and "more than one project" in out["why"]
-
-
-@pytest.mark.parametrize("change", [
-    lambda t: t.items.pop(("REPO", "orders-service")),                            # repo not on the board
-    lambda t: t.items[("REPO", "orders-service")].update(agent=""),                # no agent on it
-    lambda t: t.items[("AGENT", "a1")].update(applied={}),                         # agent never deployed
-    lambda t: t.items[("AGENT", "a1")].update(repos=["billing"]),                  # agent moved away
-])
-def test_project_without_a_deployed_agent_is_ignored(crew, change):
-    tags, table = crew
-    table.items = {k: dict(v) for k, v in table.items.items()}
-    change(table)
-    arn = "arn:aws:cloudwatch:eu-north-1:123456789012:alarm:orders-5xx"
-    tags.alarm_tags[arn] = {"devops-agent-repo": "orders-service"}
-    assert at.handler(event(name="orders-5xx"))["status"] == "no-agent"
-
-
-def test_symptom_alarm_of_a_project_without_an_agent_goes_to_the_main_space(stub, crew):
-    tags, table = crew
-    table.items.pop(("REPO", "orders-service"))
-    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
-    expect_create_in(stub, "space-1", "assoc-1")
-    out = at.handler(event())
-    assert out["status"] == "created" and "repo" not in out
-
-
-def test_symptom_alarm_outside_every_project_still_goes_to_the_main_space(stub, crew):
-    expect_create_in(stub, "space-1", "assoc-1")
-    assert at.handler(disk_event(name="symptom-orders-disk"))["status"] == "created"
-
-
-def test_resource_arns_cover_common_services():
-    from devops_agent_lambdas import projects
-    alarm = {"arn": ALARM_ARN, "region": "eu-north-1", "account": "123456789012", "metrics": [
-        {"metricStat": {"metric": {"dimensions": {"DBInstanceIdentifier": "orders-db"}}}},
-        {"metricStat": {"metric": {"dimensions": {"FunctionName": "orders-api", "Resource": "orders-api"}}}},
-        {"metricStat": {"metric": {"dimensions": {"LoadBalancer": "app/orders/abc"}}}},
-        {"metricStat": {"metric": {"dimensions": {"ClusterName": "prod", "ServiceName": "orders"}}}},
-        {"metricStat": {"metric": {"dimensions": {"ClusterName": "batch"}}}},
-        {"metricStat": {"metric": {"dimensions": {"ApiId": "a1b2c3", "Stage": "$default"}}}},
-        {"metricStat": {"metric": {"dimensions": {"StreamName": "orders-events"}}}},
-        {"metricStat": {"metric": {"dimensions": {"DomainName": "search", "ClientId": "123456789012"}}}},
-        {"expression": "m1+m2", "id": "e1"},
-    ]}
-    arns, parents = projects.resource_arns(alarm)
-    assert "arn:aws:ecs:eu-north-1:123456789012:cluster/prod" in parents
-    assert "arn:aws:rds:eu-north-1:123456789012:db:orders-db" in arns
-    assert "arn:aws:lambda:eu-north-1:123456789012:function:orders-api" in arns
-    assert "arn:aws:elasticloadbalancing:eu-north-1:123456789012:loadbalancer/app/orders/abc" in arns
-    assert "arn:aws:ecs:eu-north-1:123456789012:service/prod/orders" in arns
-    assert "arn:aws:ecs:eu-north-1:123456789012:cluster/batch" in arns
-    assert "arn:aws:apigateway:eu-north-1::/apis/a1b2c3" in arns
-    assert "arn:aws:kinesis:eu-north-1:123456789012:stream/orders-events" in arns
-    assert "arn:aws:es:eu-north-1:123456789012:domain/search" in arns
-
-
-def test_an_alarm_on_an_auto_scaling_group_goes_to_its_agent(stub, crew):
-    tags, _ = crew
-    group = "arn:aws:autoscaling:eu-north-1:123456789012:autoScalingGroup:0f1e2d3c-aaaa-bbbb-cccc-1234567890ab:autoScalingGroupName/"
-    tags.resource_tags[group + "orders-web"] = {"devops-agent-repo": "orders-service"}
-    tags.resource_tags[group + "orders-web-canary"] = {"devops-agent-repo": "billing"}
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    out = at.handler(disk_event(name="orders-cpu", AutoScalingGroupName="orders-web"))
-    assert out["status"] == "created" and out["repo"] == "orders-service"
-
-
-def test_without_the_crew_room_prefixes_still_decide(monkeypatch):
-    monkeypatch.delenv("CREW_TABLE_NAME", raising=False)
-    assert at.handler(event(name="other-alarm"))["status"] == "ignored"
-
-
-def test_tag_lookups_match_the_real_aws_apis(monkeypatch):
-    """Stubber checks the request shapes against the real CloudWatch and tagging models."""
-    from devops_agent_lambdas import projects
-    cw = boto3.client("cloudwatch", region_name="eu-north-1")
-    tagging = boto3.client("resourcegroupstaggingapi", region_name="eu-north-1")
-    monkeypatch.setattr(projects, "_CLIENTS", {"cloudwatch": cw, "resourcegroupstaggingapi": tagging})
-    instance = "arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"
-    with Stubber(cw) as s1, Stubber(tagging) as s2:
-        s1.add_response("list_tags_for_resource", {"Tags": []}, {"ResourceARN": ALARM_ARN})
-        s2.add_response("get_resources", {"ResourceTagMappingList": [], "PaginationToken": "p2"}, {"ResourceARNList": [instance]})
-        s2.add_response("get_resources", {"ResourceTagMappingList": [
-            {"ResourceARN": instance, "Tags": [{"Key": "devops-agent-repo", "Value": "orders-service"}]}]},
-            {"ResourceARNList": [instance], "PaginationToken": "p2"})
-        alarm = at.parse_alarm_event(disk_event())
-        alarm["arn"] = ALARM_ARN
-        assert projects.project_of(alarm) == ("orders-service", "resource tag")
-
-
-def test_scaling_group_lookup_matches_the_real_tagging_api(monkeypatch):
-    from devops_agent_lambdas import projects
-    tagging = boto3.client("resourcegroupstaggingapi", region_name="eu-north-1")
-    monkeypatch.setattr(projects, "_CLIENTS", {"resourcegroupstaggingapi": tagging})
-    group = "arn:aws:autoscaling:eu-north-1:123456789012:autoScalingGroup:0f1e2d3c:autoScalingGroupName/orders-web"
-    with Stubber(tagging) as s:
-        s.add_response("get_resources", {"ResourceTagMappingList": [
-            {"ResourceARN": group, "Tags": [{"Key": "devops-agent-repo", "Value": "orders-service"}]}]},
-            {"ResourceTypeFilters": ["autoscaling:autoScalingGroup"], "TagFilters": [{"Key": "devops-agent-repo"}]})
-        assert projects._scaling_group_repos(["orders-web"]) == {"orders-service"}
-
-
-def test_scaling_alarms_made_by_aws_are_ignored(crew):
-    tags, _ = crew
-    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"] = {"devops-agent-repo": "orders-service"}
-    out = at.handler(disk_event(name="TargetTracking-table/orders-AlarmHigh-1a2b"))
-    assert out["status"] == "ignored" and out["why"] == "managed by AWS"
-
-
-def test_the_service_decides_over_a_shared_cluster(stub, crew):
-    tags, _ = crew
-    tags.resource_tags["arn:aws:ecs:eu-north-1:123456789012:service/prod/orders"] = {"devops-agent-repo": "orders-service"}
-    tags.resource_tags["arn:aws:ecs:eu-north-1:123456789012:cluster/prod"] = {"devops-agent-repo": "platform"}
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    out = at.handler(disk_event(ClusterName="prod", ServiceName="orders"))
-    assert out["status"] == "created" and out["repo"] == "orders-service"
-
-
-def test_a_cluster_decides_when_the_service_has_no_tag(crew):
-    tags, _ = crew
-    tags.resource_tags["arn:aws:ecs:eu-north-1:123456789012:cluster/prod"] = {"devops-agent-repo": "platform"}
-    out = at.handler(disk_event(ClusterName="prod", ServiceName="orders"))
-    assert out["status"] == "no-agent" and out["repo"] == "platform"
-
-
-def test_this_stacks_own_alarms_stay_with_the_main_space(stub, crew, monkeypatch):
-    monkeypatch.setenv("OWN_ALARM_PREFIX", "symptom-acme-pilot-")
-    expect_list(stub, [])
-    now = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)
-    stub.add_response("create_backlog_task", {"task": {
-        "agentSpaceId": "space-1", "taskId": "t-1", "title": "x", "taskType": "INVESTIGATION", "priority": "HIGH",
-        "status": "PENDING_START", "createdAt": now, "updatedAt": now, "version": 1}})
-    assert at.handler(event(name="symptom-acme-pilot-smoke-test"))["status"] == "created"
-
-
-def test_an_alarm_deleted_since_it_fired_is_not_an_error(crew, monkeypatch):
-    from botocore.exceptions import ClientError
-    tags, _ = crew
-
-    def gone(ResourceARN):
-        raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": ""}}, "ListTagsForResource")
-    monkeypatch.setattr(tags, "list_tags_for_resource", gone)
-    assert at.handler(disk_event())["status"] == "not-in-project"
-
-
-def test_missing_permission_is_loud(crew, monkeypatch):
-    from botocore.exceptions import ClientError
-    tags, _ = crew
-
-    def denied(ResourceARN):
-        raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": ""}}, "ListTagsForResource")
-    monkeypatch.setattr(tags, "list_tags_for_resource", denied)
-    with pytest.raises(ClientError):  # nobody else can take this alarm: Lambda tries again
-        at.handler(disk_event())
-
-
-def test_routed_alarm_tells_the_owner_were_on_it(stub, crew, monkeypatch):
-    from devops_agent_lambdas import slack
-    told = []
-    monkeypatch.setattr(slack, "owner_of", lambda repo: {"channel": "C0123ABCD9", "mention": ""})
-    monkeypatch.setattr(slack, "tell_owner", lambda repo, kind, headline, what, todo=None, thread="", waiting="":
-                        told.append((repo, kind, headline, "\n".join(what), thread, waiting)))
-    tags, _ = crew
-    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"] = {"devops-agent-repo": "orders-service"}
-    evt = disk_event()
-    evt["detail"]["state"]["reasonData"] = '{"recentDatapoints": [85.3], "threshold": 80.0}'
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    at.handler(evt)
-    repo, kind, headline, text, thread, waiting = told[0]
-    assert (repo, kind) == ("orders-service", "working") and "orders-disk-80" in headline
-    assert "disk_used_percent is 85.3, past the limit of 80." in text and "Pixel" in text
-    assert thread == slack.thread_for("eu-north-1", "123456789012", "orders-disk-80", evt["detail"]["state"]["timestamp"])
-    assert waiting == "Pixel's findings are in the AWS Ops Agent web app."  # no promise it cannot keep
-
-
-def test_disk_alarm_promises_a_next_message_only_with_the_disk_fix_on(stub, crew, monkeypatch):
-    from devops_agent_lambdas import slack
-    told = []
-    monkeypatch.setenv("DISK_FIX_ENABLED", "true")
-    monkeypatch.setattr(slack, "owner_of", lambda repo: {"channel": "C0123ABCD9", "mention": ""})
-    monkeypatch.setattr(slack, "tell_owner", lambda *a, waiting="", **k: told.append(waiting))
-    tags, _ = crew
-    tags.resource_tags["arn:aws:ec2:eu-north-1:123456789012:instance/i-0abc"] = {"devops-agent-repo": "orders-service"}
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    at.handler(disk_event(name="symptom-orders-disk-80"))
-    assert told == ["We post here again when the disk is fixed, or if you need to act."]
-
-
-def test_duplicate_alarm_does_not_message_again(stub, crew, monkeypatch):
-    from devops_agent_lambdas import slack
-    told = []
-    monkeypatch.setattr(slack, "tell_owner", lambda *a, **k: told.append(a))
-    tags, _ = crew
-    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
-    stub.add_response("list_backlog_tasks", {"tasks": [{**task(), "agentSpaceId": "space-pixel"}]},
-                      {"agentSpaceId": "space-pixel", "filter": ANY, "limit": 100, "sortField": "CREATED_AT", "order": "DESC"})
-    assert at.handler(event())["status"] == "duplicate" and told == []
-
-
-def test_a_broken_slack_message_never_fails_the_alarm(stub, crew, monkeypatch):
-    from devops_agent_lambdas import slack
-
-    def boom(*a, **k):
-        raise RuntimeError("bad message")
-    monkeypatch.setattr(slack, "plain_reason", boom)
-    tags, _ = crew
-    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    assert at.handler(event())["status"] == "created"
-
-
-@pytest.mark.parametrize("name,dims,promised", [
-    ("symptom-orders-disk", {"InstanceId": "i-0abc", "path": "/"}, True),
-    ("orders-disk", {"InstanceId": "i-0abc", "path": "/"}, False),   # the disk fix's rule never sees it
-    ("symptom-orders-disk", {"InstanceId": "i-0abc"}, False),        # no path: it can only tell, not fix
-])
-def test_disk_follow_up_is_promised_only_when_the_disk_fix_gets_the_alarm(monkeypatch, name, dims, promised):
-    monkeypatch.setenv("DISK_FIX_ENABLED", "true")
-    alarm = {"name": name, "metrics": [{"metricStat": {"metric": {"name": "disk_used_percent", "dimensions": dims}}}]}
-    assert at.disk_fix_will_answer(alarm, ["symptom-"]) is promised
-    monkeypatch.setenv("DISK_FIX_ENABLED", "false")
-    assert at.disk_fix_will_answer(alarm, ["symptom-"]) is False
-
-
-def test_code_fixes_remember_the_investigation_for_the_fixer(stub, crew, monkeypatch):
-    from devops_agent_lambdas import incidents, slack
-    kept = []
-    monkeypatch.setenv("CODE_FIXES_ENABLED", "true")
-    monkeypatch.setattr(incidents, "alarm_state", lambda arn: {})
-    monkeypatch.setattr(incidents, "record", lambda task, alarm, project, execution="": kept.append((task, alarm["name"], project["repo"])))
-    monkeypatch.setattr(slack, "tell_owner", lambda *a, **k: True)
-    tags, _ = crew
-    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    out = at.handler(event())
-    assert kept == [(out["taskId"], out["alarm"], "orders-service")]
-
-
-def test_a_failed_incident_record_never_stops_the_investigation(stub, crew, monkeypatch):
-    from devops_agent_lambdas import incidents
-
-    def boom(*a, **k):
-        raise RuntimeError("table gone")
-    monkeypatch.setenv("CODE_FIXES_ENABLED", "true")
-    monkeypatch.setattr(incidents, "alarm_state", lambda arn: {})
-    monkeypatch.setattr(incidents, "record", boom)
-    tags, _ = crew
-    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    assert at.handler(event())["status"] == "created"
-
-
-def test_with_code_fixes_the_agent_is_asked_for_the_exact_change(monkeypatch):
-    monkeypatch.setenv("CODE_FIXES_ENABLED", "true")
-    alarm = at.parse_alarm_event(event())
-    assert "file, current value, new value" in at.build_task(
-        alarm, {"agent_space_id": "s", "association_id": "a", "priority": "HIGH"},
-        {"repo": "orders-service", "how": "alarm tag", "agent": {"name": "Pixel"}})["description"]
-
-
-# --- an alarm is never lost on its way to an agent -------------------------------------------------
-
-def failures(capsys):
-    """RoutingFailures data points, as CloudWatch reads them from the log (embedded metric format)."""
-    found = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"_aws"' in line]
-    for line in found:
-        rule = line["_aws"]["CloudWatchMetrics"][0]
-        assert rule["Namespace"] == "DevOpsAgent/Alarms" and rule["Metrics"][0]["Name"] == "RoutingFailures"
-        assert all(name in line for name in rule["Dimensions"][0]) and isinstance(line["_aws"]["Timestamp"], int)
-    return sum(line["RoutingFailures"] for line in found)
-
-
-@pytest.mark.parametrize("code", ["AccessDeniedException", "ThrottlingException"])
-def test_a_symptom_alarm_goes_to_the_main_space_when_its_project_cannot_be_looked_up(stub, crew, monkeypatch, capsys, code):
-    tags, _ = crew
-
-    def denied(ResourceARN):
-        raise ClientError({"Error": {"Code": code, "Message": ""}}, "ListTagsForResource")
-    monkeypatch.setattr(tags, "list_tags_for_resource", denied)
-    expect_create_in(stub, "space-1", "assoc-1")
-    assert at.handler(event())["status"] == "created"
-    assert failures(capsys) == 1
-
-
-def expect_refused(stub, code):
-    stub.add_response("list_backlog_tasks", {"tasks": []},
-                      {"agentSpaceId": "space-pixel", "filter": ANY, "limit": 100, "sortField": "CREATED_AT", "order": "DESC"})
-    stub.add_client_error("create_backlog_task", code)
-
-
-def test_a_symptom_alarm_goes_to_the_main_space_when_the_agents_space_refuses_it(stub, crew, capsys):
-    tags, _ = crew
-    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
-    expect_refused(stub, "ResourceNotFoundException")
-    expect_create_in(stub, "space-1", "assoc-1")
-    out = at.handler(event())
-    assert out["status"] == "created" and "repo" not in out and failures(capsys) == 1
-
-
-@pytest.mark.parametrize("name,code", [
-    ("symptom-orders-5xx", "InternalServerException"),  # a task may have been made: another one could be a duplicate
-    ("orders-5xx", "ResourceNotFoundException"),        # not for the main space
-])
-def test_other_failures_to_start_are_tried_again(stub, crew, capsys, name, code):
-    tags, _ = crew
-    tags.alarm_tags[f"arn:aws:cloudwatch:eu-north-1:123456789012:alarm:{name}"] = {"devops-agent-repo": "orders-service"}
-    expect_refused(stub, code)
-    with pytest.raises(ClientError):
-        at.handler(event(name=name))
-    assert failures(capsys) == 0
-
-
-# --- linked investigations ---------------------------------------------------------------------------
+# --- linked investigations ------------------------------------------------------------------
 
 @pytest.mark.parametrize("primary,status", [("IN_PROGRESS", "duplicate"), ("COMPLETED", "created")])
 def test_a_linked_investigation_is_open_only_while_its_primary_is(stub, primary, status):
@@ -610,82 +196,320 @@ def test_a_linked_investigation_is_open_only_while_its_primary_is(stub, primary,
     assert at.handler(event())["status"] == status
 
 
-# --- code fixes: retries, and a fix that waits ----------------------------------------------------------
+# --- what the event says: the samples are those of the AWS documentation ---------------------------
+# https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html
+
+CHILD = "arn:aws:cloudwatch:eu-north-1:123456789012:alarm:ServerCpuTooHigh"
+MUTED = {"mutedByArn": "arn:aws:cloudwatch:eu-north-1:123456789012:alarm-mute-rule:testMute",
+         "muteWindowStart": "2026-01-01T10:00:00.000+0000", "muteWindowEnd": "2026-01-01T12:00:00.000+0000"}
+
+
+def composite_event(name="ServiceAggregatedAlarm", **state):
+    evt = event(name, configuration={
+        "alarmRule": "ALARM(ServerCpuTooHigh) OR ALARM(TotalNetworkTrafficTooHigh)",
+        "actionsSuppressor": "ServiceMaintenanceAlarm", "actionsSuppressorWaitPeriod": 120})
+    evt["detail"]["state"] = {
+        "value": "ALARM", "reason": f"{CHILD} transitioned to ALARM at Friday 22 July, 2022 15:57:45 UTC",
+        "reasonData": '{"triggeringAlarms":[{"arn":"%s","state":{"value":"ALARM","timestamp":"2022-07-22T15:57:45.394+0000"}}]}' % CHILD,
+        "timestamp": "2022-07-22T15:57:45.394+0000", **state}
+    return evt
+
+
+def log_event(name="HighErrorRate"):
+    return event(name, configuration={
+        "logGroupIdentifiers": ["/aws/lambda/my-function"], "queryString": "fields @timestamp, @message",
+        "aggregationExpression": "count(*)", "threshold": 10.0, "description": "Alarm when error count exceeds threshold"})
+
+
+def contributor_event(table="orders", **detail):
+    """One table of a Metrics Insights alarm over many: AWS sends no previousState with it."""
+    evt = event("tables", **{"alarmContributor": {"id": f"id-{table}", "attributes": {"TableName": table}}, **detail})
+    evt["detail-type"] = "CloudWatch Alarm Contributor State Change"
+    evt["detail"].pop("previousState")
+    evt["detail"]["configuration"]["metrics"] = [
+        {"id": "m1", "expression": 'SELECT AVG(x) FROM "AWS/DynamoDB" GROUP BY TableName', "returnData": True, "period": 60}]
+    return evt
+
+
+def test_one_table_of_an_alarm_over_many():
+    alarm = at.parse_alarm_event(contributor_event())
+    assert alarm["contributor"] == {"id": "id-orders", "attributes": {"TableName": "orders"}} and alarm["previous"] == "UNKNOWN"
+    assert at.parse_alarm_event(contributor_event(state={"value": "OK"})) is None
+    assert "contributor" not in at.parse_alarm_event(event())
+
+
+@pytest.mark.parametrize("given", [None, {}, {"id": "x"}, {"id": "x", "attributes": None}])
+def test_a_contributor_without_attributes_is_still_an_alarm(given):
+    alarm = at.parse_alarm_event(contributor_event(alarmContributor=given))
+    assert alarm["name"] == "tables" and alarm["contributor"] == {"id": (given or {}).get("id", ""), "attributes": {}}
+
+
+def test_a_metric_alarm_with_its_tags():
+    evt = event(alarmTags={"Environment": "prod", "devops-agent-repo": "orders-service"}, alarmTagsStatus="SUCCESS")
+    alarm = at.parse_alarm_event(evt)
+    assert alarm["tags"] == {"Environment": "prod", "devops-agent-repo": "orders-service"}
+    assert (alarm["alarmRule"], alarm["triggeringAlarms"], alarm["logGroups"], alarm["holdUntil"]) == ("", [], [], 0)
+
+
+def test_a_composite_alarm_names_its_rule_and_what_set_it_off():
+    alarm = at.parse_alarm_event(composite_event())
+    assert alarm["triggeringAlarms"] == [CHILD] and alarm["alarmRule"].startswith("ALARM(ServerCpuTooHigh)")
+    assert alarm["metrics"] == [] and alarm["description"] == ""
+
+
+def test_a_log_alarm_names_its_log_groups():
+    alarm = at.parse_alarm_event(log_event())
+    assert alarm["logGroups"] == ["/aws/lambda/my-function"] and alarm["metrics"] == [] and alarm["alarmRule"] == ""
+
+
+@pytest.mark.parametrize("data", ["", "not json", "[]", "null", '{"triggeringAlarms": null}', '{"triggeringAlarms": ["x"]}',
+                                  '{"version":"1.0","threshold":50.0}', None])
+def test_reason_data_that_names_no_alarms(data):
+    assert at.parse_alarm_event(composite_event(reasonData=data))["triggeringAlarms"] == []
+
+
+@pytest.mark.parametrize("change,wait", [
+    ({}, 0),
+    ({"muteDetail": MUTED}, 2 * 3600 + 180),                       # 3 minutes after the mute window
+    ({"muteDetail": {**MUTED, "muteWindowEnd": "?"}}, 300),
+])
+def test_a_muted_alarm_waits(monkeypatch, change, wait):
+    now = alarms.epoch(MUTED["muteWindowStart"])
+    monkeypatch.setattr(alarms.time, "time", lambda: now)
+    assert at.parse_alarm_event(event(**change))["holdUntil"] == (now + wait if wait else 0)
+
+
+def test_a_suppressed_composite_alarm_waits_five_minutes(monkeypatch):
+    monkeypatch.setattr(alarms.time, "time", lambda: 1_796_985_600)
+    evt = composite_event(actionsSuppressedBy="WaitPeriod", actionsSuppressedReason="Actions suppressed by WaitPeriod")
+    assert at.parse_alarm_event(evt)["holdUntil"] == 1_796_985_600 + 300
+
+
+def test_an_event_without_a_name_is_loud():
+    evt = event()
+    evt["detail"].pop("alarmName")
+    with pytest.raises(ValueError):
+        at.parse_alarm_event(evt)
+
+
+# --- the crew room is on: every alarm is stored, and nothing else happens here ----------------------
 
 @pytest.fixture
-def fixes(crew, monkeypatch):
-    """Code fixes on, with the incidents and alarm records in memory and Slack's messages."""
-    from devops_agent_lambdas import incidents, slack
-    tags, _ = crew
-    tags.alarm_tags[ALARM_ARN] = {"devops-agent-repo": "orders-service"}
-    monkeypatch.setenv("CODE_FIXES_ENABLED", "true")
-    monkeypatch.setattr(slack, "owner_of", lambda repo: {"channel": "C0123ABCD9", "mention": ""})
-    box = {"incidents": {}, "alarm": {}, "told": [], "reminded": set()}
-
-    def record(task_id, alarm, project, execution_id=""):
-        new = task_id not in box["incidents"]
-        box["incidents"].setdefault(task_id, alarm["name"])
-        return new
-
-    def remind(task_id):
-        first = task_id not in box["reminded"]
-        box["reminded"].add(task_id)
-        return first
-    monkeypatch.setattr(incidents, "record", record)
-    monkeypatch.setattr(incidents, "remind", remind)
-    monkeypatch.setattr(incidents, "alarm_state", lambda arn: dict(box["alarm"]))
-    monkeypatch.setattr(incidents, "set_alarm_state", lambda arn, fields: box["alarm"].update(fields))
-    monkeypatch.setattr(slack, "tell_owner", lambda repo, kind, headline, what, todo=None, thread="", waiting="":
-                        box["told"].append((kind, headline, waiting, todo)))
-    return box
+def crew(monkeypatch, db):  # noqa: F811
+    """No AWS client works here: with the crew room on this Lambda only writes to the table."""
+    def no_aws(*a, **k):
+        raise AssertionError("the alarm Lambda called AWS")
+    monkeypatch.setattr(at, "client", no_aws)
+    monkeypatch.setattr(alarms, "client", no_aws)
+    monkeypatch.setattr(at.projects, "client", no_aws)
+    monkeypatch.setattr(cases, "_pause_between", lambda turn: None)
+    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
+    monkeypatch.setenv("NAME_PREFIX", "acme-pilot")
+    monkeypatch.setenv("OWN_ALARM_PREFIX", "symptom-acme-pilot-")
+    return db
 
 
-def expect_open_in_pixel(stub):
-    stub.add_response("list_backlog_tasks", {"tasks": [{**task("t-9"), "agentSpaceId": "space-pixel"}]},
-                      {"agentSpaceId": "space-pixel", "filter": ANY, "limit": 100, "sortField": "CREATED_AT", "order": "DESC"})
+def described(name, text):
+    evt = event(name)
+    evt["detail"]["configuration"]["description"] = text
+    return evt
 
 
-def test_a_retry_after_a_failed_record_still_remembers_and_tells_once(stub, fixes, monkeypatch):
-    from devops_agent_lambdas import incidents
-    works = incidents.record
+@pytest.mark.parametrize("evt,why", [
+    (event(), ""),                                                 # a symptom alarm
+    (event("no-prefix-at-all"), ""),                               # any other alarm too
+    (composite_event(), ""),
+    (contributor_event(), ""),                                     # one table of an alarm over many
+    (log_event(), ""),
+    (event("orders", muteDetail=MUTED), ""),
+    (event("AutoScaling-of-our-shop-fails"), ""),                  # a customer's own name, not one AWS made
+    (event("acme-pilotfish-cpu"), ""),                             # not ours: the prefix ends with a dash
+    (event("acme-pilot-alarm-trigger-errors"), "internal"),
+    (event("acme-pilot-errors", alarmTags={"devops-agent-repo": "orders-service"}), "internal"),
+    (event("TargetTracking-table/orders-AlarmHigh-1a2b"), "aws-managed"),
+    (event("AWSApplicationAutoScaling-orders"), "aws-managed"),
+    (described("cpu", "DO NOT EDIT OR DELETE. For TargetTrackingScaling policy x"), "aws-managed"),
+])
+def test_every_alarm_leaves_a_case_or_a_line_in_the_crew_room(crew, evt, why):
+    out = at.handler(evt)
+    row = cases.route_of(evt["resources"][0])
+    assert row["ignoredWhy"] == why and row["firedCount"] == 1
+    if why:
+        assert out == {"status": "ignored", "alarm": evt["detail"]["alarmName"], "why": why}
+        assert not crew.all("CASE") and not crew.jobs()
+    else:
+        assert out == {"status": "new", "alarm": evt["detail"]["alarmName"], "caseId": row["caseId"]}
+        assert cases.get(row["caseId"])["state"] == "NEW" and [j["kind"] for j in crew.jobs()] == ["start"]
 
-    def throttled(*a, **k):
-        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException", "Message": ""}}, "PutItem")
-    monkeypatch.setattr(incidents, "record", throttled)
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    with pytest.raises(ClientError):  # so Lambda tries again
+
+def test_the_case_keeps_what_the_desk_needs_to_find_the_project(crew):
+    kept = cases.get(at.handler(composite_event())["caseId"])["alarm"]
+    assert kept["triggeringAlarms"] == [CHILD] and kept["alarmRule"]
+    assert cases.get(at.handler(log_event())["caseId"])["alarm"]["logGroups"] == ["/aws/lambda/my-function"]
+
+
+def test_the_case_keeps_which_table_it_is(crew):
+    assert cases.get(at.handler(contributor_event())["caseId"])["alarm"]["contributor"]["attributes"] == {"TableName": "orders"}
+
+
+def test_a_muted_alarm_starts_only_after_its_mute_window(crew):
+    end = datetime.now(timezone.utc) + timedelta(hours=2)
+    at.handler(event(muteDetail={**MUTED, "muteWindowEnd": end.strftime("%Y-%m-%dT%H:%M:%S.000+0000")}))
+    assert crew.jobs()[0]["dueAt"] == int(end.timestamp()) + 180
+
+
+def test_an_alarm_a_person_ignores_gets_no_case_until_that_is_undone(crew):
+    cases.decide(ALARM_ARN, "ops", ignore=True)
+    assert at.handler(event())["why"] == "operator-ignore" and not crew.all("CASE")
+    cases.decide(ALARM_ARN, "ops", undo=True)
+    evt = event()
+    evt["detail"]["state"]["timestamp"] = "2026-11-25T10:20:00.000+0000"
+    assert at.handler(evt)["status"] == "new"
+
+
+def test_a_persons_choice_of_project_still_makes_a_case(crew):
+    cases.decide(ALARM_ARN, "ops", repo="orders-service")
+    assert at.handler(event())["status"] == "new"
+
+
+def test_the_same_event_again_and_a_flapping_alarm_make_one_case(crew):
+    first = at.handler(event())
+    assert at.handler(event()) == {**first, "status": "resumed"}
+    later = event()
+    later["detail"]["state"]["timestamp"] = "2026-11-25T10:20:00.000+0000"
+    assert at.handler(later) == {**first, "status": "repeat"}
+    assert cases.get(first["caseId"])["firedCount"] == 2 and len(crew.jobs()) == 1
+
+
+@pytest.mark.parametrize("writes", [0, 1])
+def test_a_crash_while_storing_is_repaired_by_the_retry(crew, writes):
+    crew.crash_after = writes
+    with pytest.raises(Crash):
         at.handler(event())
-    monkeypatch.setattr(incidents, "record", works)
-    for _ in range(2):  # the retry, and one more delivery
-        expect_open_in_pixel(stub)
-        assert at.handler(event())["status"] == "duplicate"
-    assert fixes["incidents"] == {"t-9": "symptom-orders-5xx"}
-    assert [t[0] for t in fixes["told"]] == ["working"] and "makes a fix in the code" in fixes["told"][0][2]
+    assert at.handler(event())["status"] == ("resumed" if writes else "new")
+    assert len(crew.all("CASE")) == 1 and len(crew.jobs()) == 1
 
 
-def test_no_new_investigation_while_the_alarms_fix_waits(stub, fixes):
-    fixes["alarm"].update(openTask="t-1", openPrUrl="https://github.com/acme-ab/orders-service/pull/7",
-                          investigatedAt=int(time.time()) - 3600)
-    for _ in range(3):
-        stub.add_response("list_backlog_tasks", {"tasks": []}, None)
-        assert at.handler(event())["status"] == "fix-waiting"  # the stubber fails the test on a create call
-    assert len(fixes["told"]) == 1
-    kind, headline, _, todo = fixes["told"][0]
-    assert kind == "needs_you" and "waiting to be merged" in headline and "pull/7" in todo[0]
+@pytest.mark.parametrize("broken", ["get", "transact"])
+@pytest.mark.parametrize("name", ["symptom-orders-5xx", "acme-pilot-errors"])
+def test_a_table_that_does_not_answer_is_raised_so_that_lambda_tries_again(crew, monkeypatch, broken, name):
+    def down(*a, **k):
+        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException", "Message": ""}}, "GetItem")
+    monkeypatch.setattr(crew, broken, down)
+    with pytest.raises(ClientError):
+        at.handler(event(name))
 
 
-def test_a_day_later_the_alarm_is_investigated_again_even_with_a_fix_waiting(stub, fixes):
-    fixes["alarm"].update(openTask="t-1", openPrUrl="https://x/pull/7", investigatedAt=int(time.time()) - 25 * 3600)
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    assert at.handler(event())["status"] == "created"
-    assert fixes["alarm"]["investigatedAt"] > time.time() - 60  # and then not again for a day
+def test_an_alarm_that_is_ok_makes_no_case(crew):
+    assert at.handler(event(state="OK"))["status"] == "ignored" and not crew.items
 
 
-def test_an_unreadable_alarm_record_never_stops_the_investigation(stub, fixes, monkeypatch):
-    from devops_agent_lambdas import incidents
+def test_this_stacks_own_alarm_stays_with_the_main_space(crew, stub, monkeypatch):
+    monkeypatch.setattr(at, "client", lambda: at._CLIENT)
+    expect_list(stub, [])
+    stub.add_response("create_backlog_task", {"task": task()}, None)
+    assert at.handler(event("symptom-acme-pilot-smoke-test"))["status"] == "created" and not crew.items
+    evt = event("symptom-acme-pilot-smoke-test")
+    evt["detail-type"] = "CloudWatch Alarm Contributor State Change"
+    assert at.handler(evt) == {"status": "ignored"} and not crew.items
 
-    def denied(arn):
-        raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": ""}}, "GetItem")
-    monkeypatch.setattr(incidents, "alarm_state", denied)
-    expect_create_in(stub, "space-pixel", "assoc-pixel")
-    assert at.handler(event())["status"] == "created"
+
+def test_without_the_crew_room_nothing_is_stored(stub, db):  # noqa: F811
+    assert at.handler(event("other-alarm"))["status"] == "ignored"
+    evt = event()
+    evt["detail-type"] = "CloudWatch Alarm Contributor State Change"
+    assert at.handler(evt) == {"status": "ignored"}
+    expect_list(stub, [])
+    stub.add_response("create_backlog_task", {"task": task()}, None)
+    assert at.handler(composite_event("symptom-orders"))["status"] == "created" and not db.items
+
+
+# --- the task of a case ------------------------------------------------------------------------------
+
+REF = "20261125T100000Z-a-0123456789ab/2"
+PROJECT = {"repo": "orders-service", "how": "resource tag", "agent": {"name": "Pixel"}}
+
+
+def test_the_task_tells_the_agent_its_repository():
+    request = at.build_task(at.parse_alarm_event(event()), {**at._settings(), "agent_space_id": "space-pixel"}, PROJECT)
+    assert "**orders-service** (resource tag)" in request["description"] and request["agentSpaceId"] == "space-pixel"
+
+
+def test_with_code_fixes_the_agent_is_asked_for_the_exact_change(monkeypatch):
+    alarm = at.parse_alarm_event(event())
+    monkeypatch.setenv("CODE_FIXES_ENABLED", "true")
+    assert "file, current value, new value" in at.build_task(alarm, at._settings(), PROJECT)["description"]
+    assert "file, current value, new value" not in at.build_task(alarm, at._settings())["description"]
+
+
+@pytest.mark.parametrize("project", [None, PROJECT])
+def test_the_task_of_a_case_can_be_traced_both_ways(project):
+    alarm = at.parse_alarm_event(event())
+    request = at.build_task(alarm, at._settings(), project, REF)
+    assert cases.parse_ref(request["description"]) == (REF.split("/")[0], 2)
+    assert request["clientToken"] == at.build_task(alarm, at._settings(), project, REF)["clientToken"]
+    other = at.build_task(alarm, at._settings(), project, REF[:-1] + "3")
+    assert len(request["clientToken"]) == 64 and other["clientToken"] != request["clientToken"]
+    assert request["reference"]["referenceId"] == at.reference_id(ALARM_ARN)
+
+
+def test_the_task_of_a_case_says_what_a_composite_or_log_alarm_looks_at():
+    text = at.build_task(at.parse_alarm_event(composite_event()), at._settings(), None, REF)["description"]
+    assert "Alarm rule: ALARM(ServerCpuTooHigh)" in text and f"Set off by: {CHILD}" in text
+    text = at.build_task(at.parse_alarm_event(log_event()), at._settings(), None, REF)["description"]
+    assert "Log group: /aws/lambda/my-function" in text
+
+
+def test_the_task_of_a_case_says_which_table_it_is():
+    alarm = at.parse_alarm_event(contributor_event())
+    text = at.build_task(alarm, at._settings(), None, REF)["description"]
+    assert text.count("Part that is in ALARM: TableName=orders") == 1
+    more = [alarm["contributor"], *({"id": str(n), "attributes": {"path": f"a\nCase: x{n} " + "y" * 500}} for n in range(20))]
+    lines = at.build_task({**alarm, "contributors": more}, at._settings(), None, REF)["description"].split("\n")
+    parts = [line for line in lines if line.startswith("Part that is in ALARM:")]
+    assert len(parts) == 10 and parts[0].endswith("TableName=orders") and max(map(len, parts)) < 350
+    assert [line for line in lines if line.startswith("Case:")] == [f"Case: {REF}"]
+
+
+def test_without_a_case_the_task_is_as_before():
+    text = at.build_task(at.parse_alarm_event(composite_event("symptom-x")), at._settings())["description"]
+    assert text.startswith("The symptom alarm **symptom-x** changed") and "Alarm rule" not in text
+
+
+def expect_find(stub, tasks, token="", more=""):
+    params = {"agentSpaceId": "space-1", "sortField": "CREATED_AT", "order": "DESC", **({"nextToken": token} if token else {}),
+              "filter": {"createdAfter": datetime(2026, 11, 25, 9, 59, 59, tzinfo=timezone.utc), "taskType": ["INVESTIGATION"]}}
+    stub.add_response("list_backlog_tasks", {"tasks": tasks, **({"nextToken": more} if more else {})}, params)
+
+
+SINCE = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc).timestamp()
+
+
+@pytest.mark.parametrize("status", ["PENDING_TRIAGE", "COMPLETED", "FAILED", "LINKED"])
+def test_the_task_of_a_case_is_found_on_any_page_also_when_it_has_ended(stub, status):
+    expect_find(stub, [task("t-other")], more="p2")
+    expect_find(stub, [{**task("t-mine", status), "description": f"Case: {REF}\n\nThe alarm"}], token="p2")
+    assert at.find_task("space-1", REF, SINCE)["taskId"] == "t-mine"
+
+
+@pytest.mark.parametrize("change", [
+    {},                                                                       # no description
+    {"description": f"Case: {REF}1\n"},                                       # attempt 21, not 2
+    {"description": f"Case: {REF[:-1]}1\n"},                                  # the attempt before
+    {"description": f"A ticket says:\nCase: {REF}\n"},                        # text of somebody else
+    {"description": f"Case: {REF}\n", "createdAt": datetime(2026, 11, 25, 9, 59, 59, 500000, tzinfo=timezone.utc)},
+])
+def test_another_task_is_not_taken_for_the_one_of_this_case(stub, change):
+    expect_find(stub, [{**task(), **change}])
+    assert at.find_task("space-1", REF, SINCE) is None
+
+
+def test_a_search_without_an_answer_is_not_no_task(stub):
+    stub.add_client_error("list_backlog_tasks", "ThrottlingException")
+    with pytest.raises(ClientError):
+        at.find_task("space-1", REF, SINCE)
+
+
+@pytest.mark.parametrize("name,yes", [("symptom-x", True), ("sym2-x", True), ("x-symptom-", False)])
+def test_symptom_names(name, yes):
+    assert at.symptom(name, ["symptom-", "sym2-"]) is yes
