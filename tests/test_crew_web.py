@@ -690,23 +690,22 @@ def test_tabs_share_one_sign_in(tmp_path):
     run_js(tmp_path, API + """
 const heard = [];
 const other = new BroadcastChannel("crew.session");
-const wait = (ms) => new Promise((done) => setTimeout(done, ms));
-let signedIn = true, out = 0;
+// Waits for what has to happen, however slow the computer is.
+const until = async (done) => { for (let i = 0; i < 1000 && !done(); i++) await new Promise((next) => setTimeout(next, 10)); };
+let signedIn = true;
+const outs = [];
 other.onmessage = ({ data }) => { heard.push(data); if (data.what === "ask" && signedIn) other.postMessage({ what: "session", access: "a2", refresh: "r2", email: "ann@example.com" }); };
-auth.joinTabs(() => { out++; });
+auth.joinTabs(() => { outs.push(auth.session.access); });
 other.postMessage({ what: "ask" });           // a signed-in tab answers a new one
 other.postMessage({ what: "session", access: "x", refresh: "x", email: "x" });   // nobody asked for that
-await wait(50);
+await until(() => heard.length);
 assert.deepEqual(heard, [{ what: "session", access: "old", refresh: "refresh", email: "" }]);
-assert.equal(auth.session.access, "old");
 other.postMessage({ what: "out", refresh: "of somebody else" });
-await wait(50);
-assert.equal(out, 0);
 other.postMessage({ what: "out", refresh: "refresh" });
-await wait(50);
-assert.equal(out, 1);
+await until(() => outs.length);
+assert.deepEqual(outs, ["old"]);              // messages come in order: the two before it changed nothing
 auth.session.clear();
-await auth.borrowSession();
+await auth.borrowSession(10000);
 assert.deepEqual([auth.session.access, auth.session.refresh, auth.session.email], ["a2", "r2", "ann@example.com"]);
 auth.session.clear();
 signedIn = false;
