@@ -51,11 +51,12 @@ jobs:
   plan:
     name: Terraform plan (read-only role)
     needs: verify
-    # Not again for a label: an upgrade pull request gets three. One plan per pull request.
+    # Not again for a label: an upgrade pull request gets three. Only removing
+    # needs-bootstrap plans again, with the new plan role. One plan per pull request.
     concurrency:
       group: plan-${{ github.event.pull_request.number }}
       cancel-in-progress: true
-    if: ${{ !contains(fromJSON('["labeled", "unlabeled"]'), github.event.action) && vars.AWS_PLAN_ROLE_ARN != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ (github.event.action != 'labeled' && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-bootstrap')) && vars.AWS_PLAN_ROLE_ARN != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

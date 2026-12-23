@@ -61,7 +61,8 @@ class Scripts:
 
     def respond(self, rules: list[tuple[str, str, int]]) -> None:
         """First rule whose text appears in the command wins: (text, stdout, exit code)."""
-        self.responses.write_text(json.dumps([("sts get-caller-identity", "123456789012\n", 0), *rules]))
+        self.responses.write_text(json.dumps([("sts get-caller-identity", "123456789012\n", 0), *rules,
+                                              ("customization/sub", f"repo:{REPO}\n", 0)]))
 
     def run(self, script: str, answer: str = "", **env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -252,6 +253,32 @@ def test_github_setup_keeps_project_env_out_of_a_public_repositorys_logs(setup):
     assert setup.commands("gh variable delete PROJECT_ENV")
 
 
+def test_github_setup_of_a_repository_made_private_drops_the_old_secret(setup):
+    """The workflows read the secret first, so an old one would hide every later change."""
+    setup.respond([("--jq .visibility", "private\n", 0), ("deployment-branch-policies --jq", "", 0), ("rulesets --jq", "", 0)])
+    run = setup.run("github_setup.sh")
+    assert run.returncode == 0, run.stderr
+    assert setup.commands("gh variable set PROJECT_ENV")
+    assert setup.commands("gh secret delete PROJECT_ENV") == [f"gh secret delete PROJECT_ENV --repo {REPO}"]
+
+
+def test_github_setup_makes_a_new_environment_when_github_says_404(setup):
+    setup.respond([("-X P", "", 0), ("deployment-branch-policies --jq", "", 0), ("rulesets --jq", "", 0),
+                   ("environments/pilot", '{"message":"Not Found","status":"404"}', 1)])
+    run = setup.run("github_setup.sh")
+    assert run.returncode == 0, run.stderr
+    assert setup.commands("-X PUT", "environments/pilot")
+
+
+@pytest.mark.parametrize("answer", ["", '{"message":"Server Error","status":"502"}'])
+def test_github_setup_stops_when_it_cannot_read_the_environment(setup, answer):
+    """Writing it anyway would remove the reviewers someone added."""
+    setup.respond([("environments/pilot", answer, 1)])
+    run = setup.run("github_setup.sh")
+    assert run.returncode != 0 and "cannot read the environment pilot" in run.stderr
+    assert not setup.commands("-X PUT")
+
+
 # --- bootstrap.sh --------------------------------------------------------------------------
 
 
@@ -268,12 +295,15 @@ BUCKET_STATE = json.dumps({"resources": [
 ]}, indent=2)
 
 
+NO_BUCKET = "An error occurred (404) when calling the HeadBucket operation: Not Found\n"
+
+
 def tf_init(scripts: Scripts) -> list[str]:
     return scripts.commands("terraform", " init ")
 
 
 def test_bootstrap_first_run_creates_the_bucket_then_moves_its_state_into_it(bootstrap):
-    bootstrap.respond([("s3api head-bucket", "", 254)])
+    bootstrap.respond([("s3api head-bucket", NO_BUCKET, 254)])
     run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
     assert run.returncode == 0, run.stderr
     first, second = tf_init(bootstrap)
@@ -293,6 +323,55 @@ def test_bootstrap_rerun_after_a_stopped_first_run_keeps_its_local_state(bootstr
     assert "-migrate-state -force-copy" in init
     assert not state.exists()
     assert bootstrap.commands("apply", "-var=manage_state_bucket=true")
+
+
+def test_bootstrap_rerun_after_a_failed_move_moves_the_local_state_again(bootstrap):
+    folder = bootstrap.root / "terraform/bootstrap"
+    (folder / "terraform.tfstate").write_text("{}")
+    bootstrap.respond([("s3api head-bucket", NO_BUCKET, 254), ("-migrate-state", "", 1)])
+    assert bootstrap.run("bootstrap.sh", AUTO_APPROVE="1").returncode != 0
+    assert (folder / "terraform.tfstate").exists() and (folder / "backend_override.tf").exists()
+    bootstrap.respond([("state pull", BUCKET_STATE, 0)])
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    assert "-migrate-state -force-copy" in tf_init(bootstrap)[-1]
+    assert not (folder / "terraform.tfstate").exists()
+
+
+def test_bootstrap_does_not_move_the_empty_state_file_a_finished_move_leaves(bootstrap):
+    (bootstrap.root / "terraform/bootstrap/terraform.tfstate").write_text("")
+    bootstrap.respond([("state pull", BUCKET_STATE, 0)])
+    assert bootstrap.run("bootstrap.sh", AUTO_APPROVE="1").returncode == 0
+    (init,) = tf_init(bootstrap)
+    assert "-reconfigure" in init and "-migrate-state" not in init
+
+
+@pytest.mark.parametrize("answer", ["An error occurred (403) when calling the HeadBucket operation: Forbidden\n",
+                                    "Connect timeout on endpoint URL\n"])
+def test_bootstrap_stops_when_it_cannot_check_the_state_bucket(bootstrap, answer):
+    override = bootstrap.root / "terraform/bootstrap/backend_override.tf"
+    override.write_text("terraform {}\n")
+    bootstrap.respond([("s3api head-bucket", answer, 254)])
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "cannot check the state bucket" in run.stderr and answer.strip() in run.stderr
+    assert override.exists() and not bootstrap.commands("terraform")
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_bootstrap_stops_when_github_does_not_give_the_subject_format(bootstrap, code):
+    """A guess would make roles that a repository made after 15 July 2026 cannot use."""
+    bootstrap.respond([("customization/sub", "", code)])
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "gh auth login" in run.stderr
+    assert not bootstrap.commands("terraform")
+
+
+def test_bootstrap_takes_the_subject_format_from_project_env_without_asking_github(tmp_path, stub_bin):
+    scripts = Scripts(tmp_path, stub_bin, {"DEPLOY_GITHUB_OIDC_SUB_PREFIX": "repo:acme-ab@1/devops-agent@2"})
+    run = scripts.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    assert not scripts.commands("gh")
+    assert scripts.commands("apply", "-var=github_oidc_sub_prefix=repo:acme-ab@1/devops-agent@2")
 
 
 def test_bootstrap_of_a_second_environment_leaves_the_shared_bucket_alone(bootstrap):
@@ -359,6 +438,14 @@ def test_the_crew_room_cannot_be_turned_off_while_it_has_agents(deploy):
                     ("agentspace/s1", f"{prefix}\n", 0), ("agentspace/s2", "None\n", 0)])
     run = deploy.run("deploy.sh", AUTO_APPROVE="1")
     assert run.returncode != 0 and "still has 1 agent(s)" in run.stderr
+    assert not deploy.commands("terraform", " plan ")
+
+
+def test_turning_the_crew_room_off_names_the_agent_spaces_it_could_not_read(deploy):
+    deploy.respond([("state pull", CREW_STATE, 0), ("list-agent-spaces", "s1\n", 0), ("agentspace/s1", "", 254)])
+    run = deploy.run("deploy.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "agentspace/s1 (delete it in the AWS Ops Agent console" in run.stderr
+    assert "0 agent(s)" not in run.stderr
     assert not deploy.commands("terraform", " plan ")
 
 

@@ -337,10 +337,14 @@ def load(env: dict[str, str]) -> Config:
     return Config(values=values, warnings=warnings)
 
 
-def load_file(path: Path) -> Config:
+def read_file(path: Path) -> str:
     if not path.exists():
         raise ConfigError([f"{path.name} not found. Run: cp project.env.example project.env"])
-    return load(parse_env_file(path.read_text(encoding="utf-8-sig")))
+    return path.read_text(encoding="utf-8-sig")
+
+
+def load_file(path: Path) -> Config:
+    return load(parse_env_file(read_file(path)))
 
 
 # --------------------------------------------------------------------------- #
@@ -421,7 +425,7 @@ def find_github_service_id(owner: str, region: str, aws_cli: AwsCli = _aws_cli_j
     if not matches:
         raise ConfigError([
             f"GITHUB_MODE=app: no GitHub registration for owner {owner!r} in {region} (found: {found}). "
-            "Register GitHub once in the AWS DevOps Agent console (Capability providers > GitHub), "
+            "Register GitHub once in the AWS Ops Agent console (Capability providers > GitHub), "
             "or set GITHUB_MODE=token."
         ])
     raise ConfigError([f"GITHUB_MODE=app: several registrations for {owner!r}; set GITHUB_SERVICE_ID to one of {', '.join(matches)}"])
@@ -555,10 +559,10 @@ def _write(path: str | None, content: str) -> None:
         pass
 
 
-def email_addresses(cfg: Config) -> list[str]:
-    """Every address in the settings, as written and in lower case."""
-    text = ",".join(",".join(v) if isinstance(v, list) else str(v) for v in cfg.values.values())
-    found = re.findall(r"[^\s,=]+@[^\s,=]+", text)
+def email_addresses(text: str) -> list[str]:
+    """Every address in the text of project.env (comments left out), as written and in lower case."""
+    settings = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    found = re.findall(r"""[^\s,=;"']+@[^\s,=;"']+""", settings)
     return sorted({form for address in found for form in (address, address.lower())})
 
 
@@ -578,14 +582,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "mask":
+            # Before the settings are checked: the messages about mistakes contain addresses.
+            for address in email_addresses(read_file(Path(args.env_file))):
+                print(f"::add-mask::{address}")
+            return 0
         cfg = load_file(Path(args.env_file))
         for warning in cfg.warnings:
             print(f"warning: {warning}", file=sys.stderr)
         if args.command == "validate":
             print(f"{Path(args.env_file).name} is valid ({cfg.name_prefix}, {cfg['AWS_REGION']})", file=sys.stderr)
-        elif args.command == "mask":
-            for address in email_addresses(cfg):
-                print(f"::add-mask::{address}")
         elif args.command == "get":
             if args.key == "STATE_BUCKET":
                 print(cfg.state_bucket)
