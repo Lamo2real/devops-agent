@@ -279,3 +279,19 @@ def test_every_library_in_the_lambda_package_is_pinned():
         requires = importlib.metadata.requires(name) or []
         todo += [re.match(r"[\w.-]+", r)[0].lower() for r in requires if "extra ==" not in r]
     assert pinned == needed
+
+
+def test_cost_and_concurrency_settings_reach_terraform():
+    cfg = c.load(env(MONTHLY_AGENT_HOURS_ALERT=100, CREW_RESERVED_CONCURRENCY=20, ALERT_EMAILS="ops@example.com"))
+    tfvars = c.render_tfvars(cfg, resolve_github=False)
+    assert (tfvars["monthly_agent_hours_alert"], tfvars["crew_reserved_concurrency"]) == (100, 20)
+    assert c.render_tfvars(c.load(env()), resolve_github=False)["crew_reserved_concurrency"] == -1
+    assert "MONTHLY_AGENT_HOURS_ALERT" in errors_of(env(MONTHLY_AGENT_HOURS_ALERT=0))
+    assert not [w for w in cfg.warnings if "ALERT_EMAILS" in w]
+    assert [w for w in c.load(env()).warnings if "ALERT_EMAILS is empty" in w]
+
+
+def test_the_bootstrap_knows_which_optional_parts_are_on():
+    cfg = c.load(env(DISK_REMEDIATION_ENABLED="true", FIRST_CONTACT_EMAILS="ops@example.com"))
+    tfvars = c.render_bootstrap_tfvars(cfg)
+    assert tfvars["disk_remediation_enabled"] is True and tfvars["crew_cdn_enabled"] is False

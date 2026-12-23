@@ -50,6 +50,51 @@ run "creates_provider_and_roles" {
   }
 }
 
+run "roles_get_only_what_the_stack_needs" {
+  command = plan
+  assert {
+    condition = alltrue([
+      for st in data.aws_iam_policy_document.deploy.statement : anytrue([for c in st.condition : c.variable == "eks:principalArn"])
+      if anytrue([for a in st.actions : strcontains(a, "AccessEntry") || strcontains(a, "AccessPolicy")])
+    ])
+    error_message = "The deploy role gives Kubernetes access to the agent role only."
+  }
+  assert {
+    condition = alltrue([
+      for action in ["secretsmanager:GetSecretValue", "s3:GetObject*", "ssm:SendCommand", "lambda:Update*", "ec2:RunInstances", "cloudformation:Create*"] :
+      contains(flatten([for st in data.aws_iam_policy_document.agent_boundary.statement : st.actions if st.effect == "Deny"]), action)
+    ])
+    error_message = "The agent boundary refuses secrets, stored data, commands and changes."
+  }
+  assert {
+    condition     = !contains(flatten([for st in data.aws_iam_policy_document.lambda_boundary.statement : st.actions]), "ssm:SendCommand")
+    error_message = "Without the disk fix, nothing may run commands on servers."
+  }
+  assert {
+    condition     = !contains(flatten([for st in data.aws_iam_policy_document.deploy.statement : st.actions]), "cloudfront:CreateDistribution")
+    error_message = "Without CREW_CDN_ENABLED the deploy role cannot create CloudFront distributions."
+  }
+  assert {
+    condition = alltrue([
+      for st in data.aws_iam_policy_document.plan.statement : !contains(st.resources, "*")
+      if contains(st.actions, "lambda:GetFunction") || contains(st.actions, "cognito-idp:AdminGetUser")
+    ])
+    error_message = "The plan role reads only this project's functions and sign-in pool."
+  }
+}
+
+run "switches_add_what_they_need" {
+  command = plan
+  variables {
+    crew_cdn_enabled         = true
+    disk_remediation_enabled = true
+  }
+  assert {
+    condition     = contains(flatten([for st in data.aws_iam_policy_document.lambda_boundary.statement : st.actions]), "ssm:SendCommand") && contains(flatten([for st in data.aws_iam_policy_document.deploy.statement : st.actions]), "cloudfront:CreateDistribution")
+    error_message = "The switches must allow what the main stack creates."
+  }
+}
+
 run "second_environment_shares_bucket" {
   command = plan
   variables {

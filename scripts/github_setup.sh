@@ -24,9 +24,11 @@ deploy_role="${AWS_DEPLOY_ROLE_ARN:-arn:aws:iam::$account:role/$prefix-github-de
 plan_role="${AWS_PLAN_ROLE_ARN:-arn:aws:iam::$account:role/$prefix-github-plan}"
 
 log "environment '$env_name' in $repo, deployments only from branch '$branch'"
-gh api -X PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<JSON
-{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
-JSON
+# GitHub answers 404 when it is new; keep the reviewers and waiting time someone added.
+current="$(gh api "repos/$repo/environments/$env_name" 2>/dev/null || true)"
+[[ "$current" == *'"protection_rules"'* ]] || current=""
+"$PY" "$ROOT/scripts/github_merge.py" environment <<< "$current" \
+  | gh api -X PUT "repos/$repo/environments/$env_name" --input - >/dev/null
 existing="$(gh api "repos/$repo/environments/$env_name/deployment-branch-policies" --jq '.branch_policies[] | "\(.id) \(.name) \(.type // "branch")"')"
 while read -r id name type; do
   [[ -z "${id:-}" ]] && continue
@@ -64,30 +66,9 @@ required_check="${REQUIRED_CHECK:-Tests (no AWS)}"
 log "ruleset on '$branch': pull requests with passing tests only"
 ruleset_name="production-branch"
 ruleset_id="$(gh api "repos/$repo/rulesets" --jq ".[] | select(.name == \"$ruleset_name\") | .id")"
-ruleset_body="$(cat <<JSON
-{
-  "name": "$ruleset_name",
-  "target": "branch",
-  "enforcement": "active",
-  "conditions": {"ref_name": {"include": ["refs/heads/$branch"], "exclude": []}},
-  "rules": [
-    {"type": "deletion"},
-    {"type": "non_fast_forward"},
-    {"type": "pull_request", "parameters": {
-      "required_approving_review_count": 0,
-      "dismiss_stale_reviews_on_push": true,
-      "require_code_owner_review": false,
-      "require_last_push_approval": false,
-      "required_review_thread_resolution": false
-    }},
-    {"type": "required_status_checks", "parameters": {
-      "strict_required_status_checks_policy": false,
-      "required_status_checks": [{"context": "$required_check"}]
-    }}
-  ]
-}
-JSON
-)"
+current=""
+if [[ -n "$ruleset_id" ]]; then current="$(gh api "repos/$repo/rulesets/$ruleset_id")"; fi
+ruleset_body="$("$PY" "$ROOT/scripts/github_merge.py" ruleset "$branch" "$required_check" <<< "$current")"
 if [[ -n "$ruleset_id" ]]; then
   gh api -X PUT "repos/$repo/rulesets/$ruleset_id" --input - >/dev/null <<< "$ruleset_body"
 else
@@ -99,8 +80,8 @@ cat >&2 <<MSG
 GitHub Actions is connected.
   Work on feature branches and open pull requests to '$branch': tests and a
   read-only plan run on the PR, and merging deploys to production.
-  Optional: required reviewers on the '$env_name' environment (manual approval
-  before each deploy) or required approvals in the '$ruleset_name' ruleset.
+  Optional: require approvals before each deploy in the '$ruleset_name' ruleset
+  (running this again keeps them).
 MSG
 if [[ "$(cfg GITHUB_MODE)" == "token" ]]; then
   echo "  GITHUB_MODE=token: add the secret with: gh secret set DEVOPS_AGENT_GITHUB_TOKEN --repo $repo --env $env_name" >&2

@@ -205,10 +205,35 @@ def test_github_setup_ruleset_requires_the_given_check(setup):
     assert checks["parameters"]["required_status_checks"] == [{"context": "Verify release"}]
 
 
+def test_github_setup_again_keeps_the_approvals_and_checks_a_team_added(setup):
+    ruleset = {"id": 99, "bypass_actors": [{"actor_id": 5, "actor_type": "Team", "bypass_mode": "always"}], "rules": [
+        {"type": "pull_request", "parameters": {"required_approving_review_count": 2}},
+        {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "Security scan"}]}},
+        {"type": "required_signatures"},
+    ]}
+    environment = {"protection_rules": [
+        {"type": "wait_timer", "wait_timer": 5},
+        {"type": "required_reviewers", "prevent_self_review": True, "reviewers": [{"type": "Team", "reviewer": {"id": 7}}]},
+        {"type": "branch_policy"},
+    ]}
+    setup.respond([("deployment-branch-policies --jq", "", 0), ("rulesets --jq", "99\n", 0), ("-X P", "", 0),
+                   ("rulesets/99", json.dumps(ruleset), 0), ("environments/pilot", json.dumps(environment), 0)])
+    run = setup.run("github_setup.sh")
+    assert run.returncode == 0, run.stderr
+    sent = {c["command"].split(" ")[4].split("/", 3)[3]: json.loads(c["stdin"]) for c in setup.calls() if "-X PUT" in c["command"]}
+    rules = {r["type"]: r.get("parameters") for r in sent["rulesets/99"]["rules"]}
+    assert rules["pull_request"]["required_approving_review_count"] == 2
+    assert [c["context"] for c in rules["required_status_checks"]["required_status_checks"]] == ["Security scan", "Tests (no AWS)"]
+    assert "required_signatures" in rules and "deletion" in rules
+    assert sent["rulesets/99"]["bypass_actors"] == ruleset["bypass_actors"]
+    kept = sent["environments/pilot"]
+    assert (kept["wait_timer"], kept["reviewers"], kept["prevent_self_review"]) == (5, [{"type": "Team", "id": 7}], True)
+
+
 def test_github_setup_updates_an_existing_ruleset_and_uploads_project_env(setup):
     setup.respond([("deployment-branch-policies --jq", "", 0), ("rulesets --jq", "99\n", 0)])
     assert setup.run("github_setup.sh").returncode == 0
-    (call,) = [c for c in setup.calls() if "rulesets/99" in c["command"]]
+    (call,) = [c for c in setup.calls() if "-X PUT" in c["command"] and "rulesets/99" in c["command"]]
     assert call["command"] == f"gh api -X PUT repos/{REPO}/rulesets/99 --input -"
     assert json.loads(call["stdin"])["rules"][-1]["parameters"]["required_status_checks"] == [
         {"context": "Tests (no AWS)"}
@@ -235,6 +260,14 @@ def bootstrap(tmp_path, stub_bin):
     return Scripts(tmp_path, stub_bin)
 
 
+# As Terraform prints it, longer than a pipe holds: reading only the start of it used to
+# fail now and then, and the bucket was then planned for deletion.
+BUCKET_STATE = json.dumps({"resources": [
+    {"mode": "managed", "type": "aws_s3_bucket", "name": "state"},
+    *({"mode": "managed", "type": "aws_iam_role", "name": f"role{i}"} for i in range(3000)),
+]}, indent=2)
+
+
 def tf_init(scripts: Scripts) -> list[str]:
     return scripts.commands("terraform", " init ")
 
@@ -253,7 +286,7 @@ def test_bootstrap_first_run_creates_the_bucket_then_moves_its_state_into_it(boo
 def test_bootstrap_rerun_after_a_stopped_first_run_keeps_its_local_state(bootstrap):
     state = bootstrap.root / "terraform/bootstrap/terraform.tfstate"
     state.write_text("{}")
-    bootstrap.respond([("state list", "aws_s3_bucket.state[0]\n", 0)])
+    bootstrap.respond([("state pull", BUCKET_STATE, 0)])
     run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
     assert run.returncode == 0, run.stderr
     (init,) = tf_init(bootstrap)
@@ -264,12 +297,27 @@ def test_bootstrap_rerun_after_a_stopped_first_run_keeps_its_local_state(bootstr
 
 def test_bootstrap_of_a_second_environment_leaves_the_shared_bucket_alone(bootstrap):
     (bootstrap.root / "terraform/bootstrap/backend_override.tf").write_text("terraform {}\n")
-    bootstrap.respond([("state list", "aws_iam_role.deploy\n", 0)])
+    bootstrap.respond([("state pull", '{"resources": [{"type": "aws_iam_role", "name": "deploy"}]}', 0)])
     run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
     assert run.returncode == 0, run.stderr
     (init,) = tf_init(bootstrap)
     assert "-reconfigure" in init and "-migrate-state" not in init
     assert bootstrap.commands("apply", "-var=manage_state_bucket=false")
+
+
+def test_bootstrap_rerun_never_plans_to_delete_the_state_bucket(bootstrap):
+    (bootstrap.root / "terraform/bootstrap/backend_override.tf").write_text("terraform {}\n")
+    bootstrap.respond([("state pull", BUCKET_STATE, 0)])
+    for _ in range(3):
+        assert bootstrap.run("bootstrap.sh", AUTO_APPROVE="1").returncode == 0
+    assert len(bootstrap.commands("apply", "-var=manage_state_bucket=true")) == 3
+
+
+def test_bootstrap_stops_when_it_cannot_read_its_state(bootstrap):
+    bootstrap.respond([("state pull", "", 1)])
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "cannot read the bootstrap state" in run.stderr
+    assert not bootstrap.commands("terraform", " apply ")
 
 
 def test_scripts_refuse_credentials_for_another_account(bootstrap):
@@ -278,6 +326,47 @@ def test_scripts_refuse_credentials_for_another_account(bootstrap):
     assert run.returncode != 0 and "credentials are for account 999999999999" in run.stderr
     assert not bootstrap.commands("terraform")
 
+
+
+# --- deploy.sh -----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def deploy(tmp_path, stub_bin):
+    """deploy.sh with the crew room off; the Lambda package and the live check are left out."""
+    scripts = Scripts(tmp_path, stub_bin)
+    (scripts.root / "scripts" / "build_lambda.sh").write_text("#!/bin/bash\n")
+    (scripts.root / "terraform" / "main").mkdir(parents=True)
+    return scripts
+
+
+def test_a_pull_request_plan_takes_no_lock_and_a_deploy_waits_for_it(deploy):
+    assert deploy.run("deploy.sh", PLAN_ONLY="1", CI="true").returncode == 0
+    (plan,) = deploy.commands("terraform", " plan ")
+    assert "-lock=false" in plan
+    run = deploy.run("deploy.sh", AUTO_APPROVE="1", CI="true")
+    assert run.returncode == 0, run.stderr
+    for command in (deploy.commands("terraform", " plan ")[1], *deploy.commands("terraform", " apply ")):
+        assert "-lock-timeout=10m" in command and "-lock=false" not in command
+
+
+CREW_STATE = json.dumps({"resources": [{"type": "aws_dynamodb_table", "name": "crew"}]}, indent=2)
+
+
+def test_the_crew_room_cannot_be_turned_off_while_it_has_agents(deploy):
+    prefix = deploy.config("NAME_PREFIX")
+    deploy.respond([("state pull", CREW_STATE, 0), ("list-agent-spaces", "s1\ts2\n", 0),
+                    ("agentspace/s1", f"{prefix}\n", 0), ("agentspace/s2", "None\n", 0)])
+    run = deploy.run("deploy.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "still has 1 agent(s)" in run.stderr
+    assert not deploy.commands("terraform", " plan ")
+
+
+def test_an_empty_crew_room_can_be_turned_off(deploy):
+    deploy.respond([("state pull", CREW_STATE, 0), ("list-agent-spaces", "s2\n", 0), ("agentspace/s2", "None\n", 0)])
+    run = deploy.run("deploy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    assert deploy.commands("terraform", " apply ")
 
 
 # --- check_live.sh -------------------------------------------------------------------------

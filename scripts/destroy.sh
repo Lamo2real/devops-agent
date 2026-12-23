@@ -21,24 +21,11 @@ TF=(terraform -chdir="$ROOT/terraform/main")
 # Agents recruited in the crew room are Agent Spaces the app created, not
 # Terraform. They use the roles Terraform is about to delete, so they go too
 # (tag devops-agent-crew=<prefix>).
-PREFIX="$(cfg NAME_PREFIX)"
-REGION="$(cfg AWS_REGION)"
-ACCOUNT="$(cfg AWS_ACCOUNT_ID)"
 # Empty arrays are expanded as ${a[@]+"${a[@]}"}: bash before 4.4 (macOS /bin/bash)
 # treats "${a[@]}" of an empty array as unset under set -u.
-CREW_SPACES=()
-UNREAD=()  # made by the app, but their tags could not be read: left in place, named before the prompt
-if ids=$(aws devops-agent list-agent-spaces --region "$REGION" --query 'agentSpaces[].agentSpaceId' --output text); then
-  for id in $ids; do
-    [[ "$id" == "None" ]] && continue
-    arn="arn:aws:aidevops:$REGION:$ACCOUNT:agentspace/$id"
-    if ! tag=$(aws devops-agent list-tags-for-resource --region "$REGION" --resource-arn "$arn" \
-        --query 'tags."devops-agent-crew"' --output text); then
-      UNREAD+=("$arn (delete it in the AWS DevOps Agent console if it is a crew room agent)")
-      continue
-    fi
-    [[ "$tag" == "$PREFIX" ]] && CREW_SPACES+=("$id")
-  done
+source "$ROOT/scripts/crew_agents.sh"
+if find_crew_spaces; then
+  :
 elif [[ "$(cfg CREW_ENABLED)" == "true" ]]; then
   die "cannot list Agent Spaces (update the AWS CLI or check permissions); the crew's agents would be left behind"
 else

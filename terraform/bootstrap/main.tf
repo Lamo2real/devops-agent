@@ -73,6 +73,10 @@ locals {
 resource "aws_s3_bucket" "state" {
   count  = var.manage_state_bucket ? 1 : 0
   bucket = var.state_bucket_name
+  # It holds the state of everything here, so no plan may ever delete it.
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_versioning" "state" {
@@ -223,13 +227,17 @@ data "aws_iam_policy_document" "lambda_boundary" {
       values   = ["CreateSnapshot"]
     }
   }
-  statement {
-    sid     = "DiskDocuments"
-    actions = ["ssm:SendCommand"]
-    resources = [
-      "arn:${local.partition}:ssm:${var.aws_region}:${local.account}:document/${local.name_prefix}-*",
-      "arn:${local.partition}:ec2:${var.aws_region}:${local.account}:instance/*",
-    ]
+  # Runs commands on servers, so only where the disk fix is on.
+  dynamic "statement" {
+    for_each = var.disk_remediation_enabled ? [1] : []
+    content {
+      sid     = "DiskDocuments"
+      actions = ["ssm:SendCommand"]
+      resources = [
+        "arn:${local.partition}:ssm:${var.aws_region}:${local.account}:document/${local.name_prefix}-disk-*",
+        "arn:${local.partition}:ec2:${var.aws_region}:${local.account}:instance/*",
+      ]
+    }
   }
   statement {
     sid       = "DiskOwners"
@@ -327,12 +335,58 @@ resource "aws_iam_policy" "lambda_boundary" {
 }
 
 data "aws_iam_policy_document" "agent_boundary" {
-  # The agent roles are assumed only by the AWS DevOps Agent service. Their
-  # real permissions come from the AWS managed AIDevOps* policies; this
-  # boundary removes identity and account administration on top of that.
+  # The agent roles get their permissions from the AWS managed AIDevOps* policies, which
+  # read settings and metrics but no stored data. Those policies name about 200 services
+  # and AWS extends them often, so this boundary does not repeat them: it allows all and
+  # refuses what would matter if someone put another policy on such a role.
   statement {
     sid       = "AllowServicePolicies"
     actions   = ["*"]
+    resources = ["*"]
+  }
+  statement {
+    sid    = "DenySecretsAndStoredData"
+    effect = "Deny"
+    actions = [
+      "secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue", "ssm:GetParameter*", "kms:Decrypt",
+      "kms:ReEncrypt*", "kms:GenerateDataKey*", "s3:GetObject*", "dynamodb:GetItem", "dynamodb:BatchGetItem",
+      "dynamodb:Query", "dynamodb:Scan", "dynamodb:PartiQL*", "sqs:ReceiveMessage", "rds-data:*", "rds-db:*",
+      "redshift-data:*",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    sid    = "DenyRunningCode"
+    effect = "Deny"
+    actions = [
+      "ssm:SendCommand", "ssm:StartSession", "ssm:ResumeSession", "ssm:StartAutomationExecution", "lambda:Invoke*",
+      "ecs:RunTask", "ecs:StartTask", "ecs:ExecuteCommand", "ec2:RunInstances", "ec2:RequestSpot*",
+      "ec2-instance-connect:*", "batch:SubmitJob", "codebuild:Start*", "states:Start*", "glue:Start*",
+      "sagemaker:Create*", "eks:Associate*", "eks:CreateAccessEntry",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    sid    = "DenyChanges"
+    effect = "Deny"
+    actions = flatten([
+      for service in [
+        "autoscaling", "cloudformation", "cloudfront", "cloudtrail", "dynamodb", "ec2", "ecs", "eks", "events", "glue",
+        "kms", "lambda", "rds", "route53", "s3", "sns", "sqs", "ssm", "states",
+      ] : ["${service}:Create*", "${service}:Delete*", "${service}:Update*", "${service}:Put*"]
+    ])
+    resources = ["*"]
+  }
+  statement {
+    sid    = "DenyOtherChanges"
+    effect = "Deny"
+    actions = [
+      "cloudformation:Execute*", "cloudtrail:StopLogging", "ec2:Associate*", "ec2:Attach*", "ec2:Authorize*",
+      "ec2:Detach*", "ec2:Modify*", "ec2:Replace*", "ec2:Revoke*", "ec2:Start*", "ec2:Stop*", "ec2:Terminate*",
+      "kms:Disable*", "kms:ScheduleKeyDeletion", "lambda:Add*", "rds:Modify*", "rds:Restore*", "rds:Stop*",
+      "route53:Change*", "secretsmanager:Delete*", "secretsmanager:Put*", "secretsmanager:Update*", "sns:Publish",
+      "sqs:PurgeQueue", "sqs:SendMessage",
+    ]
     resources = ["*"]
   }
   statement {
@@ -365,12 +419,6 @@ data "aws_iam_policy_document" "agent_boundary" {
     effect    = "Deny"
     actions   = ["organizations:*", "account:*", "sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity", "sso:*", "identitystore:*"]
     resources = ["*"]
-  }
-  statement {
-    sid       = "DenyTerraformState"
-    effect    = "Deny"
-    actions   = ["s3:GetObject*", "s3:PutObject*", "s3:DeleteObject*"]
-    resources = ["${local.bucket_arn}/*"]
   }
 }
 
@@ -584,18 +632,24 @@ data "aws_iam_policy_document" "deploy" {
       values   = [local.name_prefix]
     }
   }
-  # The crew room's optional CloudFront address. Distribution ARNs carry a random
-  # id, so, like the sign-in pool, it is scoped by the tag devops-agent-crew=<prefix>.
-  statement {
-    sid       = "CrewCdnCreate"
-    actions   = ["cloudfront:CreateDistribution", "cloudfront:TagResource"]
-    resources = ["arn:${local.partition}:cloudfront::${local.account}:distribution/*"]
-    condition {
-      test     = "StringEquals"
-      variable = "aws:RequestTag/devops-agent-crew"
-      values   = [local.name_prefix]
+  # The crew room's optional CloudFront address, only where it is on. Distribution ARNs
+  # carry a random id, so the tag devops-agent-crew=<prefix> marks ours. That keeps
+  # Terraform to its own, but the role can set the tag, so it does not protect the
+  # account's other distributions from someone who takes over a deploy.
+  dynamic "statement" {
+    for_each = var.crew_cdn_enabled ? [1] : []
+    content {
+      sid       = "CrewCdnCreate"
+      actions   = ["cloudfront:CreateDistribution", "cloudfront:TagResource"]
+      resources = ["arn:${local.partition}:cloudfront::${local.account}:distribution/*"]
+      condition {
+        test     = "StringEquals"
+        variable = "aws:RequestTag/devops-agent-crew"
+        values   = [local.name_prefix]
+      }
     }
   }
+  # Also after it was turned off, so Terraform can delete it.
   statement {
     sid = "CrewCdnManage"
     actions = [
@@ -619,14 +673,34 @@ data "aws_iam_policy_document" "deploy" {
     ]
     resources = ["*"]
   }
+  # Kubernetes access for the agent role only, and only to look.
   statement {
-    sid = "EksAccessEntriesForAgentRole"
+    sid = "EksAccessEntryForAgentRole"
     actions = [
       "eks:CreateAccessEntry", "eks:DeleteAccessEntry", "eks:DescribeAccessEntry", "eks:UpdateAccessEntry",
-      "eks:AssociateAccessPolicy", "eks:DisassociateAccessPolicy", "eks:ListAssociatedAccessPolicies",
-      "eks:TagResource", "eks:UntagResource",
+      "eks:ListAssociatedAccessPolicies", "eks:TagResource", "eks:UntagResource",
     ]
     resources = ["*"]
+    condition {
+      test     = "ArnLike"
+      variable = "eks:principalArn"
+      values   = [local.agent_role_glob]
+    }
+  }
+  statement {
+    sid       = "EksViewPolicyForAgentRole"
+    actions   = ["eks:AssociateAccessPolicy", "eks:DisassociateAccessPolicy"]
+    resources = ["*"]
+    condition {
+      test     = "ArnLike"
+      variable = "eks:principalArn"
+      values   = [local.agent_role_glob]
+    }
+    condition {
+      test     = "ArnEquals"
+      variable = "eks:policyArn"
+      values   = ["arn:${local.partition}:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"]
+    }
   }
 
   # Hard stops: never touch the CI roles, the boundaries or boundary removal.
@@ -697,31 +771,68 @@ data "aws_iam_policy_document" "plan" {
     actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
     resources = ["${local.bucket_arn}/${local.main_state_key}.tflock"]
   }
+  # The code and settings of this project's own functions, tables, queues and documents.
   statement {
-    sid = "RefreshReadOnly"
+    sid = "RefreshOwnResources"
     actions = [
-      "aidevops:Get*", "aidevops:List*", "aidevops:Describe*",
-      "cloudformation:GetResource", "cloudformation:ListResources", "cloudformation:GetResourceRequestStatus",
-      "iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:GetPolicy",
-      "iam:GetPolicyVersion", "iam:GetOpenIDConnectProvider", "iam:ListRoleTags",
+      "iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListRoleTags",
       "lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:GetPolicy", "lambda:ListVersionsByFunction",
       "lambda:GetFunctionCodeSigningConfig", "lambda:GetFunctionEventInvokeConfig", "lambda:GetFunctionConcurrency",
       "lambda:ListTags", "lambda:GetRuntimeManagementConfig", "lambda:GetFunctionRecursionConfig",
       "lambda:GetFunctionUrlConfig",
       "dynamodb:DescribeTable", "dynamodb:DescribeContinuousBackups", "dynamodb:DescribeTimeToLive",
       "dynamodb:ListTagsOfResource",
-      "cognito-idp:DescribeUserPool", "cognito-idp:DescribeUserPoolClient", "cognito-idp:GetUserPoolMfaConfig",
-      "cognito-idp:AdminGetUser", "cognito-idp:ListTagsForResource",
-      "cloudfront:GetDistribution", "cloudfront:ListTagsForResource",
       "ssm:DescribeDocument", "ssm:GetDocument", "ssm:DescribeDocumentPermission", "ssm:ListTagsForResource",
       "events:DescribeRule", "events:ListTargetsByRule", "events:ListTagsForResource",
-      "logs:DescribeLogGroups", "logs:ListTagsForResource", "logs:ListTagsLogGroup",
       "sqs:GetQueueAttributes", "sqs:GetQueueUrl", "sqs:ListQueueTags",
-      "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:GetSubscriptionAttributes", "sns:ListSubscriptionsByTopic",
-      "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource",
+      "sns:GetTopicAttributes", "sns:ListTagsForResource", "sns:ListSubscriptionsByTopic",
       "secretsmanager:DescribeSecret", "secretsmanager:GetResourcePolicy",
+    ]
+    resources = [
+      local.lambda_role_glob, local.agent_role_glob, local.function_glob, "${local.function_glob}:*", local.table_glob,
+      "arn:${local.partition}:ssm:${var.aws_region}:${local.account}:document/${local.name_prefix}-*",
+      "arn:${local.partition}:events:${var.aws_region}:${local.account}:rule/${local.name_prefix}-*",
+      "arn:${local.partition}:sqs:${var.aws_region}:${local.account}:${local.name_prefix}-*",
+      "arn:${local.partition}:sns:${var.aws_region}:${local.account}:${local.name_prefix}-*",
+      "arn:${local.partition}:secretsmanager:${var.aws_region}:${local.account}:secret:${local.name_prefix}-*",
+    ]
+  }
+  statement {
+    sid = "RefreshSignIn"
+    actions = [
+      "cognito-idp:DescribeUserPool", "cognito-idp:DescribeUserPoolClient", "cognito-idp:GetUserPoolMfaConfig",
+      "cognito-idp:AdminGetUser", "cognito-idp:ListTagsForResource",
+    ]
+    resources = ["arn:${local.partition}:cognito-idp:${var.aws_region}:${local.account}:userpool/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
+  # Settings that cannot be limited by name, in the whole account.
+  statement {
+    sid = "RefreshAccountWide"
+    actions = [
+      "aidevops:Get*", "aidevops:List*", "aidevops:Describe*",
+      "cloudformation:GetResource", "cloudformation:ListResources", "cloudformation:GetResourceRequestStatus",
+      "iam:GetPolicy", "iam:GetPolicyVersion", "iam:GetOpenIDConnectProvider",
+      "cloudfront:GetDistribution", "cloudfront:ListTagsForResource",
+      "logs:DescribeLogGroups", "logs:ListTagsForResource", "logs:ListTagsLogGroup", "sns:GetSubscriptionAttributes",
+      "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource",
       "eks:DescribeAccessEntry", "eks:ListAssociatedAccessPolicies", "eks:DescribeCluster",
       "sts:GetCallerIdentity",
+    ]
+    resources = ["*"]
+  }
+  # Terraform needs an agent's settings, never what people asked it or what it found.
+  statement {
+    sid    = "DenyConversations"
+    effect = "Deny"
+    actions = [
+      "aidevops:GetChat", "aidevops:ListChats", "aidevops:ListPendingMessages", "aidevops:ListJournalRecords",
+      "aidevops:GetBacklogTask", "aidevops:ListBacklogTasks", "aidevops:ListExecutions",
+      "aidevops:GetRecommendation", "aidevops:ListRecommendations", "aidevops:ListGoals",
     ]
     resources = ["*"]
   }
