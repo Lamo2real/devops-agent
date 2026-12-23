@@ -59,7 +59,7 @@ export function holderOf(agents, repo, exceptId, wants) {
 
 export function takenMessage(holder, repo, wants) {
   return wants(holder).includes(repo)
-    ? `${repo} already has ${holder.name}, and each project has one agent. To swap, drag ${holder.name} back to your agents and press Save changes.`
+    ? `${repo} already has ${holder.name}, and each project has one agent. To swap, open ${holder.name}, take it off this project and press Save changes.`
     : `${holder.name} is still moving away from ${repo}. Open ${holder.name}, press Save changes, then try again.`;
 }
 
@@ -88,6 +88,84 @@ export function changes(agent, draft) {
   c.any = agent.status !== "ready" || Boolean(c.addRepos.length || c.dropRepos.length || c.addSkills.length
     || c.dropSkills.length || c.updateSkills.length || c.orders || c.review || c.name);
   return c;
+}
+
+// ------------------------------------------------------------------ editing together
+
+// What an operator can change about an agent, and what each is called in a sentence.
+const LOADOUT = { name: "name", skills: "playbooks", orders: "special instructions", codeReview: "“Check every change”", repos: "project" };
+
+const plainValue = (v) => JSON.stringify(Array.isArray(v) ? [...v].sort() : typeof v === "string" ? v.trim() : v);
+const same = (a, b) => plainValue(a) === plainValue(b);
+
+// A playbook deleted elsewhere has no row to untick, so it is left out.
+const loadoutOf = (agent, known) => ({ name: agent.name, skills: agent.skills.filter((s) => known.has(s)), orders: agent.orders,
+  codeReview: agent.codeReview, repos: [...agent.repos] });
+
+const namesOf = (skills) => new Set(skills.map((s) => s.name));
+
+// An open edit: the values it started from (`base`, at `revision`), what is typed now
+// (`draft`), what this window last saved (`sent`), and what others changed meanwhile:
+// `took` was updated here, `theirs` was changed on both sides.
+export function openEdit(agent, skills) {
+  const known = namesOf(skills);
+  return { base: loadoutOf(agent, known), draft: loadoutOf(agent, known), revision: agent.revision, sent: {}, took: [], theirs: {} };
+}
+
+// Only the fields this operator changed: a save sends nothing else.
+export function edits(edit) {
+  const changed = Object.keys(LOADOUT).filter((f) => !same(edit.draft[f], edit.base[f]));
+  return Object.fromEntries(changed.map((f) => [f, f === "name" ? edit.draft.name.trim() : edit.draft[f]]));
+}
+
+export const unsaved = (edit) => Boolean(edit) && Object.keys(edits(edit)).length > 0;
+
+// Brings an open edit up to date with the agent as the server has it now. Fields the
+// operator did not touch follow the server; a field changed on both sides keeps the
+// operator's value. Returns the fields that came in (`took`) and those that clash (`kept`).
+// The draft object stays the same one: the page's fields write to it.
+export function rebase(edit, agent, skills) {
+  const { base, draft, sent } = edit;
+  const known = namesOf(skills);
+  const now = loadoutOf(agent, known);
+  const took = [], kept = [];
+  for (const f of Object.keys(LOADOUT)) {
+    if (same(base[f], now[f])) continue;
+    if (same(sent[f], now[f])) delete sent[f]; // our own save; what was typed since stays an edit
+    else if (same(draft[f], now[f])) { /* both made the same change */ }
+    else if (same(draft[f], base[f])) { draft[f] = now[f]; took.push(f); }
+    else if (f === "skills") { // playbooks are picked one by one, so both sides' picks fit together
+      draft.skills = [...new Set([...now.skills.filter((s) => draft.skills.includes(s) || !base.skills.includes(s)),
+        ...draft.skills.filter((s) => !base.skills.includes(s))])];
+      took.push(f);
+    } else { edit.theirs[f] = now[f]; kept.push(f); }
+    base[f] = Array.isArray(now[f]) ? [...now[f]] : now[f];
+  }
+  draft.skills = draft.skills.filter((s) => known.has(s));
+  edit.revision = agent.revision;
+  if (unsaved(edit)) edit.took = [...new Set([...edit.took, ...took])];
+  return { took, kept };
+}
+
+export function forgetNews(edit) { edit.took = []; edit.theirs = {}; }
+
+export function discard(edit) {
+  Object.assign(edit.draft, structuredClone(edit.base));
+  forgetNews(edit);
+}
+
+// What others changed while this operator was editing, or null when there is nothing to say.
+export function editNews(edit, name) {
+  if (!unsaved(edit)) return null;
+  const kept = Object.keys(edit.theirs).filter((f) => !same(edit.draft[f], edit.theirs[f]));
+  const took = edit.took.filter((f) => !kept.includes(f));
+  const list = (fields) => fields.map((f) => LOADOUT[f]).join(", ");
+  const shown = (f) => (f === "codeReview" ? (edit.theirs[f] ? "on" : "off") : f === "repos" ? edit.theirs[f].join(", ") : edit.theirs[f]) || "none";
+  const text = [
+    took.length ? `Someone else changed ${name} while you were editing. Updated here: ${list(took)}.` : "",
+    kept.length ? `You and someone else both changed: ${list(kept)}. Your version is kept here and replaces theirs when you save.` : "",
+  ].filter(Boolean).join(" ");
+  return text ? { text, theirs: kept.map((f) => [LOADOUT[f], shown(f)]) } : null;
 }
 
 // ------------------------------------------------------------------ playbooks
@@ -139,6 +217,9 @@ export function playbookFields(p) {
   return { title: oneLine(p.title), when: oneLine(p.when), steps: String(p.steps || "").replace(/\r\n/g, "\n").trim(),
     tell: oneLine(p.tell), acts: p.acts };
 }
+
+// Whether the form holds something its opening values did not.
+export const playbookChanged = (p, opened) => JSON.stringify(playbookFields(p)) !== JSON.stringify(playbookFields(opened));
 
 // What is missing or too long, by field, before anything is sent.
 export function playbookProblems(fields) {

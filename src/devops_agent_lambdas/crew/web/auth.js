@@ -72,6 +72,10 @@ export const resetPassword = (email, code, password) => cognito("ConfirmForgotPa
   ClientId: config.clientId, Username: email, ConfirmationCode: code, Password: password,
 });
 
+// What Cognito answers when the person really has to sign in again.
+const SIGNED_OUT = ["NotAuthorizedException", "UserNotFoundException", "PasswordResetRequiredException"];
+
+// False: sign in again. Anything else that goes wrong is worth another try, so the session stays.
 export async function refreshTokens() {
   if (!session.refresh) return false;
   try {
@@ -80,8 +84,9 @@ export async function refreshTokens() {
     });
     session.save(data.AuthenticationResult);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    if (SIGNED_OUT.includes(e.type)) return false;
+    throw new ApiError("We couldn't check your sign-in just now. Try again in a moment.");
   }
 }
 

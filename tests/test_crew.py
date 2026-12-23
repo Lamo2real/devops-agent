@@ -334,6 +334,41 @@ def test_an_interrupted_deploy_is_shown_as_failed(d):
     assert call("PUT", f"/api/agents/{agent['id']}", {})[1]["status"] == "ready"
 
 
+def test_an_outdated_edit_is_refused_and_changes_nothing(d):
+    agent = recruit()
+    path = f"/api/agents/{agent['id']}"
+    opened = agent["revision"]
+    status, saved, _ = call("PUT", path, {"orders": "From the first person", "revision": opened})
+    assert status == 200 and saved["revision"] == opened + 1
+    status, body, _ = call("PUT", path, {"orders": "From the second person", "revision": opened})
+    assert status == 409 and "Pixel was changed while you were editing" in body["error"]
+    now = call("GET", "/api/board")[1]["agents"][0]
+    assert (now["orders"], now["status"], now["revision"]) == ("From the first person", "ready", opened + 1)
+    # the lock is free again, and the edit goes through once it starts from the current version
+    assert call("PUT", path, {"orders": "From the second person", "revision": now["revision"]})[0] == 200
+
+
+def test_a_save_keeps_the_fields_it_does_not_name(d):
+    agent = recruit()
+    path = f"/api/agents/{agent['id']}"
+    call("PUT", path, {"orders": "Watch the checkout", "repos": ["devops-agent-demo-app"], "codeReview": False})
+    status, out, _ = call("PUT", path, {"skills": ["repo-maintenance"]})
+    assert status == 200 and out["skills"] == ["repo-maintenance"]
+    assert (out["orders"], out["repos"], out["codeReview"]) == ("Watch the checkout", ["devops-agent-demo-app"], False)
+
+
+def test_only_a_real_change_outdates_other_edits(d):
+    agent = recruit()
+    path = f"/api/agents/{agent['id']}"
+    first = call("PUT", path, {})[1]["revision"]
+    assert first == agent["revision"]
+    assert call("PUT", path, {"name": "Pixel"})[1]["revision"] == first
+    # an agent saved before revisions existed
+    del d["store"].items[("AGENT", agent["id"])]["revision"]
+    assert call("GET", "/api/board")[1]["agents"][0]["revision"] == 0
+    assert call("PUT", path, {"orders": "Hello", "revision": 0})[1]["revision"] == 1
+
+
 def test_parallel_deploys_of_one_agent_are_refused(d):
     agent = recruit()
     d["store"].claim("AGENT", agent["id"], "applying", int(time.time() * 1000), 600000)
