@@ -1,4 +1,4 @@
-# Start here: set up AWS DevOps Agent, step by step
+# Start here: set up AWS Ops Agent, step by step
 
 This guide takes you from nothing to a working setup, one step at a time. Do the steps
 in order and don't skip any. Most steps tell you three things:
@@ -9,8 +9,8 @@ in order and don't skip any. Most steps tell you three things:
 
 Plan about **two hours**. Much of it is waiting for things to finish.
 
-> AWS renamed the service to **AWS Ops Agent (formerly DevOps Agent)**. In the AWS
-> console you may see either name. They are the same thing.
+> **AWS Ops Agent** was called **AWS DevOps Agent** until December 2026. You still see the
+> old name in some places, such as commands and the GitHub app. They are the same thing.
 
 **How to type a command:** copy the grey box, paste it in the Terminal, and press
 **Enter**. When a box has several lines, you can paste them all at once. When a command
@@ -56,13 +56,17 @@ If you are not both, book **one hour together** for Parts 4 to 9.1.
       wherever you see it, type your own region instead.
 - [ ] A **GitHub organization** for your company, on the **Team** or **Enterprise**
       plan. The free plan can't protect private repositories, and the setup needs that.
-      Check it on GitHub under your organization's **Settings, Billing and plans**.
+      Check it on GitHub under your organization's **Settings, Billing and licensing**.
 - [ ] A **computer**: a Mac, a Linux computer, or a Windows computer (Part 2 sets up
       Linux inside Windows).
 - [ ] The **e-mail addresses** of the people who will use the crew room.
 - [ ] An **authenticator app** on your phone, such as Google Authenticator, Microsoft
       Authenticator or 1Password. Install it now: you need it to sign in to the crew
       room.
+- [ ] A **budget**: AWS bills about USD 30 for each hour an agent works, so an 8-minute
+      investigation is about USD 4 ([AWS prices](https://aws.amazon.com/devops-agent/pricing/)).
+      Fill in `ALERT_EMAILS` in Part 5 to get an e-mail when a month passes the hours set
+      in `project.env`.
 
 ---
 
@@ -320,7 +324,7 @@ This lets the agents read your code, so they can find the cause of a problem in 
 1. Open the [AWS console](https://console.aws.amazon.com) and sign in to your account.
 2. At the top right, choose your **region** from Part 1.2, for example
    *Europe (Stockholm)*.
-3. In the search bar at the top, type **DevOps Agent** (or **Ops Agent**) and open it.
+3. In the search bar at the top, type **Ops Agent** and open **AWS Ops Agent**.
 4. In the menu on the left, choose **Capability providers**, then **GitHub**, then
    **Register**.
 5. Fill in the form, from top to bottom:
@@ -360,7 +364,7 @@ The first time it downloads the product and prints some text. That is normal.
 **You should see**, at the end: `created project.env: fill it in, then run make config`.
 
 **If not:**
-- `project.env already exists`: that is fine, you made it before. Go on.
+- `project.env is up to date`: that is fine, you made it before. Go on.
 - An `error: GET …` line with `HTTP 401`, `403` or `404`: run `gh auth login` again
   (Part 2.1). Any other `error: GET` line: check your internet connection.
 
@@ -384,7 +388,7 @@ quotes:
 | `GITHUB_MODE` | `app` | `app` |
 | `GITHUB_OWNER` | Your GitHub organization's name | `acme-ab` |
 | `GITHUB_REPOS` | **Delete the example names**, so the line reads exactly `GITHUB_REPOS=`. You pick projects in the crew room later | `GITHUB_REPOS=` |
-| `ALERT_EMAILS` | Who gets an e-mail if something in the setup itself breaks | `ops@acme.com` |
+| `ALERT_EMAILS` | Who gets an e-mail if something in the setup itself breaks, or a month passes its agent hours | `ops@acme.com` |
 | `CREW_ENABLED` | `true` | `true` |
 | `CREW_ADMIN_EMAILS` | The e-mail addresses of everyone who uses the crew room, with a comma between them | `ana@acme.com,li@acme.com` |
 
@@ -462,9 +466,6 @@ It takes a few minutes and prints a lot of text. That is normal.
 Near the end it lists what it will create and asks
 **Do you want to perform these actions? … Enter a value:**. Type `yes` and press Enter.
 
-A yellow `warning:` line about the *OIDC subject format* is fine: it means `gh` isn't
-signed in on this computer. Run `gh auth login` first to avoid it.
-
 **You should see**, at the end:
 
 ```
@@ -482,6 +483,11 @@ Ignore the *README.md* note: Part 7 does this for you.
 - `cannot get credentials for profile` or `Token has expired`: sign in again with
   `aws sso login --profile customer-admin`, then run the command again. Still the same
   after signing in: update the AWS CLI (Part 2).
+- `cannot ask GitHub for the OIDC subject format`: `gh` isn't signed in on this computer,
+  or can't see the repository. Run `gh auth login`, press **Grant** for your organization
+  (Part 2.1), then run the command again. No GitHub account? Set
+  `DEPLOY_GITHUB_OIDC_SUB_PREFIX` by hand ([how](ONBOARDING.md#bootstrap-without-github-access)).
+- `github_oidc_sub_prefix must look like …`: `gh` can't see the repository. Do the same.
 - `AccessDenied`: your AWS role isn't an administrator. Ask one to run this part.
 - `credentials are for account … but project.env says AWS_ACCOUNT_ID=…`: you are
   signed in to another account. Sign in to the right one, or fix `AWS_ACCOUNT_ID`.
@@ -726,9 +732,8 @@ Each extra is optional. Do them in any order, at any time later.
 | **Full-disk fix** | A full disk is grown on its own, after a snapshot | Set `DISK_REMEDIATION_ENABLED=true` and `FIRST_CONTACT_EMAILS` (see the lines in `project.env`) |
 
 **Before you merge an extra**, look it up in
-[this table](ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again). Slack, code
-fixes and failed GitHub Actions runs need Part 6 run again first, on the branch with
-the change.
+[this table](ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again). All four need
+Part 6 run again first, on the branch with the change.
 
 If a button or setting in this guide isn't in your crew room yet, your version is
 older: it arrives with the next update (Part 13).
@@ -777,7 +782,8 @@ first:
 4. Wait for the green tick and press **Merge**.
 
 **To go back** to the version before: open the merged upgrade pull request and press
-**Revert**, then merge the new pull request.
+**Revert**, then merge the new pull request. If its check says `unknown setting`, delete
+that line from `project.env` on the same pull request: the older version does not have it.
 
 ### Repositories made from v1.0.0
 
@@ -790,10 +796,12 @@ gh release download vX.Y.Z --repo Lamo2real/devops-agent --pattern 'devops-agent
 ```
 
 ```bash
-tar -xzf devops-agent-starter-vX.Y.Z.tar.gz --strip-components=1 --exclude='*/VERSION' --exclude='*/project.env' && rm devops-agent-starter-vX.Y.Z.tar.gz
+tar -xzf devops-agent-starter-vX.Y.Z.tar.gz --strip-components=1 --exclude='*/VERSION' --exclude='*/project.env' --exclude='*/.gitignore' && rm devops-agent-starter-vX.Y.Z.tar.gz
 ```
 
-Commit, open a pull request and merge it. From then on, upgrades keep these files current.
+Commit, open a pull request and merge it. Also open the token from Part 8 on GitHub and set
+**Workflows** to **Read and write**: tokens made for v1.0.0 lack it. From
+then on, upgrades keep these files current.
 
 ### Turn the crew room off
 
@@ -810,6 +818,10 @@ person gets the e-mail from Part 10. A removed person can't sign in any more.
 
 Who: the **AWS administrator**.
 
+**First stop the updates**, or the next one can install everything again. On GitHub, open
+your repository's **Actions**, click **upgrade** on the left, then the **…** menu,
+**Disable workflow**. Then close any open upgrade pull requests.
+
 **Do this:**
 
 ```bash
@@ -823,10 +835,8 @@ Type `yes`. Anything else stops it, and nothing is deleted.
 
 **You should see:** it ends without an `error:` line. The agents, the crew room and the
 alarms setup are gone. The permissions from Part 6 and the state bucket stay, so you
-can install again later.
-
-Afterwards, close any open upgrade pull requests. Merging one would install everything
-again.
+can install again later. To do that, enable the **upgrade** workflow again,
+then open **deploy** in **Actions** and press **Run workflow**.
 
 ---
 
@@ -906,8 +916,9 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | `GITHUB_MODE=app: no GitHub registration for owner …` | Part 4 isn't done, or was done in another region. Do it in the region of `AWS_REGION` |
 | `state bucket … not found. Run: make bootstrap` | Do Part 6 |
 | A deploy fails with `AccessDenied` | Do Part 6 again, then **Re-run failed jobs** on the run |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | AWS doesn't recognise your repository. Run `gh auth login`, do Part 6 again, then **Re-run failed jobs** on the run |
 | A deploy fails with `Error acquiring the state lock` | Two installs ran at once. Wait 5 minutes, then **Re-run failed jobs** |
-| The issue **Upgrade check failed** appeared | The token from Part 8 expired. Make a new one and replace `UPGRADE_PR_TOKEN` |
+| The issue **Upgrade check failed** appeared | The token from Part 8 expired or lacks the **Workflows** permission. Make a new one and replace `UPGRADE_PR_TOKEN` |
 | An upgrade pull request fails **Verify release** with *needs-bootstrap* | Follow **needs-bootstrap** in Part 13 |
 | `command not found` or `… is required but not installed` | Install that tool (Part 2), then open a new Terminal |
 | `Token has expired` | `aws sso login --profile customer-admin` |

@@ -64,7 +64,9 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
    ```
    This creates the Terraform state bucket, the permissions boundaries and the two
    GitHub Actions roles (deploy and plan). It is the **only** step that needs admin rights,
-   because CI must not be able to widen its own permissions.
+   because CI must not be able to widen its own permissions. It also needs `gh auth login`
+   with an account that can read the repository, or a
+   [setting instead](#bootstrap-without-github-access).
 4. **Connect GitHub Actions** (needs `gh auth login` as an owner of the repository):
    ```bash
    make github-setup
@@ -167,8 +169,9 @@ they say what a person should do, or propose a change for a person to approve.
 Each repository in the crew room gets one Slack channel, and optionally one person to tag.
 That channel hears, in plain words, when an alarm of that project goes off ("We're on
 it"), when it is fixed ("Fixed"), and when a person has to act ("Not fixed yet: you
-need to act"). Messages of one alarm stay in one thread. No Slack token is stored
-anywhere: AWS posts the messages.
+need to act"). Messages of one alarm are grouped in one thread when the channel allows
+it; if they are not, type `@Amazon Q preferences` in the channel and allow updates in a
+thread. No Slack token is stored anywhere: AWS posts the messages.
 
 The Slack workspace admin does this once:
 
@@ -176,8 +179,9 @@ The Slack workspace admin does this once:
    applications*, choose *Configure new client*, *Slack*, and allow it in the workspace.
    Copy the **workspace ID** it shows (starts with `T`) into `SLACK_TEAM_ID` in
    `project.env` and merge.
-2. **Let the agents talk in Slack:** in the AWS console, open *AWS DevOps Agent*,
-   *Capabilities*, *Communications*, register *Slack* and allow it in the same workspace.
+2. **Let the agents talk in Slack:** in the AWS console, open *AWS Ops Agent*
+   (formerly AWS DevOps Agent), open an Agent Space, *Capabilities*, *Communications*, choose
+   *Add*, register *Slack* and allow it in the same workspace.
    Optional: without it, the plain messages still arrive, but the agent does not post its
    own findings.
 3. **In each owner channel**, type `/invite @Amazon Q`. If step 2 was done, also invite the
@@ -385,7 +389,23 @@ v1.0.0 to v1.1.0 run the bootstrap again before merging the upgrade (it is label
 **Forgot it?** What already runs keeps working: the deploy fails with `AccessDenied`
 (for example on `cognito-idp:CreateUserPool` or `ssm:CreateDocument`) while creating the
 new feature, which may then be half created. Run the bootstrap, then re-run the failed
-deploy job in GitHub Actions; it finishes the rest.
+deploy job in GitHub Actions; it finishes the rest. The full-disk fix is the exception: the
+deploy is green, but no disk is grown (the owner gets "automatic fix failed") until the
+bootstrap is run.
+
+### Bootstrap without GitHub access
+
+The AWS roles trust the exact name GitHub sends for the repository, and newer repositories
+have ID numbers in it. `make bootstrap` asks GitHub for it, and stops when `gh` is missing
+or not signed in. An administrator without a GitHub account asks someone who can read the
+repository to run this (with the real owner and name):
+
+```bash
+gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+```
+
+Put the answer in `DEPLOY_GITHUB_OIDC_SUB_PREFIX` in `project.env`; an empty answer means
+`repo:<owner>/<repo>`. Then run the bootstrap.
 
 ## Checklist
 
