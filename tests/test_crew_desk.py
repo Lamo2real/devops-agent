@@ -230,7 +230,8 @@ def test_a_colleague_can_take_a_case_over_only_from_who_has_it(d):
     status, body, _ = call("POST", path, {"from": "somebody@example.com"})  # the page was old
     assert status == 409 and "colleague@example.com" in body["error"]
     status, body, _ = call("POST", path, {"from": "colleague@example.com"})
-    assert status == 200 and body["takenBy"] == ME and lines()[0] == "took over: storefront-checkout-latency"
+    assert status == 200 and body["takenBy"] == ME
+    assert sorted(lines()) == ["took over: storefront-checkout-latency", "took: storefront-checkout-latency"]
     assert not {"countedOn", "earlier", "followers"} & set(body)
     assert call("POST", path, {"from": 7})[0] == 400
 

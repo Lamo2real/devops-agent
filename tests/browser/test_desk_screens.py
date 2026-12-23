@@ -1046,10 +1046,9 @@ def test_text_from_right_to_left_keeps_its_order(page, desk):
     desk.cases[1].update(title=f"INC0010423: {arabic}", shown="Waiting for you", state="HANDED_OVER", reasonText=arabic, found=f"{arabic}\n\n- {arabic}", todo=[arabic])
     desk.cases[1]["timeline"].append({"at": 1766480000, "text": arabic})
     visit(page, "cases")
-    direction = "el => getComputedStyle(el).direction"
-    assert rows(page).nth(1).locator("bdi").evaluate(direction) == "rtl"
+    expect(rows(page).nth(1).locator("bdi")).to_have_css("direction", "rtl")
     open_case(page, desk, 1)
     for part in (".case-head bdi", ".case-head > div > p", ".next-steps li", ".prose p", ".prose li", ".story li:last-child span[dir]"):
-        assert page.locator(part).first.evaluate(direction) == "rtl", part
+        expect(page.locator(part).first).to_have_css("direction", "rtl")
     expect(page.locator(".case-head h2")).to_have_text(f"INC0010423: {arabic}")
     assert fits(page)
