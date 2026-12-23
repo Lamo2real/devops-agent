@@ -226,7 +226,8 @@ organization owner does this once:
 GitHub then pings the crew room; reopen the dialog and it says *Connected*. From then on
 a run that fails, times out or cannot start goes to the project's agent, as an incident
 with the run's link, commit and who started it (high priority on the default branch,
-medium on others). Runs on projects without a started agent are ignored. An agent started
+medium on others). Runs on projects without a started agent are ignored, and so are runs from forks, so a
+stranger's pull request never starts an investigation. An agent started
 before this release gets its webhook the next time a change to it is saved; until then
 its project card has no *GitHub Actions failures go to* line. GitHub lists every
 delivery and its answer under the App's *Advanced* tab; one AWS refused is marked failed

@@ -481,6 +481,15 @@ run "crew_sign_in_pool_is_valid" {
     error_message = "The crew role must be allowed to update and remove associations without a tag condition."
   }
   assert {
+    # Changed instructions update the agent's one AGENTS.md in place.
+    condition = alltrue([
+      for sid in ["ManageCrewAgents", "ProtectMainAgentSpace"] : anytrue([
+        for st in data.aws_iam_policy_document.crew[0].statement : st.sid == sid && contains(st.actions, "aidevops:UpdateAsset")
+      ])
+    ])
+    error_message = "The crew role may update the assets of its own agents, never those of the main Agent Space."
+  }
+  assert {
     condition = length([
       for st in data.aws_iam_policy_document.crew[0].statement : st
       if contains(["CreateCrewSecrets", "UseCrewSecrets"], st.sid)

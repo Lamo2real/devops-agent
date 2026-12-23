@@ -136,6 +136,7 @@ class FakeDevOpsAgent:
         self.spaces: dict[str, dict[str, Any]] = {}
         self.associations: list[dict[str, Any]] = []
         self.tokens: dict[Any, str] = {}
+        self.assets: dict[str, dict[str, Any]] = {}
         self.slack_registered = True
         self.slack_channels: list[str] = []      # channels set up for owner messages
         self.slack_messages: list[tuple[str, dict[str, Any]]] = []  # (channel, message) sent
@@ -202,16 +203,46 @@ class FakeDevOpsAgent:
         self._call("create_asset", kw)
         token = kw.get("clientToken")
         if token not in self.tokens:  # same token, same asset (idempotent like the API)
+            metadata = kw.get("metadata") or {}
+            if kw["assetType"] == "agents_md" and any(
+                    a["assetType"] == "agents_md" and a["agentSpaceId"] == kw["agentSpaceId"]
+                    and a["metadata"].get("agent_type") == metadata.get("agent_type") for a in self.assets.values()):
+                raise ClientError({"Error": {"Code": "ConflictException", "Message": "one AGENTS.md per agent_type"}},
+                                  "CreateAsset")
             self.tokens[token] = f"asset-{next(self.ids)}"
+            self.assets[self.tokens[token]] = {"assetId": self.tokens[token], "agentSpaceId": kw["agentSpaceId"],
+                                               "assetType": kw["assetType"], "metadata": metadata, "content": kw["content"]}
         return {"asset": {"assetId": self.tokens[token]}}
+
+    def _asset(self, op: str, kw: dict[str, Any]) -> dict[str, Any]:
+        asset = self.assets.get(kw["assetId"])
+        if not asset or asset["agentSpaceId"] != kw["agentSpaceId"]:
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "no such asset"}}, op)
+        return asset
+
+    def update_asset(self, **kw: Any) -> dict[str, Any]:
+        self._call("update_asset", kw)
+        asset = self._asset("UpdateAsset", kw)
+        if kw.get("clientToken") not in self.tokens:  # a repeated token changes nothing
+            self.tokens[kw.get("clientToken")] = asset["assetId"]
+            asset["content"] = kw["content"]
+        return {"asset": {"assetId": asset["assetId"]}}
+
+    def list_assets(self, **kw: Any) -> dict[str, Any]:
+        self._call("list_assets", kw)
+        return {"items": [{k: a[k] for k in ("assetId", "assetType", "metadata")} for a in self.assets.values()
+                          if a["agentSpaceId"] == kw["agentSpaceId"] and kw.get("assetType") in (None, a["assetType"])]}
 
     def delete_asset(self, **kw: Any) -> dict[str, Any]:
         self._call("delete_asset", kw)
+        self._asset("DeleteAsset", kw)
+        del self.assets[kw["assetId"]]
         return {}
 
     def delete_agent_space(self, **kw: Any) -> dict[str, Any]:
         self._call("delete_agent_space", kw)
         self.spaces.pop(kw["agentSpaceId"], None)
+        self.assets = {k: a for k, a in self.assets.items() if a["agentSpaceId"] != kw["agentSpaceId"]}
         return {}
 
     def create_chat(self, **kw: Any) -> dict[str, Any]:

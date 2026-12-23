@@ -182,7 +182,7 @@ data "aws_iam_policy_document" "crew" {
     actions = [
       "aidevops:DeleteAgentSpace", "aidevops:EnableOperatorApp",
       "aidevops:AssociateService", "aidevops:DisassociateService", "aidevops:UpdateAssociation",
-      "aidevops:CreateAsset", "aidevops:DeleteAsset",
+      "aidevops:CreateAsset", "aidevops:UpdateAsset", "aidevops:DeleteAsset",
       "aidevops:CreateChat", "aidevops:SendMessage",
     ]
     resources = ["arn:${local.partition}:aidevops:${var.aws_region}:${local.account_id}:agentspace/*"]
@@ -217,7 +217,8 @@ data "aws_iam_policy_document" "crew" {
     effect = "Deny"
     actions = [
       "aidevops:DeleteAgentSpace", "aidevops:UpdateAgentSpace", "aidevops:DisassociateService",
-      "aidevops:UpdateAssociation", "aidevops:AssociateService", "aidevops:CreateAsset", "aidevops:DeleteAsset",
+      "aidevops:UpdateAssociation", "aidevops:AssociateService",
+      "aidevops:CreateAsset", "aidevops:UpdateAsset", "aidevops:DeleteAsset",
       "aidevops:TagResource", "aidevops:UntagResource", "aidevops:CreateChat", "aidevops:SendMessage",
     ]
     resources = [local.agentspace_arn, "${local.agentspace_arn}/*"]

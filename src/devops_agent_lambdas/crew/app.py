@@ -69,6 +69,7 @@ LOG = logging.getLogger(__name__)
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 WEB = Path(__file__).resolve().parent / "web"
+WEB_FILES = {path.relative_to(WEB).as_posix(): path for path in WEB.rglob("*") if path.is_file()}
 MAX_AGENTS = 12
 MAX_REPOS = 60
 MAX_PLAYBOOKS = 40
@@ -116,7 +117,7 @@ def deps() -> dict[str, Any]:
         cfg = Config(retries={"mode": "standard", "max_attempts": 4}, connect_timeout=5, read_timeout=60)
         devops = boto3.client("devops-agent", config=cfg)
         # A chat message must never be sent twice, so the chat client does not retry.
-        chat = boto3.client("devops-agent", config=Config(retries={"max_attempts": 1}, connect_timeout=5, read_timeout=300))
+        chat = boto3.client("devops-agent", config=Config(retries={"total_max_attempts": 1}, connect_timeout=5, read_timeout=300))
         store = Store()
         cognito = boto3.client("cognito-idp", config=cfg)
         secrets_client = boto3.client("secretsmanager", config=cfg)
@@ -157,17 +158,16 @@ def respond(status: int, body: Any, headers: dict[str, str] | None = None) -> di
 
 
 def static(path: str) -> dict[str, Any]:
-    name = "index.html" if path in ("", "/", "/index.html") else path.lstrip("/")
-    target = (WEB / name).resolve()
-    if WEB not in target.parents or not target.is_file():
-        target = WEB / "index.html"  # single page app
-        name = "index.html"
+    # Looked up, never opened by the visitor's path: a strange one can't fail or escape.
+    name = path.lstrip("/")
+    if name not in WEB_FILES:
+        name = "index.html"  # single page app
     kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
     if name.endswith(".js"):
         kind = "text/javascript"
     elif name.endswith(".webmanifest"):
         kind = "application/manifest+json"
-    data = target.read_bytes()
+    data = WEB_FILES[name].read_bytes()
     return {
         "statusCode": 200,
         "headers": {"Content-Type": f"{kind}; charset=utf-8" if kind.startswith("text") else kind,
@@ -592,6 +592,11 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             except github.GitHubError as exc:
                 # Asked again: a credential GitHub turned down has given way to the public API.
                 raise HttpError(400, not_found(name, github_reader().private_visible) if exc.status == 404 else f"{name}: {exc}") from exc
+        # Two names for one repository would let two agents share it.
+        twin = next((r["name"] for r in store.list("REPO") if r["id"] == repo["id"] and r["name"] != repo["name"]), None)
+        if twin:
+            raise HttpError(409, f"This project is already here as {twin}. If its name changed on GitHub, "
+                                 f"remove {twin} here first, then add {repo['name']}.")
         repo.update(owner=owner, importedAt=d["now_ms"](), importedBy=user)
         # Importing again refreshes the facts and never touches the "agent" lock.
         if not store.create("REPO", repo["name"], {**repo, "agent": ""}):
@@ -870,6 +875,8 @@ def forward(kind: str, payload: dict[str, Any], now: int) -> tuple[int, dict[str
         return 200, {"ok": True}, None
     if not relay.failed_run(kind, payload):
         return 200, {"ignored": "not a failed workflow run"}, None
+    if relay.from_fork(payload):
+        return 200, {"ignored": "run from a fork"}, None
     repository = payload.get("repository") or {}
     name = repository.get("name", "")
     if (repository.get("owner") or {}).get("login", "").lower() != os.environ.get("GITHUB_OWNER", "").lower():
@@ -964,7 +971,7 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any] | None
     if not path.startswith("/api/"):
         if method not in ("GET", "HEAD"):
             return respond(405, {"error": "method not allowed"})
-        return static(path)
+        return answered(method, path, lambda: static(path))
 
     if path == "/api/config" and method == "GET":
         region = os.environ.get("AWS_REGION", "")

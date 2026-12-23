@@ -5,7 +5,7 @@ import re
 
 import boto3
 import pytest
-from boto3.dynamodb.conditions import ConditionExpressionBuilder
+from boto3.dynamodb.conditions import ConditionExpressionBuilder, Key
 from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 
@@ -169,6 +169,17 @@ def test_other_errors_are_raised_not_read_as_a_refusal(stub, call, operation):
     refuse(stubber, operation, code="ProvisionedThroughputExceededException")
     with pytest.raises(ClientError, match="ProvisionedThroughputExceeded"):
         call(store)
+
+
+def test_list_reads_consistently_like_get(stub):
+    store, stubber = stub
+    stubber.add_response("query", {"Items": [{"pk": {"S": "REPO"}, "sk": {"S": "orders-service"}}]}, {
+        "TableName": "crew",
+        "KeyConditionExpression": Key("pk").eq("REPO"),
+        "ScanIndexForward": True,
+        "ConsistentRead": True,
+    })
+    assert store.list("REPO") == [KEY]
 
 
 def test_numbers_come_back_as_json_numbers(stub):
