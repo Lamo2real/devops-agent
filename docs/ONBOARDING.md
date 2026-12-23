@@ -254,6 +254,8 @@ With code fixes on, an alarm of a project ends in a fix, not just a finding:
    pipeline puts it live.
 5. When the fix is merged and the alarm is back to normal, Slack says **Fixed**. Check
    that your pipeline finished putting it live.
+6. When it gets stuck, Slack says so once: the fix is merged but the alarm is still on a few
+   hours later, or a fix that should merge itself has not (a failed check, for example).
 
 When there is no code fix (a one-off spike, a problem elsewhere, a decision only a
 person can make), Slack says so, with the steps to take. When AWS joins an alarm to

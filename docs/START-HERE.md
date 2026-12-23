@@ -863,6 +863,7 @@ Find the message you see, then do what the right column says.
 | *… was changed while you were editing* | Someone else saved this agent. What you typed is still there | Read the note at the top of **Setup**, press **See their version** if you both changed the same thing, then save again |
 | *We couldn't check your sign-in just now* | A short network or AWS problem. You stay signed in | Wait a moment and try again |
 | *This project is already here as …* | The project was renamed on GitHub | Take the agent off the old name and save, remove the old name, then add the new one and choose its Slack channel again |
+| *… is still linked to the old …* | The project was deleted and made again on GitHub (or its number was corrected) while an agent works on it | Take the agent off the project and save, add the project again, then put the agent back |
 | *Reload the page to see the latest* | Someone changed it in another window | Reload the page |
 | *Something went wrong on our side* | Something unexpected broke | Reload the page and try again. If it keeps happening, see [Still stuck](#still-stuck) |
 
