@@ -183,6 +183,7 @@ data "aws_iam_policy_document" "lambda_boundary" {
       # Alarm routing: which project (tag devops-agent-repo) an alarm belongs to.
       "cloudwatch:ListTagsForResource",
       "tag:GetResources",
+      "autoscaling:DescribeTags", # tag:GetResources knows no Auto Scaling groups
       # Code fixes: is the alarm back to normal?
       "cloudwatch:DescribeAlarms",
       "logs:CreateLogStream",

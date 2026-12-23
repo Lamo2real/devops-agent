@@ -7,7 +7,9 @@ import boto3
 import pytest
 from botocore.stub import ANY, Stubber
 
+from devops_agent_lambdas import cases
 from devops_agent_lambdas import disk_remediation as dr
+from memory_db import db  # noqa: F401
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
 INSTANCE = "i-0abc1234def567890"
@@ -21,12 +23,16 @@ REPORT = "source=/dev/nvme1n1\nfstype=xfs\nlayout=disk\ndisk=nvme1n1\nserial=vol
 AFTER = "size_kb=157286400\nused_kb=96469000\nused_pct=62%\n"
 
 
+ARN = "arn:aws:cloudwatch:eu-north-1:123456789012:alarm:symptom-orders-disk"
+
+
 def event(name="symptom-orders-disk", metric="disk_used_percent", state="ALARM"):
     return {
+        "detail-type": "CloudWatch Alarm State Change",
         "region": "eu-north-1", "account": "123456789012", "time": "2026-12-10T11:59:00Z",
         "detail": {
             "alarmName": name,
-            "state": {"value": state, "reason": "Threshold Crossed: 92 > 90"},
+            "state": {"value": state, "reason": "Threshold Crossed: 92 > 90", "timestamp": "2026-12-10T11:59:00.000+0000"},
             "configuration": {"metrics": [{"id": "m1", "metricStat": {"metric": {
                 "namespace": "CWAgent", "name": metric,
                 "dimensions": {"InstanceId": INSTANCE, "path": "/data", "device": "nvme1n1", "fstype": "xfs"}}}}]},
@@ -142,6 +148,12 @@ def expect_snapshot_and_resize(aws, stale_first=False):
         {"ModificationState": "optimizing", "TargetSize": 150}]}, {"VolumeIds": [VOLUME]})
 
 
+def expect_growing(aws):
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "completed"}]}, {"SnapshotIds": ["snap-1"]})
+
+
 @pytest.fixture
 def sent(monkeypatch):
     out = []
@@ -255,28 +267,58 @@ def test_alarm_without_instance_dimension_notifies(sent):
     assert sent[0][0] == ""
 
 
-# --- the owner channel in Slack (step 2) -------------------------------------------------
+# --- the alarm's case ----------------------------------------------------------------------------
+
+class Case:
+    """The case of the alarm, and what the disk fix said on it."""
+
+    def __init__(self, memory):
+        self.db, self.id = memory, ""
+
+    def open(self):
+        self.id = dr.open_case(with_arn())
+        return self.id
+
+    @property
+    def told(self):
+        return [j["note"] for j in self.db.jobs("say")]
+
+    @property
+    def disk(self):
+        return cases.get(self.id).get("disk")
+
+
+def with_arn(evt=None):
+    return {**(evt or event()), "resources": [ARN]}
+
 
 @pytest.fixture
-def slack_sent(monkeypatch):
-    out = []
-    monkeypatch.setattr(dr.slack, "tell_owner", lambda repo, kind, headline, what, todo=None, thread="":
-                        out.append({"repo": repo, "kind": kind, "headline": headline, "text": "\n".join(what),
-                                    "todo": todo or [], "thread": thread}))
+def case(db, monkeypatch):  # noqa: F811
+    """The crew room is on and the alarm has its case; run() works on it."""
+    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
+    monkeypatch.setattr(dr.alarms, "tags", lambda alarm, keys: {})
+    out = Case(db)
+    parse = dr.parse_alarm
+
+    def parsed(evt, prefixes):
+        alarm = parse(with_arn(evt), prefixes)
+        return alarm and {**alarm, "caseId": out.id or out.open()}
+    monkeypatch.setattr(dr, "parse_alarm", parsed)
     return out
 
 
-def test_grown_disk_is_reported_fixed_to_the_projects_channel(aws, sent, slack_sent):
-    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"})
+def test_grown_disk_is_told_on_the_case_which_does_not_move(aws, sent, case):
+    expect_up_to_decision(aws)
     expect_snapshot_and_resize(aws)
     expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
     aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "completed"}]}, {"SnapshotIds": ["snap-1"]})
     run()
-    msg = slack_sent[0]
-    assert msg["repo"] == "orders-service" and msg["kind"] == "fixed"
-    assert "from 100 GB to 150 GB" in msg["text"] and "62% full" in msg["text"] and "snap-1" in msg["text"]
-    assert msg["thread"].startswith("alarm-")
+    (msg,) = case.told
+    assert msg["key"] == "disk" and msg["kind"] == "update" and "made it bigger" in msg["headline"]
+    assert "from 100 GB to 150 GB" in msg["did"] and "62% full" in msg["did"] and "snap-1" in msg["did"]
     assert len(msg["todo"]) == 1 and "set its size to 150 GB" in msg["todo"][0] and "deploy fails" in msg["todo"][0]
+    assert case.disk["result"] == "grown" and "150 GB" in case.disk["text"]
+    assert cases.get(case.id)["state"] == "NEW" and len(case.db.jobs("start")) == 1  # the investigation starts as always
 
 
 def test_an_aws_error_during_the_resize_tells_the_owner_once_and_fails_the_run(aws, sent):
@@ -292,33 +334,38 @@ def test_an_aws_error_during_the_resize_tells_the_owner_once_and_fails_the_run(a
     assert "automatic fix failed" in subject and "UnauthorizedOperation" in body and "snap-1" in body
 
 
-def test_disk_that_could_not_be_grown_asks_the_owner_to_act(aws, sent, slack_sent):
-    expect_up_to_decision(aws, vol_tags={}, owner_tags={"devops-agent-repo": "orders-service"})
-    run()
-    msg = slack_sent[0]
-    assert msg["kind"] == "needs_you" and "could not fix it" in msg["headline"]
-    assert "92% full" in msg["text"] and any("devops-agent-disk-auto-grow=true" in t for t in msg["todo"])
-
-
-def test_disk_outside_every_project_sends_nothing_to_slack(aws, sent, slack_sent):
+def test_disk_that_could_not_be_grown_is_told_on_the_case(aws, sent, case):
     expect_up_to_decision(aws, vol_tags={})
     run()
-    assert slack_sent == [] and len(sent) == 1  # the e-mail still goes out
+    (msg,) = case.told
+    assert "could not make it bigger" in msg["headline"] and "not tagged" in msg["why"]
+    assert "92% full" in msg["happened"] and any("devops-agent-disk-auto-grow=true" in t for t in msg["todo"])
+    assert case.disk["result"] == "not-grown" and cases.get(case.id)["state"] == "NEW"
 
 
-def test_grown_disk_whose_snapshot_check_failed_is_still_reported_fixed(aws, sent, slack_sent):
-    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"})
+def test_without_the_crew_room_only_the_email_goes_out(aws, sent, monkeypatch):
+    monkeypatch.delenv("CREW_TABLE_NAME", raising=False)
+    for name in ("open_alarm", "route_of", "paused", "say", "update", "db"):
+        monkeypatch.setattr(dr.cases, name, lambda *a, **k: pytest.fail("the crew room is off"))
+    monkeypatch.setattr(dr, "settings", lambda: CFG)
+    monkeypatch.setattr(dr.alarms, "tags", lambda *a: pytest.fail("the crew room is off"))
+    expect_up_to_decision(aws, vol_tags={})
+    assert dr.handler(with_arn())["action"] == "notified" and len(sent) == 1
+
+
+def test_grown_disk_whose_snapshot_check_failed_is_still_reported_fixed(aws, sent, case):
+    expect_up_to_decision(aws)
     expect_snapshot_and_resize(aws)
     expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
     aws["ec2"].add_client_error("describe_snapshots", "RequestLimitExceeded", "slow down")
     result = run()  # no raise: a retry must not grow the disk again
     assert result["action"] == "grown" and result["size"] == 150
-    assert [m["kind"] for m in slack_sent] == ["fixed"]
+    assert [m["key"] for m in case.told] == ["disk"] and case.disk["result"] == "grown"
     assert "Disk grown" in sent[0][1] and "could not be read" in sent[0][2]
 
 
-def test_failed_email_after_growing_does_not_turn_slack_into_not_fixed(aws, monkeypatch, slack_sent):
-    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"})
+def test_failed_email_after_growing_does_not_turn_the_case_into_not_fixed(aws, monkeypatch, case):
+    expect_up_to_decision(aws)
     expect_snapshot_and_resize(aws)
     expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
     aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "completed"}]}, {"SnapshotIds": ["snap-1"]})
@@ -328,49 +375,107 @@ def test_failed_email_after_growing_does_not_turn_slack_into_not_fixed(aws, monk
         raise ClientError({"Error": {"Code": "KMSAccessDenied", "Message": "no"}}, "Publish")
     monkeypatch.setattr(dr, "notify", broken)
     assert run()["action"] == "grown"
-    assert [m["kind"] for m in slack_sent] == ["fixed"]
+    assert [m["key"] for m in case.told] == ["disk"] and case.disk["result"] == "grown"
 
 
-def test_fixed_message_says_when_there_is_no_backup(aws, sent, slack_sent):
-    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"})
+def test_fixed_message_says_when_there_is_no_backup(aws, sent, case):
+    expect_up_to_decision(aws)
     expect_snapshot_and_resize(aws)
     expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
     aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "error"}]}, {"SnapshotIds": ["snap-1"]})
     run()
-    assert "no copy from before the change" in slack_sent[0]["text"] and "backup copy was started" not in slack_sent[0]["text"]
+    assert "no copy from before the change" in case.told[0]["did"] and "backup copy was started" not in case.told[0]["did"]
 
 
-def test_no_agent_means_no_claim_that_one_is_looking(aws, sent, slack_sent, monkeypatch):
-    monkeypatch.setattr(dr.projects, "agent_for", lambda repo: None)
-    expect_up_to_decision(aws, vol_tags={}, owner_tags={"devops-agent-repo": "orders-service"})
+@pytest.mark.parametrize("chosen,alarm_tag,volume_tag,grown", [
+    ("", "", "orders-service", False),
+    ("", "orders-service", "other-repo", False),
+    ("orders-service", "other-repo", "other-repo", False),  # what a person chose wins, like in the alarm router
+    ("other-repo", "orders-service", "orders-service", True),
+    ("", "", "", True),            # no project
+])
+def test_only_a_project_set_to_look_and_tell_stops_the_disk_fix(aws, sent, case, monkeypatch, chosen, alarm_tag, volume_tag, grown):
+    case.db.items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": "look"}
+    case.db.items[("REPO", "other-repo")] = {"pk": "REPO", "sk": "other-repo", "policy": ""}
+    monkeypatch.setattr(dr.alarms, "tags", lambda alarm, keys: {"devops-agent-repo": alarm_tag} if alarm_tag else {})
+    if chosen:
+        cases.decide(ARN, "a person", repo=chosen)
+    expect_up_to_decision(aws, vol_tags={**TAGGED, **({"devops-agent-repo": volume_tag} if volume_tag else {})})
+    if grown:
+        expect_growing(aws)
+    result = run()  # the stubber fails the test on any snapshot or resize
+    assert result["action"] == ("grown" if grown else "notified")
+    if not grown:
+        assert "look and tell only" in result["reason"] and "Nothing was changed" in sent[0][2]
+        assert case.disk["result"] == "not-grown" and "Look and tell only" in case.told[0]["todo"][1]
+
+
+def test_a_paused_agent_grows_nothing(aws, sent, case):
+    cases.set_pause(True, "a person")
+    expect_up_to_decision(aws)
+    assert "paused" in run()["reason"] and case.disk["result"] == "not-grown" and len(sent) == 1
+
+
+def test_a_crew_table_that_does_not_answer_never_stops_the_disk_fix(aws, sent, case, monkeypatch):
+    case.open()
+
+    def broken(*a, **k):
+        raise dr.ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "GetItem")
+    for name in ("get", "query", "transact"):
+        monkeypatch.setattr(case.db, name, broken)
+    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"})
+    expect_growing(aws)
+    assert run()["action"] == "grown" and len(sent) == 1
+    assert dr.open_case(with_arn()) == ""
+
+
+def test_the_case_is_the_one_of_the_alarm_router(case, monkeypatch):
+    seen = []
+    monkeypatch.setattr(dr, "settings", lambda: CFG)
+    monkeypatch.setattr(dr, "remediate", lambda alarm, cfg, now, clock: seen.append(alarm["caseId"]) or {})
+    made, answer = cases.open_alarm(dr.alarm_trigger.parse_alarm_event(with_arn()), 60)
+    case.id = "unused"
+    monkeypatch.setattr(dr, "parse_alarm", lambda evt, prefixes: {"name": "symptom-orders-disk"})
+    dr.handler(with_arn())
+    assert seen == [made["sk"]] and answer == "new" and len(case.db.all("CASE")) == 1
+    cases.decide(ARN, "a person", ignore=True)
+    dr.handler(with_arn())
+    assert seen[1] == ""  # ignored: only the disk is fixed
+
+
+def test_a_second_run_on_the_same_case_keeps_the_newest_result_and_stays_quiet(aws, sent, case):
+    expect_up_to_decision(aws, vol_tags={})
     run()
-    assert "looking for the cause" not in slack_sent[0]["text"]
-    monkeypatch.setattr(dr.projects, "agent_for", lambda repo: {"name": "Pixel"})
-    expect_up_to_decision(aws, vol_tags={}, owner_tags={"devops-agent-repo": "orders-service"})
+    expect_up_to_decision(aws)
+    expect_growing(aws)
     run()
-    assert "looking for the cause" in slack_sent[1]["text"]
+    assert len(case.told) == 1 and case.disk["result"] == "grown"
 
 
-def test_the_alarms_own_project_tag_wins_like_in_the_alarm_router(aws, sent, slack_sent, monkeypatch):
-    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
-    monkeypatch.setattr(dr.projects, "alarm_repo", lambda arn: "orders-service" if arn.endswith(":alarm:symptom-orders-disk") else "")
-    expect_up_to_decision(aws, vol_tags={"devops-agent-repo": "other-repo"})
+@pytest.mark.parametrize("resized", [False, True])
+def test_a_failed_email_does_not_keep_bad_news_from_the_case(aws, monkeypatch, case, resized):
+    if resized:
+        expect_up_to_decision(aws)
+        expect_snapshot_and_resize(aws)
+        aws["ssm"].add_client_error("send_command", "InvalidInstanceId", "the server does not answer")
+    else:
+        expect_up_to_decision(aws, vol_tags={})
+
+    def broken(*a):
+        raise dr.ClientError({"Error": {"Code": "KMSAccessDenied", "Message": "no"}}, "Publish")
+    monkeypatch.setattr(dr, "notify", broken)
+    with pytest.raises(dr.ClientError):
+        run()
+    (msg,) = case.told
+    assert case.disk["result"] == "not-grown" and ("last step failed" if resized else "could not make it bigger") in msg["headline"]
+
+
+def test_an_early_stop_is_told_on_the_case(sent, case):
+    # A metric-math alarm stops before any instance or volume is read.
     evt = event()
-    evt["resources"] = ["arn:aws:cloudwatch:eu-north-1:123456789012:alarm:symptom-orders-disk"]
-    dr.remediate(dr.parse_alarm(evt, ["symptom-"]), CFG, NOW)
-    assert slack_sent[0]["repo"] == "orders-service"
-
-
-def test_an_early_stop_still_reaches_the_alarms_project(sent, slack_sent, monkeypatch):
-    # A metric-math alarm stops before any instance or volume is read: only the
-    # alarm's own tag says which project it is, and that must be enough.
-    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
-    monkeypatch.setattr(dr.projects, "alarm_repo", lambda arn: "orders-service")
-    evt = event()
-    evt["resources"] = ["arn:aws:cloudwatch:eu-north-1:123456789012:alarm:symptom-orders-disk"]
     evt["detail"]["configuration"]["metrics"].append({"id": "e1", "expression": "MAX(METRICS())", "returnData": True})
     assert dr.remediate(dr.parse_alarm(evt, ["symptom-"]), CFG, NOW)["action"] == "notified"
-    assert slack_sent and slack_sent[0]["repo"] == "orders-service" and slack_sent[0]["kind"] == "needs_you"
+    assert "metric math" in case.told[0]["why"]
 
 
 # --- a disk is never bought bigger without use ------------------------------------------------
@@ -409,12 +514,12 @@ def clock(seconds=900):
     ({"growpart": "no"}, "no growpart", "cloud-guest-utils"),
     ({"last": "no"}, "not on the last partition", "a disk of its own"),
 ])
-def test_a_disk_whose_partition_cannot_follow_is_not_resized(aws, sent, slack_sent, over, why, todo):
-    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"}, report=part_report(**over))
+def test_a_disk_whose_partition_cannot_follow_is_not_resized(aws, sent, case, over, why, todo):
+    expect_up_to_decision(aws, report=part_report(**over))
     result = run()  # the stubber fails the test on any snapshot or resize
     assert result["action"] == "notified" and why in result["reason"]
     assert "Nothing was changed" in sent[0][2] and todo in sent[0][2]
-    assert todo in " ".join(slack_sent[0]["todo"]) and "make the disk bigger" not in " ".join(slack_sent[0]["todo"])
+    assert todo in " ".join(case.told[0]["todo"]) and "make the disk bigger" not in " ".join(case.told[0]["todo"])
 
 
 def test_a_partitioned_disk_that_can_follow_is_grown(aws, sent):
@@ -431,24 +536,24 @@ def test_a_partitioned_disk_that_can_follow_is_grown(aws, sent):
     REPORT,                                                   # no partition at all
 ])
 @pytest.mark.parametrize("mods", [(), (resizing(minutes=120),), (resizing("completed", minutes=120),)])
-def test_a_volume_already_bigger_than_its_file_system_is_not_resized_again(aws, sent, slack_sent, report, mods):
+def test_a_volume_already_bigger_than_its_file_system_is_not_resized_again(aws, sent, case, report, mods):
     expect_instance(aws)
     expect_command(aws, "acme-pilot-disk-report", report, C1)
     expect_volume(aws, 150, mods, {**TAGGED, "devops-agent-repo": "orders-service"})
     expect_command(aws, "acme-pilot-disk-grow", f"size_kb={148 * 2 ** 20}\nused_kb=1\nused_pct=62%\n", C2)
     assert run() == {"action": "file-system-grown", "volume": VOLUME, "size": 150}
-    assert [m["kind"] for m in slack_sent] == ["fixed"] and "already 150 GB" in slack_sent[0]["text"]
+    assert [m["key"] for m in case.told] == ["disk"] and case.disk["result"] == "grown" and "already 150 GB" in case.told[0]["did"]
     assert "Disk grown" in sent[0][1] and "62% used" in sent[0][2]
 
 
-def test_three_alarms_with_a_failing_last_step_buy_one_resize(aws, sent, slack_sent):
+def test_three_alarms_with_a_failing_last_step_buy_one_resize(aws, sent, case):
     def failing_grow():
         aws["ssm"].add_response("send_command", {"Command": {"CommandId": C2}}, {
             "DocumentName": "acme-pilot-disk-grow", "InstanceIds": [INSTANCE], "Parameters": {"MountPath": ["/data"]},
             "TimeoutSeconds": ANY, "Comment": ANY})
         aws["ssm"].add_response("get_command_invocation", {"Status": "Failed", "StandardOutputContent": "growpart failed"},
                                 {"CommandId": C2, "InstanceId": INSTANCE})
-    expect_up_to_decision(aws, vol_tags={**TAGGED, "devops-agent-repo": "orders-service"}, report=part_report())
+    expect_up_to_decision(aws, report=part_report())
     expect_snapshot_and_resize(aws)
     failing_grow()
     assert run()["action"] == "resized"
@@ -459,7 +564,7 @@ def test_three_alarms_with_a_failing_last_step_buy_one_resize(aws, sent, slack_s
         failing_grow()
         result = run()
         assert result["action"] == "notified" and "already 150 GB" in result["reason"]
-    assert "sudo env TMPDIR=/dev/shm growpart /dev/nvme1n1" in slack_sent[-1]["todo"][0]
+    assert "sudo env TMPDIR=/dev/shm growpart /dev/nvme1n1" in case.told[0]["todo"][0]
     assert "growpart failed" in sent[-1][2]
 
 
@@ -476,7 +581,7 @@ def test_normal_file_system_overhead_is_not_unused_space(fs_gib, part_gib, unuse
 
 # --- two alarms on one disk --------------------------------------------------------------------
 
-def test_a_second_alarm_waits_for_the_first_ones_resize_and_stays_quiet(aws, sent, slack_sent):
+def test_a_second_alarm_waits_for_the_first_ones_resize_and_stays_quiet(aws, sent, case):
     expect_instance(aws)
     expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
     expect_volume(aws, 100, [resizing("modifying")])
@@ -487,10 +592,10 @@ def test_a_second_alarm_waits_for_the_first_ones_resize_and_stays_quiet(aws, sen
     expect_mods(aws, resizing())
     result = dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW, clock())  # never runs the grow document
     assert result == {"action": "grown-by-another-run", "volume": VOLUME, "size": 150}
-    assert sent == [] and slack_sent == []
+    assert sent == [] and case.told == [] and case.disk["result"] == "grown"  # the other run tells
 
 
-def test_a_resize_by_someone_else_that_does_not_help_in_time_tells_the_owner(aws, sent, slack_sent):
+def test_a_resize_by_someone_else_that_does_not_help_in_time_tells_the_owner(aws, sent, case):
     expect_instance(aws, {"devops-agent-repo": "orders-service"})
     expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
     expect_volume(aws, 150, [resizing()])
@@ -499,7 +604,7 @@ def test_a_resize_by_someone_else_that_does_not_help_in_time_tells_the_owner(aws
     expect_mods(aws, resizing())
     result = dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW, clock(160))
     assert result["action"] == "notified" and "already being made bigger" in result["reason"]
-    assert slack_sent[0]["kind"] == "needs_you" and "If it is still full" in slack_sent[0]["todo"][0]
+    assert case.disk["result"] == "not-grown" and "If it is still full" in case.told[0]["todo"][0]
 
 
 def test_a_disk_filling_up_again_right_after_a_resize_is_not_hidden(aws, sent):
@@ -539,7 +644,7 @@ SNAPSHOT_LIMITS = ["SnapshotCreationPerVolumeRateExceeded", "ConcurrentSnapshotL
 
 @pytest.mark.parametrize("code", SNAPSHOT_LIMITS)
 @pytest.mark.parametrize("state", ["modifying", "completed"])
-def test_two_alarms_at_the_same_moment_wait_for_the_first_ones_resize(aws, sent, slack_sent, code, state):
+def test_two_alarms_at_the_same_moment_wait_for_the_first_ones_resize(aws, sent, case, code, state):
     expect_up_to_decision(aws)
     aws["ec2"].add_client_error("create_snapshot", code, "wait")
     expect_mods(aws)  # the first run has its snapshot, but did not resize yet
@@ -549,7 +654,7 @@ def test_two_alarms_at_the_same_moment_wait_for_the_first_ones_resize(aws, sent,
     expect_command(aws, "acme-pilot-disk-report", AFTER, C2)
     expect_mods(aws, resizing(state))
     assert dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW, clock())["action"] == "grown-by-another-run"
-    assert sent == [] and slack_sent == []
+    assert sent == [] and case.told == [] and case.disk["result"] == "grown"  # the other run tells
 
 
 def test_a_snapshot_limit_without_another_resize_is_tried_again(aws, sent):
@@ -574,7 +679,7 @@ def test_a_snapshot_limit_that_stays_is_reported(aws, sent):
 
 
 @pytest.mark.parametrize("code", ["IncorrectModificationState", "VolumeModificationRateExceeded"])
-def test_losing_the_race_to_resize_waits_for_the_winner(aws, sent, slack_sent, code):
+def test_losing_the_race_to_resize_waits_for_the_winner(aws, sent, case, code):
     expect_up_to_decision(aws)
     aws["ec2"].add_response("create_snapshot", {"SnapshotId": "snap-1", "State": "pending"},
                             {"VolumeId": VOLUME, "Description": ANY, "TagSpecifications": ANY})
@@ -586,7 +691,7 @@ def test_losing_the_race_to_resize_waits_for_the_winner(aws, sent, slack_sent, c
     expect_command(aws, "acme-pilot-disk-report", AFTER, C2)
     expect_mods(aws, resizing())
     assert dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW, clock())["action"] == "grown-by-another-run"
-    assert sent == [] and slack_sent == []
+    assert sent == [] and case.told == [] and case.disk["result"] == "grown"  # the other run tells
 
 
 def test_the_aws_limit_on_changes_is_reported_in_its_own_words(aws, sent):
@@ -606,7 +711,8 @@ def test_the_aws_limit_on_changes_is_reported_in_its_own_words(aws, sent):
 def test_the_new_size_is_kept_for_the_code_fix(aws, sent, monkeypatch, fixes, kept):
     monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
     monkeypatch.setenv("CODE_FIXES_ENABLED", fixes)
-    monkeypatch.setattr(dr.projects, "alarm_repo", lambda arn: "")
+    monkeypatch.setattr(dr, "alarm_repo", lambda alarm: "")
+    monkeypatch.setattr(dr, "check_allowed", lambda repo: None)
     noted = []
     monkeypatch.setattr(dr.incidents, "set_alarm_state", lambda arn, fields: noted.append((arn, fields["diskGib"])))
     expect_up_to_decision(aws)
@@ -624,3 +730,136 @@ def test_the_new_size_is_kept_even_when_the_last_step_failed(aws, sent, monkeypa
     expect_snapshot_and_resize(aws)
     expect_command(aws, "acme-pilot-disk-grow", "size_kb=104857600\n", C2)
     assert run()["action"] == "resized" and noted == [100, 150]
+
+
+# --- the same case again, storms, and a slow crew table --------------------------------------------
+
+def at(timestamp, name="symptom-orders-disk", **dimensions):
+    """The event of a firing at another moment, or of another alarm."""
+    evt = event(name)
+    evt["resources"] = [ARN.rsplit(":", 1)[0] + ":" + name]
+    evt["detail"]["state"]["timestamp"] = timestamp
+    evt["detail"]["configuration"]["metrics"][0]["metricStat"]["metric"]["dimensions"].update(dimensions)
+    return evt
+
+
+FIRST, LATER = "2026-12-10T11:59:00.000+0000", "2026-12-10T13:00:00.000+0000"
+
+
+@pytest.fixture
+def crew(db, monkeypatch):  # noqa: F811
+    """The crew room is on, for whole runs of the handler."""
+    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
+    monkeypatch.setattr(dr, "settings", lambda: CFG)
+    monkeypatch.setattr(dr.alarms, "tags", lambda alarm, keys: alarm.get("tags") or {})
+    return db
+
+
+def expect_still_busy(aws):
+    """AWS is not done with an earlier change, so the disk cannot be grown."""
+    expect_instance(aws)
+    expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
+    expect_volume(aws, 100, [resizing(minutes=60, before=67, after=100)])
+
+
+def disk_notes(crew):
+    return [(j["caseId"], j["note"]) for j in crew.jobs("say") if j["note"]["key"].startswith("disk")]
+
+
+def test_a_disk_that_fills_up_again_and_cannot_be_grown_is_told_once(aws, sent, crew):
+    expect_up_to_decision(aws)
+    expect_growing(aws)
+    assert dr.handler(at(FIRST))["action"] == "grown"
+    for minute in range(3):
+        expect_still_busy(aws)
+        assert dr.handler(at(f"2026-12-10T12:0{minute}:00.000+0000"))["action"] == "notified"
+    (made,) = crew.all("CASE")
+    notes = [note for _, note in disk_notes(crew)]
+    assert [n["kind"] for n in notes] == [dr.notes.UPDATE, dr.notes.NEEDS_YOU]  # the same failure is not repeated
+    assert "still working on the last change" in notes[1]["why"] and made["disk"]["result"] == "not-grown"
+
+
+def test_a_joined_alarm_that_fires_again_writes_on_its_own_case(aws, sent, crew):
+    for name in ("symptom-a-disk", "symptom-c-disk"):
+        expect_up_to_decision(aws)
+        expect_growing(aws)
+        dr.handler(at(FIRST, name))
+    a, c = (next(x["sk"] for x in crew.all("CASE") if name in x["title"]) for name in ("-a-", "-c-"))
+    assert cases.join(c, a, "storm")
+    expect_still_busy(aws)
+    dr.handler(at(LATER, "symptom-c-disk"))
+    assert cases.get(a)["disk"]["result"] == "grown" and cases.get(c)["disk"]["result"] == "not-grown"
+    assert [case_id for case_id, note in disk_notes(crew) if note["kind"] == dr.notes.NEEDS_YOU] == [c]
+
+
+@pytest.mark.parametrize("group_tag,grown", [("orders-service", False), ("", True)])
+def test_look_and_tell_only_also_holds_when_only_the_scaling_group_names_the_project(aws, sent, crew, monkeypatch, group_tag, grown):
+    crew.items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": "look"}
+    tagging, scaling = (boto3.client(n, region_name="eu-north-1") for n in ("resourcegroupstaggingapi", "autoscaling"))
+    monkeypatch.setattr(dr.projects, "_CLIENTS", {"resourcegroupstaggingapi": tagging, "autoscaling": scaling})
+    with Stubber(tagging) as tags, Stubber(scaling) as groups:
+        tags.add_response("get_resources", {"ResourceTagMappingList": []})
+        groups.add_response("describe_tags", {"Tags": [{"Key": "devops-agent-repo", "Value": group_tag}]})
+        expect_up_to_decision(aws)
+        if grown:
+            expect_growing(aws)
+        result = dr.handler(at(FIRST, AutoScalingGroupName="orders-asg"))  # the stubber fails the test on a snapshot
+        groups.assert_no_pending_responses()
+    assert result["action"] == ("grown" if grown else "notified") and ("look and tell only" in result.get("reason", "")) is not grown
+
+
+def test_an_unreadable_scaling_group_does_not_stop_the_disk_fix(aws, sent, crew, monkeypatch):
+    def broken(alarm):
+        raise dr.ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetResources")
+    monkeypatch.setattr(dr.projects, "decide_alarm", broken)
+    expect_up_to_decision(aws)
+    expect_growing(aws)
+    assert dr.handler(at(FIRST, AutoScalingGroupName="orders-asg"))["action"] == "grown"
+
+
+@pytest.mark.parametrize("on", ["volume", "server"])
+def test_a_space_after_the_project_name_does_not_hide_the_project(aws, sent, crew, on):
+    crew.items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": "look"}
+    tag = {"devops-agent-repo": "orders-service "}
+    expect_up_to_decision(aws, vol_tags={**TAGGED, **(tag if on == "volume" else {})}, owner_tags=tag if on == "server" else None)
+    assert "look and tell only" in dr.handler(at(FIRST))["reason"]
+
+
+def test_a_crew_table_that_hangs_costs_seconds(crew, monkeypatch):
+    dr.open_case(at(FIRST))
+    assert cases.db() is crew  # a table that is there already stays
+    cases.use(None)
+    monkeypatch.setattr(cases, "route_of", lambda arn: {"decision": {"ignore": True}})
+    dr.open_case(at(FIRST))
+    config = cases.db().client.meta.config
+    assert config.connect_timeout + config.read_timeout <= 5 and config.retries["total_max_attempts"] <= 3
+
+
+def test_no_snapshot_is_bought_when_there_is_no_time_left_to_resize(aws, sent):
+    expect_up_to_decision(aws)
+    remaining = iter([800_000] + [300_000] * 10)  # the report took long; the stubber fails the test on a snapshot
+    result = dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW, dr.Clock(lambda: next(remaining)))
+    assert result["action"] == "notified" and "not enough time" in result["reason"] and "Nothing was changed" in sent[0][2]
+
+
+@pytest.mark.parametrize("how", ["not grown", "grown", "only the file system"])
+@pytest.mark.parametrize("crew_url", [None, "", "https://crew.example.com/"])
+def test_the_email_promises_an_investigation_only_without_the_crew_room(aws, sent, db, monkeypatch, how, crew_url):  # noqa: F811
+    if crew_url is not None:
+        monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
+        monkeypatch.setenv("CREW_URL", crew_url)
+    if how == "only the file system":
+        expect_instance(aws)
+        expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
+        expect_volume(aws, 150)
+        expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
+    else:
+        expect_up_to_decision(aws, vol_tags=TAGGED if how == "grown" else {})
+        if how == "grown":
+            expect_growing(aws)
+    run()
+    ((_, _, body),) = sent
+    assert ("The AWS DevOps Agent investigation for this alarm looks into" in body) is (crew_url is None)
+    assert ("The crew room shows whether an investigation looks into the cause" in body) is (crew_url is not None)
+    assert ("cause: https://crew.example.com/" in body) is bool(crew_url)
+    assert ("Check why the disk filled up." in body) is (how != "not grown")

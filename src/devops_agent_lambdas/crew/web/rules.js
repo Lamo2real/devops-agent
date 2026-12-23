@@ -255,9 +255,10 @@ export function playbookBody(p) {
 export function ownerNews(repo, channel, agentSlack, agentName) {
   const saved = channel
     ? `Saved. Updates about ${repo} will go to your Slack channel.`
-    : `Saved. No one is notified about ${repo} any more.`;
+    : `Saved. Updates about ${repo} no longer go to Slack.`;
   const agentNews = channel
     ? { linked: `${agentName} posts there too.`,
+        waiting: `${agentName} posts there too once somebody presses Authorize on the message from AWS in that channel.`,
         later: `${agentName} starts posting there after you next press Save changes on ${agentName}.`,
         failed: `${agentName} couldn't be moved to that channel just now. Press Save again to try once more.`,
         unavailable: `${agentName} can't post there itself until your admin finishes setting up Slack for agents.` }
@@ -269,7 +270,9 @@ export function ownerNews(repo, channel, agentSlack, agentName) {
 // The started agent on a project that does not post in the project's channel yet.
 export function slackGap(repo, agent) {
   if (!repo.slackChannel || !agent?.agentSpaceId || agent.slackChannel === repo.slackChannel) return "";
-  return `${agent.name} doesn't post in this channel yet. Messages from the Crew Room still arrive. `
+  const start = `${agent.name} doesn't post in this channel yet. Messages from the Crew Room still arrive. `;
+  if (agent.slackStatus === "pending-confirmation") return `${start}Press Authorize on the message from AWS in that channel.`;
+  return start
     + `Press Save changes on ${agent.name}; if it still doesn't post, ask your admin to finish setting up Slack for agents.`;
 }
 
@@ -297,6 +300,8 @@ export function lastDelivery(last, now = Date.now()) {
   if (!last) return { tone: "quiet", text: "Not connected yet. GitHub hasn't sent anything here." };
   const { alert } = last;
   if (!alert) return { tone: "good", text: `Connected. GitHub last checked in ${ago(last.at, now)}. No failed runs so far.` };
+  const kept = { paused: "The agent is paused, so it was not started.", "daily-limit": "The limit of investigations for that day was reached, so it was not started." }[alert.why];
+  if (kept) return { tone: "bad", text: `Last alert: ${ago(alert.at, now)}, from ${alert.repo}. ${kept} GitHub shows it as failed and can send it again.` };
   return alert.forwarded
     ? { tone: "good", text: `Last alert: ${ago(alert.at, now)}, forwarded to ${alert.agent}.` }
     : { tone: "bad", text: `Last alert: ${ago(alert.at, now)}, from ${alert.repo}. It couldn't be passed to ${alert.agent}, so GitHub shows it as failed and can send it again.` };
@@ -334,4 +339,196 @@ export function meters(usage) {
 export function resetWords(periodEnd, now = new Date()) {
   const end = periodEnd ? new Date(periodEnd) : new Date(now.getFullYear(), now.getMonth() + 1, 1);
   return Number.isNaN(end.getTime()) ? "" : `Resets ${new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(end)}`;
+}
+
+// ------------------------------------------------------------------ times
+
+// Milliseconds from what the server sends: seconds, milliseconds, or a date in text. 0 = no time.
+export function ms(at) {
+  if (!at) return 0;
+  if (typeof at === "number") return at < 1e11 ? at * 1000 : at;
+  const time = Date.parse(String(at).replace(/([+-]\d\d)(\d\d)$/, "$1:$2")); // CloudWatch writes +0000
+  return Number.isNaN(time) ? 0 : time;
+}
+
+// "14 min", "2 h 5 min", "3 days".
+export function howLong(minutes) {
+  const n = Math.round(minutes);
+  if (n < 1) return "under a minute";
+  if (n < 60) return `${n} min`;
+  if (n < 24 * 60) return `${Math.floor(n / 60)} h${n % 60 ? ` ${n % 60} min` : ""}`;
+  const days = Math.round(n / (24 * 60));
+  return days === 1 ? "1 day" : `${days} days`;
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// ------------------------------------------------------------------ cases
+
+// The filters of the Cases screen; the server knows them by the same names.
+export const CASE_FILTERS = [["all", "All"], ["waiting", "Waiting for you"], ["working", "Working on it"], ["done", "Finished"]];
+
+// The four states people see, as the server words them, and how each is drawn.
+const LOOKS = {
+  "Waiting for you": { tone: "waiting", eyes: "square", motion: "idle wave" },
+  "Working on it": { tone: "working", eyes: "happy", motion: "walk" },
+  Fixed: { tone: "fixed", eyes: "happy", motion: "idle" },
+  Closed: { tone: "closed", eyes: "hollow", motion: "" },
+};
+export const lookOf = (shown) => LOOKS[shown] || LOOKS["Working on it"];
+
+// The bar over the last 30 days: how many cases ended or stand in each state, without empty parts.
+export function summaryParts(sum) {
+  return [["fixed", "Fixed"], ["waiting", "Waiting for you"], ["working", "Working on it"], ["closed", "Closed"]]
+    .map(([key, label]) => ({ key, label, count: sum[key] || 0, share: sum.total ? (100 * (sum[key] || 0)) / sum.total : 0 }));
+}
+
+// The order of the lists: the newest id first, and every id is before this one.
+const NEWEST = "~";
+
+// A list with one more answer of the server in it. `got` has every row below `from` down to its own
+// `next`; the rows outside that stretch stay. '' as next: there is nothing older.
+export function withPage(have, got, from = NEWEST) {
+  const fresh = from === NEWEST && got.rows.length && !got.rows.some((x) => have?.rows.some((y) => y.id === x.id));
+  if (!have || fresh) return got; // so much is new that rows between the two would be missing
+  return {
+    rows: [...have.rows.filter((x) => x.id >= from), ...got.rows, ...have.rows.filter((x) => got.next && x.id < got.next)],
+    next: have.next < got.next ? have.next : got.next,
+  };
+}
+
+// The filter a case is under, by what people see of it.
+export const inFilter = (show, shown) => show === "all" || (show === "done" ? ["Fixed", "Closed"].includes(shown) : CASE_FILTERS.some(([id, label]) => id === show && label === shown));
+
+// What a person can press on a case. A joined case is handled through the case it follows.
+export function caseActions(c, paused = false, me = "") {
+  const joined = c.state === "JOINED";
+  const waits = c.state === "HANDED_OVER";
+  const ended = ["HANDED_OVER", "FIXED", "SETTLED", "IGNORED"].includes(joined ? c.outcome : c.state);
+  return { take: waits && !c.takenBy, over: waits && Boolean(c.takenBy) && c.takenBy !== me, done: waits, again: ended, againBlocked: ended && paused ? "The agent is paused, so nothing is investigated now." : "" };
+}
+
+// The project somebody chose for the alarm after its case was handed over without one.
+export const placedSince = (c) => (c.state === "HANDED_OVER" && c.decidedRepo) || "";
+
+// Why a case is where it is, in one sentence. Open cases have no reason of their own yet.
+const OPEN_WORDS = { NEW: "The agent starts in a moment.", INVESTIGATING: "The agent is finding out what is wrong.",
+  PR_OPEN: "A fix is ready. Review it and merge it.", MERGED: "The fix is merged. Now the alarm has to calm down." };
+export const whyOf = (c) => (placedSince(c) ? `It belongs to ${placedSince(c)} now. Press Investigate again to have it looked at.` : "") || c.reasonText || (c.state === "PR_OPEN" && c.autoMerge ? "A fix is ready. It is merged when your checks pass." : OPEN_WORDS[c.state] || "");
+
+// The case misses a project, which is chosen on the Alarms screen.
+export const wantsProject = (c) => c.source === "alarm" && c.state === "HANDED_OVER" && !c.decidedRepo
+  && ["no-project", "conflict", "not-on-board"].includes(c.reason);
+
+// Where the missing project of a case is chosen. "" = it has one, or it has to be added first.
+export const placeToChoose = (c) => (wantsProject(c) ? "#alarms"
+  : c.source === "ticket" && c.state === "HANDED_OVER" && ["no-project", "conflict"].includes(c.reason) ? "#setup/servicenow" : "");
+
+// Quiet facts on the line of a case.
+export function caseMarks(c, me = "") {
+  return [
+    c.firedCount > 1 ? { text: `Went off ${c.firedCount} times` } : null,
+    c.state === "HANDED_OVER" && c.takenBy ? { text: c.takenBy === me ? "You have it" : `${c.takenBy} has it` } : null,
+    c.delivery === "failed" ? { text: "Nobody was reached", bad: true } : null,
+  ].filter(Boolean);
+}
+
+// Only https addresses become links.
+export const safeLinks = (links) => (links || []).filter(([, url]) => /^https:\/\/[^\s<>"]+$/.test(url));
+
+// ------------------------------------------------------------------ alarms
+
+// Alarms that need a project: those that went off, and those only the last check found.
+export function needsProject(data) {
+  const known = new Set([...data.needsProject, ...data.ignored, ...data.decided].map((a) => a.arn));
+  return [...data.needsProject, ...(data.lastCheck?.unplaced || []).filter((a) => !known.has(a.arn))];
+}
+
+export function checkWords(check) {
+  if (!check?.state) return { tone: "quiet", text: "Your alarms have not been checked yet." };
+  if (check.state === "running") return { tone: "busy", text: "Checking your alarms. This can take a few minutes." };
+  if (check.state === "failed") return { tone: "bad", text: "The last check did not finish. Try again." };
+  if (!check.total) return { tone: "quiet", text: "There are no alarms in this account and Region yet." };
+  return { tone: check.placed === check.total ? "good" : "quiet", text: `${check.placed} of ${plural(check.total, "alarm")} ${check.total === 1 ? "has" : "have"} a project.` };
+}
+
+// The projects to choose from, the likely ones first.
+export function projectChoices(repos, candidates = []) {
+  const likely = candidates.filter((name) => repos.includes(name));
+  return { likely, others: repos.filter((name) => !likely.includes(name)) };
+}
+
+// ------------------------------------------------------- what an agent may do here
+
+export const POLICIES = [
+  ["look", "Look and tell only", "Finds out what is wrong and tells your team. Nothing is changed, also not a full disk."],
+  ["suggest", "Suggest a fix", "Opens a pull request when a safe fix is known. A person merges it."],
+  ["auto", "Fix by itself after your checks pass", "Merges a safe fix when your checks pass. Fixes that start from a ticket always wait for a person."],
+];
+const ORDER = POLICIES.map(([id]) => id);
+export const policyTitle = (id) => POLICIES[Math.max(0, ORDER.indexOf(id))][1];
+export const policyAllowed = (id, ceiling) => ORDER.indexOf(id) <= ORDER.indexOf(ceiling);
+// No choice, or one above what the admin allows, means what the admin allows.
+export const policyNow = (policy, ceiling) => (policy && policyAllowed(policy, ceiling) ? policy : ceiling);
+
+// ------------------------------------------------------------- who hears about it
+
+export const KINDS = { slack: "Slack", teams: "Microsoft Teams", email: "e-mail" };
+
+export const channelsOf = (row) => row.channels || (row.slackChannel ? [{ kind: "slack", label: row.slackChannel, confirmedAt: 0 }] : []);
+export const channelOf = (row, kind) => channelsOf(row).find((c) => c.kind === kind) || null;
+
+export function channelLine(repo) {
+  const have = channelsOf(repo);
+  if (!have.length) return { missing: true, text: "No channel chosen" };
+  const untested = have.filter((c) => !c.confirmedAt);
+  return { missing: false, text: `${have.map((c) => (c.kind === "teams" ? "Teams" : KINDS[c.kind])).join(" and ")}${untested.length ? ", not confirmed" : ""}` };
+}
+
+// Only what was changed is sent; an emptied Slack channel takes its person along.
+export function channelEdits(saved, typed) {
+  const out = {};
+  const channel = typed.slackChannel.trim(), mention = typed.slackMention.trim();
+  if (channel !== saved.slackChannel) out.slackChannel = channel;
+  if (!channel && saved.slackMention) out.slackMention = "";
+  else if (channel && mention !== saved.slackMention) out.slackMention = mention;
+  if (typed.teamsUrl.trim()) Object.assign(out, { teamsUrl: typed.teamsUrl.trim(), teamsLabel: typed.teamsLabel.trim() || "Teams channel" });
+  return out;
+}
+
+// ------------------------------------------------------------------ ServiceNow
+
+export const PRIORITIES = [[1, "Critical only"], [2, "Critical and high"], [3, "Critical, high and moderate"], [4, "All but planning"], [5, "All tickets"]];
+
+// The mapping with this group, service or item sent to a project; no project takes it out.
+export function withRoute(routes, kind, item, repo) {
+  const rest = routes.filter((r) => !(r.kind === kind && r.sysId === item.sysId));
+  return repo ? [...rest, { kind, sysId: item.sysId, name: item.name, repo }] : rest;
+}
+export const routeFor = (routes, kind, sysId) => routes.find((r) => r.kind === kind && r.sysId === sysId)?.repo || "";
+
+// ------------------------------------------------------------------ history
+
+const FIELDS = { slackChannel: "Slack channel", slackMention: "Person to tag", teamsLabel: "Teams channel", policy: "What the agent may do",
+  alwaysEmail: "Always e-mail", repo: "Project", minPriority: "Lowest priority", groups: "Ticket groups", routes: "Which project",
+  instanceUrl: "Address", channelsConfirmedAt: "Messages arrive", emailConfirmedAt: "E-mail arrives", ignore: "Not ours" };
+const HIDDEN = ["by", "at", "on", "state", "enabledAt"]; // said by the line itself, or only for our code
+
+function sayValue(field, v) {
+  if (v === null || v === undefined || v === "" || v === 0) return "nothing";
+  if (v === true || v === false) return v ? "yes" : "no";
+  if (field === "policy") return policyTitle(v);
+  if (/At$/.test(field)) return typeof v === "object" ? Object.entries(v).filter(([, at]) => at).map(([kind]) => KINDS[kind] || kind).join(", ") || "nothing" : "yes";
+  if (Array.isArray(v)) return v.map((x) => (x?.repo ? `${x.name} to ${x.repo}` : x?.name || String(x))).join(", ") || "nothing";
+  return typeof v === "object" ? JSON.stringify(v) : String(v);
+}
+
+function parsed(text) { try { const v = JSON.parse(text); return v && typeof v === "object" && !Array.isArray(v) ? v : null; } catch { return null; } }
+
+// What changed in one line of the history: [what, before, after].
+export function historyChanges(line) {
+  const old = parsed(line.old), now = parsed(line.new);
+  if (!old && !now) return line.old || line.new ? [["", line.old || "nothing", line.new || "nothing"]] : [];
+  return [...new Set([...Object.keys(old || {}), ...Object.keys(now || {})])].filter((k) => !HIDDEN.includes(k))
+    .map((k) => [FIELDS[k] || k, sayValue(k, old?.[k]), sayValue(k, now?.[k])]).filter(([, a, b]) => a !== b);
 }

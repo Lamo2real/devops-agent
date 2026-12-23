@@ -14,8 +14,6 @@
 
 locals {
   disk_count = var.disk_remediation_enabled ? 1 : 0
-  # The crew board: the owners' Slack channels, and the disk's real size for the code fixes.
-  disk_crew = local.slack_count == 1 || var.code_fixes_enabled
   owner_contacts = {
     for entry in var.owner_contacts : entry => {
       owner = split("=", entry)[0]
@@ -217,37 +215,38 @@ data "aws_iam_policy_document" "disk" {
     actions   = ["sns:Publish"]
     resources = [aws_sns_topic.alerts.arn]
   }
-  # The repository's owner channel in Slack, found on the crew board.
+  # Crew room on: the result goes into the alarm's case, and the desk tells people.
   dynamic "statement" {
-    for_each = local.slack_count == 1 ? [1] : []
+    for_each = var.crew_enabled ? [1] : []
     content {
-      sid       = "TellTheOwnerInSlack"
-      actions   = ["sns:Publish"]
-      resources = [local.slack_topic_glob]
+      sid       = "Cases"
+      actions   = local.case_table_actions
+      resources = [aws_dynamodb_table.crew[0].arn]
     }
   }
   dynamic "statement" {
-    for_each = local.disk_crew ? [1] : []
+    for_each = var.crew_enabled ? [1] : []
+    content {
+      sid       = "WakeTheDesk"
+      actions   = ["lambda:InvokeFunction"]
+      resources = [local.desk_arn]
+    }
+  }
+  dynamic "statement" {
+    for_each = var.crew_enabled ? [1] : []
     content {
       sid       = "FindTheProject"
       actions   = ["cloudwatch:ListTagsForResource"]
       resources = ["arn:${local.partition}:cloudwatch:${var.aws_region}:${local.account_id}:alarm:*"]
     }
   }
+  # A project set to "Look and tell only" can be named by the tag of the server's Auto Scaling group.
   dynamic "statement" {
-    for_each = local.disk_crew ? [1] : []
+    for_each = var.crew_enabled ? [1] : []
     content {
-      sid       = "FindTheOwner"
-      actions   = ["dynamodb:GetItem"]
-      resources = [aws_dynamodb_table.crew[0].arn]
-    }
-  }
-  dynamic "statement" {
-    for_each = var.code_fixes_enabled ? [1] : []
-    content {
-      sid       = "RememberTheDiskSize"
-      actions   = ["dynamodb:UpdateItem"]
-      resources = [aws_dynamodb_table.crew[0].arn]
+      sid       = "FindWhatItWatches"
+      actions   = ["tag:GetResources", "autoscaling:DescribeTags"]
+      resources = ["*"]
     }
   }
   statement {
@@ -284,7 +283,7 @@ resource "aws_lambda_function" "disk" {
   memory_size      = 256
 
   environment {
-    variables = {
+    variables = merge({
       OWNERS_TOPIC_ARN     = aws_sns_topic.owners[0].arn
       DISK_REPORT_DOCUMENT = aws_ssm_document.disk_report[0].name
       DISK_GROW_DOCUMENT   = aws_ssm_document.disk_grow[0].name
@@ -294,10 +293,10 @@ resource "aws_lambda_function" "disk" {
       NAME_PREFIX          = local.name_prefix
       ACCOUNT_ID           = local.account_id
       PROJECT_TAG_KEY      = var.project_tag_key
-      CREW_TABLE_NAME      = local.disk_crew ? aws_dynamodb_table.crew[0].name : ""
+      CREW_TABLE_NAME      = var.crew_enabled ? aws_dynamodb_table.crew[0].name : ""
       CODE_FIXES_ENABLED   = tostring(var.code_fixes_enabled)
       LOG_LEVEL            = "INFO"
-    }
+    }, local.case_env, var.crew_enabled ? { DEDUP_WINDOW_MINUTES = tostring(var.dedup_window_minutes), CREW_URL = local.crew_url } : {})
   }
 
   depends_on = [aws_iam_role_policy.disk, aws_cloudwatch_log_group.disk]

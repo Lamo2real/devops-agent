@@ -32,8 +32,8 @@ else
   warn "cannot list Agent Spaces; skipping the crew room check (CREW_ENABLED is off)"
 fi
 
-# Webhook secrets the crew room made for failed GitHub Actions runs: <prefix>-crew-*,
-# tag devops-agent-crew=<prefix> (one per agent and one GitHub signs its deliveries with).
+# Secrets the crew room made: <prefix>-crew-*, tag devops-agent-crew=<prefix>. Webhooks for
+# failed GitHub Actions runs, Teams links (-teams-*) and the ServiceNow sign-in (-servicenow).
 CREW_SECRETS=()
 if secrets=$(aws secretsmanager list-secrets --region "$REGION" --filters Key=name,Values="$PREFIX-crew-" \
     --query "SecretList[].[Name, Tags[?Key=='devops-agent-crew'].Value | [0]]" --output text); then
@@ -41,9 +41,9 @@ if secrets=$(aws secretsmanager list-secrets --region "$REGION" --filters Key=na
     [[ -n "$name" && "$tag" == "$PREFIX" ]] && CREW_SECRETS+=("$name")
   done <<< "$secrets"
 elif [[ "$(cfg CREW_ENABLED)" == "true" ]]; then
-  die "cannot list secrets (check permissions); the crew room's webhook secrets would be left behind"
+  die "cannot list secrets (check permissions); the crew room's secrets would be left behind"
 else
-  warn "cannot list secrets; skipping the crew room's webhook secrets (CREW_ENABLED is off)"
+  warn "cannot list secrets; skipping the crew room's secrets (CREW_ENABLED is off)"
 fi
 
 # Slack owner channels set up in the crew room are an SNS topic <prefix>-slack-<channel>
@@ -87,7 +87,7 @@ if (( ${#CREW_SPACES[@]} )); then
   warn "the crew room's ${#CREW_SPACES[@]} agent(s) are deleted too: ${CREW_SPACES[*]}"
 fi
 if (( ${#CREW_SECRETS[@]} )); then
-  warn "the crew room's ${#CREW_SECRETS[@]} webhook secret(s) are deleted too: ${CREW_SECRETS[*]}"
+  warn "the crew room's ${#CREW_SECRETS[@]} secret(s) are deleted too: ${CREW_SECRETS[*]}"
 fi
 if (( ${#SLACK_CONFIGS[@]} + ${#SLACK_TOPICS[@]} )); then
   warn "the crew room's Slack set-up is deleted too: ${#SLACK_CONFIGS[@]} Amazon Q channel configuration(s) and ${#SLACK_TOPICS[@]} topic(s)"

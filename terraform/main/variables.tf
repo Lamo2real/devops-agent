@@ -140,7 +140,7 @@ variable "alarm_name_prefixes" {
 
 variable "dedup_window_minutes" {
   type        = number
-  description = "Skip a new investigation while one for the same alarm, started within this window, is open."
+  description = "Skip a new investigation while one for the same alarm, started within this window, is open. With the crew room on, also after it ended, unless it was fixed."
   default     = 60
 }
 
@@ -302,6 +302,30 @@ variable "slack_team_id" {
   }
 }
 
+variable "max_investigations_per_day" {
+  type        = number
+  default     = 20
+  description = "With the crew room on: at most this many investigations a day (UTC), tickets at most half of them. Above it a person gets the alarm or ticket."
+  validation {
+    condition     = var.max_investigations_per_day >= 1 && var.max_investigations_per_day <= 500 && floor(var.max_investigations_per_day) == var.max_investigations_per_day
+    error_message = "max_investigations_per_day: a whole number between 1 and 500."
+  }
+}
+
+variable "servicenow_mode" {
+  type        = string
+  default     = "off"
+  description = "ServiceNow tickets: off, read (investigate them, never write to ServiceNow) or notes (also add work notes). Needs the crew room."
+  validation {
+    condition     = contains(["off", "read", "notes"], var.servicenow_mode)
+    error_message = "servicenow_mode must be off, read or notes."
+  }
+  validation {
+    condition     = var.servicenow_mode == "off" || var.crew_enabled
+    error_message = "servicenow_mode needs crew_enabled = true."
+  }
+}
+
 # --- Code fixes -------------------------------------------------------------------------
 
 variable "code_fixes_enabled" {
@@ -375,7 +399,7 @@ variable "owner_contacts" {
 variable "project_tag_key" {
   type        = string
   default     = "devops-agent-repo"
-  description = "Tag that says which repository (project) an AWS resource or alarm belongs to. With the crew room on, an alarm reaches only the agent on that repository; untagged alarms are ignored."
+  description = "Tag that says which repository (project) an AWS resource or alarm belongs to. With the crew room on, an alarm goes to the agent on that repository, and a person is told about one without it."
   validation {
     condition     = can(regex("^[A-Za-z0-9_.:/=+@-]{1,128}$", var.project_tag_key))
     error_message = "project_tag_key: a valid AWS tag key."

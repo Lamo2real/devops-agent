@@ -14,6 +14,12 @@ locals {
   cdn_caching_disabled      = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # Managed-CachingDisabled
   cdn_all_viewer_minus_host = "b689b0a8-53d0-40ab-baf2-68738e2966ac" # Managed-AllViewerExceptHostHeader
   crew_url_host             = var.crew_enabled ? trimsuffix(trimprefix(aws_lambda_function_url.crew[0].function_url, "https://"), "/") : ""
+
+  # The address people use, ending in /. The Lambdas that send messages get it as CREW_URL.
+  # The crew Lambda itself cannot: its address exists only after it does.
+  crew_url = !var.crew_enabled ? "" : (local.crew_cdn_count == 1
+    ? "https://${aws_cloudfront_distribution.crew[0].domain_name}/"
+  : aws_lambda_function_url.crew[0].function_url)
 }
 
 resource "aws_cloudfront_distribution" "crew" {

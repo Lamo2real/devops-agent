@@ -2,16 +2,26 @@
 """Run the crew room locally with a simulated AWS DevOps Agent and GitHub.
 
     make crew-dev                      # http://localhost:8787
-    CREW_DEV_PRIVATE=0 make crew-dev   # as without code fixes: GitHub shows public projects only
+    CREW_DEV_EMPTY=1 make crew-dev     # a new crew room: no projects, agents or cases (tests/browser)
+    CREW_DEV_PRIVATE=0 make crew-dev   # GitHub shows public projects only
 
 Nothing here touches AWS or needs credentials: the real Lambda handler runs
 against in-memory fakes, and sign-in is skipped. Use it to demo the app, to
 develop the UI, and in the unit tests (tests/test_crew.py imports the fakes).
+
+It starts with sample projects, and cases in every state (scripts/crew_samples.py). Only here:
+
+    POST /api/dev/alarm  {"ends"?: "fixed" | "pr" | "hand-over" | "no-project"}
+    POST /api/dev/ticket {"ends"?: "merged" | "hand-over" | "no-project"}
+                                a test alarm or ticket that goes through its life in seconds;
+                                without "ends", each press shows the next ending
+    GET  /api/dev/messages      what Slack, Teams, e-mail and the tickets got, newest first
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import itertools
 import json
 import os
@@ -20,13 +30,14 @@ import datetime
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from botocore.exceptions import ClientError
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests"), str(ROOT / "scripts")]
 
 DEV_ENV = {
     "AWS_REGION": "eu-north-1",
@@ -49,14 +60,18 @@ DEV_ENV = {
     "GITHUB_SECRET_ARN": "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-pilot-github-fixer",
     "CODE_FIXES": "false",
     "DISK_REMEDIATION": "true",
+    "SERVICENOW_MODE": "notes",
+    "ALERT_EMAILS_SET": "true",
+    "DESK_FUNCTION_NAME": "",  # nothing to wake: main() looks for jobs all the time
 }
 
 
 class FakeStore:
-    """Same interface as crew.store.Store, kept in memory."""
+    """Same interface as crew.store.Store, kept in memory: the rows of a MemoryDb, so that projects
+    and cases are in one table, as in AWS."""
 
-    def __init__(self) -> None:
-        self.items: dict[tuple[str, str], dict[str, Any]] = {}
+    def __init__(self, db: Any = None) -> None:
+        self.items: dict[tuple[str, str], dict[str, Any]] = db.items if db else {}
 
     def list(self, pk: str, after: str | None = None, limit: int | None = None,
              since: str | None = None, newest_first: bool = False) -> list[dict[str, Any]]:
@@ -138,6 +153,7 @@ class FakeDevOpsAgent:
         self.tokens: dict[Any, str] = {}
         self.assets: dict[str, dict[str, Any]] = {}
         self.slack_registered = True
+        self.slack_status = "valid"              # what AWS says about an agent's Slack link
         self.slack_channels: list[str] = []      # channels set up for owner messages
         self.slack_messages: list[tuple[str, dict[str, Any]]] = []  # (channel, message) sent
         self.ended_chats: set[str] = set()       # conversations AWS has expired
@@ -161,12 +177,17 @@ class FakeDevOpsAgent:
 
     def enable_operator_app(self, **kw: Any) -> dict[str, Any]:
         self._call("enable_operator_app", kw)
-        return {}
+        return {"agentSpaceId": kw["agentSpaceId"], "operatorAppUrl": f"https://{kw['agentSpaceId']}.aidevops.example"}
+
+    def get_operator_app(self, **kw: Any) -> dict[str, Any]:
+        self._call("get_operator_app", kw)
+        return {"operatorAppUrl": f"https://{kw['agentSpaceId']}.aidevops.example"}
 
     def associate_service(self, **kw: Any) -> dict[str, Any]:
         self._call("associate_service", kw)
         assoc = {"associationId": f"assoc-{next(self.ids)}", "serviceId": kw["serviceId"],
-                 "configuration": kw["configuration"], "agentSpaceId": kw["agentSpaceId"]}
+                 "configuration": kw["configuration"], "agentSpaceId": kw["agentSpaceId"],
+                 "status": self.slack_status if kw["serviceId"] == "svc-slack" else "valid"}
         if kw["serviceId"] == "event_channel" and any(
                 a["serviceId"] == "event_channel" and a["agentSpaceId"] == kw["agentSpaceId"] for a in self.associations):
             raise ClientError({"Error": {"Code": "ConflictException", "Message": "event_channel already registered"}},
@@ -192,7 +213,11 @@ class FakeDevOpsAgent:
 
     def update_association(self, **kw: Any) -> dict[str, Any]:
         self._call("update_association", kw)
-        return {"association": {"associationId": kw["associationId"]}}
+        return {"association": {"associationId": kw["associationId"], "status": self.slack_status}}
+
+    def get_association(self, **kw: Any) -> dict[str, Any]:
+        self._call("get_association", kw)
+        return {"association": {"associationId": kw["associationId"], "status": self.slack_status}}
 
     def disassociate_service(self, **kw: Any) -> dict[str, Any]:
         self._call("disassociate_service", kw)
@@ -362,15 +387,86 @@ def fake_github(method: str, url: str, token: str = "", body: Any = None) -> Any
     raise GitHubError("not found on GitHub", 404)
 
 
+class FakeTeams:
+    """teams.py as the crew room uses it. The links it knows are the ones Teams makes today."""
+
+    def __init__(self) -> None:
+        self.posts: list[tuple[str, dict[str, Any]]] = []  # (link, card)
+        self.error: Exception | None = None
+
+    def check_url(self, url: str) -> str:
+        parts = urlsplit(url)
+        if parts.scheme == "https" and (parts.hostname or "").endswith(".api.powerplatform.com"):
+            return ""
+        return f"This is not a link from a Teams workflow: {parts.hostname or 'no address'}."
+
+    def secret_name(self, prefix: str, key: str) -> str:
+        return f"{prefix}-crew-teams-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
+
+    def card(self, note: dict[str, Any], case: dict[str, Any]) -> dict[str, Any]:
+        return {"headline": note["headline"], "happened": note["happened"]}
+
+    def post(self, url: str, card: dict[str, Any]) -> None:
+        if self.error:
+            raise self.error
+        self.posts.append((url, card))
+
+
+class ServiceNowError(Exception):
+    def __init__(self, plain: str) -> None:
+        super().__init__(plain)
+        self.plain = plain
+
+
+class FakeServiceNowModule:
+    """servicenow.py as the crew room uses it, with a few groups and services to choose from."""
+
+    ServiceNowError = ServiceNowError
+    GROUPS = [("a1" * 16, "Web shop operations"), ("b2" * 16, "Platform team"), ("c3" * 16, "Service desk")]
+    CHOICES = {"service": [("d4" * 16, "Web shop"), ("e5" * 16, "Leaderboard")], "ci": [("f6" * 16, "web-storefront-prod")]}
+
+    def __init__(self) -> None:
+        self.error = ""
+        self.checks: list[tuple[str, bool]] = []
+
+    def secret_name(self, prefix: str) -> str:
+        return f"{prefix}-crew-servicenow"
+
+    def _find(self, items: list[tuple[str, str]], text: str) -> list[dict[str, str]]:
+        if self.error:
+            raise ServiceNowError(self.error)
+        return [{"sysId": i, "name": n} for i, n in items if text.lower() in n.lower()]
+
+    def Client(self, secret: dict[str, str]) -> Any:  # noqa: N802 - the name in servicenow.py
+        return SimpleNamespace(groups=lambda text: self._find(self.GROUPS, text),
+                               choices=lambda kind, text: self._find(self.CHOICES[kind], text))
+
+    def check(self, sys_id: str = "", write_test: bool = False) -> list[dict[str, Any]]:
+        self.checks.append((sys_id, write_test))
+        steps = [{"step": "sign-in", "ok": True, "plain": "ServiceNow accepts our sign-in."}]
+        if sys_id:
+            steps.append({"step": "ticket", "ok": True, "plain": "We can read this ticket."})
+        if write_test:
+            steps.append({"step": "note", "ok": False, "plain": "ServiceNow did not add the note. Check that our user may write work notes."})
+        return steps
+
+
 def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     """Point the real handler at the fakes. Returns the dependency dict. With
     private_visible the code-fix secret holds a token, so private projects show."""
     os.environ.update(DEV_ENV)
-    from devops_agent_lambdas.crew import app
+    from crew_samples import decide_alarm, sample_alarms
+    from devops_agent_lambdas import cases
+    from devops_agent_lambdas.crew import app, desk_routes
     from devops_agent_lambdas.crew.agents import Crew
     from devops_agent_lambdas.crew.skills import available_skills
+    from memory_db import MemoryDb
 
-    store = FakeStore()
+    db = MemoryDb()
+    cases.use(db)
+    desk_routes.forget_numbers()
+    teams, servicenow = FakeTeams(), FakeServiceNowModule()
+    store = FakeStore(db)
     devops = FakeDevOpsAgent(delay=delay)
     secrets = FakeSecretsManager()
     if private_visible:  # the code-fix secret holds a token
@@ -386,11 +482,16 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
         "get_user": lambda token: {"Username": "dev", "UserAttributes": [
             {"Name": "email", "Value": "operator@example.com"}, {"Name": "email_verified", "Value": "true"}]},
         "check_signature": lambda *args: True,  # the dev token is unsigned
-        "invoke": lambda payload: app.chat_task(payload),
+        "invoke": lambda payload: app.handler(payload),
         "github_call": fake_github,
         "slack_setup": devops.slack_channels.append,
         "slack_publish": lambda channel, body: devops.slack_messages.append((channel, body)),
         "skills": available_skills,
+        "alarms": sample_alarms,
+        "read_alarms": lambda arns: [a for a in sample_alarms() if a["arn"] in arns],
+        "decide_alarm": decide_alarm,
+        "teams": lambda: teams,
+        "servicenow": lambda: servicenow,
         "now_ms": lambda: int(time.time() * 1000),
     })
     return app._DEPS
@@ -415,14 +516,54 @@ def dev_token() -> str:
     return f"e30.{body}.dev"
 
 
+def pretend_servicenow(deps: dict[str, Any]) -> None:
+    """The real servicenow.py against the pretend instance of its tests, already signed in."""
+    import functools
+
+    from devops_agent_lambdas import cases, servicenow
+    from fake_servicenow import FakeServiceNow
+
+    snow = FakeServiceNow()
+    group = snow.add_group("Web shop operations")
+    snow.add_group("Platform team")
+    snow.add_service("Web shop")
+    snow.add_ci("web-storefront-prod")
+    snow.add_ticket(group, "Checkout is slow for some customers", description="Since this morning.", priority="2")
+    servicenow.Client = functools.partial(servicenow.Client, request=snow.request)
+    servicenow._SECRETS[:] = [deps["secrets"]]
+    deps["servicenow"] = lambda: servicenow
+    deps["secrets"].secrets[servicenow.secret_name(DEV_ENV["NAME_PREFIX"])] = {"value": json.dumps(snow.secret), "tags": []}
+    cases.save("SETTING", "servicenow", {"instanceUrl": snow.secret["instanceUrl"]}, "operator@example.com", "the ServiceNow sign-in")
+
+
+def dev_route(desk: Any, method: str, path: str, body: str) -> tuple[int, Any]:
+    """The calls that exist only here."""
+    if (method, path) == ("GET", "/api/dev/messages"):
+        return 200, {"messages": desk.messages[::-1]}
+    if method == "POST" and path in ("/api/dev/alarm", "/api/dev/ticket"):
+        try:
+            ends = json.loads(body or "{}").get("ends", "")
+            return 202, {"id": desk.send_test(path.rsplit("/", 1)[-1], ends)}
+        except (ValueError, AttributeError) as exc:
+            return 400, {"error": str(exc)}
+    return 404, {"error": "not found"}
+
+
 def main() -> None:
     port = int(os.environ.get("PORT", "8787"))
     wire(delay=0.25, private_visible=os.environ.get("CREW_DEV_PRIVATE", "1") != "0")
+    from crew_samples import DevDesk, fill
     from devops_agent_lambdas.crew import app
     import threading
 
-    # Background chat turns run in a thread, as the async Lambda invoke would.
-    app._DEPS["invoke"] = lambda payload: threading.Thread(target=app.chat_task, args=(payload,), daemon=True).start()
+    # Background work runs in a thread, as the async Lambda invoke would.
+    app._DEPS["invoke"] = lambda payload: threading.Thread(target=app.handler, args=(payload,), daemon=True).start()
+    pretend_servicenow(app._DEPS)
+    if os.environ.get("CREW_DEV_EMPTY") != "1":
+        os.environ.update(CODE_FIXES="true", CODE_FIX_AUTO_MERGE="true")
+        fill(app._DEPS)
+    desk = DevDesk(app._DEPS)
+    threading.Thread(target=desk.run, daemon=True).start()
     # A playbook of the team's own, so the Setup tab shows one.
     now = int(time.time() * 1000)
     app._DEPS["store"].put("SKILL", SAMPLE_PLAYBOOK["name"], {**SAMPLE_PLAYBOOK, "createdAt": now, "updatedAt": now})
@@ -435,10 +576,13 @@ def main() -> None:
             body = self.rfile.read(length).decode() if length else ""
             headers = {k: v for k, v in self.headers.items()}
             headers["Authorization"] = f"Bearer {token}"  # sign-in skipped locally
-            query = dict(p.split("=", 1) for p in url.query.split("&") if "=" in p)
+            query = {k: unquote_plus(v) for k, v in (p.split("=", 1) for p in url.query.split("&") if "=" in p)}
             event = {"rawPath": url.path, "requestContext": {"http": {"method": self.command}},
                      "headers": headers, "body": body, "queryStringParameters": query or None}
-            result = app.handler(event)
+            if url.path.startswith("/api/dev/"):
+                result = app.respond(*dev_route(desk, self.command, url.path, body))
+            else:
+                result = app.handler(event)
             if url.path == "/api/config":
                 result["body"] = json.dumps({**json.loads(result["body"]), "dev": True})
             payload = base64.b64decode(result["body"]) if result.get("isBase64Encoded") else result["body"].encode()
@@ -456,6 +600,8 @@ def main() -> None:
         def log_message(self, fmt: str, *args: Any) -> None:
             sys.stderr.write("crew-dev " + fmt % args + "\n")
 
+    # The page loads many files at once; with Python's short waiting line a busy machine refuses some.
+    ThreadingHTTPServer.request_queue_size = 128
     print(f"crew room (simulated AWS) on http://localhost:{port}")
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 

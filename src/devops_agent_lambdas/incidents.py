@@ -1,132 +1,93 @@
-"""One record per alarm firing that an agent investigates, in the crew table.
+"""One record per investigation and the fix that came out of it, in the crew table.
 
-  pk INCIDENT, sk <task id>   what fired, where it went, how far the fix got (state)
-  pk ALARM,    sk <alarm ARN> the alarm's open fix, when fixes were tried (loop guard), when it
-                              was last investigated, and how big its disk really is (diskGib)
+  pk INCIDENT, sk <task id>   what was investigated, by whom, how far the fix got (state), and the
+                              case it belongs to (caseId, attempt). Made by cases.incident_op
+  pk ALARM,    sk <fixKey>    the open fix, when fixes were tried (loop guard), and how big the
+                              alarm's disk really is (diskGib). fixKey: alarm ARN or ticket:<sys_id>
 
-States: INVESTIGATING -> FIXING -> PR_OPEN -> (MERGED ->) FIXED, or NEEDS_YOU / NO_FIX at any step.
-Records expire after 30 days (the table's TTL attribute expires_at).
+States: INVESTIGATING -> FIXING -> PR_OPEN -> MERGED, or NEEDS_YOU / NO_FIX at any step. PARKED: joined
+to another investigation, skipped by AWS, or never finished; nobody looks at it any more, but findings
+that come after all are still handled. closedAt: the pull request was closed, but the record stays PR_OPEN
+for a week, because people may open it again. What people see is the case, not this record.
 """
 
 from __future__ import annotations
 
-import os
 import time
 from typing import Any
 
-import boto3
-from boto3.dynamodb.conditions import Attr, Key
-from botocore.exceptions import ClientError
+from . import cases
 
-KEEP_SECONDS = 30 * 24 * 3600
-REMIND_SECONDS = 24 * 3600
-INVESTIGATING, FIXING, PR_OPEN, MERGED, FIXED, NEEDS_YOU, NO_FIX = (
-    "INVESTIGATING", "FIXING", "PR_OPEN", "MERGED", "FIXED", "NEEDS_YOU", "NO_FIX")
-
-_TABLE: list[Any] = []
+KEEP_SECONDS = cases.KEEP  # never shorter than its case
+INVESTIGATING, FIXING, PR_OPEN, MERGED, FIXED, NEEDS_YOU, NO_FIX, PARKED = (
+    "INVESTIGATING", "FIXING", "PR_OPEN", "MERGED", "FIXED", "NEEDS_YOU", "NO_FIX", "PARKED")
 
 
-def table() -> Any:
-    if not _TABLE:
-        _TABLE.append(boto3.resource("dynamodb").Table(os.environ["CREW_TABLE_NAME"]))
-    return _TABLE[0]
-
-
-def record(task_id: str, alarm: dict[str, Any], project: dict[str, Any], execution_id: str = "",
-           now: float | None = None) -> bool:
-    """True when this call made the record, False when it was there already."""
-    now = int(now if now is not None else time.time())
-    item = {
-        "pk": "INCIDENT", "sk": task_id, "state": INVESTIGATING,
-        "agentSpaceId": project["agent"]["agentSpaceId"], "agentId": project["agent"]["id"],
-        "agentName": project["agent"]["name"], "repo": project["repo"],
-        "alarmName": alarm["name"], "alarmArn": alarm["arn"], "region": alarm["region"],
-        "account": alarm.get("account") or "", "since": alarm["timestamp"],
-        "createdAt": now, "updatedAt": now, "expires_at": now + KEEP_SECONDS,
-    }
-    if execution_id:
-        item["executionId"] = execution_id
-    try:
-        # Once: a redelivered alarm returns the same task, whose incident may be further along.
-        table().put_item(Item=item, ConditionExpression="attribute_not_exists(sk)")
-        return True
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
-            return False
-        raise
+def _now(now: float | None) -> int:
+    return int(now if now is not None else time.time())
 
 
 def get(task_id: str) -> dict[str, Any] | None:
-    return table().get_item(Key={"pk": "INCIDENT", "sk": task_id}, ConsistentRead=True).get("Item")
+    return cases.db().get("INCIDENT", task_id)
 
 
-def claim(task_id: str, stale_before: int, now: float | None = None) -> bool:
-    """INVESTIGATING -> FIXING, or take over a FIXING run that died before stale_before.
-    True for exactly one caller."""
-    now = int(now if now is not None else time.time())
-    try:
-        table().update_item(
-            Key={"pk": "INCIDENT", "sk": task_id},
-            UpdateExpression="SET #s = :fixing, fixingSince = :now, updatedAt = :now, "
-                             "attempts = if_not_exists(attempts, :zero) + :one",
-            ConditionExpression="#s = :investigating OR (#s = :fixing AND fixingSince < :stale)",
-            ExpressionAttributeNames={"#s": "state"},
-            ExpressionAttributeValues={":fixing": FIXING, ":investigating": INVESTIGATING,
-                                       ":now": now, ":stale": stale_before, ":zero": 0, ":one": 1},
-        )
-        return True
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
-            return False
-        raise
+def adopt(incident: dict[str, Any]) -> str:
+    """The case id for a record from before there were cases. Makes the case, and stores on the
+    record (and in this dict) what a new one has."""
+    state = {INVESTIGATING: cases.INVESTIGATING, FIXING: cases.INVESTIGATING, PR_OPEN: cases.PR_OPEN,
+             MERGED: cases.MERGED, FIXED: cases.FIXED}.get(incident["state"], cases.HANDED_OVER)
+    alarm = {"name": incident["alarmName"], "arn": incident["alarmArn"], "region": incident.get("region", ""),
+             "account": incident.get("account", ""), "timestamp": incident.get("since", ""), "previous": "", "reason": "",
+             "reason_data": "", "description": "", "metrics": []}
+    fields: dict[str, Any] = {
+        "repo": incident["repo"], "agentId": incident.get("agentId", ""), "agentName": incident.get("agentName", ""),
+        "agentSpaceId": incident["agentSpaceId"], "taskId": incident["sk"], "executionId": incident.get("executionId", ""),
+        "found": incident.get("reason", ""), "autoMerge": bool(incident.get("autoMerge")),
+        "links": {"pr": incident["prUrl"]} if incident.get("prUrl") else {}}
+    if state == cases.MERGED:  # merged before mergedAt was kept: the last update was the merge
+        fields["mergedAt"] = int(incident.get("mergedAt") or incident.get("updatedAt") or time.time())
+    case = cases.adopt(alarm, state, fields)
+    new = {"caseId": case["sk"], "attempt": case["attempt"], "source": "alarm", "subject": incident["alarmName"],
+           "fixKey": incident["alarmArn"], "expires_at": int(time.time()) + KEEP_SECONDS}
+    update(incident["sk"], new)
+    incident.update(new)
+    return case["sk"]
 
 
-def remind(task_id: str, now: float | None = None) -> bool:
-    """True at most once a day per incident: may we remind the owner that its fix waits?"""
-    now = int(now if now is not None else time.time())
-    try:
-        table().update_item(
-            Key={"pk": "INCIDENT", "sk": task_id},
-            UpdateExpression="SET remindedAt = :now",
-            ConditionExpression="attribute_exists(sk) AND (attribute_not_exists(remindedAt) OR remindedAt <= :before)",
-            ExpressionAttributeValues={":now": now, ":before": now - REMIND_SECONDS},
-        )
-        return True
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
-            return False
-        raise
+def claim(task_id: str, stale_before: int, now: float | None = None, fields: dict[str, Any] | None = None) -> bool:
+    """INVESTIGATING or PARKED -> FIXING, or take over a FIXING run that died before stale_before.
+    True for exactly one caller, whose fields are stored with it."""
+    at, item = _now(now), get(task_id)
+    if not item or not (item["state"] in (INVESTIGATING, PARKED)
+                        or (item["state"] == FIXING and item.get("fixingSince", 0) < stale_before)):
+        return False
+    tries = item.get("attempts", 0)
+    return cases.db().transact([{
+        "update": ("INCIDENT", task_id), "set": {**(fields or {}), "state": FIXING, "fixingSince": at, "updatedAt": at, "attempts": tries + 1},
+        "if": [("state", "=", item["state"]), ("attempts", "=?", tries)]}])
 
 
-def _set(pk: str, sk: str, fields: dict[str, Any]) -> None:
-    names = {f"#f{i}": k for i, k in enumerate(fields)}
-    values = {f":v{i}": v for i, v in enumerate(fields.values())}
-    table().update_item(
-        Key={"pk": pk, "sk": sk},
-        UpdateExpression="SET " + ", ".join(f"#f{i} = :v{i}" for i in range(len(fields))),
-        ExpressionAttributeNames=names, ExpressionAttributeValues=values,
-    )
+def update_op(task_id: str, fields: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+    return {"update": ("INCIDENT", task_id), "set": {**fields, "updatedAt": _now(now)}}
 
 
 def update(task_id: str, fields: dict[str, Any], now: float | None = None) -> None:
-    _set("INCIDENT", task_id, {**fields, "updatedAt": int(now if now is not None else time.time())})
+    cases.db().transact([update_op(task_id, fields, now)])
 
 
 def open_ones(state: str) -> list[dict[str, Any]]:
-    items, kwargs = [], {"KeyConditionExpression": Key("pk").eq("INCIDENT"), "FilterExpression": Attr("state").eq(state)}
-    while True:
-        page = table().query(**kwargs)
-        items.extend(page.get("Items", []))
-        if not page.get("LastEvaluatedKey"):
-            return items
-        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    return cases.db().query("INCIDENT", where=[("state", "=", state)])
 
 
-def alarm_state(alarm_arn: str) -> dict[str, Any]:
-    return table().get_item(Key={"pk": "ALARM", "sk": alarm_arn}, ConsistentRead=True).get("Item") or {}
+def with_more() -> list[dict[str, Any]]:
+    """Records with new findings (moreFrom, an execution id) that people have not heard yet."""
+    return cases.db().query("INCIDENT", where=[("moreFrom", ">", "")])
 
 
-def set_alarm_state(alarm_arn: str, fields: dict[str, Any], now: float | None = None) -> None:
+def alarm_state(fix_key: str) -> dict[str, Any]:
+    return cases.db().get("ALARM", fix_key) or {}
+
+
+def set_alarm_state(fix_key: str, fields: dict[str, Any], now: float | None = None) -> None:
     """Only these fields: the router, the fixer and the disk fix write to the same record."""
-    now = int(now if now is not None else time.time())
-    _set("ALARM", alarm_arn, {**fields, "expires_at": now + KEEP_SECONDS})
+    cases.db().transact([{"update": ("ALARM", fix_key), "set": {**fields, "expires_at": _now(now) + KEEP_SECONDS}}])

@@ -1,8 +1,8 @@
-# AWS DevOps Agent: customer repository
+# Crew Room for AWS Ops Agent: customer repository
 
-This repository deploys the licensed AWS DevOps Agent product (AWS now calls the service
-AWS Ops Agent) into this organization's
-own AWS account. It does not carry the product's code: `VERSION` pins a published
+This repository deploys Crew Room for AWS Ops Agent (the AWS service was called AWS DevOps
+Agent before) into this organization's own AWS account. Independent product, not made or
+endorsed by AWS. The repository does not carry the product's code: `VERSION` pins a published
 release, and the workflows download that release, check its sha256 and run it with
 this repository's `project.env`. Nothing runs on the vendor's side.
 
@@ -43,7 +43,7 @@ what you should see, and what to do if you don't. The reference behind it is
 To keep `project.env` out of the repository instead, add it to `.gitignore`: the workflows
 then use the `PROJECT_ENV` variable that `make github-setup` uploads. Rerun it after each
 change and start the deploy by hand (*Actions*, *deploy*, *Run workflow*). `make pull-env`
-downloads the variable on another machine. In a public repository `PROJECT_ENV` is a secret,
+downloads the variable on another computer. In a public repository `PROJECT_ENV` is a secret,
 which nobody can download again: keep your own copy of the file.
 
 If the release repository is private, also add the secret `DEVOPS_AGENT_RELEASE_TOKEN`

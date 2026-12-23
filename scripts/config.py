@@ -45,7 +45,13 @@ SECRET_PATTERNS = [
 ]
 
 PRIORITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "MINIMAL")
-EU_REGIONS = ("eu-north-1", "eu-central-1", "eu-west-1", "eu-west-2", "eu-west-3", "eu-south-1", "eu-south-2", "eu-central-2")
+# Where AWS Ops Agent (formerly AWS DevOps Agent) is available, from
+# https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent-supported-regions.html
+SUPPORTED_REGIONS = (
+    "eu-north-1", "eu-central-1", "eu-west-1", "eu-west-2", "eu-west-3",
+    "us-east-1", "us-east-2", "us-west-2", "us-gov-west-1", "ca-central-1", "sa-east-1",
+    "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ap-northeast-1", "ap-northeast-2",
+)
 
 
 class ConfigError(Exception):
@@ -123,52 +129,61 @@ class Var:
 
 
 SCHEMA: list[Var] = [
-    Var("PROJECT_NAME", pattern=r"[a-z][a-z0-9-]{1,30}[a-z0-9]", help="lowercase letters, digits and -, 3 to 32 characters"),
+    Var("PROJECT_NAME", pattern=r"[a-z][a-z0-9-]{1,30}[a-z0-9]", 
+        help="lowercase letters, digits and -, starts with a letter, does not end with -, 3 to 32 characters"),
     # Used as an AWS tag value: letters (åäö too), digits, spaces and _ . : / = + - @
     Var("CUSTOMER_NAME", pattern=r"[\w .:/=+\-@]{1,100}", help="letters, digits, spaces and _ . : / = + - @"),
     Var("AWS_ACCOUNT_ID", pattern=r"\d{12}", help="12 digits"),
-    Var("AWS_REGION", default="eu-north-1", pattern=r"[a-z]{2}(-[a-z]+)+-\d"),
-    Var("ENVIRONMENT", default="pilot", pattern=r"[a-z][a-z0-9-]{0,15}"),
-    Var("TF_STATE_BUCKET", default="", pattern=r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"),
+    Var("AWS_REGION", default="eu-north-1", pattern=r"[a-z]{2}(-[a-z]+)+-\d", help="a Region code, like eu-north-1"),
+    Var("ENVIRONMENT", default="pilot", pattern=r"[a-z][a-z0-9-]{0,15}",
+        help="lowercase letters, digits and -, starts with a letter, at most 16 characters, like prod"),
+    Var("TF_STATE_BUCKET", default="", pattern=r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]",
+        help="an S3 bucket name: lowercase letters, digits, . and -, 3 to 63 characters"),
     Var("DEPLOY_GITHUB_REPOSITORY", default="", pattern=r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", help="owner/repo"),
-    Var("DEPLOY_GITHUB_BRANCH", default="main", pattern=r"[A-Za-z0-9._/-]+"),
+    Var("DEPLOY_GITHUB_BRANCH", default="main", pattern=r"[A-Za-z0-9._/-]+", help="a branch name, like main"),
     Var("CREATE_GITHUB_OIDC_PROVIDER", kind="bool", default="true"),
     # Optional override; `make bootstrap` detects it with the gh CLI.
     Var("DEPLOY_GITHUB_OIDC_SUB_PREFIX", default="", pattern=r"repo:[^:\s]+", help="repo:owner/repo or repo:owner@id/repo@id"),
     Var("AGENT_SPACE_DESCRIPTION", default=""),
     Var("OPERATOR_AUTH", default="iam", choices=("iam", "idc")),
-    Var("IDC_INSTANCE_ARN", default="", pattern=r"arn:aws:sso:::instance/(sso)?ins-[a-zA-Z0-9-.]{16}"),
+    Var("IDC_INSTANCE_ARN", default="", pattern=r"arn:aws:sso:::instance/(sso)?ins-[a-zA-Z0-9-.]{16}",
+        help="like arn:aws:sso:::instance/ssoins-1234567890abcdef"),
     Var("DIRECTED_ACTIONS_ENABLED", kind="bool", default="false"),
     Var("AGENT_LOCALE", default="", pattern=r"[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*", help="BCP 47, e.g. sv-SE"),
     Var("GITHUB_MODE", default="off", choices=("off", "app", "token")),
-    Var("GITHUB_OWNER", default="", pattern=r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})"),
+    Var("GITHUB_OWNER", default="", pattern=r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})",
+        help="the GitHub name only, like acme-ab, without https://github.com/"),
     Var("GITHUB_OWNER_TYPE", default="organization", choices=("organization", "user")),
     Var("GITHUB_REPOS", kind="list", default="", pattern=r"[A-Za-z0-9_.-]{1,100}(:\d{1,20})?", help="name or name:repo_id"),
-    Var("GITHUB_SERVICE_ID", default="", pattern=r"[A-Za-z0-9_-]{1,255}"),
+    Var("GITHUB_SERVICE_ID", default="", pattern=r"[A-Za-z0-9_-]{1,255}", help="letters, digits, _ and -"),
     Var("GITHUB_CODE_REVIEW", kind="bool", default="true"),
-    Var("ALARM_NAME_PREFIXES", kind="list", default="symptom-", pattern=r"[^,\s][^,]{0,254}"),
+    Var("ALARM_NAME_PREFIXES", kind="list", default="symptom-", pattern=r"[^,\s][^,]{0,254}", help="at most 255 characters each"),
     Var("DEDUP_WINDOW_MINUTES", kind="int", default="60"),
     Var("INVESTIGATION_PRIORITY", default="HIGH", choices=PRIORITIES),
     Var("CREATE_SMOKE_TEST_ALARM", kind="bool", default="true"),
     Var("ALARM_TRIGGER_RESERVED_CONCURRENCY", kind="int", default="0"),
-    Var("ALERT_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+"),
+    Var("ALERT_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+", help="e-mail addresses, comma separated"),
     Var("MONTHLY_INVESTIGATION_HOURS_ALERT", kind="int", default="20"),
     Var("MONTHLY_AGENT_HOURS_ALERT", kind="int", default="40"),
-    Var("EKS_CLUSTER_NAMES", kind="list", default="", pattern=r"[0-9A-Za-z][A-Za-z0-9_-]{0,99}"),
-    Var("SOURCE_ACCOUNT_ROLE_ARNS", kind="list", default="", pattern=r"arn:aws:iam::\d{12}:role/[\w+=,.@/-]{1,512}"),
+    Var("EKS_CLUSTER_NAMES", kind="list", default="", pattern=r"[0-9A-Za-z][A-Za-z0-9_-]{0,99}",
+        help="cluster names: letters, digits, _ and -"),
+    Var("SOURCE_ACCOUNT_ROLE_ARNS", kind="list", default="", pattern=r"arn:aws:iam::\d{12}:role/[\w+=,.@/-]{1,512}",
+        help="like arn:aws:iam::<account id>:role/<name>"),
     Var("SKILLS_ENABLED", kind="bool", default="true"),
     Var("WEEKLY_REPORT_ENABLED", kind="bool", default="false"),
     Var("CREW_ENABLED", kind="bool", default="false"),
     Var("CREW_CDN_ENABLED", kind="bool", default="false"),
     Var("CREW_RESERVED_CONCURRENCY", kind="int", default="0"),
-    Var("CREW_ADMIN_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+"),
-    Var("SLACK_TEAM_ID", default="", pattern=r"T[A-Z0-9]{8,12}"),
+    Var("CREW_ADMIN_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+", help="e-mail addresses, comma separated"),
+    Var("SLACK_TEAM_ID", default="", pattern=r"T[A-Z0-9]{8,12}", help="the workspace ID: T and 8 to 12 capital letters and digits"),
+    Var("MAX_INVESTIGATIONS_PER_DAY", kind="int", default="20"),
+    Var("SERVICENOW_MODE", default="off", choices=("off", "read", "notes")),
     Var("CODE_FIXES_ENABLED", kind="bool", default="false"),
     Var("CODE_FIX_AUTO_MERGE", kind="bool", default="false"),
     Var("DISK_REMEDIATION_ENABLED", kind="bool", default="false"),
     Var("DISK_GROW_PERCENT", kind="int", default="50"),
     Var("DISK_MAX_GIB", kind="int", default="2048"),
-    Var("FIRST_CONTACT_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+"),
+    Var("FIRST_CONTACT_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+", help="e-mail addresses, comma separated"),
     Var("OWNER_CONTACTS", kind="list", default="", pattern=r"[A-Za-z0-9_.-]{1,64}=[^@\s,=]+@[^@\s,]+\.[^@\s,]+",
         help="owner=email, e.g. team-a=lead@example.com"),
 ]
@@ -227,6 +242,8 @@ def load(env: dict[str, str]) -> Config:
                 values[var.key] = parse_bool(raw)
                 continue
             if var.kind == "int":
+                if not re.fullmatch(r"-?\d+", raw):
+                    raise ValueError(f"{raw!r} is not a whole number")
                 number = int(raw)
                 if number < 0:
                     raise ValueError("must be 0 or more")
@@ -286,6 +303,10 @@ def load(env: dict[str, str]) -> Config:
     if values["SLACK_TEAM_ID"] and not values["CREW_ENABLED"]:
         warnings.append("SLACK_TEAM_ID is ignored unless CREW_ENABLED=true "
                         "(owner channels are set per repository in the crew room)")
+    if not 1 <= values["MAX_INVESTIGATIONS_PER_DAY"] <= 500:
+        errors.append("MAX_INVESTIGATIONS_PER_DAY: between 1 and 500")
+    if values["SERVICENOW_MODE"] != "off" and not values["CREW_ENABLED"]:
+        errors.append(f"SERVICENOW_MODE: {values['SERVICENOW_MODE']} needs CREW_ENABLED=true (tickets are set up in the crew room)")
     if values["CODE_FIX_AUTO_MERGE"] and not values["CODE_FIXES_ENABLED"]:
         warnings.append("CODE_FIX_AUTO_MERGE is ignored unless CODE_FIXES_ENABLED=true")
     if not 10 <= values["DISK_GROW_PERCENT"] <= 200:
@@ -311,7 +332,8 @@ def load(env: dict[str, str]) -> Config:
     if not 0 <= values["CREW_RESERVED_CONCURRENCY"] <= 1000:
         errors.append("CREW_RESERVED_CONCURRENCY: must be between 0 and 1000")
     if not values["ALERT_EMAILS"]:
-        warnings.append("ALERT_EMAILS is empty: nobody is told when costs pass a limit or something fails")
+        warnings.append("ALERT_EMAILS is empty: nobody is told when costs pass a limit or something fails" + (
+            ", and nobody hears about an alarm or ticket when no Slack or Teams channel works" if values["CREW_ENABLED"] else ""))
     if not values["ALARM_NAME_PREFIXES"]:
         errors.append("ALARM_NAME_PREFIXES: list at least one prefix")
     if values["DIRECTED_ACTIONS_ENABLED"]:
@@ -319,7 +341,13 @@ def load(env: dict[str, str]) -> Config:
             "DIRECTED_ACTIONS_ENABLED=true: the agent may change AWS resources after an operator approves. "
             "Recommended only after the pilot."
         )
-    if values["AWS_REGION"] not in EU_REGIONS:
+    if values["AWS_REGION"] not in SUPPORTED_REGIONS:
+        warnings.append(
+            f"AWS Ops Agent (formerly AWS DevOps Agent) is not known to be available in {values['AWS_REGION']}: check the spelling, "
+            "and the list of AWS (search for: AWS Ops Agent supported Regions). In Europe: "
+            + ", ".join(r for r in SUPPORTED_REGIONS if r.startswith("eu-"))
+        )
+    if not values["AWS_REGION"].startswith("eu-"):
         warnings.append(
             f"AWS_REGION={values['AWS_REGION']} is outside the EU. Swedish customers normally need eu-north-1, "
             "eu-central-1 or eu-west-1 to keep data and inference in the EU."
@@ -531,6 +559,8 @@ def render_tfvars(
         "crew_reserved_concurrency": cfg["CREW_RESERVED_CONCURRENCY"] or -1,
         "crew_admin_emails": cfg["CREW_ADMIN_EMAILS"],
         "slack_team_id": cfg["SLACK_TEAM_ID"],
+        "max_investigations_per_day": cfg["MAX_INVESTIGATIONS_PER_DAY"],
+        "servicenow_mode": cfg["SERVICENOW_MODE"],
         "code_fixes_enabled": cfg["CODE_FIXES_ENABLED"],
         "code_fix_auto_merge": cfg["CODE_FIX_AUTO_MERGE"],
         "disk_remediation_enabled": cfg["DISK_REMEDIATION_ENABLED"],
@@ -566,12 +596,18 @@ def email_addresses(text: str) -> list[str]:
     return sorted({form for address in found for form in (address, address.lower())})
 
 
+def account_numbers(text: str) -> list[str]:
+    """Every AWS account number in the text of project.env (comments left out): ours, and those in ARNs and names."""
+    settings = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    return sorted(set(re.findall(r"(?<!\d)\d{12}(?!\d)", settings)))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--env-file", default=os.environ.get("PROJECT_ENV_FILE", str(DEFAULT_ENV_FILE)))
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("validate")
-    sub.add_parser("mask", help="GitHub Actions: hide the e-mail addresses in the log")
+    sub.add_parser("mask", help="GitHub Actions: hide the e-mail addresses and AWS account numbers in the log")
     get = sub.add_parser("get")
     get.add_argument("key")
     for name in ("backend", "bootstrap", "tfvars"):
@@ -584,8 +620,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "mask":
             # Before the settings are checked: the messages about mistakes contain addresses.
-            for address in email_addresses(read_file(Path(args.env_file))):
-                print(f"::add-mask::{address}")
+            text = read_file(Path(args.env_file))
+            for hidden in email_addresses(text) + account_numbers(text):
+                print(f"::add-mask::{hidden}")
             return 0
         cfg = load_file(Path(args.env_file))
         for warning in cfg.warnings:

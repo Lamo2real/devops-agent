@@ -1,34 +1,65 @@
-# AWS DevOps Agent: serverless template for Swedish B2B customers
+# Crew Room for AWS Ops Agent
 
-A forkable template that sets up [AWS DevOps Agent](https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent.html)
-(renamed AWS Ops Agent in December 2026; the AWS console shows the new name)
-in a customer's own AWS account. You configure one file (`project.env`) and deploy with
-one command or from GitHub Actions through OIDC. There are no servers: only managed AWS services,
-small Python Lambda functions and Terraform.
+Turns every CloudWatch alarm, and every ServiceNow ticket you choose, into a **case** that ends
+fixed, with a person who knows what to do, or closed with a reason. The work is done by
+[AWS Ops Agent (formerly AWS DevOps Agent)](https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent.html).
+Everything runs in your own AWS account: managed services, small Python Lambda functions and
+Terraform, set up with one file (`project.env`) and deployed by GitHub Actions. There are no
+servers, and nothing runs at the vendor.
 
-**Setting it up for a customer?** Follow [docs/START-HERE.md](docs/START-HERE.md): every
-step in order, with what you should see and what to do if you don't.
+Independent product, not made or endorsed by AWS.
 
-It follows the pilot design: **investigate first** (read only), symptom alarms start
-investigations, code fixes go through Git, and data and inference stay in the EU.
+**Setting it up?** Follow [docs/START-HERE.md](docs/START-HERE.md): every step in order, with
+what you should see and what to do if you don't. Settings, limits, rights and data are in
+[docs/ONBOARDING.md](docs/ONBOARDING.md).
+
+## What it does
+
+1. An alarm goes off, or a ticket comes in. It becomes a case in the **crew room**, a web app.
+2. The case goes to the **agent** of its project. A project is one GitHub repository, and each
+   has one agent.
+3. The agent looks into it. It can read the AWS account and the project's code, and change
+   neither.
+4. The team hears what happened in Slack, Microsoft Teams (Preview) or by e-mail: fixed, a fix
+   to check, or what a person has to do.
+
+**What gets fixed automatically**
+
+| Problem | What happens | Turned on with |
+| --- | --- | --- |
+| A disk is full | A snapshot, then the disk is made bigger. Only disks with the tag `devops-agent-disk-auto-grow=true` | `DISK_REMEDIATION_ENABLED` |
+| A Terraform setting is too small: a disk, memory, a timeout, capacity ([the list](docs/ONBOARDING.md#code-fixes)) | A pull request that raises it. A person merges it, or it merges itself after your checks when both your admin and the project allow that | `CODE_FIXES_ENABLED`, `CODE_FIX_AUTO_MERGE` |
+
+**What does not**
+
+- Everything else, such as a mistake in the code, permissions, network rules, or a problem at a
+  supplier. A person gets what the agent found and the next steps.
+- Fixes for tickets never merge by themselves, and the agent never closes a ticket.
+- Alarms from **other AWS accounts or Regions**. Only this account and this Region are read.
+- Making alarms for your systems. It works with the alarms you have.
+- On-call. It sends messages and one reminder. It does not phone or page anyone.
+
+**Preview:** ServiceNow and Microsoft Teams are built from the official documentation and tested
+against imitations. They are not yet proven on real customer systems.
+
+Without the crew room (`CREW_ENABLED=false`) only alarms named `symptom-…` start an investigation,
+in one main Agent Space, and people read the result in the operator web app of AWS.
 
 ```
-CloudWatch symptom alarm ──► EventBridge rule ──► Lambda alarm-trigger ──► AWS DevOps Agent
-  (name starts with "symptom-")    (state = ALARM)      (dedup + idempotent)     investigation
-                                                                                     │
-       GitHub repos (App or token) ◄── reads code, commits, deployments ───────────┤
-       EKS (view only), CloudWatch, CloudTrail, other accounts ◄── reads ──────────┘
-                                                                                     ▼
-                          Operators read the root cause in the web app; fixes become GitHub issues,
-                          or pull requests with code fixes on (crew room, below)
+CloudWatch alarm ──► Lambda alarm-trigger ──► case (DynamoDB) ◄── Lambda desk ◄── ServiceNow
+                                                │                 (reads tickets every minute)
+                                                ▼
+         Lambda desk: starts the investigation, and sends every message to Slack, Teams,
+                      e-mail and, if you want, the ticket
+                                                │
+                                                ▼
+         AWS Ops Agent: one Agent Space for each project's agent
+                                                │ done
+                                                ▼
+         Lambda fixer: a pull request, or a person gets the case
 
-EventBridge (hourly) ──► Lambda usage-guard ──► CloudWatch metrics ──► alarm ──► SNS e-mail
-Failures ──► SQS dead-letter queue ──► alarm ──► SNS e-mail
-
-Optional:
-Disk alarm ──► Lambda disk-remediation ──► snapshot, grow the volume, or tell the owner
-Investigation done ──► Lambda fixer ──► pull request with the fix ──► owner in Slack
-Operators ──► Lambda crew (function URL, CloudFront optional) ──► crew agents (one Agent Space each)
+Disk alarm ──► Lambda disk-remediation ──► snapshot, bigger disk ──► the same case
+Every hour ──► Lambda usage-guard ──► alarms about hours and limits ──► e-mail
 ```
 
 ## What gets created
@@ -43,14 +74,15 @@ Operators ──► Lambda crew (function URL, CloudFront optional) ──► cr
 | | AGENTS.md, skills, weekly report agent + trigger | Knowledge managed as code |
 | | EKS access entries, extra account associations (optional) | Kubernetes and multi-account read access ([below](#kubernetes-and-other-accounts)) |
 | | `crew` Lambda with a function URL, DynamoDB table, Cognito user pool, CloudFront distribution (optional) | Crew room (`CREW_ENABLED`, `CREW_CDN_ENABLED`) |
-| | `<prefix>-fn-slack` role for Amazon Q Developer in chat; the app creates one SNS topic and channel configuration per owner channel | Owner messages in Slack (`SLACK_TEAM_ID`) |
+| | `desk` Lambda that runs every minute, and three alarms that watch it and the alert e-mail | Starts the investigations of cases, reads tickets, sends every message (`CREW_ENABLED`) |
+| | `<prefix>-fn-slack` role for Amazon Q Developer in chat; the app creates one SNS topic and channel configuration per Slack channel | Messages in Slack (`SLACK_TEAM_ID`) |
 | | `disk-remediation` Lambda, two SSM documents, owners SNS topic, EventBridge rule | Full-disk fix (`DISK_REMEDIATION_ENABLED`) |
-| | `fixer` Lambda, Secrets Manager secret `<prefix>-github-fixer`, EventBridge rules | Code fixes as pull requests (`CODE_FIXES_ENABLED`) |
+| | `fixer` Lambda and EventBridge rules (`CREW_ENABLED`); Secrets Manager secret `<prefix>-github-fixer` (`CODE_FIXES_ENABLED`) | The end of every investigation, the time limits of cases, and code fixes as pull requests |
 | `terraform/modules/secondary-account-role` | Read-only role in another account | Multi-account monitoring |
 
 ## Quick start
 
-**Licensed customers do not fork this repository.** They run a thin starter repository
+**Customers do not fork this repository.** They run a thin starter repository
 that pins a published release and upgrades itself through pull requests
 ([Releases and the customer starter](#releases-and-the-customer-starter)). Onboarding a
 customer (who does what, admin steps, the checklist): [docs/ONBOARDING.md](docs/ONBOARDING.md).
@@ -105,7 +137,7 @@ Prerequisites: Terraform 1.10 or later, Python 3.10 or later (3.13 recommended),
 - `project.env` is the single place you configure. It is gitignored: `make github-setup`
   uploads it as `PROJECT_ENV`, and the pipeline recreates the file from it. In a public
   repository that is a secret, because anyone can read its logs: the settings and every
-  e-mail address in them are hidden there (the account id still shows in role names). In a
+  e-mail address and AWS account number in them are hidden there. In a
   private one it is a variable. Rerun `make github-setup` after editing it. (In a private fork you may commit it instead; remove it from `.gitignore`.
   The customer starter commits it.)
 - It must not hold secrets; the validator refuses values that look like GitHub, AWS or
@@ -118,19 +150,22 @@ The most important settings:
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| `AWS_REGION` | `eu-north-1` | Stockholm. Frankfurt or Ireland as alternatives. EU Agent Spaces keep inference in EU regions. |
+| `AWS_REGION` | `eu-north-1` | Stockholm. Also in Europe: Frankfurt, Ireland, London and Paris ([all Regions](https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent-supported-regions.html)). Only alarms of this Region are read. EU Agent Spaces keep inference in EU regions. |
 | `OPERATOR_AUTH` | `iam` | `idc` for IAM Identity Center (Entra ID or Okta with MFA), recommended for production. |
 | `DIRECTED_ACTIONS_ENABLED` | `false` | Keep off in the pilot. When on, each change still needs operator approval. |
 | `AGENT_LOCALE` | service default | Language of answers, e.g. `sv-SE`. |
 | `GITHUB_MODE` | `off` | `app` or `token`, see the next section. |
 | `GITHUB_CODE_REVIEW` | `true` | App mode: the agent reviews every pull request of the connected repositories. |
-| `ALARM_NAME_PREFIXES` | `symptom-` | Only alarms with these name prefixes start investigations. |
-| `DEDUP_WINDOW_MINUTES` | `60` | Flapping protection per alarm. |
+| `ALARM_NAME_PREFIXES` | `symptom-` | Crew room off: only alarms with these name prefixes start investigations. Crew room on: alarms of a project do under any name; these prefixes also send an alarm without a project to the main agent. |
+| `DEDUP_WINDOW_MINUTES` | `60` | An alarm that goes off again within this time gets no second investigation, unless it was fixed. Crew room off: only while the first one is still open. |
+| `ALERT_EMAILS` | empty | E-mail for costs and failures, and with the crew room on for everything a person has to act on. |
+| `MAX_INVESTIGATIONS_PER_DAY` | `20` | Crew room on. An investigation of 8 minutes costs about USD 4, so 20 a day, every day, is about USD 2,400 a month. Longer ones cost more; chats and pull request reviews are extra. For a pilot, 5 a day is about USD 600 a month. |
+| `SERVICENOW_MODE` | `off` | `read` or `notes` ([ServiceNow, Preview](docs/ONBOARDING.md#servicenow-preview)). |
 | `MONTHLY_INVESTIGATION_HOURS_ALERT` | `20` | About USD 600 at USD 30 per agent hour. |
 
 ## GitHub access
 
-**How the agent gets access.** AWS DevOps Agent does not use an AWS IAM role or OIDC to
+**How the agent gets access.** AWS Ops Agent does not use an AWS IAM role or OIDC to
 read GitHub; GitHub does not accept AWS identities. GitHub trusts one of two things, and
 the template supports both through `GITHUB_MODE`:
 
@@ -183,12 +218,13 @@ repositories without a token, write entries as `name:id`
 | `DevOpsAgentRole-AgentSpace-<prefix>` | `aidevops.amazonaws.com`, only this account's Agent Spaces | `AIDevOpsAgentAccessPolicy` (read only) + create the Resource Explorer service-linked role | main |
 | `DevOpsAgentRole-WebappAdmin-<prefix>` | `aidevops.amazonaws.com` (AssumeRole, TagSession) | `AIDevOpsOperatorAppAccessPolicy` | main |
 | `DevOpsAgentRole-SecondaryAccount-<suffix>` | Exactly this Agent Space ARN | `AIDevOpsAgentAccessPolicy` | module, per extra account |
-| `<prefix>-fn-alarm-trigger` | Lambda | Create, list and read investigations in this Agent Space and, with the crew room on, in Agent Spaces tagged `devops-agent-crew=<prefix>`; read alarm and resource tags; read the crew table (and record incidents and alarm state with code fixes on); publish to the owner channels; its dead-letter queue | main |
+| `<prefix>-fn-alarm-trigger` | Lambda | Create, list and read investigations in the main Agent Space; with the crew room on, the crew table and calling the desk; its dead-letter queue | main |
+| `<prefix>-fn-desk` | Lambda | Create and list investigations in the main Agent Space and in those tagged `devops-agent-crew=<prefix>`; read alarms and tags; the crew table; publish to the alert e-mail and Slack topics; read the Teams links and, unless `SERVICENOW_MODE=off`, the ServiceNow sign-in in Secrets Manager | main, `CREW_ENABLED` |
 | `<prefix>-fn-usage-guard` | Lambda | `aidevops:GetAccountUsage`, `cloudwatch:PutMetricData` in its namespace | main |
-| `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; its DynamoDB table; Slack topics and channel configurations; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
+| `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; its DynamoDB table; read alarms and tags; Slack topics and channel configurations; the secrets it makes itself (`<prefix>-crew-*`); call the desk; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
 | `<prefix>-fn-slack` | Amazon Q Developer in chat | None: it only posts notifications | main, `SLACK_TEAM_ID` |
-| `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic and owner channels; with code fixes on, note the disk's real size in the crew table | main, `DISK_REMEDIATION_ENABLED` |
-| `<prefix>-fn-fixer` | Lambda | Read findings of and chat with crew agents only; the crew table; read the `<prefix>-github-fixer` secret; describe alarms; publish to the owner channels | main, `CODE_FIXES_ENABLED` |
+| `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic; with the crew room on, read the tags of alarms and of what they watch, the crew table and calling the desk | main, `DISK_REMEDIATION_ENABLED` |
+| `<prefix>-fn-fixer` | Lambda | Read findings of and chat with crew agents, read findings in the main Agent Space; the crew table; call the desk; describe alarms; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
 | `<prefix>-github-deploy` | GitHub OIDC, only jobs in the GitHub environment `ENVIRONMENT` of your fork (limited to `DEPLOY_GITHUB_BRANCH`) | Scoped deploy permissions, see below | bootstrap |
 | `<prefix>-github-plan` | GitHub OIDC, only pull requests of your fork | Read-only refresh of the stack's own resources, and settings (never conversations or findings) of the account's agents, CloudFront addresses, log groups and alarms; state lock | bootstrap |
 
@@ -320,15 +356,17 @@ alarm on the CloudWatch agent metric `disk_used_percent` (dimensions `InstanceId
 | Volume already bigger than its file system (an earlier last step failed) | No new snapshot or resize: only the partition and file system grow. |
 | Resized, but the partition or file system could not grow | The owner is told the new volume size, the snapshot, and the two commands to finish by hand. |
 
-In both cases the alarm also starts an AWS DevOps Agent investigation, which looks for
-what filled the disk (skill `disk-space`). Nothing is ever deleted or shrunk. Two alarms
+In both cases the alarm also starts an investigation, which looks for
+what filled the disk (skill `disk-space`). With the crew room on, both are one case, which also
+shows when nothing is investigated (paused, or the daily limit is reached). A disk that fills up
+again and cannot be made bigger is told again. A paused agent or a project set to **Look and
+tell only** stops the disk fix too. Nothing is ever deleted or shrunk. Two alarms
 on one disk (for example at 80 % and 90 %): the second waits for the first and stays quiet
 if that fixed it.
 
 **After an automatic resize, update the disk size in Terraform** (`size` on the
 `aws_ebs_volume`, or `volume_size` in the server's block device), or the next deploy tries
-to shrink the disk, which AWS refuses, and fails. The message says which value: e-mails
-give it in GiB, Slack in GB.
+to shrink the disk, which AWS refuses, and fails. The message says which value.
 
 - **Who is told:** `FIRST_CONTACT_EMAILS` (required) get every message, including
   servers without an owner tag. `OWNER_CONTACTS`
@@ -350,120 +388,69 @@ give it in GiB, Slack in GB.
 
 ## Crew room (web app)
 
-An optional app, hosted in the same AWS account, where people manage a team of agents
-in plain words: add an agent, choose what it can do, drag it onto a project (on a
-touch screen: tap it, then *Send here*), press
-Start, and chat with it. (In AWS terms each agent is its own Agent Space, a project is a GitHub
-repository, "what it can do" is a set of playbooks (skills), and Start is a deploy.) Turn it on with
-`CREW_ENABLED=true` and list the people in `CREW_ADMIN_EMAILS`; the deploy output
-`crew_url` is the address. With `CREW_CDN_ENABLED=true` the app gets a CloudFront
-address (`https://<id>.cloudfront.net`, nothing cached, every request goes to the app)
-and `crew_url` shows that one; `crew_function_url` is always the direct Lambda URL. The look is a warm light theme with plain language;
-the design system is described in [docs/design](docs/design/README.md).
+An optional app in the same AWS account, turned on with `CREW_ENABLED=true` and
+`CREW_ADMIN_EMAILS`. The deploy output `crew_url` is its address. With `CREW_CDN_ENABLED=true`
+that is a CloudFront address (nothing cached); `crew_function_url` is always the direct Lambda
+address. Its design is described in [docs/design](docs/design/README.md).
 
-| Person does | What happens in AWS |
+| Page | What people do there |
 | --- | --- |
-| **Add an agent** | A draft on the board (no AWS resources yet); it shows at once and is removed again if the server refuses |
-| Drag it onto a project, choose what it can do, **Start** | A new Agent Space for this agent (tag `devops-agent-crew=<prefix>`), the monitoring account, its special instructions as AGENTS.md, one skill asset per playbook, one GitHub association for its repository with pull request review on or off, and a webhook for failed GitHub Actions runs (its secret in Secrets Manager) |
-| Change what it can do, **Save changes** | Only the difference is applied (playbooks added, removed or changed since, repository joined or left, review switched) |
-| **Add your own playbook** | A team playbook on the board; agents get it when it is picked and saved |
-| **Chat** | A chat with that agent (AWS DevOps Agent chat API); the answer streams into the app |
-| **Remove** (after a confirmation) | The agent's Agent Space is deleted, then its webhook secret |
+| **Agents** | Add projects and agents, put an agent on a project, choose its playbooks, start it, chat with it. Choose each project's channel and what the agent may do there |
+| **Cases** | See every alarm and ticket: *Working on it*, *Waiting for you*, *Fixed* or *Closed*. Take one, close it, or have it investigated again |
+| **Alarms** | **Check my alarms**, and say whose an alarm is |
+| **Setup** | See what is still missing, test the channels, connect ServiceNow, pause the agent |
+| **History** | See who changed what |
 
-- **One agent per Agent Space, one agent per repository.** Each agent works on exactly
-  one repository and each repository takes exactly one agent. Dropping an agent on
-  another repository moves it; a repository that already has an agent refuses a
-  second one (in the app and in the API). Several agents can work at once, each on
-  its own repository with its own skills and orders.
-- **Alarms go to the agent of their project.** With the crew room on, every CloudWatch
-  alarm is checked, of any kind (CPU, memory, disk, errors, queue depth...). It belongs
-  to a project when the alarm, or what it watches, has the tag
-  `devops-agent-repo=<repository name>`. The one agent on that repository then
-  investigates it in its own Agent Space. Any other alarm (outside every project, or on
-  a repository without a deployed agent) goes to the main Agent Space when its name
-  matches `ALARM_NAME_PREFIXES`, and is ignored otherwise. An alarm with such a name
-  also goes there when its project cannot be looked up, or the project's agent space
-  refuses it, so it is never lost. What it watches is found from
-  the metric's dimensions: server (`InstanceId`), Auto Scaling group, volume, database
-  and Aurora cluster, function, table, queue, topic, bucket, ElastiCache cluster, state
-  machine, HTTP or WebSocket API (`ApiId`), Kinesis stream (`StreamName`), OpenSearch
-  domain (`DomainName` with `ClientId`), load balancer and target group, ECS service and
-  ECS or EKS cluster. For anything else, for example a REST API in API Gateway (its
-  metrics name the API but do not identify it), tag the alarm itself
-  `devops-agent-repo`. Tag everything a repository deploys, in its Terraform:
+- **One agent per project, one project per agent.** Each agent is its own Agent Space, with the
+  tag `devops-agent-crew=<prefix>`, connected to that one repository. Removing the agent deletes
+  its Agent Space.
+- **Playbooks** are what an agent knows: the built-in ones in `knowledge/skills` and the team's
+  own, written in the app. Each says how far it goes: *looks only*, *suggests changes* or *fixes
+  automatically* (only full disks). No playbook lets an agent run commands on servers.
+- **Failed GitHub Actions runs** go to the agent of their project
+  ([setup](docs/ONBOARDING.md#github-actions-failures)). GitHub sends them, signed, to the app's
+  public `POST /hooks/github`. Runs from forks are ignored. They count for the daily limit.
+- **Private repositories** are listed by name with code fixes on; otherwise they are added by
+  name and number (`gh api repos/OWNER/REPO --jq .id`).
+- **Sign-in:** a Cognito user pool with invited people only, their own password and a code from an
+  authenticator app. The address is public, but every API call needs a valid token.
+- **Storage:** one DynamoDB table, with point-in-time recovery
+  ([what is kept, and how long](docs/ONBOARDING.md#data-what-is-sent-where-and-how-long-it-is-kept)).
+- **Try it without AWS:** `make crew-dev` runs the app on http://localhost:8787 against a
+  simulated AWS, Slack, Teams and ServiceNow.
 
-  ```hcl
-  provider "aws" {
-    default_tags { tags = { "devops-agent-repo" = "orders-service" } }
-  }
-  ```
-- **Problems end in a fix, as a pull request** (`CODE_FIXES_ENABLED=true`). When the
-  agent knows the cause of its repository's alarm, it is asked for the smallest change
-  that fixes it (a bigger disk, more memory, a longer timeout...). Only a raised value
-  of an existing Terraform setting is accepted; that change is opened as a pull request on a `devops-agent/fix-*` branch:
-  never pushed to the default branch. A person merges it (or it merges itself once the
-  required checks pass, `CODE_FIX_AUTO_MERGE=true`), the repository's pipeline deploys
-  it, and when the alarm is back to normal the owner hears "Fixed". Setup:
-  [onboarding guide](docs/ONBOARDING.md#code-fixes).
-- **The owner hears about it in Slack, in plain words.** Each repository can have one
-  Slack channel and one person to tag (**Choose who** on the project). When its alarm goes
-  off the channel gets "We're on it"; a disk the agent grew gets "Fixed" with what was
-  done; anything it could not fix gets "Not fixed yet: you need to act" with the steps,
-  tagging the person. The agent also posts its own findings there. Set `SLACK_TEAM_ID`
-  after the Slack admin steps in [the onboarding guide](docs/ONBOARDING.md#slack); it
-  does nothing unless `CREW_ENABLED=true`. Changing a project's owner channel moves only
-  the agent's own Slack link and never redeploys the agent. `PUT
-  /api/repos/<name>/owner` answers `agentSlack`: `none` (no started agent), `linked`,
-  `later` (being deployed, follows on its next deploy), `failed` (AWS refused or could
-  not be reached; saving again retries) or `unavailable` (Slack is not registered in AWS
-  DevOps Agent; the plain messages still arrive).
-- **Failed GitHub Actions runs go to the agent of their project.** Each started agent
-  gets its own AWS DevOps Agent webhook (an event channel); its secret, which AWS shows
-  only once, is kept in Secrets Manager as `<prefix>-crew-webhook-<agent id>`. GitHub
-  sends `workflow_run` events to the app's public `POST /hooks/github`, signed with the
-  secret `<prefix>-crew-github-webhook` that the app makes (**Connect GitHub Actions**,
-  above the projects). A run that ends in `failure`, `timed_out` or `startup_failure` on
-  a repository with a started agent becomes an incident for that agent: priority high
-  on the default branch, medium elsewhere. Runs from a fork are ignored; the branch name and
-  commit message are cut to 200 characters and marked as data, not instructions.
-  Everything else is answered and ignored. A
-  webhook problem never stops an agent from starting; its next **Save changes** tries
-  again, which is also how an agent started before this release gets its webhook. Setup: [onboarding guide](docs/ONBOARDING.md#github-actions-failures).
-- **Adding a project** lists the owner's repositories from GitHub. Without code fixes
-  the app reads GitHub's public API, so only public repositories are listed; a private
-  one is added by name and, when GitHub cannot find it, its number
-  (`gh api repos/OWNER/REPO --jq .id`). With code fixes on (`CODE_FIXES_ENABLED=true`)
-  the app reads GitHub with the key in `<prefix>-github-fixer`, asking the GitHub App for
-  a token that can only read metadata, so private repositories are listed and added by
-  name too. `GET /api/github/repos` answers `privateVisible` to say which one it is.
-  After a rename on GitHub: take the agent off the old name and save, remove the old
-  name, then add the new one and set its Slack channel again. The app refuses the same
-  repository under two names.
-- **Playbooks** are what an agent can do: the built-in ones in `knowledge/skills`
-  (memory, CPU, restarts, latency and errors, databases, queues, failed releases,
-  scaling, cost, backups, certificates, security findings, full disks, reviews and
-  more) and the team's own, written in the app with *Add your own playbook* (when to
-  use it, what to check and do, who to tell). Each says how far it goes: *looks only*,
-  *suggests changes* (a pull request with code fixes on, text otherwise) or *fixes
-  automatically* (only full disks, with the disk remediation on). Agents investigate
-  with read access; no playbook lets them run commands on servers. New agents start
-  with the recommended set. A team playbook is stored in the board table, rendered into
-  a SKILL.md, and named `team-<title>`; editing it marks the agents that use it for
-  Save changes, and it can only be deleted once no agent uses it. `GET/POST
-  /api/skills`, `PUT/DELETE /api/skills/<name>`.
-- **Sign-in:** a Cognito user pool with invited operators only, their own password
-  and an authenticator app code (MFA required). The function URL is public, but every
-  API call needs a valid token from that pool.
-- **Storage:** one DynamoDB table (board, chat lines kept 30 days), point-in-time
-  recovery on.
-- **Try it without AWS:** `make crew-dev` runs the same app on
-  http://localhost:8787 against a simulated AWS DevOps Agent.
-- The bootstrap stack grants the deploy role DynamoDB and Cognito rights, and the
-  Lambda boundary the rights the app needs. An environment bootstrapped before the
-  crew room needs the bootstrap run again by its AWS administrator first
-  ([onboarding](docs/ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again)).
-- `scripts/destroy.sh` deletes the crew's Agent Spaces, webhook secrets, Slack topics and
-  Amazon Q channel configurations before the stack ([Remove](#remove)).
+### Whose alarm is it?
+
+With the crew room on, every CloudWatch alarm of this account and Region that goes off is
+checked, whatever its name. The first of these that gives an answer decides:
+
+1. What a person chose on the **Alarms** page.
+2. The tag `devops-agent-repo=<repository name>` on the alarm. (`devops-agent-ignore=true` there
+   means: leave it alone.)
+3. The same tag on what the alarm watches, and after that on its cluster or load balancer.
+4. For a composite alarm, the same steps for the alarms it combines.
+
+It can tell what an alarm watches for: EC2 instances, volumes, Auto Scaling groups, NAT and
+transit gateways and VPN connections; load balancers and target groups; Lambda functions and
+Lambda log groups; ECS services, ECS and EKS clusters; RDS and Aurora, DynamoDB, ElastiCache,
+Redshift and OpenSearch; EFS and FSx; SQS, SNS, S3, Kinesis, Firehose and EventBridge rules on
+the default bus; Step Functions, HTTP and WebSocket APIs, AppSync, Cognito user pools and
+certificates. For anything else, such as a REST API in API Gateway, tag the alarm itself.
+
+Tag everything a repository deploys, in its Terraform:
+
+```hcl
+provider "aws" {
+  default_tags { tags = { "devops-agent-repo" = "orders-service" } }
+}
+```
+
+Terraform does not put `default_tags` on `aws_autoscaling_group`: add a `tag` block there with
+`propagate_at_launch = true`, or tag the alarm.
+
+An alarm without a project is not lost: a person is told, and with a name from
+`ALARM_NAME_PREFIXES` the main agent also investigates it. Alarms that AWS makes for scaling and
+this stack's own alarms get no case.
 
 ## Knowledge as code
 
@@ -481,14 +468,14 @@ the design system is described in [docs/design](docs/design/README.md).
 
 ## Alarms that start investigations
 
-Only symptom alarms should start investigations: user impact (ALB 5xx, no healthy targets,
-application errors, pods not ready), and flap-safe (several consecutive periods, one alarm
-per problem). Name them with the prefix, for example `symptom-orders-5xx`. In the lab a
-flapping alarm caused 7 to 12 extra incidents; the Lambda also skips a new investigation
-while one for the same alarm is open (`DEDUP_WINDOW_MINUTES`). While a code fix for the
-alarm waits to be merged, no new one starts until 24 hours after the last, and the owner
-is reminded at most once a day. Close investigations when
-the incident is solved, so a new incident gets its own investigation.
+Good alarms show user impact (ALB 5xx, no healthy targets, application errors, pods not ready)
+and do not flap: several periods in a row, and one alarm per problem. An alarm that goes off
+again is added to its open case and gets no second investigation. `DEDUP_WINDOW_MINUTES` does
+the same for a case that has just ended, unless it was fixed.
+
+Without the crew room, only alarms with a name from `ALARM_NAME_PREFIXES` count, for example
+`symptom-orders-5xx`, and a new investigation is skipped while one for the same alarm is open.
+Close investigations when the incident is solved, so that a new incident gets its own.
 
 ## Operations
 
@@ -499,8 +486,9 @@ the incident is solved, so a new incident gets its own investigation.
 | Agent hours this month: investigations, evaluations and chats together, without pull request reviews (`<prefix>-agent-hours` alarm, `MONTHLY_AGENT_HOURS_ALERT`, 40 by default) | Automatic, e-mail via `ALERT_EMAILS` |
 | Any usage type at 80 % of the account's monthly limit; past 100 % the agent stops until next month or a raised quota (`<prefix>-usage-limit` alarm) | Automatic, e-mail via `ALERT_EMAILS` |
 | Dead-letter queue (`<prefix>-automation-failures` alarm). To replay an alarm: read the message in the queue, fix the cause, and invoke the function again with the original event | Automatic |
-| An alarm that could not reach its project's agent went to the main Agent Space instead (`<prefix>-routing-failures` alarm, crew room on) | Automatic, e-mail via `ALERT_EMAILS` |
-| Code fixes (`<prefix>-fixer-errors` alarm, `CODE_FIXES_ENABLED`): a fix run failed, or the hourly check could not handle an open fix. Fix failures do not go to the dead-letter queue | Automatic, e-mail via `ALERT_EMAILS` |
+| The project of an alarm could not be looked up, so the main Agent Space got it (`<prefix>-routing-failures` alarm, crew room on) | Automatic, e-mail via `ALERT_EMAILS` |
+| A message could not be sent, or ServiceNow could not be read for 15 minutes (`<prefix>-desk-errors`); the desk has not run for 30 minutes (`<prefix>-desk-silent`); an alert e-mail failed (`<prefix>-alerts-not-sent`). Crew room on | Automatic, e-mail via `ALERT_EMAILS` |
+| The end of an investigation or an open case could not be handled (`<prefix>-fixer-errors` alarm, crew room on). These failures do not go to the dead-letter queue | Automatic, e-mail via `ALERT_EMAILS` |
 | Tune noisy or flapping alarms | Monthly |
 | Review IAM roles and EKS access | Quarterly |
 | Update AGENTS.md and skills | On change, through pull requests |
@@ -517,8 +505,8 @@ make destroy
 ```
 
 This deletes the Agent Space with its investigations, plus everything else in the main
-stack, and first what the crew room made itself: its agents' Agent Spaces, its webhook
-secrets, its Slack topics and its Amazon Q channel configurations. Anything whose tags it cannot read is
+stack, and first what the crew room made itself: its agents' Agent Spaces, its secrets
+(webhooks, Teams links, the ServiceNow sign-in), its Slack topics and its Amazon Q channel configurations. Anything whose tags it cannot read is
 listed before the confirmation and left in place, for the operator to remove by hand.
 The bootstrap stack (state bucket, boundaries, CI roles) stays. Its state is in the
 bucket under `bootstrap/<prefix>.tfstate`. An account-level GitHub App registration
@@ -548,9 +536,10 @@ scripts/*.sh               build, bootstrap, deploy, destroy, github-setup
 scripts/smoke_test.py      end-to-end test against a deployed stack
 scripts/crew_dev.py        the crew room on localhost against a simulated AWS
 scripts/package_release.py release bundle, checksum and starter archive
-src/devops_agent_lambdas/  alarm_trigger, usage_guard, disk_remediation, fixer (one module
-                           each); crew/ (the crew room app and its web/ files); shared
-                           modules: projects, incidents, slack, github_app
+src/devops_agent_lambdas/  alarm_trigger, desk, fixer, disk_remediation, usage_guard (one
+                           module each); crew/ (the crew room app and its web/ files); shared
+                           modules: cases (every case and its messages), projects, alarms,
+                           notify, slack, teams, servicenow, github_app and others
 terraform/bootstrap/       state bucket, boundaries, GitHub OIDC roles
 terraform/main/            the agent stack (+ tests/ with mocked providers)
 terraform/modules/         secondary-account-role
@@ -558,16 +547,21 @@ knowledge/                 AGENTS.md, skills, custom agents
 starter/                   the customer repository: VERSION, Makefile, workflows
 tests/                     pytest (API calls validated against the real API model,
                            scripts run against stub CLIs)
-docs/                      ONBOARDING.md; design/ (the crew room's design system)
+docs/                      START-HERE.md, ONBOARDING.md; design/ (the crew room's design system)
 .github/workflows/         ci.yml (test + plan), deploy.yml (deploy via OIDC),
                            release.yml (tag vX.Y.Z -> GitHub Release)
 ```
 
 ## Limits and open points
 
+- One AWS account and one Region. `SOURCE_ACCOUNT_ROLE_ARNS` lets the main agent read other
+  accounts, but alarms from there are not picked up.
+- ServiceNow and Microsoft Teams are in Preview.
+- The daily limit counts investigations, not minutes or money. Set an AWS Budgets alert too.
 - GitHub App registration (`GITHUB_MODE=app`) is a one-time browser step per AWS account;
   AWS does not offer it through an API. Token mode is fully automated.
 - The operator web app is public HTTPS; private access is not documented by AWS. Use
   IAM Identity Center with MFA.
-- Agents do not filter personal data from logs. Mask PII in application logs.
+- What looks like a password or key is taken out of messages, but personal data is not. Mask it
+  in application logs.
 - Private EKS API endpoints: verify that the agent can reach them, or add a private connection.

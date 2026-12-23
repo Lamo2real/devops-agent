@@ -4,60 +4,10 @@ These cover what the other tests cannot see: that a button can really be pressed
 the keyboard is enough, and that nothing sticks out on a phone. Run: make test-browser
 """
 
-import os
-import socket
-import subprocess
-import sys
-import time
-from pathlib import Path
-
 import pytest
-from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
+from playwright.sync_api import Error as PlaywrightError, expect
 
-ROOT = Path(__file__).resolve().parent.parent.parent
 PROJECT = "orders-service"
-
-
-@pytest.fixture(scope="session")
-def browser():
-    with sync_playwright() as p:
-        chrome = p.chromium.launch(channel="chrome")
-        yield chrome
-        chrome.close()
-
-
-@pytest.fixture
-def address():
-    """A crew room of its own for every test."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = subprocess.Popen([sys.executable, ROOT / "scripts" / "crew_dev.py"], stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, env={**os.environ, "PORT": str(port)})
-    for _ in range(400):  # a cold start on a busy machine takes a few seconds
-        with socket.socket() as s:
-            if s.connect_ex(("127.0.0.1", port)) == 0:
-                break
-        time.sleep(0.05)
-    yield f"http://localhost:{port}/"
-    server.terminate()
-    server.wait()
-
-
-@pytest.fixture(params=[(1280, 720), (390, 844)], ids=["desktop", "phone"])
-def page(request, browser, address):
-    width, height = request.param
-    context = browser.new_context(viewport={"width": width, "height": height}, has_touch=width < 500)
-    tab = context.new_page()
-    tab.set_default_timeout(5000)
-    problems: list[str] = []
-    tab.on("pageerror", lambda error: problems.append(str(error)))
-    # A 409 is the server refusing something, which the page then explains.
-    tab.on("console", lambda message: problems.append(message.text) if message.type == "error" and "409" not in message.text else None)
-    tab.goto(address)
-    yield tab
-    context.close()
-    assert not problems
 
 
 def button(page, name, exact=True):
@@ -89,7 +39,7 @@ def start_agent(page):
     button(page, "Scout, ", exact=False).first.click()
     button(page, "Send Scout here").click()
     button(page, "Start agent").click()
-    expect(page.get_by_text("Scout is ready to help", exact=False)).to_be_visible()
+    expect(page.get_by_text("Scout is ready to help", exact=False)).to_be_visible(timeout=15000)  # the start runs in the background, slower on a busy machine
 
 
 def test_an_agent_can_be_started_and_answers(page):
@@ -455,10 +405,10 @@ def test_chat_draws_headings_lists_and_safe_links(page):
       const box = document.createElement("div"); box.append(...renderMarkdownLite(text)); return box.innerHTML; }""", MARKDOWN)
     link = '<a href="{0}" target="_blank" rel="noopener noreferrer">{1}</a>'.format
     assert html == (
-        "<p><strong>Root cause</strong></p>"
-        f"<p>The <strong>worker</strong> stopped, see {link('https://github.com/acme-ab/shop/pull/12', 'PR 12')}.</p>"
-        f"<ol><li>Check <code>queue.py</code></li><li>Look at {link('https://example.com/runs/7', 'https://example.com/runs/7')}.</li></ol>"
-        "<ul><li>one</li><li>[two](javascript:alert(1))</li></ul>"
+        "<p dir=\"auto\"><strong>Root cause</strong></p>"
+        f"<p dir=\"auto\">The <strong>worker</strong> stopped, see {link('https://github.com/acme-ab/shop/pull/12', 'PR 12')}.</p>"
+        f"<ol><li dir=\"auto\">Check <code>queue.py</code></li><li dir=\"auto\">Look at {link('https://example.com/runs/7', 'https://example.com/runs/7')}.</li></ol>"
+        "<ul><li dir=\"auto\">one</li><li dir=\"auto\">[two](javascript:alert(1))</li></ul>"
         "<pre># not a heading\n- https://example.com/code</pre>")
 
 

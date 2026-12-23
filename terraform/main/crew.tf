@@ -11,7 +11,8 @@
 # Agents are created live by the app through the AWS API, not by Terraform.
 # Every Agent Space it creates carries the tag devops-agent-crew=<prefix> and
 # scripts/destroy.sh removes them before the stack is destroyed, together with
-# the webhook secrets the app makes (<prefix>-crew-*, same tag).
+# the secrets the app makes (<prefix>-crew-*, same tag): webhooks, Teams links and
+# the ServiceNow sign-in.
 # -----------------------------------------------------------------------------
 
 locals {
@@ -21,7 +22,8 @@ locals {
   slack_topic_glob   = "arn:${local.partition}:sns:${var.aws_region}:${local.account_id}:${local.name_prefix}-slack-*"
   crew_function_name = "${local.name_prefix}-crew"
   crew_function_arn  = "arn:${local.partition}:lambda:${var.aws_region}:${local.account_id}:function:${local.crew_function_name}"
-  # Webhook secrets the crew app makes itself, one per agent and one for GitHub.
+  # Secrets the crew app makes itself: webhooks (one per agent and one for GitHub), Teams
+  # links and the ServiceNow sign-in.
   crew_secret_glob = "arn:${local.partition}:secretsmanager:${var.aws_region}:${local.account_id}:secret:${local.name_prefix}-crew-*"
 }
 
@@ -322,6 +324,17 @@ data "aws_iam_policy_document" "crew" {
     resources = [local.crew_function_arn]
   }
   statement {
+    sid       = "WakeTheDesk"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [local.desk_arn]
+  }
+  # "Check my alarms": every alarm, its state, and the project it belongs to.
+  statement {
+    sid       = "CheckAlarms"
+    actions   = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "tag:GetResources", "autoscaling:DescribeTags"]
+    resources = ["*"]
+  }
+  statement {
     sid       = "Logs"
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.crew[0].arn}:*"]
@@ -378,8 +391,9 @@ resource "aws_lambda_function" "crew" {
   reserved_concurrent_executions = var.crew_reserved_concurrency
 
   environment {
-    variables = {
+    variables = merge({
       TABLE_NAME          = aws_dynamodb_table.crew[0].name
+      CREW_TABLE_NAME     = aws_dynamodb_table.crew[0].name # the name every other Lambda uses
       USER_POOL_ID        = aws_cognito_user_pool.crew[0].id
       USER_POOL_CLIENT_ID = aws_cognito_user_pool_client.crew[0].id
       NAME_PREFIX         = local.name_prefix
@@ -396,10 +410,15 @@ resource "aws_lambda_function" "crew" {
       SLACK_TEAM_ID     = var.slack_team_id
       SLACK_ROLE_ARN    = local.slack_count == 1 ? aws_iam_role.slack[0].arn : ""
       # What the Setup tab may promise: suggested changes become pull requests, disks grow.
-      CODE_FIXES       = tostring(var.code_fixes_enabled)
-      DISK_REMEDIATION = tostring(var.disk_remediation_enabled)
-      LOG_LEVEL        = "INFO"
-    }
+      CODE_FIXES          = tostring(var.code_fixes_enabled)
+      CODE_FIX_AUTO_MERGE = tostring(var.code_fix_auto_merge)
+      DISK_REMEDIATION    = tostring(var.disk_remediation_enabled)
+      # "Check my alarms" decides like the desk does.
+      PROJECT_TAG_KEY            = var.project_tag_key
+      ALARM_NAME_PREFIXES        = join(",", var.alarm_name_prefixes)
+      MAX_INVESTIGATIONS_PER_DAY = tostring(var.max_investigations_per_day)
+      LOG_LEVEL                  = "INFO"
+    }, local.case_env)
   }
 
   depends_on = [aws_iam_role_policy.crew, aws_cloudwatch_log_group.crew]

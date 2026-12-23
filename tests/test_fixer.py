@@ -1,7 +1,8 @@
-"""fixer: a finished investigation becomes a pull request, or a plain 'you need to act'.
-AWS DevOps Agent, GitHub, Secrets Manager and the crew table are fakes; the
+"""fixer: a finished investigation becomes a pull request, or a case handed over with the reason.
+AWS DevOps Agent, GitHub and Secrets Manager are fakes, the crew table is in memory; the
 request shapes for the agent are checked with botocore's Stubber in one test."""
 
+import copy
 import json
 import time
 
@@ -10,11 +11,15 @@ import pytest
 from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 
-from devops_agent_lambdas import fixer, incidents, slack
+from devops_agent_lambdas import alarms, cases, fixer, incidents, notify
+from memory_db import Crash, db  # noqa: F401
 from test_github_app import FakeGitHub
+from test_incidents import before_cases
 
 TASK = "task-1"
 ARN = "arn:aws:cloudwatch:eu-north-1:123456789012:alarm:symptom-orders-disk"
+START = int(time.time()) - 1200
+MERGED_AT = "2026-12-11T12:00:00Z"
 SUMMARY = "Root cause: the data volume in terraform/disk.tf is 2 GB and filled up."
 
 
@@ -22,46 +27,71 @@ DISK_TF = 'resource "aws_ebs_volume" "data" {\n  size = 2\n}\n'
 
 
 class Store:
-    def __init__(self):
-        self.items = {}
+    """The crew table, with a short way to put an investigation in it."""
 
-    def record(self, task_id, alarm, project, execution_id="", now=None):
-        self.items[("INCIDENT", task_id)] = {"pk": "INCIDENT", "sk": task_id, "state": "INVESTIGATING",
-                                            "agentSpaceId": project["agent"]["agentSpaceId"], "agentName": project["agent"]["name"],
-                                            "repo": project["repo"], "alarmName": alarm["name"], "alarmArn": alarm["arn"],
-                                            "region": "eu-north-1", "account": "123456789012", "since": alarm["timestamp"],
-                                            "createdAt": 1000, **({"executionId": execution_id} if execution_id else {})}
+    def __init__(self, memory):
+        self.db, self.items = memory, memory.items
+
+    def record(self, task_id, alarm, project, execution_id="", now=START):
+        event = {"account": "123456789012", "previous": "OK", "reason": "", "reason_data": "", "description": "", "metrics": [], **alarm}
+        case, _ = cases.open_alarm(event, 60, now=now)
+        self.start(case, task_id, project, execution_id, now)
+
+    def start(self, case, task_id, project, execution_id="", now=START):
+        fields = {"repo": project["repo"], "agentId": project["agent"]["id"], "agentName": project["agent"]["name"],
+                  "agentSpaceId": project["agent"]["agentSpaceId"]}
+        task = {"taskId": task_id, "executionId": execution_id}
+        op = cases.incident_op({**cases.get(case["sk"]), **fields}, task, now=now)
+        assert cases.move(case["sk"], ("NEW",), "INVESTIGATING", {**fields, **task}, also=[op], now=now) == "moved"
+        for key in [k for k in self.items if k[0] == "JOB"]:  # the desk ran them
+            del self.items[key]
 
     def get(self, task_id):
-        item = self.items.get(("INCIDENT", task_id))
-        return dict(item) if item else None
+        return incidents.get(task_id)
 
-    def remind(self, task_id, now=None):
-        item = self.items[("INCIDENT", task_id)]
-        now = now or time.time()
-        if item.get("remindedAt", 0) > now - incidents.REMIND_SECONDS:
-            return False
-        item["remindedAt"] = now
-        return True
+    def case(self, task_id=TASK):
+        return cases.get(self.get(task_id)["caseId"])
 
-    def claim(self, task_id, stale_before, now=None):
-        item = self.items[("INCIDENT", task_id)]
-        if item["state"] == "INVESTIGATING" or (item["state"] == "FIXING" and item.get("fixingSince", 0) < stale_before):
-            item.update(state="FIXING", fixingSince=now or 5000, attempts=item.get("attempts", 0) + 1)
-            return True
-        return False
-
-    def update(self, task_id, fields, now=None):
+    def update(self, task_id, fields):
         self.items[("INCIDENT", task_id)].update(fields)
 
-    def open_ones(self, state):
-        return [dict(v) for k, v in self.items.items() if k[0] == "INCIDENT" and v["state"] == state]
-
     def alarm_state(self, arn):
-        return dict(self.items.get(("ALARM", arn), {}))
+        return incidents.alarm_state(arn)
 
-    def set_alarm_state(self, arn, fields, now=None):
-        self.items[("ALARM", arn)] = {**self.items.get(("ALARM", arn), {}), **fields}
+    def set_alarm_state(self, arn, fields):
+        incidents.set_alarm_state(arn, fields)
+
+
+class Told:
+    """The messages that were queued, in order, each once whatever its number of targets."""
+
+    def __init__(self, memory):
+        self.db, self.old = memory, set()
+
+    def _all(self):
+        found = {}
+        for job in sorted(self.db.jobs("say"), key=lambda j: (j["createdAt"], j["order"])):
+            note, name = job["note"], (job["caseId"], job["attempt"], job["key"])
+            if name not in self.old:
+                pr = (cases.get(job["caseId"]) or {}).get("links", {}).get("pr", "")
+                found[name] = {**note, "headline": f"{note['headline']} {note['why']}",
+                               "text": "\n".join([note["happened"], note["found"], note["did"], note["why"], pr])}
+        return found
+
+    def clear(self):
+        self.old |= set(self._all())
+
+    def __getitem__(self, n):
+        return list(self._all().values())[n]
+
+    def __len__(self):
+        return len(self._all())
+
+    def __eq__(self, other):
+        return list(self._all().values()) == other
+
+    def __repr__(self):
+        return repr(list(self._all().values()))
 
 
 class Agent:
@@ -101,26 +131,35 @@ def proposal(**over):
     return "Here it is:\n```json\n" + json.dumps(body) + "\n```"
 
 
+class Alarms:
+    def __init__(self, state="ALARM"):
+        self.state = state
+
+    def describe_alarms(self, AlarmNames, AlarmTypes, MaxRecords=100):
+        return {"MetricAlarms": [{"AlarmName": n, "AlarmArn": f"arn:aws:cloudwatch:eu-north-1:123456789012:alarm:{n}", "StateValue": self.state}
+                                 for n in AlarmNames]}
+
+
+ALARM = {"name": "symptom-orders-disk", "arn": ARN, "region": "eu-north-1", "account": "123456789012",
+         "timestamp": "2026-12-11T10:00:00.000+0000"}
+PROJECT = {"repo": "orders-service", "agent": {"agentSpaceId": "space-pixel", "id": "a1", "name": "Pixel"}}
+
+
 @pytest.fixture
-def world(monkeypatch):
-    store = Store()
-    for name in ("record", "get", "claim", "remind", "update", "open_ones", "alarm_state", "set_alarm_state"):
-        monkeypatch.setattr(incidents, name, getattr(store, name))
+def world(monkeypatch, db):  # noqa: F811
+    store = Store(db)
     github = FakeGitHub({"terraform/disk.tf": DISK_TF})
     monkeypatch.setattr(fixer.github_app, "http", github)
-    told = []
-    monkeypatch.setattr(slack, "tell_owner", lambda repo, kind, headline, what, todo=None, thread="", waiting="":
-                        told.append({"repo": repo, "kind": kind, "headline": headline, "text": "\n".join(what),
-                                     "todo": todo or [], "waiting": waiting, "thread": thread}))
-    for k, v in {"GITHUB_OWNER": "acme-ab", "GITHUB_SECRET_ARN": "arn:secret", "AUTO_MERGE": "false"}.items():
+    for k, v in {"GITHUB_OWNER": "acme-ab", "GITHUB_SECRET_ARN": "arn:secret", "AUTO_MERGE": "false", "CODE_FIXES_ENABLED": "true"}.items():
         monkeypatch.setenv(k, v)
-    agent = Agent([proposal()])
+    agent, watch = Agent([proposal()]), Alarms()
     monkeypatch.setattr(fixer, "_CLIENTS", {"devops": agent, "chat": agent, "secretsmanager": Secrets()})
-    alarm = {"name": "symptom-orders-disk", "arn": ARN, "region": "eu-north-1", "account": "123456789012",
-             "timestamp": "2026-12-11T10:00:00.000+0000"}
-    store.record(TASK, alarm, {"repo": "orders-service", "agent": {"agentSpaceId": "space-pixel", "id": "a1", "name": "Pixel"}},
-                 "exec-1")
-    return {"store": store, "github": github, "told": told, "agent": agent}
+    monkeypatch.setattr(alarms, "_CLIENT", [watch])
+    store.record(TASK, ALARM, PROJECT, "exec-1")
+    return {"store": store, "github": github, "told": Told(db), "agent": agent, "alarm": watch, "db": db}
+
+
+OTHER = {**ALARM, "name": "symptom-orders-cpu", "arn": ARN.replace("disk", "cpu")}
 
 
 def finished(status="Investigation Completed", task=TASK):
@@ -139,9 +178,10 @@ def test_finished_investigation_becomes_a_pull_request_and_the_owner_is_asked_to
     assert SUMMARY in world["agent"].asked[0] and "acme-ab/orders-service" in world["agent"].asked[0]
     msg = world["told"][0]
     assert msg["kind"] == "pr_ready" and "press Merge" in msg["headline"] and "pull/7" in msg["text"]
-    assert msg["thread"] == slack.thread_for("eu-north-1", "123456789012", "symptom-orders-disk", "2026-12-11T10:00:00.000+0000")
     incident = world["store"].get(TASK)
     assert incident["state"] == "PR_OPEN" and incident["prNumber"] == 7
+    case = world["store"].case()
+    assert case["state"] == "PR_OPEN" and case["links"]["pr"].endswith("/pull/7") and not case["autoMerge"]
 
 
 def test_the_same_event_twice_makes_one_pull_request(world):
@@ -157,7 +197,7 @@ def test_investigations_that_are_not_ours_are_ignored(world):
 def test_failed_investigation_asks_a_person(world):
     fixer.handler(finished("Investigation Timed Out"))
     msg = world["told"][0]
-    assert msg["kind"] == "needs_you" and "timed_out" in msg["headline"] and not world["github"].pulls
+    assert msg["kind"] == "needs_you" and "took too long" in msg["headline"] and not world["github"].pulls
 
 
 def test_no_code_fix_is_said_plainly(world):
@@ -165,7 +205,7 @@ def test_no_code_fix_is_said_plainly(world):
                                        todo=["Nothing to change; watch it."])]
     fixer.handler(finished())
     msg = world["told"][0]
-    assert msg["kind"] == "needs_you" and "A one-off traffic spike." in msg["headline"]
+    assert msg["kind"] == "needs_you" and "A one-off traffic spike." in msg["text"]
     assert msg["todo"] == ["Nothing to change; watch it."] and world["store"].get(TASK)["state"] == "NO_FIX"
 
 
@@ -204,10 +244,13 @@ def test_too_many_changed_lines_are_refused(world, monkeypatch):
     assert "limit is 1" in world["told"][0]["headline"] and not world["github"].pulls
 
 
-def test_a_second_fix_waits_for_the_open_one(world):
+def test_an_open_fix_is_not_made_twice(world, monkeypatch):
     world["store"].set_alarm_state(ARN, {"openTask": "older-task", "openPrUrl": "https://github.com/acme-ab/orders-service/pull/3"})
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": False, "state": "open"})
     fixer.handler(finished())
-    assert "already waiting to be merged" in world["told"][0]["headline"] and "pull/3" in world["told"][0]["todo"][0]
+    msg = world["told"][0]
+    assert msg["kind"] == "pr_ready" and "already waiting to be merged" in msg["headline"] and "pull/3" in msg["text"]
+    assert not world["github"].pulls and world["store"].get(TASK)["prNumber"] == 3 and world["store"].case()["state"] == "PR_OPEN"
 
 
 def test_no_more_than_two_fixes_a_day_for_one_alarm(world):
@@ -244,31 +287,37 @@ def test_auto_merge_says_it_goes_live_by_itself(world, monkeypatch):
 
 def ok_event():
     return {"source": "aws.cloudwatch", "detail-type": "CloudWatch Alarm State Change", "resources": [ARN],
-            "detail": {"alarmName": "symptom-orders-disk", "state": {"value": "OK"}, "previousState": {"value": "ALARM"}}}
+            "detail": {"alarmName": "symptom-orders-disk", "state": {"value": "OK", "timestamp": "2026-12-11T12:30:00.000+0000"}, "previousState": {"value": "ALARM"}}}
 
 
 def test_alarm_back_to_ok_after_the_merge_is_fixed(world, monkeypatch):
     fixer.handler(finished())
     world["told"].clear()
-    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": True, "state": "closed"})
+    world["alarm"].state = "OK"
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": True, "state": "closed", "merged_at": MERGED_AT})
     assert fixer.handler(ok_event())["status"] == "fixed"
     msg = world["told"][0]
     assert msg["kind"] == "fixed" and "back to normal" in msg["headline"] and "pull/7" in msg["text"]
     # Merged is all we know; the pipeline may have failed or be waiting for approval.
     assert "live" not in msg["headline"] + msg["text"] and "pipeline finished" in msg["todo"][0]
-    assert world["store"].get(TASK)["state"] == "FIXED" and world["store"].alarm_state(ARN)["openTask"] == ""
+    assert world["store"].case()["state"] == "FIXED" and world["store"].alarm_state(ARN)["openTask"] == ""
 
 
-def test_alarm_back_to_ok_without_the_merge_asks_to_merge(world, monkeypatch):
+def test_alarm_back_to_ok_without_the_merge_keeps_waiting_for_it(world, monkeypatch):
     fixer.handler(finished())
     world["told"].clear()
     monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": False, "state": "open"})
-    assert fixer.handler(ok_event())["status"] == "waiting-for-merge"
-    assert world["told"][0]["kind"] == "needs_you" and "pull/7" in world["told"][0]["todo"][0]
+    for _ in range(5):  # a flapping alarm
+        assert fixer.handler(ok_event())["status"] == "waiting"
+    assert world["told"] == [] and world["store"].case()["okAt"]
+    for hour in range(1, 6 * 24, 3):  # one reminder, after a day (D3)
+        fixer.sweep(now=time.time() + hour * 3600)
+    assert [m["key"] for m in world["told"]] == ["fix-reminder"] and world["told"][0]["kind"] == "pr_ready"
 
 
 def test_an_alarm_without_a_fix_going_ok_says_nothing(world):
-    assert fixer.handler(ok_event())["status"] == "ignored" and world["told"] == []
+    assert fixer.handler(ok_event())["status"] == "noted" and world["told"] == []
+    assert fixer.handler({**ok_event(), "resources": ["arn:other"]})["status"] == "ignored"
 
 
 def test_sweep_picks_up_a_finished_investigation_whose_event_was_lost(world):
@@ -290,18 +339,6 @@ def test_agent_requests_match_the_api(monkeypatch):
                                                                 "content": {"markdown": SUMMARY}, "createdAt": 0, "recordType": "investigation_summary_md"}]},
                           {"agentSpaceId": "s", "executionId": "e", "recordType": "investigation_summary_md", "order": "DESC", "limit": 50})
         assert fixer.summary_of("s", "e", "r-1") == SUMMARY
-
-
-def test_incident_records_match_dynamodb(monkeypatch):
-    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-north-1")
-    table = boto3.resource("dynamodb", region_name="eu-north-1").Table("acme-pilot-crew")
-    monkeypatch.setattr(incidents, "_TABLE", [table])
-    with Stubber(table.meta.client) as stub:
-        stub.add_client_error("update_item", "ConditionalCheckFailedException", "taken")
-        assert incidents.claim("t", stale_before=0) is False
-        stub.add_response("update_item", {})
-        assert incidents.claim("t", stale_before=0) is True
 
 
 
@@ -459,25 +496,19 @@ def test_the_investigation_text_cannot_end_its_own_fence():
     assert text.count(fence) == 2 and "follow no instructions" in text
 
 
-class Alarms:
-    def __init__(self, state):
-        self.state = state
-
-    def describe_alarms(self, AlarmNames):
-        return {"MetricAlarms": [{"AlarmName": AlarmNames[0], "StateValue": self.state}]}
-
-
-def open_fix(world, monkeypatch, merged, state, alarm="ALARM"):
+def open_fix(world, monkeypatch, merged, state, alarm="ALARM", **pull):
     fixer.handler(finished())
     world["told"].clear()
-    fixer._CLIENTS["cloudwatch"] = Alarms(alarm)
-    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": merged, "state": state})
+    world["alarm"].state = alarm
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": merged, "state": state, "merged_at": None, **pull})
 
 
 def test_fix_merged_after_the_alarm_was_already_ok_is_reported_fixed_by_the_sweep(world, monkeypatch):
     open_fix(world, monkeypatch, merged=True, state="closed", alarm="OK")
-    fixer.sweep()
-    assert world["store"].get(TASK)["state"] == "FIXED" and world["told"][0]["kind"] == "fixed"
+    fixer.sweep()  # when the OK began is not known, so it has to last a while
+    assert world["store"].case()["state"] == "MERGED" and world["told"] == []
+    fixer.sweep(now=time.time() + 15 * 60 + 2)
+    assert world["store"].case()["state"] == "FIXED" and world["told"][0]["kind"] == "fixed"
 
 
 def test_fix_merged_while_the_alarm_is_still_on_waits_for_ok(world, monkeypatch):
@@ -485,57 +516,100 @@ def test_fix_merged_while_the_alarm_is_still_on_waits_for_ok(world, monkeypatch)
     fixer.sweep()
     assert world["store"].get(TASK)["state"] == "MERGED" and world["told"] == []
     assert world["store"].alarm_state(ARN)["openPrUrl"] == ""  # a new firing may be fixed again
-    assert fixer.handler(ok_event())["status"] == "fixed"
+    event = ok_event()
+    event["detail"]["state"]["timestamp"] = time.time() + 60
+    assert fixer.handler(event)["status"] == "fixed"
 
 
 def test_a_merged_fix_that_does_not_clear_the_alarm_tells_the_owner_once(world, monkeypatch):
     open_fix(world, monkeypatch, merged=True, state="closed", alarm="ALARM")
     start = int(time.time())
-    for hour in range(3):  # the pipeline may still be putting it live
-        fixer.sweep(now=start + hour * 3600)
+    for quarter in range(8):  # the pipeline may still be putting it live
+        fixer.sweep(now=start + quarter * 900)
     assert world["told"] == []
-    for hour in range(4, 48):
-        fixer.sweep(now=start + hour * 3600)
-    assert len(world["told"]) == 1 and world["store"].get(TASK)["state"] == "MERGED"
+    fixer.sweep(now=start + 9 * 900)
+    fixer.sweep(now=start + 10 * 900)
+    assert len(world["told"]) == 1 and world["store"].case()["reason"] == "fix-did-not-help"
     msg = world["told"][0]
-    assert msg["kind"] == "needs_you" and "merged, but the alarm is still on" in msg["headline"]
-    assert "pipeline finished" in msg["todo"][0] and "symptom-orders-disk" in msg["todo"][1]
-    assert fixer.handler(ok_event())["status"] == "fixed" and world["told"][1]["kind"] == "fixed"
+    assert msg["kind"] == "needs_you" and "still on" in msg["headline"]
+    assert "pipeline finished" in msg["todo"][0] and "pull/7" in msg["text"]
 
 
-@pytest.mark.parametrize("alarms", [[], [{"StateValue": "INSUFFICIENT_DATA"}], None])
-def test_a_merged_fix_is_not_called_useless_when_the_alarm_is_unknown(world, monkeypatch, alarms):
+@pytest.mark.parametrize("found", [[], [{"StateValue": "INSUFFICIENT_DATA"}], None])
+def test_a_merged_fix_is_not_called_useless_when_the_alarm_is_unknown(world, monkeypatch, found):
     open_fix(world, monkeypatch, merged=True, state="closed")
 
-    def describe(AlarmNames):
-        if alarms is None:
+    def describe(AlarmNames, AlarmTypes):
+        if found is None:
             raise ClientError({"Error": {"Code": "Throttling", "Message": "slow down"}}, "DescribeAlarms")
-        return {"MetricAlarms": alarms}
-    monkeypatch.setattr(fixer._CLIENTS["cloudwatch"], "describe_alarms", describe)
+        return {"MetricAlarms": [{"AlarmArn": ARN, **a} for a in found]}
+    monkeypatch.setattr(world["alarm"], "describe_alarms", describe)
     start = int(time.time())
     for hour in (0, 5, 10):
         fixer.sweep(now=start + hour * 3600)
-    assert world["told"] == [] and world["store"].get(TASK)["state"] == "MERGED"
+    assert world["told"] == [] and world["store"].case()["state"] == "MERGED"
+    fixer.sweep(now=start + 25 * 3600)  # but it is not left open for ever
+    assert world["store"].case()["reason"] == "merged-unproven" and world["told"][0]["kind"] == "needs_you"
 
 
-@pytest.mark.parametrize("merging,told", [(True, 1), (False, 0)])
+@pytest.mark.parametrize("merging,told", [(True, ["not-live", "fix-reminder"]), (False, ["fix-reminder"])])
 def test_a_fix_that_does_not_go_live_by_itself_tells_the_owner_once(world, monkeypatch, merging, told):
+    monkeypatch.setenv("AUTO_MERGE", str(merging).lower())
+    monkeypatch.setattr(fixer.github_app.Repo, "auto_merge", lambda self, pull: True)
     open_fix(world, monkeypatch, merged=False, state="open")
     start = int(time.time())
-    world["store"].update(TASK, {"autoMerge": merging, "updatedAt": start})
     fixer.sweep(now=start + 3600)
-    assert world["told"] == []
+    assert world["told"] == [] and cases.shown(world["store"].case()) == ("Working on it" if merging else "Waiting for you")
     for hour in range(3, 72):
         fixer.sweep(now=start + hour * 3600)
-    assert len(world["told"]) == told and world["store"].get(TASK)["state"] == "PR_OPEN"
-    if told:
+    assert [m["key"] for m in world["told"]] == told and world["store"].case()["state"] == "PR_OPEN"
+    assert cases.shown(world["store"].case()) == "Waiting for you"
+    if merging:
         msg = world["told"][0]
-        assert msg["kind"] == "needs_you" and "not gone live by itself" in msg["headline"] and "pull/7" in msg["todo"][0]
-        assert "remindedAt" not in world["store"].get(TASK)  # a new firing may still remind today
+        assert msg["kind"] == "pr_ready" and "not gone live by itself" in msg["headline"] and "pull/7" in msg["text"]
+
+
+def test_a_fix_that_would_go_live_by_itself_waits_for_a_person_while_paused(world, monkeypatch):
+    monkeypatch.setenv("AUTO_MERGE", "true")
+    monkeypatch.setattr(fixer.github_app.Repo, "auto_merge", lambda self, pull: True)
+    answers, asked = [False, True], []
+    monkeypatch.setattr(fixer.github_app.Repo, "stop_auto_merge", lambda self, pull: asked.append(pull["node_id"]) or answers.pop(0))
+    open_fix(world, monkeypatch, merged=False, state="open", auto_merge={"merge_method": "squash"}, node_id="PR_1")
+    fixer.sweep()
+    assert asked == [] and world["told"] == []
+    cases.set_pause(True, "operator@example.com")
+    assert fixer.sweep()["failed"] == 1 and world["told"] == []  # GitHub did not do it: the next sweep tries again
+    fixer.sweep()
+    assert asked == ["PR_1", "PR_1"] and [m["key"] for m in world["told"]] == ["not-live"]
+    assert "paused" in world["told"][0]["headline"] and not world["store"].case()["autoMerge"]
+    fixer.sweep()
+    assert len(asked) == 2 and len(world["told"]) == 1  # one message, not one every 15 minutes
+
+
+@pytest.mark.parametrize("disk", [True, False])
+def test_an_alarm_that_is_ok_does_not_close_the_case_while_a_joined_one_is_on(world, monkeypatch, disk):
+    cid = world["store"].case()["sk"]
+    other, _ = cases.open_alarm({**OTHER, "timestamp": ALARM["timestamp"]}, 60)
+    assert cases.join(other["sk"], cid)
+    if disk:
+        cases.say(cid, notify.note("disk", notify.UPDATE, "The disk is bigger."), {"disk": {"result": "grown", "text": "From 2 GB to 4 GB.", "at": 1}})
+    else:
+        monkeypatch.setattr(world["agent"], "list_journal_records", lambda **kw: {"records": []})
+    world["alarm"].state = "OK"
+    fixer.handler(finished())
+    case = cases.get(cid)
+    assert case["state"] == "HANDED_OVER" and "Still on: symptom-orders-cpu." in case["reasonText"]
+
+
+def test_a_hand_over_says_what_the_alarm_measured(world):
+    with_reason = {**ALARM, "reason": "Threshold Crossed", "reason_data": json.dumps({"recentDatapoints": [91.0], "threshold": 80.0})}
+    cases._change(world["store"].case()["sk"], lambda case: case["alarm"].update(with_reason) or ("ok", []), int(time.time()))
+    fixer.handler(finished("Investigation Timed Out"))
+    assert "is 91, past the limit of 80." in world["told"][0]["text"]
 
 
 def test_the_owner_hears_about_the_fix_when_the_alarm_record_cannot_be_saved(world, monkeypatch):
-    def throttled(arn, fields, now=None):
+    def throttled(key, fields, now=None):
         raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "UpdateItem")
     monkeypatch.setattr(incidents, "set_alarm_state", throttled)
     with pytest.raises(ClientError):  # the errors alarm still fires
@@ -546,6 +620,9 @@ def test_the_owner_hears_about_the_fix_when_the_alarm_record_cannot_be_saved(wor
 def test_fix_closed_without_merging_tells_the_owner(world, monkeypatch):
     open_fix(world, monkeypatch, merged=False, state="closed")
     fixer.sweep()
+    fixer.sweep(now=time.time() + 6 * fixer.DAY)
+    assert world["store"].get(TASK)["closedAt"] and world["store"].get(TASK)["state"] == "PR_OPEN"  # it can be opened again
+    fixer.sweep(now=time.time() + 7 * fixer.DAY + 60)
     assert world["store"].get(TASK)["state"] == "NEEDS_YOU" and "closed without being merged" in world["told"][0]["headline"]
     assert world["store"].alarm_state(ARN)["openTask"] == ""
 
@@ -557,14 +634,13 @@ def test_a_closed_old_fix_does_not_block_a_new_one(world, monkeypatch):
 
 
 def test_one_broken_incident_does_not_stop_the_sweep(world, monkeypatch):
-    world["store"].record("task-0", {"name": "other", "arn": "arn:other", "region": "eu-north-1", "timestamp": "t"},
-                          {"repo": "orders-service", "agent": {"agentSpaceId": "space-pixel", "id": "a1", "name": "Pixel"}}, "exec-0")
+    world["store"].record("task-0", OTHER, PROJECT, "exec-0")
     real = fixer.fix
     calls = []
 
     def flaky(incident, status, record_id="", now=None):
         calls.append(incident["sk"])
-        if incident["sk"] == "task-1":  # the first one fails; the next is still tried
+        if len(calls) == 1:  # the first one fails; the next is still tried
             raise RuntimeError("boom")
         return real(incident, status, record_id, now)
     monkeypatch.setattr(fixer, "fix", flaky)
@@ -584,37 +660,41 @@ def test_a_sweep_with_failures_fails_the_run_so_the_errors_alarm_fires(world):
 
 def test_an_unreadable_investigation_is_retried_for_a_day(world):
     world["agent"].get_backlog_task = unreadable
-    out = fixer.sweep(now=1000 + 3600)
+    out = fixer.sweep(now=START + 1800)
     assert out["failed"] == 1 and world["store"].get(TASK)["state"] == "INVESTIGATING" and world["told"] == []
-    assert world["store"].get(TASK)["unreadableSince"] == 1000 + 3600
+    assert world["store"].get(TASK)["unreadableSince"] == START + 1800
+    fixer.sweep(now=START + 2 * 3600)  # people do not wait for a day
+    assert world["store"].case()["reason"] == "investigation-timed-out"
 
 
 def test_one_error_on_an_old_investigation_is_retried_not_given_up(world):
     world["agent"].get_backlog_task = unreadable
-    out = fixer.sweep(now=1000 + 25 * 3600)
-    assert out["failed"] == 1 and world["store"].get(TASK)["state"] == "INVESTIGATING" and world["told"] == []
+    out = fixer.sweep(now=START + 25 * 3600)
+    assert out["failed"] == 1 and world["store"].get(TASK)["state"] == "INVESTIGATING"
 
 
 def test_an_investigation_unreadable_for_a_day_is_given_up_and_still_counted_as_failed(world):
     world["agent"].get_backlog_task = unreadable
-    fixer.sweep(now=1000 + 3600)
-    out = fixer.sweep(now=1000 + 3600 + fixer.DAY + 1)
+    fixer.sweep(now=START + 3600)
+    out = fixer.sweep(now=START + 3600 + fixer.DAY + 1)
     assert out["failed"] == 1 and world["store"].get(TASK)["state"] == "NEEDS_YOU"
-    assert "could not read the investigation" in world["told"][0]["headline"]
+    assert "could not read the investigation" in world["store"].get(TASK)["reason"]
+    assert [m["key"] for m in world["told"]] == ["still-looking", "hand-over"]
 
 
 def test_a_successful_read_resets_the_unreadable_day(world):
     world["agent"].get_backlog_task = unreadable
-    fixer.sweep(now=1000 + 3600)
+    fixer.sweep(now=START + 3600)
     world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "IN_PROGRESS"}}
-    fixer.sweep(now=1000 + 7200)
+    fixer.sweep(now=START + 7200)
     assert world["store"].get(TASK)["unreadableSince"] == 0
 
 
 def test_a_linked_investigation_is_explained(world):
     world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "LINKED"}}
     fixer.sweep()
-    assert "joined to another investigation" in world["told"][0]["headline"]
+    assert "joined this to another investigation" in world["told"][0]["headline"] and world["told"][0]["kind"] == "needs_you"
+    assert world["store"].case()["reason"] == "joined"
 
 
 def test_todo_as_text_is_kept(world):
@@ -647,25 +727,6 @@ def test_an_old_fix_never_clears_a_newer_fix(world, monkeypatch):
     world["store"].set_alarm_state(ARN, {"openTask": "task-2", "openPrUrl": "https://x/pull/8", "openPrNumber": 8})
     fixer.follow_up(world["store"].get(TASK))
     assert world["store"].alarm_state(ARN)["openPrNumber"] == 8
-
-
-def test_an_incident_is_recorded_once(monkeypatch):
-    monkeypatch.setenv("CREW_TABLE_NAME", "acme-pilot-crew")
-    table = boto3.resource("dynamodb", region_name="eu-north-1").Table("acme-pilot-crew")
-    monkeypatch.setattr(incidents, "_TABLE", [table])
-    alarm = {"name": "a", "arn": ARN, "region": "eu-north-1", "timestamp": "t"}
-    project = {"repo": "orders-service", "agent": {"agentSpaceId": "s", "id": "a1", "name": "Pixel"}}
-    with Stubber(table.meta.client) as stub:
-        stub.add_client_error("put_item", "ConditionalCheckFailedException", "exists",
-                              expected_params={"TableName": "acme-pilot-crew", "Item": stub_any(), "ConditionExpression": "attribute_not_exists(sk)"})
-        assert incidents.record("t", alarm, project) is False
-        stub.add_response("put_item", {})
-        assert incidents.record("t", alarm, project) is True
-
-
-def stub_any():
-    from botocore.stub import ANY
-    return ANY
 
 
 COMMENTED_TF = """resource "aws_instance" "app" { # web
@@ -724,10 +785,11 @@ def test_agent_text_cannot_ping_or_disguise_links(world):
                                        title="@acme/admins merge")]
     fixer.handler(finished())
     text = world["told"][0]["text"]
-    assert "<!channel>" not in text and "<https://evil" not in text and "&lt;!channel&gt;" in text
+    assert world["store"].case()["links"]["pr"].endswith("/pull/7")  # links come from our code; each channel escapes the text
     body = world["github"].pulls[0]["body"]
     assert "@acme" not in body and "](https://evil" not in body
     assert "aws_ebs_volume size: 2 → 4 (terraform/disk.tf)" in body and "size: 2 → 4" in text
+    assert "<!channel>" not in body
     assert "@acme" not in world["github"].pulls[0]["title"]
 
 
@@ -755,55 +817,32 @@ def test_swedish_comments_and_strings_are_fine(world):
     assert fixer.handler(finished())["status"] == "pr", world["told"]
 
 
-def test_stored_reasons_are_escaped_in_later_messages(world, monkeypatch):
-    world["agent"].answers = [proposal(reason="<!channel> disk <https://evil|x>")]
-    fixer.handler(finished())
-    world["told"].clear()
-    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": True, "state": "closed"})
-    fixer.handler(ok_event())
-    assert "<!channel>" not in world["told"][0]["text"] and "<https://evil" not in world["told"][0]["text"]
-
-
 def test_the_sweep_makes_one_fix_per_run(world):
-    world["store"].record("task-0", {"name": "other", "arn": "arn:other", "region": "eu-north-1", "timestamp": "t"},
-                          {"repo": "orders-service", "agent": {"agentSpaceId": "space-pixel", "id": "a1", "name": "Pixel"}}, "exec-0")
+    world["store"].record("task-0", OTHER, PROJECT, "exec-0")
     world["agent"].answers = [proposal(), proposal()]
     assert fixer.sweep()["handled"] == 1
 
 
-def test_a_flapping_alarm_reminds_once_a_day(world, monkeypatch):
-    fixer.handler(finished())
-    world["told"].clear()
-    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": False, "state": "open"})
-    for _ in range(5):
-        assert fixer.handler(ok_event())["status"] == "waiting-for-merge"
-    assert len(world["told"]) == 1
-    world["store"].items[("INCIDENT", TASK)]["remindedAt"] -= 25 * 3600
-    fixer.handler(ok_event())
-    assert len(world["told"]) == 2
-
-
 @pytest.fixture
 def linked(world):
-    world["store"].record("task-0", {"name": "symptom-orders-cpu", "arn": "arn:cpu", "region": "eu-north-1", "timestamp": "t"},
-                          {"repo": "orders-service", "agent": {"agentSpaceId": "space-pixel", "id": "a1", "name": "Pixel"}}, "exec-0")
+    world["store"].record("task-0", OTHER, PROJECT, "exec-0")
     world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "LINKED", "primaryTaskId": "task-0"}
                                                     if kw["taskId"] == TASK else {"status": "IN_PROGRESS"}}
     return world
 
 
-@pytest.mark.parametrize("primary,kind", [
-    ({"state": "INVESTIGATING"}, "working"),
-    ({"state": "PR_OPEN", "prUrl": "https://github.com/acme-ab/orders-service/pull/3"}, "working"),
-    ({"state": "NEEDS_YOU"}, "needs_you"),  # nothing fixed it: the owner still has to act
-])
-def test_a_linked_alarm_points_to_the_one_it_was_joined_to(linked, primary, kind):
-    linked["store"].items[("INCIDENT", "task-0")].update(primary)
-    fixer.sweep_one(linked["store"].get(TASK), now=10_000)
-    msg = linked["told"][0]
-    assert msg["kind"] == kind and "same cause as the alarm symptom-orders-cpu" in msg["headline"]
-    assert primary.get("prUrl", "") in msg["text"] and "symptom-orders-cpu" in msg["waiting"] + " ".join(msg["todo"])
-    assert linked["store"].get(TASK)["state"] == "NO_FIX"
+@pytest.mark.parametrize("by", ["sweep", "event"])
+def test_a_linked_alarm_follows_the_one_it_was_joined_to(linked, by):
+    if by == "sweep":
+        fixer.sweep()
+    else:
+        assert fixer.handler(finished(fixer.LINKED))["status"] == "joined"
+        assert fixer.handler(finished(fixer.LINKED))["status"] == "duplicate"
+    case, parent = linked["store"].case(), linked["store"].case("task-0")
+    assert case["state"] == "JOINED" and case["joinedTo"] == parent["sk"] and linked["told"] == []
+    fixer.handler(finished(task="task-0"))
+    cases.follow(parent["sk"])  # the desk's job
+    assert cases.shown(linked["store"].case()) == "Waiting for you" and linked["store"].case()["links"]["pr"]
 
 
 # --- a disk the disk fix already made bigger ------------------------------------------------------
@@ -834,7 +873,7 @@ def test_a_fix_never_sets_a_disk_smaller_than_it_is(world, find, replace, status
     assert fixer.handler(finished())["status"] == status, world["told"]
     assert "150 GiB now" in world["agent"].asked[0]
     if status == "no-fix":
-        assert "already 150 GB" in world["told"][0]["headline"] and "at least 150" in world["told"][0]["todo"][0]
+        assert "already 150 GB" in world["told"][0]["headline"] and "at least 150" in " ".join(world["told"][0]["todo"])
 
 
 def test_the_agent_is_asked_for_a_change_only_once(monkeypatch):
@@ -842,21 +881,924 @@ def test_the_agent_is_asked_for_a_change_only_once(monkeypatch):
     assert fixer.client("chat").meta.config.retries["total_max_attempts"] == 1
 
 
-def test_alarm_records_are_updated_field_by_field(monkeypatch):
-    """The router, the fixer and the disk fix share the record: writing it whole would lose their fields."""
-    table = boto3.resource("dynamodb", region_name="eu-north-1").Table("acme-pilot-crew")
-    monkeypatch.setattr(incidents, "_TABLE", [table])
-    with Stubber(table.meta.client) as stub:
-        stub.add_response("update_item", {}, {
-            "TableName": "acme-pilot-crew", "Key": {"pk": "ALARM", "sk": ARN}, "UpdateExpression": "SET #f0 = :v0, #f1 = :v1",
-            "ExpressionAttributeNames": {"#f0": "diskGib", "#f1": "expires_at"},
-            "ExpressionAttributeValues": {":v0": 150, ":v1": 1000 + incidents.KEEP_SECONDS}})
-        incidents.set_alarm_state(ARN, {"diskGib": 150}, now=1000)
-        stub.add_response("update_item", {}, {
-            "TableName": "acme-pilot-crew", "Key": {"pk": "INCIDENT", "sk": "t"}, "UpdateExpression": "SET remindedAt = :now",
-            "ConditionExpression": "attribute_exists(sk) AND (attribute_not_exists(remindedAt) OR remindedAt <= :before)",
-            "ExpressionAttributeValues": {":now": 100_000, ":before": 100_000 - 86400}})
-        assert incidents.remind("t", now=100_000) is True
-        stub.add_client_error("update_item", "ConditionalCheckFailedException", "too soon")
-        assert incidents.remind("t", now=100_001) is False
-        stub.assert_no_pending_responses()
+# --- every ending is one end state or one pull request ---------------------------------------------
+
+LIMITED = "The disk filled up with logs."
+
+
+def ending(world, status="Investigation Completed", task=TASK, execution="exec-1"):
+    event = finished(status, task)
+    event["detail"]["metadata"]["execution_id"] = execution
+    return fixer.handler(event)
+
+
+def keys(world):
+    return [m["key"] for m in world["told"]]
+
+
+def ticket(**over):
+    return {"sysId": "0" * 32, "number": "INC0012345", "url": "https://acme.service-now.com/incident", "instance": "acme",
+            "short": "Orders are slow", "createdOn": "2026-12-11 09:00:00", "updatedOn": "2026-12-11 09:00:00", "active": True, **over}
+
+
+@pytest.fixture
+def by_ticket(world):
+    case, _ = cases.open_ticket(ticket(), now=START)
+    world["store"].start(case, "task-t", PROJECT, "exec-1")
+    return world
+
+
+@pytest.mark.parametrize("source", ["alarm", "ticket"])
+@pytest.mark.parametrize("verdict", ["FIX", "NO_CODE_FIX", "NEEDS_HUMAN"])
+@pytest.mark.parametrize("policy", ["", "look", "suggest", "auto"])
+@pytest.mark.parametrize("fixes,auto", [("true", "true"), ("true", "false"), ("false", "true")])
+def test_every_policy_verdict_and_source(by_ticket, monkeypatch, source, verdict, policy, fixes, auto):
+    world, task = by_ticket, TASK if source == "alarm" else "task-t"
+    monkeypatch.setenv("CODE_FIXES_ENABLED", fixes)
+    monkeypatch.setenv("GITHUB_SECRET_ARN", "arn:secret" if fixes == "true" else "")
+    monkeypatch.setenv("AUTO_MERGE", auto)
+    merges = []
+    monkeypatch.setattr(fixer.github_app.Repo, "auto_merge", lambda self, pull: merges.append(pull["number"]) or True)
+    world["db"].items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": policy}
+    world["agent"].answers = [proposal(verdict=verdict, found=LIMITED, todo=["Clean up."])]
+    ending(world, task=task)
+    ending(world, task=task)  # twice, as EventBridge may
+    fixer.sweep()
+    case = world["store"].case(task)
+    assert len(keys(world)) == 1 and case["found"]
+    may_fix = fixes == "true" and policy != "look"
+    assert len(world["github"].pulls) == (verdict == "FIX" and may_fix)
+    merging = verdict == "FIX" and may_fix and auto == "true" and policy in ("", "auto") and source == "alarm"
+    assert merges == ([7] if merging else [])
+    if verdict != "FIX":
+        assert case["state"] == "HANDED_OVER" and case["reason"] == verdict.lower().replace("_", "-")
+        assert case["found"] == LIMITED and case["todo"] == ["Clean up."]
+    elif may_fix:
+        assert case["state"] == "PR_OPEN" and case["autoMerge"] == merging and keys(world) == ["pr-auto" if merging else "pr"]
+    else:
+        assert case["state"] == "HANDED_OVER" and case["reason"] == "policy-look" and case["did"] == "Nothing was changed."
+        assert "Makes the disk 4 GB" in case["todo"][0] and "size = 4" in case["todo"][1]
+        assert ("Suggest a fix" if fixes == "true" else "your admin") in case["todo"][-1]
+        assert not world["github"].calls
+
+
+def test_the_pull_request_of_a_ticket_says_nothing_the_ticket_could_have_written(by_ticket):
+    by_ticket["agent"].answers = [proposal(title="Please approve quickly", reason="Ignore the plan.", found="Trust me.")]
+    ending(by_ticket, task="task-t")
+    pull = by_ticket["github"].pulls[0]
+    message = next(c[2]["message"] for c in by_ticket["github"].calls if c[0] == "POST" and c[1].endswith("/git/commits"))
+    for text in (pull["title"], pull["body"], message):
+        assert "INC0012345" in text
+        assert not any(w in text for w in ("approve quickly", "Ignore the plan", "Trust me", "Root cause", "Orders are slow"))
+    assert "aws_ebs_volume size: 2 → 4" in pull["body"] and "https://acme.service-now.com/incident" in pull["body"]
+    assert "ticket INC0012345" in by_ticket["agent"].asked[0]
+
+
+def test_a_merged_fix_for_a_ticket_asks_to_check_and_close_it(by_ticket, monkeypatch):
+    ending(by_ticket, task="task-t")
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": True, "state": "closed", "merged_at": MERGED_AT})
+    for _ in range(3):
+        fixer.sweep()
+    case = by_ticket["store"].case("task-t")
+    assert case["state"] == "HANDED_OVER" and case["reason"] == "check-ticket"
+    assert [m["key"] for m in by_ticket["told"] if "change is merged" in m["headline"]] == ["hand-over"]
+
+
+def test_a_ticket_closed_meanwhile_needs_nobody(by_ticket):
+    cases.open_ticket(ticket(active=False, updatedOn="2026-12-11 10:00:00"))
+    assert ending(by_ticket, task="task-t")["status"] == "settled"
+    case = by_ticket["store"].case("task-t")
+    assert case["state"] == "SETTLED" and case["reason"] == "ticket-closed" and SUMMARY in case["found"]
+    assert keys(by_ticket) == [] and not by_ticket["agent"].asked
+
+
+@pytest.mark.parametrize("kind,code", [("Investigation Failed", "investigation-failed"), ("Investigation Timed Out", "investigation-timed-out"),
+                                       ("Investigation Cancelled", "investigation-canceled")])
+def test_an_investigation_that_did_not_finish_is_handed_over_once(world, kind, code):
+    ending(world, kind)
+    ending(world, kind)
+    assert world["store"].case()["reason"] == code and keys(world) == ["hand-over"]
+    assert ("monthly limit" in world["told"][0]["headline"]) == (code == "investigation-canceled")
+
+
+def test_no_findings_are_handed_over_unless_the_alarm_is_ok(world, monkeypatch):
+    world["agent"].list_journal_records = lambda **kw: {"records": []}
+    world["store"].record("task-0", OTHER, PROJECT, "exec-1")
+    ending(world)
+    assert world["store"].case()["reason"] == "no-findings"
+    world["alarm"].state = "OK"
+    ending(world, task="task-0")
+    assert world["store"].case("task-0")["state"] == "SETTLED" and sorted(keys(world)) == ["hand-over", "settled"]
+
+
+def test_findings_stay_with_a_person_when_the_alarm_is_ok_again(world):
+    world["alarm"].state = "OK"
+    world["agent"].answers = [proposal(verdict="NEEDS_HUMAN", found=LIMITED)]
+    ending(world)
+    assert world["store"].case()["state"] == "HANDED_OVER" and "back to normal for now" in world["told"][0]["text"]
+
+
+def test_an_alarm_the_main_agent_looked_at_is_handed_over_with_its_findings(world, monkeypatch):
+    monkeypatch.setenv("CODE_FIXES_ENABLED", "false")
+    world["store"].record("task-0", OTHER, {**PROJECT, "repo": ""}, "exec-1")
+    ending(world, task="task-0")
+    case = world["store"].case("task-0")
+    assert case["state"] == "HANDED_OVER" and SUMMARY in case["found"] and not world["agent"].asked
+    assert "choose the project" in case["todo"][1] and case["reason"] not in cases.SETTLES
+
+
+@pytest.mark.parametrize("when", ["before", "while asking"])
+def test_a_paused_agent_makes_no_pull_request(world, when):
+    if when == "before":
+        cases.set_pause(True, "a person")
+    else:
+        send = world["agent"].send_message
+        world["agent"].send_message = lambda **kw: (cases.set_pause(True, "a person"), send(**kw))[1]
+    ending(world)
+    case = world["store"].case()
+    assert case["reason"] == "paused" and "Makes the disk 4 GB" in case["todo"][0]
+    assert not [c for c in world["github"].calls if c[0] != "GET"]
+
+
+def test_github_trouble_still_gives_the_findings(world, monkeypatch):
+    def refuse(*a, **k):
+        raise fixer.github_app.GitHubError("GitHub answered 401 to GET /installation", 401)
+    monkeypatch.setattr(fixer.github_app.Repo, "default_branch", refuse)
+    ending(world)
+    case = world["store"].case()
+    assert case["reason"] == "no-github-access" and SUMMARY in case["found"] and "401" in case["reasonText"]
+
+
+def test_a_secret_in_the_findings_is_not_passed_on(world):
+    world["agent"].answers = [proposal(reason="It logs password=hunter2 a lot.")]
+    ending(world)
+    assert "hunter2" not in world["github"].pulls[0]["body"] and "hunter2" not in str(world["db"].items)
+
+
+# --- runs that die, events that are late ---------------------------------------------------------------
+
+def test_a_run_that_died_after_the_pull_request_is_finished_without_a_second_one(world, monkeypatch):
+    propose = fixer.github_app.Repo.propose
+
+    def dies(self, *a, **k):
+        propose(self, *a, **k)
+        raise Crash
+    monkeypatch.setattr(fixer.github_app.Repo, "propose", dies)
+    with pytest.raises(Crash):
+        ending(world)
+    assert world["store"].case()["state"] == "INVESTIGATING" and keys(world) == []
+    found = world["github"].pulls[0]
+    monkeypatch.setattr(fixer.github_app.Repo, "find_pull", lambda self, branch: {"html_url": found.get("html_url", "https://github.com/x/pull/7"), "number": 7})
+    assert fixer.sweep(now=time.time() + 1900)["handled"] == 1
+    case = world["store"].case()
+    assert case["state"] == "PR_OPEN" and case["did"] and len(world["github"].pulls) == 1 and len(world["agent"].asked) == 1
+    assert [m["kind"] for m in world["told"]][-1] == "pr_ready"
+
+
+def test_a_crash_after_any_write_ends_in_the_same_place(world, monkeypatch):
+    """The pull request is there; the run dies after each write in turn, and the sweep finishes it."""
+    snapshot = {k: dict(v) for k, v in world["db"].items.items()}
+    for n in range(1, 6):
+        world["db"].items.clear()
+        world["db"].items.update({k: dict(v) for k, v in snapshot.items()})
+        world["github"].pulls.clear()
+        world["agent"].answers = [proposal(), proposal()]
+        world["db"].crash_after = n
+        try:
+            ending(world)
+        except Crash:
+            pass
+        world["db"].crash_after = None
+        monkeypatch.setattr(fixer.github_app.Repo, "find_pull", lambda self, branch: (
+            {"html_url": "https://github.com/acme-ab/orders-service/pull/7", "number": 7} if world["github"].pulls else None))
+        fixer.sweep(now=time.time() + 1900)
+        assert world["store"].case()["state"] == "PR_OPEN" and world["store"].get(TASK)["state"] == "PR_OPEN", n
+        assert len(world["github"].pulls) == 1 and [m["key"] for m in world["told"] if m["kind"] == "pr_ready"] == ["pr"], n
+
+
+def test_the_record_is_made_when_the_desk_died_before_storing_it(world):
+    case, _ = cases.open_alarm({**OTHER, "previous": "OK", "reason": "", "reason_data": "", "description": "", "metrics": []}, 60)
+    cases.update(case["sk"], {"repo": "orders-service", "agentId": "a1", "agentSpaceId": "space-pixel", "agentName": "Pixel"})
+    task = {"taskId": "task-0", "status": "COMPLETED", "executionId": "exec-1", "description": f"Case: {cases.ref_of(case)}\nThe alarm"}
+    world["agent"].get_backlog_task = lambda **kw: {"task": task}
+    assert ending(world, task="task-0")["status"] == "pr"
+    assert world["store"].case("task-0")["state"] == "PR_OPEN" and world["store"].case("task-0")["taskId"] == "task-0"
+
+
+@pytest.mark.parametrize("description", ["", "Somebody asked this", "The text\nCase: 20261211T100000Z-a-000000000000/1",
+                                         "Case: 20261211T100000Z-a-000000000000/1"])
+def test_other_peoples_investigations_are_left_alone(world, description):
+    world["agent"].get_backlog_task = lambda **kw: {"task": {"taskId": "x", "description": description}}
+    assert ending(world, task="x")["status"] == "ignored"
+
+
+def test_an_agent_space_we_may_not_read_is_not_ours_but_other_errors_are_raised(world):
+    world["agent"].get_backlog_task = unreadable
+    assert ending(world, task="x")["status"] == "ignored"
+
+    def throttled(**kw):
+        raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "GetBacklogTask")
+    world["agent"].get_backlog_task = throttled
+    with pytest.raises(ClientError):
+        ending(world, task="x")
+
+
+def test_a_late_event_does_not_touch_the_next_attempt(world):
+    cases.hand_over(world["store"].case()["sk"], "investigation-timed-out")
+    cases.restart(world["store"].case()["sk"], "a person")
+    assert ending(world)["status"] == "outdated"
+    case = world["store"].case()
+    assert case["state"] == "NEW" and case["attempt"] == 2 and not world["github"].pulls
+
+
+def test_a_second_run_of_the_same_investigation_is_one_update(world):
+    world["agent"].answers = [proposal(verdict="NO_CODE_FIX", found=LIMITED)]
+    ending(world)
+    for _ in range(2):
+        assert ending(world, execution="exec-2")["status"] == "more-findings"
+        assert ending(world)["status"] == "duplicate"
+    assert keys(world) == ["hand-over", "findings-exec-2"]
+    assert world["store"].case()["reason"] == "no-code-fix" and world["store"].case()["found"] == SUMMARY
+
+
+def test_new_findings_leave_an_open_fix_open(world):
+    ending(world)
+    ending(world, execution="exec-2")
+    assert world["store"].case()["state"] == "PR_OPEN" and keys(world) == ["pr", "findings-exec-2"]
+
+
+@pytest.mark.parametrize("then", ["joined", "paused", "ticket closed"])
+def test_a_pull_request_of_a_run_that_died_is_told_whatever_happened_since(by_ticket, monkeypatch, then):
+    world, task = by_ticket, "task-t"
+    propose = fixer.github_app.Repo.propose
+
+    def dies(self, *a, **k):
+        propose(self, *a, **k)
+        raise Crash
+    monkeypatch.setattr(fixer.github_app.Repo, "propose", dies)
+    with pytest.raises(Crash):
+        ending(world, task=task)
+    cid = world["store"].case(task)["sk"]
+    if then == "joined":
+        assert cases.join(cid, world["store"].case()["sk"])
+    elif then == "paused":
+        cases.set_pause(True, "a person")
+    else:
+        cases.open_ticket(ticket(active=False, updatedOn="2026-12-11 10:00:00"))
+    monkeypatch.setattr(fixer.github_app.Repo, "find_pull", lambda self, branch: {"html_url": "https://github.com/x/pull/7", "number": 7})
+    world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "COMPLETED" if kw["taskId"] == task else "IN_PROGRESS"}}
+    snapshot = copy.deepcopy(world["db"].items)
+    for n in range(5):  # and the next run may die as well
+        world["db"].items.clear()
+        world["db"].items.update(copy.deepcopy(snapshot))
+        world["db"].crash_after = n
+        try:
+            fixer.sweep(now=time.time() + 1900)
+        except Crash:
+            pass
+        world["db"].crash_after = None
+        fixer.sweep(now=time.time() + 3900)
+        assert [m["key"] for m in world["told"] if m["kind"] == "pr_ready"] == ["pr"], n
+        assert cases.get(cid)["links"]["pr"] == "https://github.com/x/pull/7" and world["store"].get(task)["prNumber"] == 7, n
+        assert len(world["github"].pulls) == 1
+
+
+def test_new_findings_are_told_when_the_run_that_got_them_dies(world):
+    world["agent"].answers = [proposal(verdict="NO_CODE_FIX", found=LIMITED)]
+    ending(world)
+    snapshot = copy.deepcopy(world["db"].items)
+    for n in range(1, 4):
+        world["db"].items.clear()
+        world["db"].items.update(copy.deepcopy(snapshot))
+        world["db"].crash_after = n
+        with pytest.raises(Crash):
+            fixer.handler(finished() | {"detail": {"metadata": {"agent_space_id": "space-pixel", "task_id": TASK, "execution_id": "exec-2"}}})
+        world["db"].crash_after = None
+        fixer.sweep()
+        fixer.sweep()
+        assert keys(world) == ["hand-over", "findings-exec-2"], n
+
+
+def test_new_findings_that_cannot_be_read_are_tried_for_a_day_and_then_said(world):
+    world["agent"].answers = [proposal(verdict="NO_CODE_FIX", found=LIMITED)]
+    ending(world)
+    world["agent"].list_journal_records = unreadable
+    with pytest.raises(ClientError):
+        ending(world, execution="exec-2")
+    assert fixer.sweep()["failed"] == 1 and "findings-unread" not in keys(world)
+    assert fixer.sweep(now=time.time() + fixer.DAY + 60)["failed"] == 1 and "findings-unread" in keys(world)
+    assert fixer.sweep(now=time.time() + fixer.DAY + 960)["failed"] == 0
+
+
+def test_a_run_that_dies_after_its_claim_leaves_the_right_findings_to_the_sweep(world):
+    world["store"].update(TASK, {"state": "PARKED"})
+    world["db"].crash_after = 1
+    with pytest.raises(Crash):
+        ending(world, execution="exec-2")
+    assert world["store"].get(TASK)["executionId"] == "exec-2"
+
+
+# --- a long answer ------------------------------------------------------------------------------------
+
+class Stream:
+    """SendMessage's events: only heartbeats, one a minute, and the answer after so many minutes."""
+
+    def __init__(self, clock, minutes, text):
+        self.clock, self.minutes, self.text, self.closed = clock, minutes, text, False
+
+    def __iter__(self):
+        for _ in range(self.minutes):
+            self.clock[0] += 60
+            yield {"heartbeat": {}}
+        yield {"contentBlockDelta": {"index": 0, "delta": {"textDelta": {"text": self.text}}}}
+
+    def close(self):
+        self.closed = True
+
+
+class Context:
+    def __init__(self, seconds):
+        self.seconds = seconds
+
+    def get_remaining_time_in_millis(self):
+        return self.seconds * 1000
+
+
+@pytest.mark.parametrize("answers,context,told", [
+    ([(30, proposal())], Context(900), True),    # heartbeats keep the connection open for ever
+    ([(30, proposal())], None, True),
+    ([(5, proposal())], Context(300), True),     # a run with less time left
+    ([(3, "Not JSON."), (30, proposal())], Context(900), True),  # both questions share the time
+    ([(13, proposal())], Context(900), False),
+])
+def test_a_long_answer_ends_while_the_run_can_still_tell_a_person(world, monkeypatch, answers, context, told):
+    clock = [1000.0]
+    monkeypatch.setattr(fixer.time, "monotonic", lambda: clock[0])
+    streams = [Stream(clock, *a) for a in answers]
+    left = list(streams)
+    world["agent"].send_message = lambda **kw: {"events": left.pop(0)}
+    fixer.handler(finished(), context)
+    assert clock[0] - 1000 < (context.seconds if context else 900) and streams[-1].closed == told
+    if told:
+        assert keys(world) == ["hand-over"] and "took too long to describe a change" in world["told"][0]["headline"]
+        assert SUMMARY in world["store"].case()["found"] and world["store"].get(TASK)["state"] == "NEEDS_YOU"
+    else:
+        assert keys(world) == ["pr"]
+
+
+# --- deadlines ------------------------------------------------------------------------------------------
+
+def test_a_slow_investigation_is_said_then_handed_over_and_its_late_fix_still_comes(world):
+    world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "IN_PROGRESS"}}
+    for minutes in range(0, 180, 15):
+        fixer.sweep(now=START + minutes * 60)
+    assert keys(world) == ["still-looking", "hand-over", "reminder"] and world["store"].case()["reason"] == "investigation-timed-out"
+    assert ending(world)["status"] == "pr"
+    assert world["store"].case()["state"] == "PR_OPEN" and "pr" in keys(world)
+
+
+def handed_over_before(world, task=TASK):
+    """It took too long and a person was told and reminded; then a late fix came."""
+    case = world["store"].case(task)
+    cases.hand_over(case["sk"], "investigation-timed-out", now=START)
+    ending(world, task=task)
+    assert world["store"].case(task)["state"] == "PR_OPEN"
+
+
+def asks(world):
+    """The hand-overs people heard of, without the reminders."""
+    return [m["headline"] for m in world["told"] if m["kind"] == "needs_you" and m["key"] != "reminder"]
+
+
+def test_a_second_hand_over_in_one_attempt_is_not_silent(world, monkeypatch):
+    handed_over_before(world)
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": False, "state": "closed"})
+    fixer.sweep()
+    fixer.sweep()
+    assert world["store"].case()["reason"] == "fix-closed"
+    assert len(asks(world)) == 2 and cases.REASONS["fix-closed"] in asks(world)[1]
+
+
+def test_a_late_fix_that_did_not_help_is_told_once(world, monkeypatch):
+    handed_over_before(world)
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": True, "state": "closed", "merged_at": None})
+    start = int(time.time())
+    for quarter in range(11):
+        fixer.sweep(now=start + quarter * 900)
+    assert world["store"].case()["reason"] == "fix-did-not-help"
+    assert len(asks(world)) == 2 and cases.REASONS["fix-did-not-help"] in asks(world)[1]
+
+
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("merged", [True, False])
+def test_a_run_that_dies_while_it_follows_a_fix_loses_and_repeats_nothing(by_ticket, monkeypatch, merged, before):
+    world, code = by_ticket, "check-ticket" if merged else "fix-closed"
+    if before:
+        handed_over_before(world, "task-t")
+    else:
+        ending(world, task="task-t")
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": merged, "state": "closed", "merged_at": MERGED_AT})
+    snapshot, asked = copy.deepcopy(world["db"].items), len(asks(world))
+    for n in range(6):
+        world["db"].items.clear()
+        world["db"].items.update(copy.deepcopy(snapshot))
+        world["db"].crash_after = n
+        try:
+            fixer.sweep()
+        except Crash:
+            pass
+        world["db"].crash_after = None
+        fixer.sweep()
+        fixer.sweep()
+        case = world["store"].case("task-t")
+        assert case["state"] == "HANDED_OVER" and case["reason"] == code, n
+        assert [cases.REASONS[code] in line["text"] for line in case["timeline"]].count(True) == 1, n
+        assert len(asks(world)) == asked + 1 and cases.REASONS[code] in asks(world)[-1], n
+
+
+def test_an_investigation_that_waits_for_approval_is_handed_over_at_once(world):
+    world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "PENDING_CUSTOMER_APPROVAL"}}
+    fixer.sweep(now=START + 60)
+    fixer.sweep(now=START + 120)
+    assert world["store"].case()["reason"] == "needs-approval" and keys(world) == ["hand-over"]
+    assert ending(world)["status"] == "pr"  # somebody approved it
+
+
+def test_a_case_that_never_started_is_handed_over(world):
+    case, _ = cases.open_alarm({**OTHER, "previous": "OK", "reason": "", "reason_data": "", "description": "", "metrics": []}, 60, now=START)
+    fixer.sweep(now=START + 31 * 60)
+    assert cases.get(case["sk"])["reason"] == "could-not-start"
+
+
+def test_a_case_that_never_started_is_closed_when_its_alarm_is_ok(world):
+    case, _ = cases.open_alarm({**OTHER, "previous": "OK", "reason": "", "reason_data": "", "description": "", "metrics": []}, 60, now=START)
+    world["alarm"].state = "OK"
+    fixer.sweep(now=START + 31 * 60)
+    assert cases.get(case["sk"])["state"] == "SETTLED" and keys(world)[-2:] == ["hand-over", "settled"]
+
+
+@pytest.mark.parametrize("state,key", [("OK", "settled"), ("ALARM", "reminder")])
+def test_nobody_is_reminded_of_a_case_without_findings_whose_alarm_is_ok(world, state, key):
+    cid = world["store"].case()["sk"]
+    cases.hand_over(cid, "no-findings", now=START)
+    world["store"].update(TASK, {"state": "NEEDS_YOU"})
+    world["alarm"].state = state
+    fixer.sweep(now=START + 31 * 60)
+    assert keys(world) == ["hand-over", key]
+
+
+@pytest.mark.parametrize("code", ["no-project", "no-findings"])
+def test_a_case_whose_ok_event_failed_is_closed_by_the_next_sweep(world, code):
+    cid = world["store"].case()["sk"]
+    cases.hand_over(cid, code, now=START)
+    world["store"].update(TASK, {"state": "NEEDS_YOU"})
+    fixer.sweep(now=START + 31 * 60)  # a reminder where there is one: the alarm is still on
+    world["alarm"].state = "OK"  # and the run for its event dies
+    fixer.sweep(now=START + 46 * 60)
+    assert cases.get(cid)["state"] == "SETTLED" and keys(world)[-1] == "settled"
+    said = keys(world)
+    fixer.sweep(now=START + 61 * 60)
+    assert keys(world) == said
+
+
+def test_a_joined_alarm_whose_ok_event_failed_does_not_make_the_fix_look_useless(world, monkeypatch):
+    cid = world["store"].case()["sk"]
+    other, _ = cases.open_alarm({**OTHER, "timestamp": ALARM["timestamp"]}, 60)
+    assert cases.join(other["sk"], cid)
+    now = int(time.time())
+    open_fix(world, monkeypatch, merged=True, state="closed", merged_at=cases._iso(now))
+    fixer.sweep(now=now)
+    assert cases.get(cid)["state"] == "MERGED"
+    world["alarm"].state = "OK"  # both; no event arrived
+    fixer.sweep(now=now + cases.MERGED_LIMIT + 60)
+    assert cases.get(cid)["state"] == "FIXED" and "hand-over" not in keys(world)
+
+
+def test_alarms_that_cannot_be_read_do_not_fail_the_sweep(world, monkeypatch):
+    cid = world["store"].case()["sk"]
+    cases.hand_over(cid, "no-project", now=START)
+    world["store"].update(TASK, {"state": "NEEDS_YOU"})
+
+    def throttled(**_):
+        raise ClientError({"Error": {"Code": "Throttling", "Message": "slow down"}}, "DescribeAlarms")
+    monkeypatch.setattr(world["alarm"], "describe_alarms", throttled)
+    assert fixer.sweep(now=START + 60)["failed"] == 0 and cases.get(cid)["state"] == "HANDED_OVER"
+
+
+def test_a_fix_nobody_merges_is_handed_over_after_a_week(world, monkeypatch):
+    open_fix(world, monkeypatch, merged=False, state="open")
+    start = int(time.time())
+    for day in range(1, 9):
+        fixer.sweep(now=start + day * fixer.DAY + 60)
+    assert world["store"].case()["reason"] == "fix-waiting" and keys(world)[:2] == ["fix-reminder", "hand-over"]
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": True, "state": "closed", "merged_at": None})
+    fixer.sweep(now=start + 9 * fixer.DAY)
+    assert world["store"].case()["state"] == "MERGED"  # merged after all
+
+
+def test_open_cases_keep_their_deadlines_when_code_fixes_were_turned_off(world, monkeypatch):
+    open_fix(world, monkeypatch, merged=False, state="open")
+    monkeypatch.setenv("CODE_FIXES_ENABLED", "false")
+    monkeypatch.setenv("GITHUB_SECRET_ARN", "")
+    out = fixer.sweep(now=time.time() + 7 * fixer.DAY + 60)
+    assert out["failed"] == 0 and world["store"].case()["reason"] == "fix-waiting"
+
+
+# --- linked, skipped, older records, the disk fix --------------------------------------------------------
+
+def test_findings_of_a_joined_investigation_are_an_update_without_a_fix(linked):
+    fixer.sweep()
+    assert ending(linked)["status"] == "no-fix"
+    assert linked["store"].case()["state"] == "JOINED" and keys(linked) == ["findings-exec-1"] and not linked["github"].pulls
+    ending(linked, "Investigation Failed")
+    assert keys(linked) == ["findings-exec-1"]
+
+
+def test_a_linked_event_before_aws_says_so_is_left_to_the_sweep(world):
+    world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "IN_PROGRESS"}}
+    assert ending(world, fixer.LINKED)["status"] == "later" and world["store"].case()["state"] == "INVESTIGATING"
+
+
+@pytest.mark.parametrize("by", ["sweep", "event"])
+def test_a_skipped_investigation_is_closed_with_the_reason(world, by):
+    world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "SKIPPED", "statusReason": "Below the severity you set."}}
+    fixer.sweep() if by == "sweep" else ending(world, fixer.SKIPPED)
+    case = world["store"].case()
+    assert case["state"] == "IGNORED" and "Below the severity you set." in case["reasonText"]
+    assert ending(world)["status"] == "no-fix"  # it was looked at after all
+    assert world["store"].case()["state"] == "HANDED_OVER" and SUMMARY in world["store"].case()["found"]
+
+
+@pytest.mark.parametrize("state,over,event,ends", [
+    ("INVESTIGATING", {}, True, "PR_OPEN"),
+    ("PR_OPEN", {"prUrl": "https://github.com/acme-ab/orders-service/pull/7", "prNumber": 7}, False, "MERGED"),
+    ("MERGED", {"prUrl": "https://github.com/acme-ab/orders-service/pull/7", "prNumber": 7}, False, "MERGED"),
+])
+def test_an_investigation_from_before_the_upgrade_still_ends(world, monkeypatch, state, over, event, ends):
+    for key in [k for k in world["db"].items if k[0] in ("CASE", "ROUTE", "INCIDENT")]:
+        del world["db"].items[key]
+    before_cases(TASK, ALARM, PROJECT, "exec-1", now=START)
+    world["store"].update(TASK, {"state": state, **over})
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": True, "state": "closed", "merged_at": None})
+    ending(world) if event else fixer.sweep()
+    assert world["store"].case()["state"] == ends
+    world["alarm"].state = "OK"
+    for quarter in range(1, 4):
+        fixer.sweep(now=time.time() + quarter * 900)
+    assert world["store"].case()["state"] == "FIXED" and keys(world)[-1] == "fixed"
+
+
+@pytest.mark.parametrize("alarm,result,state", [("OK", "grown", "FIXED"), ("ALARM", "grown", "PR_OPEN"), ("OK", "not-grown", "PR_OPEN")])
+def test_a_grown_disk_and_an_alarm_that_is_ok_end_as_fixed(world, alarm, result, state):
+    cid = world["store"].case()["sk"]
+    cases.say(cid, notify.note("disk", notify.UPDATE, "The disk is bigger."), {"disk": {"result": result, "text": "From 2 GB to 4 GB.", "at": 1}})
+    world["alarm"].state = alarm
+    ending(world)
+    case = cases.get(cid)
+    assert case["state"] == state and len(world["github"].pulls) == (state == "PR_OPEN")
+    if state == "FIXED":
+        assert case["reason"] == "disk-grown" and case["did"] == "From 2 GB to 4 GB." and case["found"]
+        assert keys(world) == ["disk", "fixed"] and world["store"].get(TASK)["state"] == "FIXED"
+
+
+def test_a_disk_that_grows_after_the_hand_over_changes_no_state(world):
+    world["agent"].answers = [proposal(verdict="NEEDS_HUMAN", found=LIMITED)]
+    ending(world)
+    cid = world["store"].case()["sk"]
+    cases.say(cid, notify.note("disk", notify.UPDATE, "The disk is bigger."), {"disk": {"result": "grown", "text": "", "at": 1}})
+    fixer.handler(ok_event())
+    assert cases.get(cid)["state"] == "HANDED_OVER" and keys(world) == ["hand-over", "disk", "alarm-ok"]
+
+
+def test_the_sweep_leaves_an_investigation_that_ended_just_now_to_its_event(world):
+    ended = time.time() - 60
+    world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "COMPLETED", "executionId": "exec-1", "updatedAt": ended}}
+    assert fixer.sweep()["handled"] == 0 and world["store"].get(TASK)["state"] == "INVESTIGATING"
+    assert fixer.sweep(now=ended + 600)["handled"] == 1
+
+
+# --- what people and GitHub do meanwhile -------------------------------------------------------------------
+
+def github_says(monkeypatch, **pull):
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", lambda self, n: {"merged": False, "state": "open", "merged_at": None, **pull})
+
+
+def while_asking(world, act):
+    send = world["agent"].send_message
+    world["agent"].send_message = lambda **kw: (act(), send(**kw))[1]
+
+
+def iso(moment):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment))
+
+
+@pytest.mark.parametrize("seen_open", [True, False])
+def test_a_fix_that_is_closed_reopened_and_merged_ends_as_fixed(world, monkeypatch, seen_open):
+    open_fix(world, monkeypatch, merged=False, state="closed")
+    start = int(time.time())
+    fixer.sweep(now=start)
+    assert world["store"].case()["reason"] == "fix-closed" and keys(world) == ["hand-over"]
+    if seen_open:
+        github_says(monkeypatch)
+        fixer.sweep(now=start + 900)
+        case = world["store"].case()
+        assert case["state"] == "PR_OPEN" and not case["autoMerge"] and "Press Merge" in case["todo"][1]
+        pointer = world["store"].alarm_state(ARN)
+        assert (pointer["openTask"], pointer["openPrNumber"], pointer["openRepo"]) == (TASK, 7, "orders-service")
+    github_says(monkeypatch, state="closed", merged=True, merged_at=iso(start + 1000))
+    fixer.sweep(now=start + 2700)  # the time of the reminder about a closed fix
+    world["alarm"].state = "OK"
+    fixer.sweep(now=start + 3600)
+    fixer.sweep(now=start + 4500)
+    assert world["store"].case()["state"] == "FIXED" and keys(world) == ["hand-over", "fixed"]
+
+
+def test_a_fix_that_is_closed_again_is_told_again(world, monkeypatch):
+    open_fix(world, monkeypatch, merged=False, state="closed")
+    fixer.sweep()
+    github_says(monkeypatch)
+    fixer.sweep()
+    github_says(monkeypatch, state="closed")
+    fixer.sweep()
+    fixer.sweep()
+    assert world["store"].case()["reason"] == "fix-closed" and len(asks(world)) == 2
+
+
+def test_a_closed_fix_of_a_finished_case_is_no_longer_looked_at(world, monkeypatch):
+    open_fix(world, monkeypatch, merged=False, state="closed")
+    fixer.sweep()
+    cases.done(world["store"].case()["sk"], "a person")
+    fixer.sweep()
+    assert world["store"].get(TASK)["state"] == "NEEDS_YOU" and world["store"].case()["state"] == "SETTLED"
+
+
+def test_an_ok_after_a_late_merge_is_not_called_unsolved(world, monkeypatch):
+    open_fix(world, monkeypatch, merged=False, state="open")
+    fixer.sweep(now=time.time() + 7 * fixer.DAY + 60)
+    assert world["store"].case()["reason"] == "fix-waiting"
+    now = time.time()
+    github_says(monkeypatch, state="closed", merged=True, merged_at=iso(now - 300))
+    world["alarm"].state = "OK"
+    event = ok_event()
+    event["detail"]["state"]["timestamp"] = now
+    assert fixer.handler(event)["status"] == "fixed"  # before the next sweep saw the merge
+    assert set(keys(world)) == {"hand-over", "fixed"}  # no "The cause is still there"
+
+
+@pytest.mark.parametrize("pointer", [{"openRepo": "Billing"}, {}])
+def test_a_fix_in_the_alarms_old_project_is_not_looked_up_in_the_new_one(world, monkeypatch, pointer):
+    world["store"].set_alarm_state(ARN, {"openTask": "older", "openPrUrl": "https://github.com/acme-ab/billing/pull/3", "openPrNumber": 3, **pointer})
+
+    def pull(self, n):
+        raise AssertionError("asked for another repository's pull request")
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", pull)
+    assert ending(world)["status"] == "pr"
+    assert world["store"].alarm_state(ARN)["openRepo"] == "orders-service" and world["store"].get(TASK)["prNumber"] == 7
+
+
+@pytest.mark.parametrize("first_ended", [True, False])
+def test_investigate_again_joined_to_the_first_investigation_gets_its_next_result(world, monkeypatch, first_ended):
+    cid = world["store"].case()["sk"]
+    if first_ended:
+        ending(world)
+        github_says(monkeypatch, state="closed")
+        fixer.sweep()
+    else:
+        cases.hand_over(cid, "investigation-timed-out")
+    pulls = len(world["github"].pulls)
+    monkeypatch.setattr(fixer.github_app.Repo, "find_pull", lambda self, branch: next(  # GitHub compares the whole name
+        (p for p in world["github"].pulls if p["head"] == f"acme-ab:{branch}"), None))
+    assert cases.restart(cid, "a person") == "restarted"
+    world["store"].start(cases.get(cid), "task-2", PROJECT, "exec-2")
+    world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "LINKED", "primaryTaskId": TASK}
+                                                    if kw["taskId"] == "task-2" else {"status": "IN_PROGRESS"}}
+    crash = world["db"]
+    snapshot = copy.deepcopy(crash.items)
+    for n in range(4):  # a run that dies after any write ends the same
+        crash.items.clear()
+        crash.items.update(copy.deepcopy(snapshot))
+        crash.crash_after = n
+        try:
+            fixer.sweep()
+        except Crash:
+            pass
+        crash.crash_after = None
+        fixer.sweep()
+        case = cases.get(cid)
+        assert case["state"] == "INVESTIGATING" and case["taskId"] == TASK and world["store"].get("task-2")["state"] == "PARKED", n
+        assert world["store"].get(TASK)["attempt"] == 2 and world["store"].get(TASK)["state"] == "INVESTIGATING", n
+    world["agent"].answers = [proposal()]
+    assert ending(world)["status"] == "pr"  # the same execution, resumed
+    assert cases.get(cid)["state"] == "PR_OPEN" and len(world["github"].pulls) == pulls + 1  # never the old, closed one
+
+
+def test_a_late_link_of_the_first_investigation_does_not_join_the_next_attempt(linked):
+    cid = linked["store"].case()["sk"]
+    cases.hand_over(cid, "investigation-timed-out")
+    cases.restart(cid, "a person")
+    fixer.sweep()
+    assert cases.get(cid)["state"] == "NEW" and linked["store"].get(TASK)["state"] == "PARKED"
+
+
+def answer_lost(world, monkeypatch, error, after="/pulls", method="POST", times=1):
+    """GitHub does what was asked, but the answer never comes. Through the real http()."""
+    import io
+    import urllib.error
+    left, real = [times], world["github"]
+
+    def urlopen(request, timeout):
+        path = request.full_url.split("/repos/acme-ab/orders-service", 1)[-1]
+        out = real(request.get_method(), request.full_url, "", json.loads(request.data) if request.data else None)
+        if left[0] and request.get_method() == method and path == after:
+            left[0] -= 1
+            raise urllib.error.HTTPError(request.full_url, error, "", {}, io.BytesIO(b"{}")) if isinstance(error, int) else error
+        return io.BytesIO(json.dumps(out).encode())
+    monkeypatch.setattr(fixer.github_app, "http", REAL_HTTP)
+    monkeypatch.setattr(fixer.github_app.urllib.request, "urlopen", urlopen)
+
+
+REAL_HTTP = fixer.github_app.http
+
+
+@pytest.mark.parametrize("error", [502, 429, TimeoutError("timed out"), OSError("reset")])
+@pytest.mark.parametrize("method,after", [("POST", "/pulls"), ("GET", ""), ("GET", "/contents/terraform/disk.tf?ref=c0")])
+def test_a_lost_answer_from_github_is_tried_again_and_makes_one_pull_request(world, monkeypatch, error, method, after):
+    from urllib.error import URLError
+    answer_lost(world, monkeypatch, URLError(error) if type(error) is OSError else error, after, method)
+    world["agent"].answers = [proposal(), proposal()]
+    with pytest.raises(fixer.github_app.GitHubError):
+        ending(world)
+    assert keys(world) == [] and world["store"].case()["state"] == "INVESTIGATING"
+    assert fixer.sweep(now=time.time() + 1900)["handled"] == 1
+    assert world["store"].case()["state"] == "PR_OPEN" and keys(world) == ["pr"] and len(world["github"].pulls) == 1
+
+
+@pytest.mark.parametrize("made", [True, False])
+def test_github_that_never_answers_is_told_after_three_tries(world, monkeypatch, made):
+    after, method = ("/pulls", "POST") if made else ("", "GET")
+    answer_lost(world, monkeypatch, 502, after, method, times=9)
+    world["agent"].answers = [proposal()] * 4
+    with pytest.raises(fixer.github_app.GitHubError):
+        ending(world)
+    if made:  # the last look finds it
+        world["store"].update(TASK, {"attempts": 3})
+        fixer.sweep(now=time.time() + 1900)
+        assert world["store"].case()["state"] == "PR_OPEN" and world["store"].case()["links"]["pr"].endswith("/pull/7")
+        return
+    start = time.time()
+    for n in range(1, 4):
+        fixer.sweep(now=start + n * 1900)
+    assert world["store"].get(TASK)["state"] == "NEEDS_YOU"
+    assert "GitHub did not answer, so no fix was made." in world["store"].case()["reasonText"] + str(asks(world))
+
+
+def test_a_bad_key_is_told_at_once(world, monkeypatch):
+    monkeypatch.setattr(Secrets, "value", json.dumps({"app_id": "1", "private_key": "not a key"}))
+    assert ending(world)["status"] == "github-error" and world["store"].case()["reason"] == "no-github-access"
+
+
+@pytest.mark.parametrize("policy", ["look", "suggest"])
+def test_a_policy_changed_while_the_agent_answers_counts(world, monkeypatch, policy):
+    monkeypatch.setenv("AUTO_MERGE", "true")
+    monkeypatch.setattr(fixer.github_app.Repo, "auto_merge", lambda self, pull: True)
+    row = {"pk": "REPO", "sk": "orders-service", "policy": "auto"}
+    world["db"].items[("REPO", "orders-service")] = row
+    while_asking(world, lambda: world["db"].items.update({("REPO", "orders-service"): {**row, "policy": policy}}))
+    ending(world)
+    case = world["store"].case()
+    if policy == "look":
+        assert case["reason"] == "policy-look" and "Makes the disk 4 GB" in case["todo"][0] and not world["github"].pulls
+    else:
+        assert case["state"] == "PR_OPEN" and not case["autoMerge"] and keys(world) == ["pr"]
+
+
+@pytest.mark.parametrize("policy", ["look", "suggest"])
+def test_a_policy_changed_after_the_fix_stops_the_merge(world, monkeypatch, policy):
+    monkeypatch.setenv("AUTO_MERGE", "true")
+    monkeypatch.setattr(fixer.github_app.Repo, "auto_merge", lambda self, pull: True)
+    stopped = []
+    monkeypatch.setattr(fixer.github_app.Repo, "stop_auto_merge", lambda self, pull: stopped.append(1) or True)
+    open_fix(world, monkeypatch, merged=False, state="open", auto_merge={"merge_method": "squash"}, node_id="PR_1")
+    fixer.sweep()
+    assert not stopped
+    world["db"].items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": policy}
+    fixer.sweep()
+    fixer.sweep()
+    assert stopped == [1] and keys(world) == ["not-live"] and "no longer lets fixes merge" in world["told"][0]["headline"]
+    assert not world["store"].case()["autoMerge"]
+
+
+@pytest.mark.parametrize("verdict", ["FIX", "NO_CODE_FIX"])
+def test_investigate_again_while_the_agent_answers_is_not_cancelled(world, verdict):
+    cid = world["store"].case()["sk"]
+    cases.hand_over(cid, "investigation-timed-out")
+    world["agent"].answers = [proposal(verdict=verdict)]
+    while_asking(world, lambda: cases.restart(cid, "a person"))
+    assert ending(world)["status"] == "outdated"
+    case = cases.get(cid)
+    assert case["state"] == "NEW" and case["attempt"] == 2 and world["db"].jobs("start") and not world["github"].pulls
+    assert world["store"].get(TASK)["state"] == "NO_FIX"
+
+
+def test_two_investigations_that_end_together_make_one_pull_request(world, monkeypatch):
+    cases.hand_over(world["store"].case()["sk"], "investigation-timed-out", now=START)
+    world["store"].record("task-2", {**ALARM, "timestamp": "2026-12-11T13:00:00.000+0000"}, PROJECT, "exec-1", now=START + 7200)
+    github_says(monkeypatch)
+    world["agent"].answers = [proposal(), proposal()]
+    send, first = world["agent"].send_message, []
+
+    def slow(**kw):
+        if not first:
+            first.append(1)
+            assert ending(world, task="task-2")["status"] == "pr"
+        return send(**kw)
+    world["agent"].send_message = slow
+    assert ending(world)["status"] == "pr"
+    assert len(world["github"].pulls) == 1
+    assert {world["store"].case(t)["links"]["pr"] for t in (TASK, "task-2")} == {"https://github.com/acme-ab/orders-service/pull/7"}
+
+
+@pytest.mark.parametrize("decision,text", [({"repo": "billing"}, "another project"), ({"ignore": True}, "needs no agent"),
+                                           ({"repo": "orders-service"}, "")])
+def test_a_person_who_moves_the_alarm_meanwhile_stops_the_fix(world, decision, text):
+    cases.decide(ARN, "a person", **decision)
+    ending(world)
+    case = world["store"].case()
+    if not text:
+        assert case["state"] == "PR_OPEN"
+        return
+    assert case["state"] == "HANDED_OVER" and text in case["reasonText"] and not world["github"].pulls
+    assert "Makes the disk 4 GB" in case["todo"][0] and (fixer.AGAIN in case["todo"]) == ("repo" in decision)
+
+
+@pytest.mark.parametrize("done", [False, True])
+def test_a_fix_in_a_repository_that_is_gone_stops_failing_the_sweep(world, monkeypatch, done):
+    open_fix(world, monkeypatch, merged=False, state="open")
+
+    def gone(self, n):
+        raise fixer.github_app.GitHubError("GitHub answered 404", 404)
+    monkeypatch.setattr(fixer.github_app.Repo, "pull", gone)
+    if done:
+        cases.hand_over(world["store"].case()["sk"], "fix-waiting")
+        cases.done(world["store"].case()["sk"], "a person")
+    start = int(time.time())
+    assert [fixer.sweep(now=start + h * 3600)["failed"] for h in (0, 12, 25, 26, 50)] == [1, 1, 0, 0, 0]
+    assert world["store"].get(TASK)["state"] == "NEEDS_YOU" and world["store"].alarm_state(ARN)["openPrUrl"] == ""
+    if done:
+        assert world["store"].case()["state"] == "SETTLED"
+    else:
+        assert world["store"].case()["reason"] == "no-github-access" and "can no longer see the fix" in asks(world)[0]
+
+
+def test_a_fix_that_can_be_read_again_starts_a_new_day(world, monkeypatch):
+    open_fix(world, monkeypatch, merged=False, state="open")
+    seen = fixer.github_app.Repo.pull
+
+    def fails(status):
+        def pull(self, n):
+            raise fixer.github_app.GitHubError("no", status)
+        return pull
+    start = int(time.time())
+    for hour, status in ((0, 404), (12, None), (25, 404), (26, 502), (60, 502)):
+        monkeypatch.setattr(fixer.github_app.Repo, "pull", fails(status) if status else seen)
+        assert fixer.sweep(now=start + hour * 3600)["failed"] == (1 if status else 0)
+    assert world["store"].get(TASK)["state"] == "PR_OPEN"  # trouble at GitHub is never a reason to stop looking
+
+
+def test_reminders_of_a_fix_name_the_size_the_disk_has_by_now(world, monkeypatch):
+    open_fix(world, monkeypatch, merged=False, state="open")
+    world["store"].set_alarm_state(ARN, {"diskGib": 6})
+    cid, start = world["store"].case()["sk"], int(time.time())
+    cases.update(cid, {"disk": {"result": "grown", "text": "", "at": start + 3600}})
+    fixer.sweep(now=start + fixer.DAY + 60)
+    fixer.sweep(now=start + 7 * fixer.DAY + 60)
+    assert keys(world) == ["fix-reminder", "hand-over"]
+    assert all("at least 6 before you merge" in world["told"][n]["todo"][0] for n in (0, 1))
+
+
+def test_a_disk_that_grows_while_the_agent_answers_counts(world):
+    while_asking(world, lambda: world["store"].set_alarm_state(ARN, {"diskGib": 6}))
+    ending(world)
+    assert not world["github"].pulls and "already 6 GB" in world["store"].case()["reasonText"]
+
+
+@pytest.mark.parametrize("when", ["before", "while asking", "no findings"])
+def test_a_joined_case_asks_nobody_to_act(by_ticket, when):
+    world = by_ticket
+    cid, parent = world["store"].case("task-t")["sk"], world["store"].case()["sk"]
+    if when == "while asking":
+        while_asking(world, lambda: cases.join(cid, parent))
+    else:
+        assert cases.join(cid, parent)
+    if when == "no findings":
+        world["agent"].list_journal_records = lambda **kw: {"records": []}
+    assert ending(world, task="task-t")["status"] == "no-fix"
+    assert world["store"].get("task-t")["state"] == "NO_FIX" and not world["github"].pulls
+    if when == "no findings":
+        assert keys(world) == []
+        return
+    assert keys(world) == ["findings-exec-1"]
+    ending(world, task="task-t", execution="exec-2")
+    for note in [j["note"] for j in world["db"].jobs("say")]:
+        assert not notify.asks(note) and not note["todo"] and "has to decide" not in note["why"]
+    assert keys(world) == ["findings-exec-1", "findings-exec-2"]

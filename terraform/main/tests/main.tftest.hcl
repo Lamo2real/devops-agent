@@ -347,24 +347,175 @@ run "crew_room" {
   }
   assert {
     condition     = !can(jsondecode(aws_cloudwatch_event_rule.alarm_state.event_pattern).detail.alarmName) && jsondecode(aws_cloudwatch_event_rule.alarm_state.event_pattern).detail.state.value == ["ALARM"]
-    error_message = "With the crew room on, every alarm reaches the router (which keeps only project alarms)."
+    error_message = "With the crew room on, every alarm reaches the Lambda that makes its case."
+  }
+  assert {
+    condition     = toset(jsondecode(aws_cloudwatch_event_rule.alarm_state.event_pattern)["detail-type"]) == toset(["CloudWatch Alarm State Change", "CloudWatch Alarm Contributor State Change"])
+    error_message = "An alarm that watches many resources reports each one that fails after the first in an event of its own."
+  }
+  assert {
+    # AWS answers tag:GetResources with nothing for Auto Scaling groups.
+    condition     = contains(one([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "CheckAlarms"]).actions, "autoscaling:DescribeTags")
+    error_message = "'Check my alarms' finds the project of an Auto Scaling group like the desk does."
   }
   assert {
     condition     = aws_lambda_function.alarm_trigger.environment[0].variables.CREW_TABLE_NAME == aws_dynamodb_table.crew[0].name && aws_lambda_function.alarm_trigger.environment[0].variables.PROJECT_TAG_KEY == "devops-agent-repo" && aws_lambda_function.alarm_trigger.environment[0].variables.OWN_ALARM_PREFIX == "symptom-acme-orders-pilot-"
-    error_message = "The router finds the project by its tag and the agent in the crew table."
+    error_message = "The alarm Lambda stores cases in the crew table; the smoke test keeps today's path."
   }
   assert {
-    condition     = length([for st in data.aws_iam_policy_document.alarm_trigger.statement : st if st.sid == "StartInvestigationsForCrewAgents" && one(st.condition).variable == "aws:ResourceTag/devops-agent-crew" && one(one(st.condition).values) == "acme-orders-pilot"]) == 1
-    error_message = "The router may only start tasks in this crew's Agent Spaces."
+    condition     = length([for st in data.aws_iam_policy_document.desk[0].statement : st if st.sid == "StartInvestigationsForCrewAgents" && one(st.condition).variable == "aws:ResourceTag/devops-agent-crew" && one(one(st.condition).values) == "acme-orders-pilot"]) == 1
+    error_message = "The desk may only start tasks in this crew's Agent Spaces."
   }
   assert {
     condition     = alltrue([for st in data.aws_iam_policy_document.alarm_trigger.statement : contains(st.actions, "aidevops:GetBacklogTask") if startswith(st.sid, "StartInvestigations")])
     error_message = "The router must read the investigation another one was joined to."
   }
   assert {
-    condition     = aws_cloudwatch_metric_alarm.routing_failures[0].metric_name == "RoutingFailures" && aws_cloudwatch_metric_alarm.routing_failures[0].dimensions.Deployment == aws_lambda_function.alarm_trigger.environment[0].variables.NAME_PREFIX
+    condition     = aws_cloudwatch_metric_alarm.routing_failures[0].metric_name == "RoutingFailures" && aws_cloudwatch_metric_alarm.routing_failures[0].dimensions.Deployment == aws_lambda_function.desk[0].environment[0].variables.NAME_PREFIX
     error_message = "Operators hear when an alarm could not reach its project's agent."
   }
+  assert {
+    condition = alltrue([for env in [
+      aws_lambda_function.alarm_trigger.environment[0].variables, aws_lambda_function.desk[0].environment[0].variables,
+      aws_lambda_function.fixer[0].environment[0].variables, aws_lambda_function.crew[0].environment[0].variables,
+      ] : env.DESK_FUNCTION_NAME == "acme-orders-pilot-desk" && env.SERVICENOW_MODE == "off" && env.ALERT_EMAILS_SET == "false"
+    && env.CREW_TABLE_NAME == "acme-orders-pilot-crew"])
+    error_message = "Every Lambda that changes a case decides the same way where its message goes."
+  }
+}
+
+run "desk" {
+  command = plan
+  override_resource {
+    target          = aws_dynamodb_table.crew
+    override_during = plan
+    values          = { arn = "arn:aws:dynamodb:eu-north-1:123456789012:table/acme-orders-pilot-crew" }
+  }
+  override_resource {
+    target          = awscc_devopsagent_agent_space.this
+    override_during = plan
+    values          = { agent_space_id = "space-123", arn = "arn:aws:aidevops:eu-north-1:123456789012:agentspace/space-123" }
+  }
+  variables {
+    crew_enabled               = true
+    crew_admin_emails          = ["ops@acme.se"]
+    alert_emails               = ["ops@acme.se"]
+    slack_team_id              = "T0123ABCD9"
+    servicenow_mode            = "notes"
+    max_investigations_per_day = 7
+  }
+  assert {
+    condition     = aws_lambda_function.desk[0].handler == "devops_agent_lambdas.desk.handler" && aws_iam_role.desk[0].name == "acme-orders-pilot-fn-desk" && aws_iam_role.desk[0].permissions_boundary == "arn:aws:iam::123456789012:policy/acme-orders-pilot-lambda-boundary"
+    error_message = "The desk runs in its own Lambda, inside the Lambda boundary."
+  }
+  assert {
+    # A dead letter of a missed minute would hold the automation-failures alarm in ALARM.
+    condition     = aws_cloudwatch_event_rule.desk[0].schedule_expression == "rate(1 minute)" && aws_lambda_function_event_invoke_config.desk[0].maximum_retry_attempts == 0 && length(aws_cloudwatch_event_target.desk[0].dead_letter_config) == 0
+    error_message = "The desk looks for due jobs every minute, and a missed minute is not kept."
+  }
+  assert {
+    condition     = aws_lambda_function.desk[0].environment[0].variables.SERVICENOW_MODE == "notes" && aws_lambda_function.desk[0].environment[0].variables.MAX_INVESTIGATIONS_PER_DAY == "7" && aws_lambda_function.desk[0].environment[0].variables.ALERT_EMAILS_SET == "true"
+    error_message = "The settings of project.env reach the desk."
+  }
+  assert {
+    condition = jsonencode({ for st in data.aws_iam_policy_document.desk[0].statement : st.sid => st.actions if st.sid != "Logs" }) == jsonencode({
+      StartInvestigations              = toset(["aidevops:CreateBacklogTask", "aidevops:ListBacklogTasks"])
+      StartInvestigationsForCrewAgents = toset(["aidevops:CreateBacklogTask", "aidevops:ListBacklogTasks"])
+      FindTheProject                   = toset(["autoscaling:DescribeTags", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "tag:GetResources"])
+      Cases                            = toset(["dynamodb:DeleteItem", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem"])
+      WakeTheDesk                      = toset(["lambda:InvokeFunction"])
+      SendMessages                     = toset(["sns:Publish"])
+      ReadTeamsAndServiceNowSecrets    = toset(["secretsmanager:GetSecretValue"])
+    })
+    error_message = "The desk may do these things and nothing else."
+  }
+  assert {
+    condition = jsonencode({ for st in data.aws_iam_policy_document.desk[0].statement : st.sid => st.resources if st.sid != "Logs" }) == jsonencode({
+      StartInvestigations              = toset(["arn:aws:aidevops:eu-north-1:123456789012:agentspace/space-123"])
+      StartInvestigationsForCrewAgents = toset(["arn:aws:aidevops:eu-north-1:123456789012:agentspace/*"]) # with the crew tag, see crew_room
+      FindTheProject                   = toset(["*"])
+      Cases                            = toset(["arn:aws:dynamodb:eu-north-1:123456789012:table/acme-orders-pilot-crew"])
+      WakeTheDesk                      = toset(["arn:aws:lambda:eu-north-1:123456789012:function:acme-orders-pilot-desk"])
+      SendMessages                     = toset([aws_sns_topic.alerts.arn, "arn:aws:sns:eu-north-1:123456789012:acme-orders-pilot-slack-*"])
+      ReadTeamsAndServiceNowSecrets = toset(["arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-servicenow-*",
+      "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-teams-*"])
+    })
+    error_message = "The desk's rights are limited to this project's own resources; only reading tags and alarm states is account-wide."
+  }
+  assert {
+    condition = alltrue([for doc in [data.aws_iam_policy_document.alarm_trigger, data.aws_iam_policy_document.fixer[0]] :
+    length([for st in doc.statement : st if contains(st.actions, "sns:Publish")]) == 0])
+    error_message = "Only the desk sends messages about cases."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.desk_silent[0].treat_missing_data == "breaching" && aws_cloudwatch_metric_alarm.desk_silent[0].evaluation_periods * aws_cloudwatch_metric_alarm.desk_silent[0].period == 1800 && aws_cloudwatch_metric_alarm.desk_silent[0].dimensions.FunctionName == aws_lambda_function.desk[0].function_name
+    error_message = "Operators hear when the desk does not run at all."
+  }
+  assert {
+    condition = alltrue([for a in [aws_cloudwatch_metric_alarm.desk_errors[0], aws_cloudwatch_metric_alarm.desk_silent[0], aws_cloudwatch_metric_alarm.alerts_not_sent[0]] :
+    a.alarm_actions == toset([aws_sns_topic.alerts.arn]) && startswith(a.alarm_name, "acme-orders-pilot-")])
+    error_message = "The desk's alarms go to the operators, under a name that never starts an investigation."
+  }
+}
+
+# The fixer hands over what every investigation found, so it does not depend on code fixes.
+run "fixer_without_code_fixes" {
+  command = plan
+  variables {
+    crew_enabled      = true
+    crew_admin_emails = ["ops@acme.se"]
+  }
+  assert {
+    # The addresses (fixer[0]) are those of a deployment with code fixes on, so turning them
+    # on or off, or upgrading, updates the fixer in place.
+    condition     = length(aws_lambda_function.fixer) == 1 && aws_iam_role.fixer[0].name == "acme-orders-pilot-fn-fixer" && toset(keys(aws_cloudwatch_event_target.fixer)) == toset(["investigations", "alarm_ok", "sweep"]) && length(aws_cloudwatch_metric_alarm.fixer_errors) == 1
+    error_message = "With the crew room on the fixer is there, with all its events."
+  }
+  assert {
+    condition     = length(aws_secretsmanager_secret.github_fixer) == 0 && aws_lambda_function.fixer[0].environment[0].variables.GITHUB_SECRET_ARN == "" && aws_lambda_function.fixer[0].environment[0].variables.CODE_FIXES_ENABLED == "false" && length([for st in data.aws_iam_policy_document.fixer[0].statement : st if contains(st.actions, "secretsmanager:GetSecretValue")]) == 0
+    error_message = "Without code fixes there is no GitHub key and no right to read one."
+  }
+  assert {
+    condition     = one([for st in data.aws_iam_policy_document.fixer[0].statement : st if st.sid == "ReadMainInvestigations"]).actions == toset(["aidevops:GetBacklogTask", "aidevops:ListJournalRecords", "aidevops:ListExecutions"])
+    error_message = "In the main Agent Space the fixer may only read."
+  }
+  assert {
+    condition     = length(setsubtract(["Investigation Completed", "Investigation Linked", "Investigation Skipped"], jsondecode(aws_cloudwatch_event_rule.fixer_investigations[0].event_pattern)["detail-type"])) == 0
+    error_message = "Investigations that AWS joined or skipped end a case too."
+  }
+  assert {
+    condition     = aws_cloudwatch_event_rule.fixer_sweep[0].schedule_expression == "rate(15 minutes)"
+    error_message = "The time limits of cases are checked every 15 minutes."
+  }
+  assert {
+    condition     = one(one([for st in data.aws_iam_policy_document.desk[0].statement : st if st.sid == "ReadTeamsAndServiceNowSecrets"]).resources) == "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-teams-*"
+    error_message = "With ServiceNow off the desk cannot read its sign-in."
+  }
+}
+
+run "servicenow_needs_the_crew_room" {
+  command = plan
+  variables {
+    servicenow_mode = "read"
+  }
+  expect_failures = [var.servicenow_mode]
+}
+
+run "servicenow_never_resolves" {
+  command = plan
+  variables {
+    crew_enabled    = true
+    servicenow_mode = "resolve"
+  }
+  expect_failures = [var.servicenow_mode]
+}
+
+run "investigations_per_day_have_a_limit" {
+  command = plan
+  variables {
+    max_investigations_per_day = 501
+  }
+  expect_failures = [var.max_investigations_per_day]
 }
 
 run "crew_room_off_by_default" {
@@ -374,7 +525,22 @@ run "crew_room_off_by_default" {
     error_message = "Nothing of the crew room is created unless CREW_ENABLED=true."
   }
   assert {
-    condition     = aws_lambda_function.alarm_trigger.environment[0].variables.CREW_TABLE_NAME == "" && jsondecode(aws_cloudwatch_event_rule.alarm_state.event_pattern).detail.alarmName[0].prefix == "symptom-"
+    condition = alltrue([for made in [
+      aws_lambda_function.desk, aws_iam_role.desk, aws_iam_role_policy.desk, aws_cloudwatch_log_group.desk, aws_lambda_function_event_invoke_config.desk,
+      aws_cloudwatch_event_rule.desk, aws_cloudwatch_event_target.desk, aws_lambda_permission.desk, time_sleep.desk_first_runs,
+      aws_cloudwatch_metric_alarm.desk_errors, aws_cloudwatch_metric_alarm.desk_silent, aws_cloudwatch_metric_alarm.alerts_not_sent,
+      aws_lambda_function.fixer, aws_iam_role.fixer, aws_iam_role_policy.fixer, aws_cloudwatch_log_group.fixer, aws_cloudwatch_event_rule.fixer_investigations,
+      aws_cloudwatch_event_rule.fixer_alarm_ok, aws_cloudwatch_event_rule.fixer_sweep, aws_cloudwatch_event_target.fixer, aws_lambda_permission.fixer,
+      aws_lambda_function_event_invoke_config.fixer, aws_cloudwatch_metric_alarm.fixer_errors, aws_secretsmanager_secret.github_fixer,
+    ] : length(made) == 0])
+    error_message = "No desk and no fixer without the crew room."
+  }
+  assert {
+    condition     = toset(data.aws_iam_policy_document.alarm_trigger.statement[*].sid) == toset(["StartInvestigations", "Logs", "DeadLetters"]) && !can(aws_lambda_function.alarm_trigger.environment[0].variables.DESK_FUNCTION_NAME)
+    error_message = "Without the crew room the alarm Lambda keeps exactly the rights and settings it had."
+  }
+  assert {
+    condition     = aws_lambda_function.alarm_trigger.environment[0].variables.CREW_TABLE_NAME == "" && jsondecode(aws_cloudwatch_event_rule.alarm_state.event_pattern).detail.alarmName[0].prefix == "symptom-" && jsondecode(aws_cloudwatch_event_rule.alarm_state.event_pattern)["detail-type"] == ["CloudWatch Alarm State Change"]
     error_message = "Without the crew room, alarms keep going by name prefix to the main Agent Space."
   }
 }
@@ -426,7 +592,7 @@ run "disk_remediation" {
     error_message = "growpart must keep its files in memory: a full root disk has no room for them."
   }
   assert {
-    condition     = aws_lambda_function.disk[0].environment[0].variables.CREW_TABLE_NAME == "" && length([for st in data.aws_iam_policy_document.disk[0].statement : st if st.sid == "RememberTheDiskSize"]) == 0
+    condition     = aws_lambda_function.disk[0].environment[0].variables.CREW_TABLE_NAME == "" && !can(aws_lambda_function.disk[0].environment[0].variables.CREW_URL) && length([for st in data.aws_iam_policy_document.disk[0].statement : st if contains(["Cases", "WakeTheDesk", "FindTheProject", "FindWhatItWatches"], st.sid)]) == 0 && !can(aws_lambda_function.disk[0].environment[0].variables.DESK_FUNCTION_NAME)
     error_message = "Without the crew room the disk fix has no table to use."
   }
   assert {
@@ -467,8 +633,8 @@ run "crew_room_with_slack" {
     error_message = "The first owner channel creates Amazon Q's service-linked role, and only that one."
   }
   assert {
-    condition     = length([for st in data.aws_iam_policy_document.alarm_trigger.statement : st if st.sid == "TellTheOwnerInSlack"]) == 1
-    error_message = "The alarm router tells the owner the agent is on it."
+    condition     = contains(one([for st in data.aws_iam_policy_document.desk[0].statement : st if st.sid == "SendMessages"]).resources, "arn:aws:sns:eu-north-1:123456789012:acme-orders-pilot-slack-*")
+    error_message = "The desk tells the owner the agent is on it."
   }
 }
 
@@ -552,12 +718,16 @@ run "code_fixes" {
     first_contact_emails     = ["oncall@acme.se"]
   }
   assert {
-    condition     = aws_lambda_function.disk[0].environment[0].variables.CODE_FIXES_ENABLED == "true" && aws_lambda_function.disk[0].environment[0].variables.CREW_TABLE_NAME == aws_dynamodb_table.crew[0].name && one([for st in data.aws_iam_policy_document.disk[0].statement : st if st.sid == "RememberTheDiskSize"]).actions == toset(["dynamodb:UpdateItem"])
+    condition     = aws_lambda_function.disk[0].environment[0].variables.CODE_FIXES_ENABLED == "true" && aws_lambda_function.disk[0].environment[0].variables.CREW_TABLE_NAME == aws_dynamodb_table.crew[0].name && contains(one([for st in data.aws_iam_policy_document.disk[0].statement : st if st.sid == "Cases"]).actions, "dynamodb:UpdateItem")
     error_message = "The disk fix notes the disk's real size, also without Slack, so a code fix cannot propose a smaller one."
   }
   assert {
-    condition     = one([for st in data.aws_iam_policy_document.alarm_trigger.statement : st if st.sid == "RememberIncidents"]).actions == toset(["dynamodb:PutItem", "dynamodb:UpdateItem"])
-    error_message = "The alarm router notes when an alarm was last investigated."
+    condition     = one([for st in data.aws_iam_policy_document.disk[0].statement : st if st.sid == "FindWhatItWatches"]).actions == toset(["autoscaling:DescribeTags", "tag:GetResources"])
+    error_message = "The disk fix finds the project of an Auto Scaling group, so that 'Look and tell only' holds there too."
+  }
+  assert {
+    condition     = one([for st in data.aws_iam_policy_document.alarm_trigger.statement : st if st.sid == "Cases"]).actions == toset(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query"])
+    error_message = "The alarm Lambda stores the case of every alarm."
   }
   assert {
     condition     = aws_iam_role.fixer[0].name == "acme-orders-pilot-fn-fixer" && aws_iam_role.fixer[0].permissions_boundary == "arn:aws:iam::123456789012:policy/acme-orders-pilot-lambda-boundary"
@@ -577,11 +747,11 @@ run "code_fixes" {
   }
   assert {
     condition     = length(aws_cloudwatch_event_target.fixer) == 3 && aws_lambda_function_event_invoke_config.fixer[0].maximum_retry_attempts == 0
-    error_message = "Finished investigations, alarms back to OK and the hourly sweep reach the fixer, once each."
+    error_message = "Finished investigations, alarms back to OK and the sweep reach the fixer, once each."
   }
   assert {
-    condition     = aws_lambda_function.alarm_trigger.environment[0].variables.CODE_FIXES_ENABLED == "true" && length([for st in data.aws_iam_policy_document.alarm_trigger.statement : st if st.sid == "RememberIncidents"]) == 1
-    error_message = "The alarm router remembers each project alarm's investigation for the fixer."
+    condition     = aws_lambda_function.alarm_trigger.environment[0].variables.CODE_FIXES_ENABLED == "true" && aws_lambda_function.desk[0].environment[0].variables.CODE_FIXES_ENABLED == "true" && aws_lambda_function.fixer[0].environment[0].variables.GITHUB_SECRET_ARN == aws_secretsmanager_secret.github_fixer[0].arn
+    error_message = "The Lambdas that start an investigation and act on it know that code fixes are on."
   }
   assert {
     condition     = aws_lambda_function.fixer[0].environment[0].variables.AUTO_MERGE == "false"
@@ -647,6 +817,13 @@ run "crew_room_on_cloudfront" {
     crew_enabled      = true
     crew_cdn_enabled  = true
     crew_admin_emails = ["ops@acme.se"]
+    # The disk fix sends its own e-mail to the owner of a server.
+    disk_remediation_enabled = true
+    first_contact_emails     = ["oncall@acme.se"]
+  }
+  assert {
+    condition     = output.crew_url == "https://${aws_cloudfront_distribution.crew[0].domain_name}/" && aws_lambda_function.desk[0].environment[0].variables.CREW_URL == output.crew_url && aws_lambda_function.disk[0].environment[0].variables.CREW_URL == output.crew_url
+    error_message = "Messages link to the crew room at the address people use: the CloudFront one."
   }
   assert {
     condition     = length(aws_cloudfront_distribution.crew) == 1 && one([for o in aws_cloudfront_distribution.crew[0].origin : o.domain_name]) == "mock.lambda-url.eu-north-1.on.aws"
@@ -676,4 +853,37 @@ run "crew_cdn_needs_crew" {
     crew_cdn_enabled = true
   }
   expect_failures = [var.crew_cdn_enabled]
+}
+
+# The runs of this file share one state, so the second of these two is an upgrade of the first.
+run "deployed_with_code_fixes" {
+  command = apply
+  variables {
+    crew_enabled       = true
+    crew_admin_emails  = ["ops@acme.se"]
+    github_owner       = "acme-ab"
+    code_fixes_enabled = true
+  }
+  assert {
+    condition     = aws_lambda_function.desk[0].environment[0].variables.CREW_URL == "https://mock.lambda-url.eu-north-1.on.aws/" && output.crew_url == "https://mock.lambda-url.eu-north-1.on.aws/"
+    error_message = "Without CloudFront, messages link to the function URL."
+  }
+  assert {
+    condition     = aws_iam_role.fixer[0].unique_id != ""
+    error_message = "The fixer is deployed."
+  }
+}
+
+run "code_fixes_turned_off_again" {
+  command = plan
+  variables {
+    crew_enabled      = true
+    crew_admin_emails = ["ops@acme.se"]
+    github_owner      = "acme-ab"
+  }
+  assert {
+    # Known in the plan only for what stays; a new one gets its id at apply.
+    condition     = aws_iam_role.fixer[0].unique_id != "" && aws_lambda_function.fixer[0].invoke_arn != "" && aws_cloudwatch_event_rule.fixer_sweep[0].id != ""
+    error_message = "The fixer is updated in place, not made again."
+  }
 }

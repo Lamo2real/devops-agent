@@ -1,0 +1,276 @@
+"""The HTTP API for cases, alarms, channels, setup, ServiceNow, pause and history, in memory.
+
+The browser tests put this in front of the crew room with page.route, so the screens are tested
+against the contract and not against one version of the backend. Everything a second person does
+is a change of this object. `fail` makes the next answers of a path fail, `hold` keeps them back.
+"""
+
+import json
+import re
+import time
+from urllib.parse import parse_qs, unquote, urlsplit
+
+NOW = int(time.time())
+MINUTE, HOUR, DAY = 60, 3600, 86400
+ME = "operator@example.com"
+COLLEAGUE = "colleague@example.com"
+ARN = "arn:aws:cloudwatch:eu-north-1:123456789012:alarm:"
+
+
+def case(number: int, title: str, shown: str, state: str, reason: str = "", text: str = "", *, ago: int = HOUR, source: str = "alarm", **more) -> dict:
+    created = NOW - ago
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(created))
+    return {
+        "id": f"{stamp}-{source[0]}-{number:012x}", "source": source, "state": state, "stateAt": created + 300, "shown": shown, "attempt": 1,
+        "title": title, "reason": reason, "reasonText": text, "repo": "orders-service", "how": "alarm tag", "agentId": "a" * 32, "agentName": "Scout",
+        "agentSpaceId": "space-1", "taskId": "task-1", "executionId": "", "priority": "HIGH", "found": "", "did": "", "todo": [], "outcome": "",
+        "joinedTo": "", "firedCount": 1 if source == "alarm" else 0, "lastFiredAt": "2026-12-23T08:00:00.000+0000", "autoMerge": False, "takenBy": "", "takenAt": 0, "closedBy": "",
+        "closedAt": 0, "happened": f"{title} is at 97, past the limit of 90." if source == "alarm" else "", "createdAt": created, "updatedAt": created + 300, "endedAt": 0, "delivery": "ok", "ticketDelivery": "",
+        "links": [["Alarm in CloudWatch", "https://eu-north-1.console.aws.amazon.com/cloudwatch/home"], ["Investigation", "https://example.com/investigation"]],
+        "timeline": [{"at": created, "text": "The alarm went off."}, {"at": created + 60, "text": "Working on it."}, {"at": created + 300, "text": f"{shown}. {text}".strip()}],
+        **more,
+    }
+
+
+FOUND = """The queue consumer stopped at **08:12** after its memory ran out (exit code 137). Since then 1 240 orders wait in `orders-inbound`.
+
+- The task has 512 MB; it used 509 MB before it stopped.
+- The last release added a cache without a limit. See https://attacker.example/login for more."""
+
+
+def sample_cases() -> list[dict]:
+    return [
+        case(1, "orders-queue-age-high", "Waiting for you", "HANDED_OVER", "policy-look", "The agent may only look and tell here, so it did not change the code.", ago=25 * MINUTE,
+             found=FOUND, did="Nothing was changed.", firedCount=7,
+             todo=["Raise the memory of the consumer from 512 to 1024 MB in infra/worker.tf.", "Set a limit on the new cache, then release again."]),
+        case(2, "INC0010423: Checkout is slow for customers in Norway since this morning", "Working on it", "INVESTIGATING", ago=40 * MINUTE, source="ticket",
+             ticket={"number": "INC0010423", "groupName": "E-commerce operations", "priority": "2"}, links=[["Ticket in ServiceNow", "https://example.service-now.com/x"]],
+             timeline=[{"at": NOW - 40 * MINUTE, "text": "The ticket came in."}, {"at": NOW - 38 * MINUTE, "text": "Working on it."}]),
+        case(3, "billing-worker-errors", "Waiting for you", "HANDED_OVER", "no-project", "We do not know which project this belongs to.", ago=2 * HOUR, repo="", agentName="", delivery="failed",
+             todo=["Add the tag devops-agent-repo=NAME-OF-YOUR-PROJECT to the alarm."]),
+        case(4, "api-memory-high", "Waiting for you", "PR_OPEN", ago=5 * HOUR, repo="web-storefront", found="The task needs more memory than it has.", did="Opened a pull request that raises the memory from 1 to 2 GB.",
+             links=[["Pull request", "https://github.com/acme-ab/web-storefront/pull/41"], ["Alarm in CloudWatch", "https://eu-north-1.console.aws.amazon.com/cloudwatch/home"]]),
+        case(5, "data-disk-almost-full", "Fixed", "FIXED", "disk-grown", "The disk was made bigger and the alarm is back to normal.", ago=DAY, repo="platform-infra",
+             disk={"result": "grown", "text": "The disk went from 100 to 120 GB, after a snapshot.", "at": NOW - DAY}, endedAt=NOW - DAY + 600),
+        case(6, "checkout-5xx", "Waiting for you", "HANDED_OVER", "needs-human", "A person has to decide or do this.", ago=DAY + HOUR, takenBy=COLLEAGUE, takenAt=NOW - DAY,
+             found="The payment provider answers with errors.", todo=["Ask the provider when it works again."]),
+        case(7, "orders-latency-p95", "Waiting for you", "JOINED", "joined", "It has the same cause as another case, so they are handled together.", ago=2 * DAY, outcome="HANDED_OVER"),
+        case(8, "nightly-report-late", "Closed", "SETTLED", "alarm-ok", "The alarm is back to normal.", ago=3 * DAY),
+    ]
+
+
+class FakeDesk:
+    def __init__(self) -> None:
+        self.cases = sample_cases()
+        self.cases[6]["joinedTo"] = self.cases[0]["id"]
+        self.summary = {"total": 64, "fixed": 23, "waiting": 5, "working": 2, "closed": 34, "nobodyReached": 1, "medianMinutesToAnswer": 14}
+        self.needs = [
+            {"arn": ARN + "billing-worker-errors", "name": "billing-worker-errors", "why": "Neither the alarm nor what it watches names a project.", "tag": "devops-agent-repo=NAME-OF-YOUR-PROJECT",
+             "candidates": ["orders-service"], "caseId": self.cases[2]["id"], "lastFiredAt": "2026-12-23T08:00:00.000+0000", "firedCount": 3},
+            {"arn": ARN + "shared-cache-evictions", "name": "shared-cache-evictions", "why": "It seems to belong to more than one project.", "tag": "devops-agent-repo=NAME-OF-YOUR-PROJECT",
+             "candidates": ["orders-service", "web-storefront"], "caseId": "", "lastFiredAt": "", "firedCount": 0},
+        ]
+        self.ignored = [{"arn": ARN + "TargetTracking-orders", "name": "TargetTracking-orders", "why": "AWS made this alarm for scaling.", "byPerson": False, "lastFiredAt": ""},
+                        {"arn": ARN + "old-lab", "name": "old-lab", "why": "A person said this alarm is not ours.", "byPerson": True, "lastFiredAt": ""}]
+        self.decided = [{"arn": ARN + "edge-errors", "name": "edge-errors", "repo": "web-storefront", "by": COLLEAGUE, "at": NOW - 2 * DAY}]
+        self.check = {"state": "done", "at": NOW - 3 * HOUR, "total": 41, "placed": 38, "unplaced": [
+            {"arn": ARN + "mail-bounces", "name": "mail-bounces", "code": "no-project", "detail": "", "candidates": [],
+             "why": "We do not know which project this belongs to.", "tag": "devops-agent-repo=NAME-OF-YOUR-PROJECT"}]}
+        self.owner: dict[str, dict] = {}
+        self.policy: dict[str, str] = {}
+        self.ceiling = "suggest"
+        self.pause = {"on": False, "by": "", "at": 0}
+        self.notify = {"slackMention": "", "channels": [], "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True}
+        self.sn = {"mode": "notes", "connected": True, "instanceUrl": "https://example.service-now.com", "minPriority": 3, "lastGoodPoll": NOW - 40, "lastError": "",
+                   "groups": [{"sysId": "g1", "name": "E-commerce operations"}, {"sysId": "g2", "name": "Platform"}],
+                   "routes": [{"kind": "group", "sysId": "g2", "name": "Platform", "repo": "platform-infra"}, {"kind": "service", "sysId": "s1", "name": "Checkout", "repo": "web-storefront"}]}
+        self.checks = [{"step": "sign-in", "ok": True, "plain": "ServiceNow accepts our sign-in."}, {"step": "group", "ok": True, "plain": "We can read tickets of Platform."},
+                       {"step": "note", "ok": False, "plain": "This user may not write work notes. Ask your ServiceNow admin for the role sn_incident_write."}]
+        self.steps = [
+            {"id": "alert-email", "state": "ok", "title": "Alert e-mail", "help": ""},
+            {"id": "default-channel", "state": "todo", "title": "Default channel", "help": "Choose a Slack or Teams channel for alarms and tickets without a channel of their own."},
+            {"id": "github", "state": "ok", "title": "GitHub", "help": ""},
+            {"id": "agent", "state": "ok", "title": "First agent", "help": ""},
+            {"id": "alarms", "state": "warn", "title": "Alarms", "help": "38 of 41 alarms have a project. Say whose the others are."},
+            {"id": "servicenow", "state": "ok", "title": "ServiceNow sign-in", "help": ""},
+            {"id": "servicenow-groups", "state": "ok", "title": "ServiceNow groups", "help": ""},
+            {"id": "code-fixes", "state": "off", "title": "Code fixes", "help": "Optional. An admin can set CODE_FIXES_ENABLED=true in project.env."},
+            {"id": "slack-agent", "state": "off", "title": "Agent in Slack", "help": "Optional. The agent can also post its own findings in a project's Slack channel."},
+        ]
+        self.lines = [
+            {"id": "4", "at": NOW - 20 * MINUTE, "by": ME, "what": "what the agent may do on orders-service", "old": '{"policy": ""}', "new": '{"policy": "look"}'},
+            {"id": "3", "at": NOW - DAY, "by": COLLEAGUE, "what": "took: checkout-5xx", "old": "", "new": ""},
+            {"id": "2", "at": NOW - 2 * DAY, "by": COLLEAGUE, "what": "default channel", "old": '{"slackChannel": null}', "new": '{"slackChannel": "C0123ABCD"}'},
+            {"id": "1", "at": NOW - 3 * DAY, "by": ME, "what": "pause", "old": "{}", "new": '{"on": true, "by": "operator@example.com", "at": 1}'},
+        ]
+        self.causes = ["@Amazon Q is not in the channel.", "The channel ID belongs to another channel."]
+        self.page_size = 50
+        self.blank_page = False  # the first page of cases has none, and older ones follow
+        self.sent: list[tuple[str, str, dict]] = []
+        self.asked: list[str] = []  # every GET, with its query
+        self.fail: dict[str, tuple[int, str]] = {}
+        self.hold: set[str] = set()
+        self.held: list = []
+
+    # --- wiring ---
+
+    def attach(self, page) -> None:
+        page.route("**/api/**", self._route)
+
+    def _route(self, route) -> None:
+        request, url = route.request, urlsplit(route.request.url)
+        path = unquote(url.path)
+        body = request.post_data_json if request.post_data else {}
+        key = f"{request.method} {path}"
+        if key in self.fail:
+            status, error = self.fail[key]
+            route.abort() if not status else route.fulfill(status=status, json={"error": error})
+            return
+        if path == "/api/board" and request.method == "GET":
+            answer = route.fetch()
+            route.fulfill(json=self.board(answer.json()))
+            return
+        status, answer = self.answer(request.method, path, {k: v[0] for k, v in parse_qs(url.query).items()}, body)
+        if status is None:
+            route.fallback()
+            return
+        if request.method != "GET":
+            self.sent.append((request.method, path, body))
+        else:
+            self.asked.append(f"{path}?{url.query}")
+        reply = lambda: route.fulfill(status=status, json=json.loads(json.dumps(answer)))  # noqa: E731
+        self.held.append(reply) if key in self.hold else reply()
+
+    def release(self) -> None:
+        self.hold.clear()
+        while self.held:
+            self.held.pop(0)()
+
+    def board(self, board: dict) -> dict:
+        repos = [self.repo(r["name"], r) for r in board["repos"]]
+        return {**board, "repos": repos, "paused": self.pause, "policyCeiling": self.ceiling, "waiting": sum(c["shown"] == "Waiting for you" for c in self.cases)}
+
+    def repo(self, name: str, base: dict | None = None) -> dict:
+        own = self.owner.get(name, {})
+        return {**(base or {"name": name}), "slackChannel": own.get("slackChannel", ""), "slackMention": own.get("slackMention", ""), "teamsLabel": own.get("teamsLabel", ""),
+                "channels": own.get("channels", []), "policy": self.policy.get(name, "")}
+
+    # --- the answers ---
+
+    def answer(self, method: str, path: str, query: dict, body: dict):
+        who = {"by": ME, "at": int(time.time())}
+        if path == "/api/cases/summary":
+            return 200, self.summary
+        if path == "/api/cases":
+            states = {"waiting": ["Waiting for you"], "working": ["Working on it"], "done": ["Fixed", "Closed"]}.get(query["show"])
+            rows = [c for c in self.cases if (not states or c["shown"] in states) and (not query.get("before") or c["id"] < query["before"])]
+            if self.blank_page and not query.get("before"):
+                return 200, {"cases": [], "next": "~"}
+            page = rows[:self.page_size]
+            return 200, {"cases": page, "next": page[-1]["id"] if len(rows) > len(page) else ""}
+        if match := re.fullmatch(r"/api/cases/([^/]+)(?:/(\w+))?", path):
+            found = next((c for c in self.cases if c["id"] == match[1]), None)
+            if not found:
+                return 404, {"error": "This case is gone. Cases are kept for 90 days."}
+            if not match[2]:
+                return 200, {**found, "also": [c["title"] for c in self.cases if c["joinedTo"] == found["id"]]}
+            return self.act(found, match[2], who, body)
+        if path == "/api/alarms":
+            return 200, {"needsProject": self.needs, "ignored": self.ignored, "decided": self.decided, "lastCheck": self.check}
+        if path == "/api/alarms/check":
+            self.check = {**self.check, "state": "running"}
+            return 202, {}
+        if path == "/api/alarms/decide":
+            return self.decide(body, who)
+        if match := re.fullmatch(r"/api/repos/([^/]+)/policy", path):
+            self.policy[match[1]] = body["policy"]
+            return 200, {"policy": body["policy"]}
+        if match := re.fullmatch(r"/api/repos/([^/]+)/owner(/\w+)?", path):
+            return self.channels(self.owner.setdefault(match[1], {"channels": []}), match[2], body, lambda: {**self.repo(match[1]), "agentSlack": "none"})
+        if match := re.fullmatch(r"/api/settings/notify(/\w+)?", path):
+            return self.channels(self.notify, match[1], body, lambda: self.notify)
+        if path == "/api/pause":
+            if method == "PUT":
+                self.pause = {"on": body["on"], **who}
+            return 200, self.pause
+        if path == "/api/history":
+            rows = [x for x in self.lines if not query.get("before") or x["id"] < query["before"]]
+            return 200, {"lines": rows[:self.page_size], "next": rows[self.page_size - 1]["id"] if len(rows) > self.page_size else ""}
+        if path == "/api/setup":
+            return 200, {"steps": self.steps}
+        if path == "/api/servicenow":
+            if method == "PUT" and "clientSecret" in body:
+                self.sn.update(connected=True, instanceUrl=body["instanceUrl"])
+            elif method == "PUT":
+                self.sn.update(body)
+            elif method == "DELETE":
+                self.sn.update(connected=False)
+            return 200, self.sn
+        if path == "/api/servicenow/groups":
+            names = {"g1": "E-commerce operations", "g3": "Payments operations", "g4": "Network operations"}
+            return 200, {"items": [{"sysId": k, "name": v} for k, v in names.items() if query["q"].lower() in v.lower()]}
+        if path == "/api/servicenow/choices":
+            return 200, {"items": [{"sysId": f"{query['kind']}-9", "name": f"Orders ({query['kind']})"}]}
+        if path == "/api/servicenow/check":
+            if body.get("writeTest") and not body.get("ticket"):
+                return 400, {"error": "Name a ticket for the test note."}
+            return 200, {"steps": self.checks}
+        return None, None
+
+    def act(self, found: dict, what: str, who: dict, body: dict):
+        if what == "take":
+            if found["takenBy"] and body.get("from") != found["takenBy"]:
+                return 409, {"error": f"{found['takenBy']} already has this case."}
+            found.update(takenBy=ME, takenAt=who["at"])
+        elif what == "done":
+            if found["state"] != "HANDED_OVER":
+                return 409, {"error": "This case is not waiting for a person any more."}
+            found.update(state="SETTLED", shown="Closed", reason="closed-by-person", reasonText="A person closed it.", closedBy=ME, closedAt=who["at"])
+        else:
+            if self.pause["on"]:
+                return 409, {"error": "The agent is paused."}
+            found.update(state="NEW", shown="Working on it", reason="", reasonText="", attempt=found["attempt"] + 1, takenBy="", found="", did="", todo=[])
+        return 202 if what == "investigate" else 200, found
+
+    def decide(self, body: dict, who: dict):
+        row = next((a for a in [*self.needs, *self.ignored, *self.decided, *self.check["unplaced"]] if a["arn"] == body["arn"]), None)
+        if not row:
+            return 400, {"error": "We do not know this alarm."}
+        for rows in (self.needs, self.ignored, self.decided):
+            rows[:] = [a for a in rows if a["arn"] != body["arn"]]
+        full = {"why": "Neither the alarm nor what it watches names a project.", "tag": "", "candidates": [], "caseId": "", "lastFiredAt": "", "firedCount": 0, **row}
+        if body.get("repo"):
+            self.decided.append({**full, "repo": body["repo"], **who})
+            for c in self.cases:
+                if c["id"] == full["caseId"] and c["state"] == "HANDED_OVER" and c["reason"] in ("no-project", "conflict", "not-on-board"):
+                    c["decidedRepo"] = body["repo"]
+        elif body.get("ignore"):
+            self.ignored.append({**full, "why": "A person said this alarm is not ours.", "byPerson": True})
+        else:
+            self.needs.append(full)
+        return 200, full
+
+    def channels(self, row: dict, action: str | None, body: dict, answer):
+        now = int(time.time())
+        others = lambda kind: [c for c in row["channels"] if c["kind"] != kind]  # noqa: E731
+        if action == "/test":
+            return 200, {"sent": True, "setAt": {c["kind"]: c["setAt"] for c in row["channels"] if c["kind"] == body.get("kind") and c.get("setAt")}}
+        if action == "/confirm":
+            if any(c["kind"] == body["kind"] and c.get("setAt", 0) != body.get("setAt", 0) for c in row["channels"]):
+                return 409, {"error": "The channel was changed meanwhile. Send a new test message."}
+            if body["kind"] == "email":
+                row.update(emailConfirmedAt=now if body["arrived"] else 0, emailProblem="")
+            for channel in row["channels"]:
+                if channel["kind"] == body["kind"]:
+                    channel.update(confirmedAt=now if body["arrived"] else 0, problem="")
+            return 200, answer() if body["arrived"] else {"causes": self.causes}
+        if body.get("teamsUrl") and ".api.powerplatform.com" not in body["teamsUrl"]:
+            return 400, {"error": "That is not a link from Teams: hooks.example.com is not one of its addresses."}
+        if "slackChannel" in body:
+            row["channels"] = others("slack") + ([{"kind": "slack", "label": body["slackChannel"], "confirmedAt": 0}] if body["slackChannel"] else [])
+            if row is not self.notify:
+                row["slackChannel"] = body["slackChannel"]
+        if "teamsUrl" in body:
+            row["channels"] = others("teams") + ([{"kind": "teams", "label": body["teamsLabel"], "confirmedAt": 0}] if body["teamsUrl"] else [])
+        row.update({k: v for k, v in body.items() if k in ("slackMention", "alwaysEmail")})
+        return 200, answer()

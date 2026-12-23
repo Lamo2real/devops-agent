@@ -1,7 +1,8 @@
 // Crew Room: add agents, choose what they can do, drag them onto projects, start
 // them and chat with them. No framework, no build step: the Lambda serves these
-// files as they are. Leaf modules: dom, sprite, copy, rules, markdown, auth, fx, qr.
-// This file holds the room itself (state, rendering, drag and drop, dialogs).
+// files as they are. Leaf modules: dom, sprite, copy, rules, markdown, auth, fx, qr; ui is what
+// all screens share. This file holds the room itself (state, rendering, drag and drop, dialogs)
+// and shows the other screens: cases, alarms, setup (with servicenow) and history.
 
 import { qrSvg } from "./qr.js";
 import * as fx from "./fx.js";
@@ -10,28 +11,16 @@ import { agentSprite } from "./sprite.js";
 import { ACTS, actsLabel, plain } from "./copy.js";
 import * as rules from "./rules.js";
 import { renderMarkdownLite } from "./markdown.js";
-import { config, session, cognito, callApi, sendResetCode, resetPassword } from "./auth.js";
+import { config, session, borrowSession, cognito, joinTabs, sendResetCode, resetPassword, tellSignedOut } from "./auth.js";
+import { api, copyRow, drawerBack, keepFocus, refreshTimes, report, shell, stateCard, toast, touchScreen } from "./ui.js";
+import * as cases from "./cases.js";
+import * as alarms from "./alarms.js";
+import * as setup from "./setup.js";
+import * as history from "./history.js";
+import * as channels from "./channels.js";
+import * as policy from "./policy.js";
 
 const $app = document.getElementById("app");
-const $toasts = document.getElementById("toasts");
-
-// ----------------------------------------------------------------- notices
-
-function toast(text, kind = "", action = null, ms = 0) {
-  const face = agentSprite({ size: 28, eyes: kind === "bad" ? "dizzy" : kind === "good" ? "happy" : "square", motion: kind === "good" ? "cheer" : "" });
-  const el = h("div", { class: `toast ${kind}`, role: kind === "bad" ? "alert" : null }, face, h("span", null, text),
-    action ? h("button", { class: "btn small", type: "button", onclick: () => { action.run(); el.remove(); } }, action.label) : null);
-  $toasts.append(el);
-  // At most three at once; routine news makes room first, so an error stays readable.
-  while ($toasts.children.length > 3) ([...$toasts.children].find((t) => !t.classList.contains("bad") && !t.querySelector("button")) || $toasts.firstElementChild).remove();
-  setTimeout(() => {
-    if (!el.isConnected) return;
-    if (fx.still()) { el.remove(); return; }
-    el.classList.add("out");
-    el.addEventListener("animationend", () => el.remove(), { once: true });
-    setTimeout(() => el.remove(), 600);
-  }, ms || (kind === "bad" ? 9000 : 4500));
-}
 
 // A short low "nope" buzz, made in the browser (no sound files). Only ever played
 // right after the operator drops an agent, so browsers allow it.
@@ -49,20 +38,12 @@ function skeleton() {
     h("p", { class: "sr", role: "status" }, "Opening your Crew Room…"));
 }
 
-// One shape for every empty or failed state: a faded agent, one sentence, one action.
-function stateCard({ title, text, action, eyes = "hollow", wide = false, tone = "" }) {
-  return h("div", { class: `empty-state ${wide ? "wide" : ""} ${tone}`, role: tone === "bad" ? "alert" : null },
-    agentSprite({ size: 64, eyes, ghost: true }),
-    h("h3", null, title), text ? h("p", null, text) : null, action);
-}
-
 function showBootError(title, text, retry) {
   $app.replaceChildren(h("main", { class: "boot-error", id: "content" },
     stateCard({ title, text, eyes: "dizzy", tone: "bad", action: h("button", { class: "btn go", onclick: retry }, "Try again") })));
   $app.querySelector(".boot-error .btn")?.focus();
 }
 
-const touchScreen = () => matchMedia("(pointer: coarse)").matches;
 // On a touch screen a swipe scrolls the page, so agents are sent with a tap instead of dragged.
 const byHand = (drag, tap) => (touchScreen() ? tap : drag);
 
@@ -299,42 +280,32 @@ async function onMfa(form) {
 
 function leaveRoom() {
   session.clear();
+  composing = false;
   stopPolling();
   cancelDrag();
   Object.assign(state, { board: null, selected: null, draft: null, drafts: {}, deploying: new Set(), recruiting: false, importOpen: false,
     chat: {}, confirm: null, removing: false, skillFilter: "", playbook: null });
-  ownerState.repo = null;
+  for (const part of [...Object.values(SCREENS), channels, policy]) part.reset();
 }
 
 async function signOut() {
   const token = session.refresh;
-  leaveRoom();
+  tellSignedOut(token);
+  toStart();
   if (token) cognito("RevokeToken", { ClientId: config.clientId, Token: token }).catch(() => {});
+}
+
+function toStart() {
+  leaveRoom();
   signin.step = "start";
   renderStart();
-}
-
-// ------------------------------------------------------------------- API
-
-async function api(method, path, body) {
-  try {
-    return await callApi(method, path, body);
-  } catch (e) {
-    if (e.signedOut) { leaveRoom(); Object.assign(signin, { step: "signin", error: e.message }); renderStart(); }
-    if (e.status) e.message = plain(e.message);
-    throw e;
-  }
-}
-
-// Tells the person what went wrong with something they did, unless signing in again already does.
-function report(e, prefix = "") {
-  if (!e.signedOut) toast(prefix + e.message, e.slow ? "" : "bad");
 }
 
 // ----------------------------------------------------------------- state
 
 const state = {
   board: null,
+  view: "agents",   // the screen: agents, or one of SCREENS
   selected: null,   // agent id
   tab: "loadout",
   drafts: {},       // agent id -> its open edit (see rules.openEdit), kept until saved or discarded
@@ -349,6 +320,13 @@ const state = {
   skillFilter: "",  // what is typed in "Find a playbook"
   playbook: null,   // the team playbook being written or changed (see openPlaybook)
 };
+
+Object.assign(shell, {
+  state,
+  render: () => renderRoom(),
+  refreshBoard: () => refreshBoard(),
+  signedOut: (e) => { leaveRoom(); Object.assign(signin, { step: "signin", error: e.message }); renderStart(); },
+});
 
 const agentById = (id) => state.board?.agents.find((a) => a.id === id);
 
@@ -387,6 +365,55 @@ function closeSheet() {
   (document.querySelector(card) || document.getElementById("content"))?.focus();
 }
 
+// --------------------------------------------------------------- screens
+
+// The address says which screen is open (#cases/<id>), so Back, reload and a sent link work.
+const SCREENS = { cases, alarms, setup, history };
+const NAV = [["agents", "Agents"], ["cases", "Cases"], ["alarms", "Alarms"], ["setup", "Setup"], ["history", "History"]];
+let arg = "";
+
+function readAddress() {
+  const [view, ...rest] = location.hash.slice(1).split("/");
+  let id = rest.join("/");
+  try { id = decodeURIComponent(id); } catch { id = ""; }
+  return { view: SCREENS[view] ? view : "agents", id };
+}
+
+function openScreen() {
+  const to = readAddress();
+  if (state.view !== to.view) SCREENS[state.view]?.leave?.();
+  const from = state.view === "cases" && to.view === "cases" && arg;
+  Object.assign(state, { view: to.view });
+  arg = to.id;
+  SCREENS[state.view]?.open(arg);
+  return from;
+}
+
+window.addEventListener("hashchange", () => {
+  if (!state.board || !session.access) return;
+  for (const d of DIALOGS) if (d.isOpen()) d.close();
+  if (state.confirm) closeConfirm();
+  if (state.importOpen) closeImport();
+  if (actionsState.open) closeActions();
+  if (state.playbook) closePlaybook(); // asks first when something isn't saved
+  const from = openScreen(); // the case that was open, when this goes back to the list
+  renderRoom();
+  scrollTo(0, 0);
+  if (document.querySelector(".drawer")) return; // the question about an unsaved playbook has the focus
+  const back = from && !arg && document.querySelector(`[data-keep="case-${CSS.escape(from)}"]`);
+  (back || document.querySelector("#content h2[tabindex]") || document.getElementById("content"))?.focus();
+});
+
+// The link at the top of the page moves the focus; it is not an address of a screen.
+document.querySelector(".skip-link").addEventListener("click", (e) => { e.preventDefault(); document.getElementById("content")?.focus(); });
+
+function renderNav() {
+  const { waiting } = state.board;
+  return h("nav", { class: "nav", "aria-label": "Screens" }, NAV.map(([id, label]) =>
+    h("a", { href: `#${id}`, "aria-current": state.view === id ? "page" : null, "data-keep": `nav-${id}` }, label,
+      id === "cases" && waiting ? h("span", { class: "count num" }, String(waiting), h("span", { class: "sr" }, " waiting for you")) : null)));
+}
+
 // ------------------------------------------------------------------ room
 
 async function startRoom({ wipe = false } = {}) {
@@ -397,6 +424,7 @@ async function startRoom({ wipe = false } = {}) {
     if (!e.signedOut) showBootError("We couldn't open your Crew Room", e.message, () => startRoom({ wipe }));
     return;
   }
+  openScreen();
   // After sign-in the pixel wipe is the entrance; on a reload the room drops in.
   const show = () => { state.entering = !wipe && !fx.still(); renderRoom(); state.entering = false; };
   if (wipe) await fx.pixelWipe(show); else show();
@@ -431,10 +459,19 @@ function watchHud() {
 }
 
 let renderLater = false;
+
+// While a character is put together from several keys (Japanese, an accent), its field must stay.
+let composing = false;
+document.addEventListener("compositionstart", () => { composing = true; });
+document.addEventListener("compositionend", () => {
+  composing = false;
+  if (renderLater && !drag?.moved) { renderLater = false; renderRoom(); }
+});
+
 function renderRoom() {
   if (!state.board || !session.access) return;
   // A render mid-drag would replace the islands and their TAKEN stamps under the pointer.
-  if (drag?.moved) { renderLater = true; return; }
+  if (drag?.moved || composing) { renderLater = true; return; }
   const typed = {};
   for (const el of $app.querySelectorAll("[data-keep]")) if (FREE_TEXT.includes(el.dataset.keep) && el.value) typed[el.dataset.keep] = el.value;
   const focused = document.activeElement;
@@ -452,15 +489,18 @@ function renderRoom() {
   const dialogScroll = $app.querySelector(".drawer-body")?.scrollTop;
   const unfolded = [...$app.querySelectorAll("details[data-keep][open]")].map((el) => el.dataset.keep);
   shownBoard = JSON.stringify(state.board);
-  $app.replaceChildren(h("div", { class: `room ${state.entering ? "enter" : ""}` },
+  const screen = SCREENS[state.view];
+  document.title = screen ? `${screen.title()} · Crew Room` : "Crew Room";
+  $app.replaceChildren(h("div", { class: `room at-${state.view} ${state.entering ? "enter" : ""}` },
     renderHud(),
-    h("main", { id: "content", tabindex: "-1", class: `stage ${state.selected ? "with-sheet" : ""}` },
+    screen ? h("main", { id: "content", tabindex: "-1", class: "page" }, setup.pauseBanner(), screen.render()) : h("main", { id: "content", tabindex: "-1", class: `stage ${state.selected ? "with-sheet" : ""}` },
+      setup.pauseBanner(),
       renderBarracks(),
       renderMap(),
       state.selected ? renderSheet() : null,
     ),
     state.importOpen ? renderImport() : null,
-    ownerState.repo ? renderOwner() : null,
+    DIALOGS.map((d) => (d.isOpen() ? d.render() : null)),
     actionsState.open ? renderActions() : null,
     state.playbook ? renderPlaybook() : null,
     state.confirm ? renderConfirm() : null,
@@ -478,7 +518,7 @@ function renderRoom() {
   const composer = document.getElementById("talk");
   if (composer?.value) fitComposer(composer);
   if (focus) {
-    const again = [...$app.querySelectorAll("button, input, textarea, a, summary, [tabindex]")].find((el) => focusKey(el) === focus);
+    const again = [...$app.querySelectorAll("button, input, select, textarea, a, summary, [tabindex]")].find((el) => focusKey(el) === focus);
     if (again) {
       again.focus({ preventScroll: true });
       if (selection && "setSelectionRange" in again) { try { again.setSelectionRange(...selection); } catch { /* not a text field */ } }
@@ -508,6 +548,7 @@ function renderHud() {
     h("div", { class: "who" }, h("span", { class: "email", title: session.email }, session.email),
       soundToggle(renderRoom),
       h("button", { class: "btn ghost small", type: "button", onclick: signOut }, "Sign out")),
+    renderNav(),
   );
 }
 
@@ -618,13 +659,8 @@ function renderMap() {
           reviewed ? h("span", { class: "tag review" }, "Checks changes") : null,
           here.length ? h("span", { class: "tag full", title: "Each project has one agent" }, "Has an agent") : null)),
       h("div", { class: "platform" }, here.length ? here : h("p", { class: "platform-empty" }, byHand("Drop an agent here", "No agent yet"))),
-      h("div", { class: `owner-line ${repo.slackChannel ? "" : "missing"}` },
-        repo.slackChannel
-          ? h("span", { title: `Slack channel ${repo.slackChannel}${repo.slackMention ? `, tags ${repo.slackMention}` : ""}` }, svg(ICON.bell), "Your team is notified in Slack")
-          : h("span", null, svg(ICON.bell), "No one is notified yet"),
-        h("button", { class: "btn ghost small", onclick: () => openOwner(repo.name),
-          "aria-label": `${repo.slackChannel ? "Change" : "Choose"} who is notified about ${repo.name}` },
-          repo.slackChannel ? "Change" : "Choose who")),
+      channels.line(repo),
+      policy.line(repo),
       actions ? h("p", { class: "actions-line" }, actions) : null,
       h("div", { class: "island-foot" },
         sendHere(selected, repo.name),
@@ -863,6 +899,7 @@ function dropPlaybook() {
   state.playbook = null;
   renderRoom();
   document.querySelector(`[data-keep="${p.name ? `edit-${CSS.escape(p.name)}` : "add-playbook"}"]`)?.focus();
+  keepFocus("#content h2"); // Back may have opened another screen behind the question
 }
 
 const PLAYBOOK_FIELDS = [
@@ -1447,19 +1484,11 @@ function closeImport() {
   document.querySelector('.map-head [data-opens="import"]')?.focus();
 }
 
-// The dimmed room around a dialog: pressing it closes the dialog. The press must start there
-// too, so selecting text and letting go outside doesn't close it.
-function drawerBack(close, dialog) {
-  let pressed = false;
-  return h("div", { class: "drawer-back", onpointerdown: (e) => { pressed = e.target === e.currentTarget; },
-    onclick: (e) => { if (pressed && e.target === e.currentTarget) close(); } }, dialog);
-}
-
 window.addEventListener("keydown", (e) => {
   const dialog = document.querySelector(".drawer");
   if (e.key === "Tab" && dialog) {
     // Keyboard focus stays inside an open dialog.
-    const items = [...dialog.querySelectorAll("button, input, textarea, a[href], summary, [tabindex]:not([tabindex='-1'])")].filter((el) => !el.disabled && el.offsetParent);
+    const items = [...dialog.querySelectorAll("button, input, select, textarea, a[href], summary, [tabindex]:not([tabindex='-1'])")].filter((el) => !el.disabled && el.offsetParent);
     const first = items[0], last = items.at(-1);
     if (!dialog.contains(document.activeElement)) { e.preventDefault(); first?.focus(); }
     else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
@@ -1469,95 +1498,13 @@ window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (state.confirm) closeConfirm();
   else if (state.playbook) { if (state.playbook.confirmClose) keepWriting(); else closePlaybook(); }
-  else if (ownerState.repo) closeOwner();
   else if (actionsState.open) closeActions();
   else if (state.importOpen) closeImport();
+  else DIALOGS.find((d) => d.isOpen())?.close();
 });
 
-// ------------------------------------------------- owner in Slack (per repository)
-
-// The dialog keeps what is typed itself, so a re-render neither loses nor resurrects it.
-const ownerState = { repo: null, busy: false, error: "", channel: "", mention: "" };
-
-function openOwner(name) {
-  const repo = state.board.repos.find((r) => r.name === name) || {};
-  Object.assign(ownerState, { repo: name, busy: false, error: "", channel: repo.slackChannel || "", mention: repo.slackMention || "" });
-  renderRoom();
-  document.querySelector(".owner-dialog input")?.focus();
-}
-
-function closeOwner() {
-  if (ownerState.busy) return; // the answer belongs to this dialog
-  const name = ownerState.repo;
-  ownerState.repo = null;
-  renderRoom();
-  document.querySelector(`.island[data-repo="${CSS.escape(name || "")}"] .owner-line button`)?.focus();
-}
-
-function renderOwner() {
-  const repo = state.board.repos.find((r) => r.name === ownerState.repo);
-  if (!repo) { ownerState.repo = null; return null; }
-  const connected = state.board.slack.connected;
-  const gap = rules.slackGap(repo, agentById(repo.agent));
-  const save = (e) => { e.preventDefault(); saveOwner(repo.name, ownerState.channel.trim(), ownerState.mention.trim()); };
-  return drawerBack(closeOwner,
-    h("div", { class: "drawer frame owner-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "owner-title" },
-      h("header", null, h("h2", { id: "owner-title" }, `Who should hear about ${repo.name}?`), h("button", { class: "btn ghost small", onclick: closeOwner }, "Close")),
-      h("form", { class: "drawer-body", onsubmit: save },
-        h("p", null, "When something goes wrong with this project, we post in one Slack channel: when an agent starts on it, when it's fixed, and when a person needs to step in."),
-        connected ? null : h("div", { class: "banner", role: "note" },
-          h("p", null, "Slack isn't connected yet. Ask your admin to connect it once, then come back here.")),
-        connected && gap ? h("div", { class: "banner", role: "note" }, h("p", null, gap)) : null,
-        h("label", { class: "field" },
-          h("strong", null, "1. Which Slack channel?"),
-          h("span", { class: "hint" }, "In Slack, click the channel name and scroll down in About to find the Channel ID (it looks like C0123ABCD). Then type /invite @Amazon Q in that channel."),
-          h("input", { class: "input mono", name: "channel", value: ownerState.channel, oninput: (e) => { ownerState.channel = e.target.value; }, placeholder: "C0123ABCD", maxlength: 13,
-            autocomplete: "off", spellcheck: "false", "data-keep": "owner-channel" })),
-        h("label", { class: "field" },
-          h("strong", null, "2. Who should we tag when a person needs to step in? (optional)"),
-          h("span", { class: "hint" }, "In Slack, open their profile, click ⋮, then Copy member ID. It looks like U0123ABCD."),
-          h("input", { class: "input mono", name: "mention", value: ownerState.mention, oninput: (e) => { ownerState.mention = e.target.value; }, placeholder: "U0123ABCD", maxlength: 13,
-            autocomplete: "off", spellcheck: "false", "data-keep": "owner-mention" })),
-        ownerState.error ? h("p", { class: "error-text", role: "alert" }, ownerState.error) : null,
-        h("div", { class: "foot-row" },
-          h("button", { class: `btn go ${ownerState.busy ? "loading" : ""}`, type: "submit", "data-keep": "owner-save", disabled: !connected, "aria-disabled": ownerState.busy ? "true" : null }, ownerState.busy ? "Saving…" : "Save"),
-          repo.slackChannel ? h("button", { class: "btn", type: "button", disabled: ownerState.busy, onclick: () => testOwner(repo.name) }, "Send a test message") : null,
-          repo.slackChannel ? h("button", { class: "btn ghost", type: "button", disabled: ownerState.busy, onclick: () => saveOwner(repo.name, "", "") }, "Notify no one") : null))));
-}
-
-function focusOwner() {
-  document.querySelector(".owner-dialog input[name=channel]")?.focus();
-}
-
-async function saveOwner(name, channel, mention) {
-  if (ownerState.busy) return;
-  ownerState.busy = true; ownerState.error = ""; renderRoom();
-  try {
-    const repo = await api("PUT", `/api/repos/${encodeURIComponent(name)}/owner`, { slackChannel: channel, slackMention: mention });
-    const { agentSlack, ...saved } = repo;
-    const i = state.board.repos.findIndex((r) => r.name === name);
-    if (i >= 0) state.board.repos[i] = saved;
-    Object.assign(ownerState, { channel: saved.slackChannel || "", mention: saved.slackMention || "" });
-    const agent = agentById(saved.agent);
-    if (agent && agentSlack === "linked") agent.slackChannel = saved.slackChannel || "";
-    toast(rules.ownerNews(name, channel, agentSlack, agent?.name || "Your agent"), agentSlack === "failed" ? "" : "good");
-  } catch (e) { if (!e.signedOut) ownerState.error = e.message; }
-  ownerState.busy = false;
-  renderRoom();
-  focusOwner();
-}
-
-async function testOwner(name) {
-  if (ownerState.busy) return;
-  ownerState.busy = true; ownerState.error = ""; renderRoom();
-  try {
-    await api("POST", `/api/repos/${encodeURIComponent(name)}/owner/test`);
-    toast("Test message sent. It should show up in your Slack channel within a minute.", "good");
-  } catch (e) { if (!e.signedOut) ownerState.error = e.message; }
-  ownerState.busy = false;
-  renderRoom();
-  focusOwner();
-}
+// Dialogs of the other modules, drawn over whatever screen is open.
+const DIALOGS = [channels, policy, setup.dialog];
 
 // ------------------------------------------------ alerts from GitHub Actions
 
@@ -1607,18 +1554,6 @@ async function makeSecret() {
   actionsState.busy = false;
   renderRoom();
   document.querySelector(actionsState.secret ? ".actions-dialog .copy-secret" : ".actions-dialog .make-secret")?.focus();
-}
-
-async function copy(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast("Copied", "good");
-  } catch { toast("That couldn't be copied. Select the text and copy it yourself.", "bad"); }
-}
-
-function copyRow(text, label, kind = "") {
-  return h("div", { class: "copy-row" }, h("code", { class: "command" }, text),
-    h("button", { class: `btn small ${kind}`, type: "button", "aria-label": label, onclick: () => copy(text) }, "Copy"));
 }
 
 function secretStep(s) {
@@ -1962,8 +1897,9 @@ function syncDrafts(tell = false) {
 
 async function refreshBoard({ tell = true } = {}) {
   try {
+    const { changes } = shell;
     const board = await api("GET", "/api/board");
-    if (!session.access) return;
+    if (!session.access || changes !== shell.changes) return; // read before something was saved here
     const typing = ["orders", "name", "skill-filter"].includes(document.activeElement?.dataset?.keep) || Boolean(state.playbook);
     // An answer that was on its way during a save may be older than what the save returned.
     board.agents = board.agents.map((a) => { const have = agentById(a.id); return have?.revision > a.revision ? have : a; });
@@ -1977,9 +1913,22 @@ async function refreshBoard({ tell = true } = {}) {
   } catch { /* the next tick tries again */ }
 }
 
+// A slow answer is waited for, not asked again.
+let refreshing = false;
+async function refreshScreen() {
+  if (refreshing) return;
+  refreshing = true;
+  try { await SCREENS[state.view]?.refresh(); } finally { refreshing = false; }
+}
+
 function startPolling() {
   stopPolling();
-  boardTimer = setInterval(() => { if (!document.hidden) refreshBoard(); }, 20000);
+  boardTimer = setInterval(() => {
+    if (document.hidden) return;
+    refreshBoard();
+    refreshScreen();
+    refreshTimes();
+  }, 20000);
 }
 
 function stopPolling() { clearInterval(boardTimer); clearTimeout(chatTimer); }
@@ -1999,6 +1948,8 @@ async function boot() {
   // Local demo server (scripts/crew_dev.py): no Cognito, simulated AWS.
   if (config.dev && !session.access) session.save({ AccessToken: "dev" }, "operator@example.com");
   if (config.dev) window.crewDev = { signin, renderStart, state }; // lets the demo show every sign-in step
+  joinTabs(toStart);
+  await borrowSession();
   if (session.access) await startRoom();
   else renderStart();
 }

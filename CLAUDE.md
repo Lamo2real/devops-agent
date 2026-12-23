@@ -1,9 +1,10 @@
 # Working on this repository
 
-A Terraform template sold as a license. It runs entirely in each customer's own AWS
-account: CloudWatch alarms start investigations by AWS DevOps Agent (AWS also calls it
-"AWS Ops Agent"), and operators manage agents in the crew room web app. **This repository
-is public, and so are its CI logs.** Never put secrets, e-mail addresses or personal
+A Terraform template for customers. It runs entirely in each customer's own AWS account:
+every CloudWatch alarm and chosen ServiceNow ticket becomes a "case", AWS Ops Agent (formerly
+AWS DevOps Agent; the API and resource names keep the old name) investigates it, and operators
+manage agents and cases in the crew room web app. **This repository is public, and so are its
+CI logs.** Never put secrets, e-mail addresses or personal
 details in code, commits, pull requests or log output.
 
 ## Where things are
@@ -12,7 +13,8 @@ details in code, commits, pull requests or log output.
 | --- | --- |
 | Crew room backend (one Lambda) | `src/devops_agent_lambdas/crew/` (`app.py` has the routes, `agents.py` the AWS calls) |
 | Crew room page, plain JS modules, no build step | `src/devops_agent_lambdas/crew/web/` |
-| Alarms, code fixes, disk fix, Slack | `src/devops_agent_lambdas/*.py` |
+| Cases: every state change and queued message | `src/devops_agent_lambdas/cases.py`; only `desk.py` starts investigations and sends messages |
+| Alarms, code fixes, disk fix, Slack, Teams, ServiceNow | `src/devops_agent_lambdas/*.py` |
 | Main stack (CI deploys it) / bootstrap (an AWS admin applies it) | `terraform/main` / `terraform/bootstrap` |
 | Playbooks | `knowledge/skills/<name>/SKILL.md` |
 | What customers receive | `starter/`, and the bundle made by `scripts/package_release.py` |
@@ -45,7 +47,8 @@ make crew-dev      # the crew room on http://localhost:8787 against a simulated 
 
 - One agent per repository, one repository per agent. Each agent is its own Agent Space.
 - Agents have read access. Only the fixer (allow-listed Terraform settings, through a pull
-  request) and the disk fix (opt-in volumes, snapshot first) change anything.
+  request) and the disk fix (opt-in volumes, snapshot first) change anything. In ServiceNow
+  only work notes are written, and only with `SERVICENOW_MODE=notes`; a person closes tickets.
 - Nothing may depend on a service run by the vendor.
 - In the crew room, say "agent" (not "helper") and "project" for a repository. Short, plain
   sentences; no jargon, no exclamation marks. The default arrow cursor everywhere.
