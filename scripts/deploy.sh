@@ -29,8 +29,25 @@ aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1 \
   || die "state bucket $bucket not found. Run: make bootstrap"
 
 TF=(terraform -chdir="$ROOT/terraform/main")
+# A pull request's plan only reads, so it takes no lock: it would make a deploy that
+# starts meanwhile fail. A deploy waits for another one to finish.
+LOCK=(-lock-timeout=10m)
+if [[ -n "${PLAN_ONLY:-}" && -n "${CI:-}" ]]; then LOCK=(-lock=false); fi
 "${TF[@]}" init -input=false -reconfigure -backend-config="$BUILD/backend.hcl"
-"${TF[@]}" plan -input=false -var-file="$BUILD/terraform.tfvars.json" -out="$BUILD/main.tfplan"
+
+# Turning the crew room off deletes its board, and with it the only way to manage the
+# agents it made. They would stay behind and keep costing money.
+if [[ "$(cfg CREW_ENABLED)" != "true" ]]; then
+  resources="$("${TF[@]}" state pull)" || die "cannot read the Terraform state"
+  if [[ "$resources" == *'"type": "aws_dynamodb_table",'* ]]; then
+    source "$ROOT/scripts/crew_agents.sh"
+    find_crew_spaces || die "cannot list Agent Spaces, so it is unknown whether the crew room still has agents"
+    if (( ${#CREW_SPACES[@]} + ${#UNREAD[@]} )); then
+      die "CREW_ENABLED is off, but the crew room still has ${#CREW_SPACES[@]} agent(s). Set it to true, deploy, remove the agents in the crew room, then turn it off."
+    fi
+  fi
+fi
+"${TF[@]}" plan -input=false "${LOCK[@]}" -var-file="$BUILD/terraform.tfvars.json" -out="$BUILD/main.tfplan"
 
 if [[ -n "${PLAN_ONLY:-}" ]]; then
   log "plan only, nothing applied"
@@ -40,7 +57,7 @@ if [[ -z "${AUTO_APPROVE:-}" ]]; then
   read -r -p "Apply this plan? (yes/no) " answer
   [[ "$answer" == "yes" ]] || die "aborted"
 fi
-"${TF[@]}" apply -input=false "$BUILD/main.tfplan"
+"${TF[@]}" apply -input=false "${LOCK[@]}" "$BUILD/main.tfplan"
 "${TF[@]}" output
 
 # In GitHub Actions, put the addresses people need at the top of the run's page,

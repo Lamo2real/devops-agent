@@ -68,6 +68,10 @@ resource "awscc_devopsagent_association" "github" {
     code_change_risk_analysis = {
       enabled = local.code_review
     }
+    # Running tests during a review is billed at a higher rate; nobody asked for it here.
+    code_change_risk_analysis_automated_testing = {
+      enabled = false
+    }
   } : null
   depends_on = [awscc_devopsagent_association.monitor]
 }

@@ -236,6 +236,10 @@ def build(
             "",
         ]
     notes += [
+        "**Was your repository made from v1.0.0?** Upgrades then change only `VERSION`, not the",
+        "workflows. Copy the newer files over once: docs/START-HERE.md, Part 13, \"Repositories",
+        "made from v1.0.0\".",
+        "",
         f"Customers pin `version={version}` in `VERSION`; the deploy workflow downloads",
         f"`{name}.tar.gz` and checks it against `sha256` in `VERSION` and the `.sha256` asset.",
         "",

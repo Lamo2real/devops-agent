@@ -113,7 +113,8 @@ It asks for your Mac password (nothing appears while you type it). At the end it
 **Next steps** with two or three lines that start with `echo` or `eval`. **Copy those
 lines from your Terminal and run them.** Then close the Terminal and open a new one.
 
-Check it with `brew --version`. **You should see** `Homebrew 4.…`. Then install the
+Check it with `brew --version`. **You should see** `Homebrew` and a
+version number. Then install the
 rest:
 
 ```bash
@@ -322,17 +323,25 @@ This lets the agents read your code, so they can find the cause of a problem in 
 3. In the search bar at the top, type **DevOps Agent** (or **Ops Agent**) and open it.
 4. In the menu on the left, choose **Capability providers**, then **GitHub**, then
    **Register**.
-5. Choose **Read and write**. The agent needs it to comment on pull requests. It never
-   pushes code.
-6. GitHub opens. Choose your organization and install the **AWS DevOps Agent** app.
-   Choose **All repositories** (simplest), or **Only select repositories** and pick
+5. Fill in the form, from top to bottom:
+   - Connection type: **App registration**.
+   - **Organization**, and its name exactly as in its GitHub address
+     (`github.com/your-org` is `your-org`). For a personal account, choose **User**.
+   - Permissions: **Read and write**. The agent needs it to comment on pull requests. It
+     never pushes code.
+   - Leave the verification as it is (*Browser-based callback*) and press **Submit**.
+6. GitHub opens. Sign in, press **Authorize**, choose your organization and install the
+   app. Choose **All repositories** (simplest), or **Only select repositories** and pick
    the ones your team works on.
 
 **You should see:** back in the AWS console, GitHub is listed as **registered**, with
 your organization's name.
 
-**If not:** you need to be an owner of the GitHub organization to install the app. Ask
-the GitHub owner to do step 6.
+**If not:**
+- You need to be an owner of the GitHub organization to install the app. Ask the GitHub
+  owner to do step 6.
+- It shows the wrong organization, or says it failed: remove GitHub under **Capability
+  providers** and start again at step 4.
 
 ---
 
@@ -766,6 +775,28 @@ first:
 
 **To go back** to the version before: open the merged upgrade pull request and press
 **Revert**, then merge the new pull request.
+
+### Repositories made from v1.0.0
+
+The first version updates only its version number, not its own workflows. Copy the newer
+files over once. In your folder, on a new branch (replace `vX.Y.Z` with the version in the
+upgrade pull request):
+
+```bash
+gh release download vX.Y.Z --repo Lamo2real/devops-agent --pattern 'devops-agent-starter-*.tar.gz'
+```
+
+```bash
+tar -xzf devops-agent-starter-vX.Y.Z.tar.gz --strip-components=1 --exclude='*/VERSION' --exclude='*/project.env' && rm devops-agent-starter-vX.Y.Z.tar.gz
+```
+
+Commit, open a pull request and merge it. From then on, upgrades keep these files current.
+
+### Turn the crew room off
+
+Remove every agent in the crew room first. Then set `CREW_ENABLED=false` and merge. While
+agents are left, the deploy stops and says so: without the crew room, nobody could manage
+them, and they would keep costing money. The board and the chats are deleted.
 
 ### Add or remove a crew room user
 

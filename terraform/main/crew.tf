@@ -175,7 +175,8 @@ data "aws_iam_policy_document" "crew" {
     }
   }
   # ...and only agents with that tag can be changed, deleted or talked to,
-  # so the app cannot touch Agent Spaces of other projects in the account.
+  # which keeps the app to its own. It can set the tag itself (creating an agent needs
+  # that), so this does not protect other Agent Spaces from a compromised app.
   statement {
     sid = "ManageCrewAgents"
     actions = [
@@ -217,6 +218,7 @@ data "aws_iam_policy_document" "crew" {
     actions = [
       "aidevops:DeleteAgentSpace", "aidevops:UpdateAgentSpace", "aidevops:DisassociateService",
       "aidevops:UpdateAssociation", "aidevops:AssociateService", "aidevops:CreateAsset", "aidevops:DeleteAsset",
+      "aidevops:TagResource", "aidevops:UntagResource", "aidevops:CreateChat", "aidevops:SendMessage",
     ]
     resources = [local.agentspace_arn, "${local.agentspace_arn}/*"]
   }
@@ -370,8 +372,9 @@ resource "aws_lambda_function" "crew" {
   source_code_hash = data.archive_file.lambda.output_base64sha256
   # Recruiting an agent creates several resources in a row, and background
   # chat turns stream the agent's whole answer.
-  timeout     = 900
-  memory_size = 512
+  timeout                        = 900
+  memory_size                    = 512
+  reserved_concurrent_executions = var.crew_reserved_concurrency
 
   environment {
     variables = {

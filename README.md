@@ -154,18 +154,20 @@ Least-privilege GitHub permissions:
   redeploying (the template re-registers automatically when the token changes).
 
 **Pull request reviews (code change risk analysis).** With `GITHUB_MODE=app` and
-`GITHUB_CODE_REVIEW=true`, every repository in `GITHUB_REPOS` gets an automatic review each
-time a pull request is opened or updated: a summary, the risks with the affected code, and a
-recommendation (block, proceed with caution, or safe to release), as PR comments and the
-status check `aws-devops-agent/code-change-risk-analysis`. To manage a repository:
+`GITHUB_CODE_REVIEW=true`, every **private** repository in `GITHUB_REPOS` gets an automatic
+review each time a pull request is opened or updated: comments on the lines that carry a
+risk, and the status check `aws-devops-agent/code-change-risk-analysis`, which fails only
+when the agent recommends to block. AWS never reviews **public** repositories by itself; ask
+the agent in chat there. To manage a repository:
 
 1. Install the AWS DevOps Agent GitHub App on it (GitHub > Settings > Applications >
    AWS DevOps Agent > Configure > add the repository).
 2. Add it to `GITHUB_REPOS` in `project.env` and rerun `make github-setup` (it uploads the
    file). The next deploy connects it: run the deploy workflow (*Actions*, *deploy*, *Run
    workflow*) or merge any pull request to `main`.
-3. Optional: make the status check required in the repository's ruleset so risky changes
-   cannot merge without a review.
+3. Optional, private repositories only: make the status check required in the repository's
+   ruleset, so a change the agent wants to block cannot merge. A review that fails or takes
+   too long passes the check and leaves a comment asking a person to look.
 
 Setting `GITHUB_CODE_REVIEW=false` and redeploying switches the reviews off again.
 
@@ -187,7 +189,7 @@ repositories without a token, write entries as `name:id`
 | `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic and owner channels | main, `DISK_REMEDIATION_ENABLED` |
 | `<prefix>-fn-fixer` | Lambda | Read findings of and chat with crew agents only; the crew table; read the `<prefix>-github-fixer` secret; describe alarms; publish to the owner channels | main, `CODE_FIXES_ENABLED` |
 | `<prefix>-github-deploy` | GitHub OIDC, only jobs in the GitHub environment `ENVIRONMENT` of your fork (limited to `DEPLOY_GITHUB_BRANCH`) | Scoped deploy permissions, see below | bootstrap |
-| `<prefix>-github-plan` | GitHub OIDC, only pull requests of your fork | Read-only refresh of the stack's own resources + state lock | bootstrap |
+| `<prefix>-github-plan` | GitHub OIDC, only pull requests of your fork | Read-only refresh of the stack's own resources, and settings (never conversations or findings) of the account's agents, CloudFront addresses, log groups and alarms; state lock | bootstrap |
 
 **Guard rails against privilege escalation.** Code pushed to the deploy branch runs with
 the deploy role, so the role is built so that it cannot hand out more than the stack needs:
@@ -195,9 +197,14 @@ the deploy role, so the role is built so that it cannot hand out more than the s
 - It can create roles only with a **permissions boundary**: `<prefix>-fn-*` roles must carry
   `<prefix>-lambda-boundary` (only the AWS actions the stack's functions use), and
   `DevOpsAgentRole-*-<prefix>` roles must carry `<prefix>-agent-boundary` (no IAM writes,
-  Organizations, account, SSO or AssumeRole, and no access to the Terraform state).
+  Organizations, account, SSO or AssumeRole; no secrets or stored data such as S3 objects
+  and table rows; no commands on servers and no changes to the main services).
 - It can attach only `AIDevOpsAgentAccessPolicy` and `AIDevOpsOperatorAppAccessPolicy`, can
   pass agent roles only to the DevOps Agent service and Lambda roles only to Lambda.
+- It can give Kubernetes read access to the agent role only. Commands on servers and new
+  CloudFront addresses are possible only with `DISK_REMEDIATION_ENABLED` and
+  `CREW_CDN_ENABLED`. With CloudFront on, someone who takes over a deploy could also reach
+  the account's other CloudFront distributions.
 - An explicit deny stops it from changing the CI roles, the boundaries or removing a boundary.
 - In `GITHUB_MODE=token` the plan role is denied the state file (it contains the token), and
   pull request plans are skipped.
@@ -209,7 +216,10 @@ the deploy role, so the role is built so that it cannot hand out more than the s
    only, and sets the repository variables `AWS_DEPLOY_ROLE_ARN` and `AWS_PLAN_ROLE_ARN`.
    Without `gh`, do the same by hand in Settings > Environments and Settings > Secrets and
    variables > Actions. The branch restriction is required: the AWS role trusts the environment.
-2. Optional: add required reviewers to the environment for a manual approval before deploys.
+2. Optional: a manual approval before each deploy. Raise the required approvals in the
+   `production-branch` ruleset (running `make github-setup` again keeps your number).
+   Required reviewers on the environment do the same, but on a private repository they
+   need GitHub Enterprise.
 3. Token mode only: add the environment secret `DEVOPS_AGENT_GITHUB_TOKEN`.
 4. Branch model: `main` is production. Work on feature branches and open pull requests;
    `make github-setup` adds a ruleset so `main` only changes through pull requests with
@@ -468,7 +478,7 @@ the incident is solved, so a new incident gets its own investigation.
 | --- | --- |
 | Review investigations and duplicates | Weekly in the pilot, then monthly |
 | Agent hours against budget (`<prefix>-investigation-hours` alarm) | Automatic, e-mail via `ALERT_EMAILS` |
-| All billed agent hours this month: investigations, evaluations and chats together (`<prefix>-agent-hours` alarm, 40 by default) | Automatic, e-mail via `ALERT_EMAILS` |
+| Agent hours this month: investigations, evaluations and chats together, without pull request reviews (`<prefix>-agent-hours` alarm, `MONTHLY_AGENT_HOURS_ALERT`, 40 by default) | Automatic, e-mail via `ALERT_EMAILS` |
 | Any usage type at 80 % of the account's monthly limit; past 100 % the agent stops until next month or a raised quota (`<prefix>-usage-limit` alarm) | Automatic, e-mail via `ALERT_EMAILS` |
 | Dead-letter queue (`<prefix>-automation-failures` alarm) | Automatic |
 | Code fixes (`<prefix>-fixer-errors` alarm, `CODE_FIXES_ENABLED`): a fix run failed, or the hourly check could not handle an open fix. Fix failures do not go to the dead-letter queue | Automatic, e-mail via `ALERT_EMAILS` |
@@ -477,7 +487,9 @@ the incident is solved, so a new incident gets its own investigation.
 | Update AGENTS.md and skills | On change, through pull requests |
 
 Cost: about USD 0.0083 per second of active agent work (about USD 30 per agent hour), no
-fixed fee. The serverless parts cost cents per month.
+fixed fee. The serverless parts cost cents per month. **Pull request reviews are free until
+1 February 2027 and billed after that**; AWS does not report them in the usage these alarms
+read, so set an AWS Budgets alert too, or turn them off with `GITHUB_CODE_REVIEW=false`.
 
 ## Remove
 

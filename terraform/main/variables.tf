@@ -170,6 +170,16 @@ variable "alarm_trigger_reserved_concurrency" {
   }
 }
 
+variable "crew_reserved_concurrency" {
+  type        = number
+  description = "Reserved concurrency for the crew room Lambda, whose address is public. -1 = no reservation."
+  default     = -1
+  validation {
+    condition     = var.crew_reserved_concurrency == -1 || (var.crew_reserved_concurrency >= 1 && var.crew_reserved_concurrency <= 1000)
+    error_message = "crew_reserved_concurrency must be -1 or between 1 and 1000."
+  }
+}
+
 variable "alert_emails" {
   type        = list(string)
   description = "E-mail addresses subscribed to the alert topic."

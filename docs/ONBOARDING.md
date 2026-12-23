@@ -180,14 +180,19 @@ The Slack workspace admin does this once:
    *Capabilities*, *Communications*, register *Slack* and allow it in the same workspace.
    Optional: without it, the plain messages still arrive, but the agent does not post its
    own findings.
-3. **In each owner channel**, type `/invite @Amazon Q` (and invite the *AWS DevOps Agent*
-   app if step 2 was done).
+3. **In each owner channel**, type `/invite @Amazon Q`. If step 2 was done, also invite the
+   agent's app for your region: type `/invite @AWS Ops Agent` and pick the one with your
+   region in its name, like *AWS Ops Agent - EU (Frankfurt)*.
 
 Then, in the crew room, press **Choose who** on a project (**Change** once a channel is
 set), paste the channel ID (in Slack: click the channel name, it is at the bottom of
 *About*, like `C0123ABCD`) and, optionally, a member ID (in Slack: the person's profile,
 the ⋮ menu, *Copy member ID*). Press **Send a test message**: it should be in the channel
 within a minute.
+
+If step 2 was done, AWS also posts an **AWS Ops Agent authorization request** in the channel.
+Check that it shows your AWS account number and press **Authorize**. Until someone does, the
+agent's own findings do not appear there; the plain messages do.
 
 Alarms only reach a channel when the alarm, or the resource it watches, carries the tag
 `devops-agent-repo=<repository>` (see the README).
@@ -335,7 +340,8 @@ pull request: the deploy goes back to the previous release.
 
 Repositories created from the v1.0.0 starter only get `VERSION` bumped: their
 `scripts/release.py` predates starter updates. Copy the starter files of the next release
-over once, in a pull request; from then on upgrades keep them current.
+over once ([how](START-HERE.md#repositories-made-from-v100)); from then on upgrades keep
+them current.
 
 ## When the admin must run the bootstrap again
 
@@ -365,6 +371,8 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | Code fixes | `CODE_FIXES_ENABLED=true` (the secret for the GitHub App key) | v1.1.0 |
 | Crew room on CloudFront | `CREW_CDN_ENABLED=true` (a CloudFront distribution tagged `devops-agent-crew=<prefix>`) | v1.1.0 |
 | GitHub Actions failures | Crew room on (the webhook secrets the app keeps in Secrets Manager, `<prefix>-crew-*`) | v1.1.0 |
+| Tighter permissions | Everyone, once: CI and the agent roles can do less than before | v1.2.0 |
+| Switches the bootstrap knows | Changing `DISK_REMEDIATION_ENABLED` or `CREW_CDN_ENABLED`, before that change is merged | v1.2.0 |
 
 A customer on a release can only turn on what that release has. Customers upgrading from
 v1.0.0 to v1.1.0 run the bootstrap again before merging the upgrade (it is labelled
@@ -380,7 +388,7 @@ deploy job in GitHub Actions; it finishes the rest.
 - [ ] Private repository created from the latest starter archive
 - [ ] `project.env` filled in, `make config` passes, pull request with it opened
 - [ ] `make bootstrap` run by the AWS administrator
-- [ ] `make github-setup` run, deploy environment approved
+- [ ] `make github-setup` run, deploy environment created
 - [ ] `UPGRADE_PR_TOKEN` secret added (Contents, Pull requests, Workflows), its expiry noted
 - [ ] That pull request merged, first deploy green, `make smoke-test` passed
 - [ ] GitHub App installed with Read and write on the chosen repositories

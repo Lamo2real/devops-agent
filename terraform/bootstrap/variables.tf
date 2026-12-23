@@ -64,6 +64,18 @@ variable "github_token_mode" {
   default     = false
 }
 
+variable "crew_cdn_enabled" {
+  type        = bool
+  description = "CREW_CDN_ENABLED: the deploy role may create the crew room's CloudFront address."
+  default     = false
+}
+
+variable "disk_remediation_enabled" {
+  type        = bool
+  description = "DISK_REMEDIATION_ENABLED: the disk fix may run its own two documents on servers."
+  default     = false
+}
+
 variable "tags" {
   type        = map(string)
   description = "Tags applied to every resource."

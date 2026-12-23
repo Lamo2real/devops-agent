@@ -54,7 +54,10 @@ if aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
   else
     use_s3_backend -reconfigure
   fi
-  if "${TF[@]}" state list 2>/dev/null | grep -q '^aws_s3_bucket.state\[0\]$'; then
+  # Read all of it first: `state list | grep -q` stops Terraform halfway, and now and
+  # then that looked like "not ours" and planned to delete the bucket.
+  state="$("${TF[@]}" state pull)" || die "cannot read the bootstrap state in s3://$bucket/$key"
+  if [[ "$state" == *'"type": "aws_s3_bucket",'* ]]; then
     manage=true    # this environment created the bucket
   else
     manage=false   # another environment of the project owns the bucket

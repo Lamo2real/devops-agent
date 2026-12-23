@@ -153,12 +153,14 @@ SCHEMA: list[Var] = [
     Var("ALARM_TRIGGER_RESERVED_CONCURRENCY", kind="int", default="0"),
     Var("ALERT_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+"),
     Var("MONTHLY_INVESTIGATION_HOURS_ALERT", kind="int", default="20"),
+    Var("MONTHLY_AGENT_HOURS_ALERT", kind="int", default="40"),
     Var("EKS_CLUSTER_NAMES", kind="list", default="", pattern=r"[0-9A-Za-z][A-Za-z0-9_-]{0,99}"),
     Var("SOURCE_ACCOUNT_ROLE_ARNS", kind="list", default="", pattern=r"arn:aws:iam::\d{12}:role/[\w+=,.@/-]{1,512}"),
     Var("SKILLS_ENABLED", kind="bool", default="true"),
     Var("WEEKLY_REPORT_ENABLED", kind="bool", default="false"),
     Var("CREW_ENABLED", kind="bool", default="false"),
     Var("CREW_CDN_ENABLED", kind="bool", default="false"),
+    Var("CREW_RESERVED_CONCURRENCY", kind="int", default="0"),
     Var("CREW_ADMIN_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+"),
     Var("SLACK_TEAM_ID", default="", pattern=r"T[A-Z0-9]{8,12}"),
     Var("CODE_FIXES_ENABLED", kind="bool", default="false"),
@@ -303,8 +305,13 @@ def load(env: dict[str, str]) -> Config:
         warnings.append("CREW_ENABLED without GITHUB_MODE=app: agents can be deployed and chat about AWS, but not work on repositories")
     if not 1 <= values["DEDUP_WINDOW_MINUTES"] <= 10080:
         errors.append("DEDUP_WINDOW_MINUTES: must be between 1 and 10080 (one week)")
-    if values["MONTHLY_INVESTIGATION_HOURS_ALERT"] < 1:
-        errors.append("MONTHLY_INVESTIGATION_HOURS_ALERT: must be at least 1")
+    for key in ("MONTHLY_INVESTIGATION_HOURS_ALERT", "MONTHLY_AGENT_HOURS_ALERT"):
+        if values[key] < 1:
+            errors.append(f"{key}: must be at least 1")
+    if not 0 <= values["CREW_RESERVED_CONCURRENCY"] <= 1000:
+        errors.append("CREW_RESERVED_CONCURRENCY: must be between 0 and 1000")
+    if not values["ALERT_EMAILS"]:
+        warnings.append("ALERT_EMAILS is empty: nobody is told when costs pass a limit or something fails")
     if not values["ALARM_NAME_PREFIXES"]:
         errors.append("ALARM_NAME_PREFIXES: list at least one prefix")
     if values["DIRECTED_ACTIONS_ENABLED"]:
@@ -458,6 +465,8 @@ def render_bootstrap_tfvars(cfg: Config) -> dict[str, Any]:
         "create_github_oidc_provider": cfg["CREATE_GITHUB_OIDC_PROVIDER"],
         "github_token_mode": cfg["GITHUB_MODE"] == "token",
         "github_oidc_sub_prefix": cfg["DEPLOY_GITHUB_OIDC_SUB_PREFIX"],
+        "crew_cdn_enabled": cfg["CREW_CDN_ENABLED"],
+        "disk_remediation_enabled": cfg["DISK_REMEDIATION_ENABLED"],
         "tags": common_tags(cfg),
     }
 
@@ -508,12 +517,14 @@ def render_tfvars(
         "alarm_trigger_reserved_concurrency": cfg["ALARM_TRIGGER_RESERVED_CONCURRENCY"] or -1,
         "alert_emails": cfg["ALERT_EMAILS"],
         "monthly_investigation_hours_alert": cfg["MONTHLY_INVESTIGATION_HOURS_ALERT"],
+        "monthly_agent_hours_alert": cfg["MONTHLY_AGENT_HOURS_ALERT"],
         "eks_cluster_names": cfg["EKS_CLUSTER_NAMES"],
         "source_account_role_arns": cfg["SOURCE_ACCOUNT_ROLE_ARNS"],
         "skills_enabled": cfg["SKILLS_ENABLED"],
         "weekly_report_enabled": cfg["WEEKLY_REPORT_ENABLED"],
         "crew_enabled": cfg["CREW_ENABLED"],
         "crew_cdn_enabled": cfg["CREW_CDN_ENABLED"],
+        "crew_reserved_concurrency": cfg["CREW_RESERVED_CONCURRENCY"] or -1,
         "crew_admin_emails": cfg["CREW_ADMIN_EMAILS"],
         "slack_team_id": cfg["SLACK_TEAM_ID"],
         "code_fixes_enabled": cfg["CODE_FIXES_ENABLED"],
