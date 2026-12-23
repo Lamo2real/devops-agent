@@ -194,12 +194,21 @@ def test_a_failed_load_can_be_tried_again_and_a_failed_refresh_keeps_the_page(pa
     expect(page.get_by_text("This may be out of date.", exact=False)).to_have_count(0)
 
 
+def until(page, done):
+    """Waits for what has to happen, however slow the computer is."""
+    for _ in range(500):
+        if done():
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError("it did not happen within 10 seconds")
+
+
 def test_a_slow_answer_shows_waiting_and_never_replaces_a_newer_one(page, desk):
     desk.hold.add("GET /api/cases")
     visit(page, "cases")
     expect(page.locator(".bones")).to_be_visible()
     button(page, "Finished").click()  # while the first answer is still on its way
-    page.wait_for_timeout(100)
+    until(page, lambda: len(desk.held) == 2)
     all_cases, finished = desk.held
     desk.hold.clear()
     finished()
@@ -785,7 +794,7 @@ def test_older_cases_and_another_filter_at_the_same_time(page, desk):
     desk.hold.add("GET /api/cases")
     button(page, "Show older cases").click()
     expect(button(page, "Loading…")).to_be_visible()
-    page.wait_for_timeout(50)
+    until(page, lambda: desk.held)
     desk.hold.clear()
     desk.fail["GET /api/cases"] = (0, "")
     page.get_by_role("button", name=re.compile("^Waiting for you")).click()
@@ -846,7 +855,7 @@ def test_two_alarms_can_be_placed_at_the_same_time(page, desk):
     desk.hold.add("POST /api/alarms/decide")
     button(page, "billing-worker-errors is not ours").click()
     button(page, "mail-bounces is not ours").click()
-    page.wait_for_timeout(100)
+    until(page, lambda: len(desk.held) == 2)
     desk.release()
     expect(alarm_card(page, "billing-worker-errors")).to_contain_text("It is ignored from now on.")
     expect(alarm_card(page, "mail-bounces")).to_contain_text("It is ignored from now on.")
@@ -918,7 +927,8 @@ def test_text_typed_with_an_input_method_stays_whole(page, desk):
         keys.send("Input.imeSetComposition", {"text": part, "selectionStart": 1, "selectionEnd": 1})
         keys.send("Input.insertText", {"text": done})
     expect(field).to_have_value("漢é")
-    page.wait_for_timeout(400)
+    until(page, lambda: [url for url in desk.asked if "/groups" in url])
+    page.wait_for_timeout(400)  # and no second search
     assert [url for url in desk.asked if "/groups" in url] == ["/api/servicenow/groups?q=%E6%BC%A2%C3%A9"]
 
 
