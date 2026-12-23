@@ -529,10 +529,11 @@ p { margin: 0; }
   font: var(--t-sm)/1.45 var(--mono); white-space: nowrap; overflow-x: auto; user-select: all; }
 .more p { margin-top: var(--sp-2); }
 
-/* toasts */
-#toasts { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; z-index: 200; width: min(520px, calc(100vw - 32px)); }
+/* toasts: at the top, because Start, Save and Send are at the bottom. Clicks go through
+   the message to what is under it; only its own button catches them. */
+#toasts { pointer-events: none; position: fixed; top: calc(var(--hud-h) + 12px); left: 50%; transform: translateX(-50%); display: grid; gap: 8px; z-index: 200; width: min(520px, calc(100vw - 32px)); }
 .toast { padding: 12px 16px; background: var(--night-3); border: 1px solid var(--stone-hi); box-shadow: 0 var(--px) 0 var(--edge); animation: toast-in 260ms var(--ease-out); }
-@keyframes toast-in { from { transform: translateY(12px); opacity: 0; } }
+@keyframes toast-in { from { transform: translateY(-12px); opacity: 0; } }
 
 .boot { padding: 40vh 24px 0; text-align: center; font-family: var(--display); font-size: var(--t-sm); color: var(--dim); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -583,7 +584,7 @@ p { margin: 0; }
   .start-card { padding: var(--sp-5) var(--sp-4); }
   .start-hero h1 { font-size: var(--t-2xl); }
   .islands { grid-template-columns: 1fr; }
-  #toasts { bottom: max(12px, env(safe-area-inset-bottom)); }
+  #toasts { top: max(12px, env(safe-area-inset-top)); }
 }
 /* touch: every target is at least 44px */
 @media (pointer: coarse) {
@@ -792,7 +793,7 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 .btn.danger:hover { background: var(--bad-wash); }
 .more { font-size: var(--t-sm); color: var(--dim); }
 .more a { display: inline-block; margin-top: var(--sp-2); }
-.toast .btn { margin-left: auto; flex: none; }
+.toast .btn { margin-left: auto; flex: none; pointer-events: auto; }
 
 /* --- polish from the verification pass ----------------------------------------------------- */
 

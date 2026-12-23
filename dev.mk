@@ -13,7 +13,11 @@ test: $(STAMP) ## Unit tests, Terraform format/validate and Terraform mock tests
 	done
 	@if command -v tflint >/dev/null; then cd terraform/main && TF_DATA_DIR=.terraform-test tflint --init >/dev/null && TF_DATA_DIR=.terraform-test tflint; else echo "tflint not installed, skipped"; fi
 
+test-browser: $(STAMP) ## The crew room in a real browser (needs Google Chrome)
+	@if command -v uv >/dev/null; then uv pip install -q --python $(PY) -r requirements-browser.txt; else $(PY) -m pip install -q -r requirements-browser.txt; fi
+	$(PY) -m pytest -q tests/browser
+
 crew-dev: $(STAMP) ## Run the crew room locally against a simulated AWS (http://localhost:8787)
 	$(PY) scripts/crew_dev.py
 
-.PHONY: test crew-dev
+.PHONY: test test-browser crew-dev

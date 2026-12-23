@@ -36,9 +36,17 @@ jobs:
       - name: Lint the workflows, the starter's included (actionlint, shellcheck)
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color .github/workflows/*.yml starter/.github/workflows/*.yml
 
+  browser:
+    name: Crew room in a browser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: make test-browser
+
   plan:
     name: Terraform plan (read-only role)
-    needs: test
+    needs: [test, browser]
     if: ${{ vars.AWS_PLAN_ROLE_ARN != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     permissions:

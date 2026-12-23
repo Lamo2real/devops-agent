@@ -58,3 +58,8 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     if [[ -n "$alarm" ]]; then echo "- **Test alarm:** $alarm (make smoke-test sets it off once)"; fi
   } >> "$GITHUB_STEP_SUMMARY"
 fi
+
+crew_address="$("${TF[@]}" output -raw crew_url 2>/dev/null || true)"
+if [[ -n "$crew_address" ]]; then
+  "$ROOT/scripts/check_live.sh" "$crew_address"
+fi
