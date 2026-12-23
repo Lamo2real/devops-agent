@@ -62,6 +62,10 @@ function showBootError(title, text, retry) {
   $app.querySelector(".boot-error .btn")?.focus();
 }
 
+const touchScreen = () => matchMedia("(pointer: coarse)").matches;
+// On a touch screen a swipe scrolls the page, so agents are sent with a tap instead of dragged.
+const byHand = (drag, tap) => (touchScreen() ? tap : drag);
+
 // ------------------------------------------------------- how an agent looks
 
 const isDeploying = (agent) => state.deploying.has(agent.id) || agent.status === "deploying";
@@ -80,7 +84,7 @@ function statusText(agent) {
   if (isDeploying(agent)) return ["deploying", "Starting up…"];
   if (agent.status === "error") return ["error", "Needs a hand"];
   if (agent.busy) return ["busy", "Working on it…"];
-  if (agent.status === "draft") return ["", "Getting ready"];
+  if (agent.status === "draft") return ["", "Not started yet"];
   return ["ready", agent.deployedRepos.length ? "Ready to help" : "Ready, no project yet"];
 }
 
@@ -297,7 +301,7 @@ function leaveRoom() {
   session.clear();
   stopPolling();
   cancelDrag();
-  Object.assign(state, { board: null, selected: null, draft: null, deploying: new Set(), recruiting: false, importOpen: false,
+  Object.assign(state, { board: null, selected: null, draft: null, drafts: {}, deploying: new Set(), recruiting: false, importOpen: false,
     chat: {}, confirm: null, removing: false, skillFilter: "", playbook: null });
   ownerState.repo = null;
 }
@@ -333,7 +337,8 @@ const state = {
   board: null,
   selected: null,   // agent id
   tab: "loadout",
-  draft: null,      // loadout being edited for the selected agent
+  drafts: {},       // agent id -> its open edit (see rules.openEdit), kept until saved or discarded
+  draft: null,      // the selected agent's loadout as edited: state.drafts[selected].draft
   deploying: new Set(), // agent ids this window is starting; the server locks each one
   recruiting: false,
   recruitName: "",
@@ -350,8 +355,8 @@ const agentById = (id) => state.board?.agents.find((a) => a.id === id);
 // Long lists (projects on a big GitHub account, playbooks) get a filter past a screenful.
 const FILTER_FROM = 8;
 
-// The selected agent counts with its unsaved draft, exactly as the map draws it.
-const wantsOf = (a) => (a.id === state.selected && state.draft ? state.draft.repos : a.repos);
+// An agent counts with its unsaved draft, exactly as the map draws it.
+const wantsOf = (a) => (state.drafts[a.id]?.draft ?? a).repos;
 const holderOf = (repo, exceptId) => rules.holderOf(state.board.agents, repo, exceptId, wantsOf);
 const refusal = (repo, agentId) => rules.refusal(state.board, repo, agentId, wantsOf);
 
@@ -362,7 +367,7 @@ function select(id, tab) {
   if (opening) {
     state.selected = id;
     state.skillFilter = "";
-    state.draft = { name: agent.name, skills: [...agent.skills], orders: agent.orders, codeReview: agent.codeReview, repos: [...agent.repos] };
+    state.draft = (state.drafts[id] ||= rules.openEdit(agent, state.board.skills)).draft;
   }
   if (tab) state.tab = tab;
   renderRoom();
@@ -373,7 +378,14 @@ function select(id, tab) {
   if (state.tab === "talk") loadChat(id);
 }
 
-function closeSheet() { state.selected = null; state.draft = null; renderRoom(); }
+// What was changed stays in state.drafts, and focus goes back to the agent's card.
+function closeSheet() {
+  const card = `.agent-card[data-agent="${CSS.escape(state.selected)}"]`;
+  state.selected = null;
+  state.draft = null;
+  renderRoom();
+  (document.querySelector(card) || document.getElementById("content"))?.focus();
+}
 
 // ------------------------------------------------------------------ room
 
@@ -393,8 +405,9 @@ async function startRoom({ wipe = false } = {}) {
 }
 
 let lastSheetKey = "";
-// Fields whose text lives only in the page (not in state.draft): kept across re-renders.
-const FREE_TEXT = ["recruit", "talk"];
+let shownBoard = ""; // the board as last drawn
+// Fields whose text lives only in the page: kept across re-renders.
+const FREE_TEXT = ["recruit"];
 
 // Identifies an element across re-renders: its data-keep, else what it is and where.
 function focusKey(el) {
@@ -434,6 +447,11 @@ function renderRoom() {
   const keepScroll = sameSheet ? scroller?.scrollTop : undefined;
   const atBottom = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
   lastSheetKey = sheetKey;
+  const dialogKey = () => $app.querySelector(".drawer")?.getAttribute("aria-labelledby");
+  const oldDialog = dialogKey();
+  const dialogScroll = $app.querySelector(".drawer-body")?.scrollTop;
+  const unfolded = [...$app.querySelectorAll("details[data-keep][open]")].map((el) => el.dataset.keep);
+  shownBoard = JSON.stringify(state.board);
   $app.replaceChildren(h("div", { class: `room ${state.entering ? "enter" : ""}` },
     renderHud(),
     h("main", { id: "content", tabindex: "-1", class: `stage ${state.selected ? "with-sheet" : ""}` },
@@ -451,6 +469,8 @@ function renderRoom() {
   const dialog = document.querySelector(".sheet-body.talk .dialog");
   if (dialog && (!sameSheet || atBottom)) dialog.scrollTop = dialog.scrollHeight; // a chat opens at, and follows, its newest line
   else if (keepScroll !== undefined) { const body = dialog || document.querySelector(".sheet-body"); if (body) body.scrollTop = keepScroll; }
+  for (const el of $app.querySelectorAll("details[data-keep]")) el.open = unfolded.includes(el.dataset.keep);
+  if (dialogScroll && dialogKey() === oldDialog) $app.querySelector(".drawer-body").scrollTop = dialogScroll;
   for (const [key, value] of Object.entries(typed)) {
     const el = $app.querySelector(`[data-keep="${key}"]`);
     if (el && !el.value) el.value = value;
@@ -458,7 +478,7 @@ function renderRoom() {
   const composer = document.getElementById("talk");
   if (composer?.value) fitComposer(composer);
   if (focus) {
-    const again = [...$app.querySelectorAll("button, input, textarea, a, [tabindex]")].find((el) => focusKey(el) === focus);
+    const again = [...$app.querySelectorAll("button, input, textarea, a, summary, [tabindex]")].find((el) => focusKey(el) === focus);
     if (again) {
       again.focus({ preventScroll: true });
       if (selection && "setSelectionRange" in again) { try { again.setSelectionRange(...selection); } catch { /* not a text field */ } }
@@ -496,17 +516,20 @@ function renderBarracks() {
   const cards = agents.map((agent) => {
     const [cls, text] = statusText(agent);
     const mood = moodOf(agent);
+    const unsaved = state.selected !== agent.id && rules.unsaved(state.drafts[agent.id]); // the open one says so itself
     return h("div", {
       class: `agent-card ${state.selected === agent.id ? "selected" : ""} ${state.spawned === agent.id ? "spawn" : ""} ${agent.pending ? "pending" : ""}`,
       role: "button", tabindex: 0, "aria-busy": agent.pending ? "true" : null, "aria-disabled": agent.pending ? "true" : null,
-      "aria-label": agent.pending ? `${agent.name}, ${text}` : `${agent.name}, ${text}. Drag onto a project, or press Enter to open.`,
+      "aria-label": agent.pending ? `${agent.name}, ${text}` : `${agent.name}, ${text}${unsaved ? ", unsaved changes" : ""}. ${byHand("Drag onto a project, or press Enter to open.", "Tap to open.")}`,
       dataset: { agent: agent.id },
       onpointerdown: (e) => beginDrag(e, agent.id, null),
+      onclick: (e) => openOnClick(e, agent),
       onkeydown: (e) => { if (!agent.pending && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); select(agent.id, "loadout"); } },
     },
       agentSprite({ size: 72, ...mood, seed: agent.id }),
       h("span", { class: "nametag" }, agent.name),
-      h("span", { class: `status-pill ${cls}` }, text));
+      h("span", { class: `status-pill ${cls}` }, text),
+      unsaved ? h("span", { class: "unsaved" }, "Unsaved") : null);
   });
 
   const recruit = state.recruiting
@@ -522,7 +545,7 @@ function renderBarracks() {
 
   return h("aside", { class: "barracks frame", "aria-label": "Your agents", dataset: { drop: "barracks" } },
     h("header", null, h("h2", null, "Your agents"), h("span", { class: "label num" }, `${agents.length} of 12`)),
-    agents.length ? null : h("p", { class: "hint" }, "Add your first agent, then drag it onto a project."),
+    agents.length ? null : h("p", { class: "hint" }, byHand("Add your first agent, then drag it onto a project.", "Add your first agent, then send it to a project.")),
     h("div", { class: "roster" }, cards, recruit),
     agents.length >= 12 ? h("p", { class: "hint" }, "Your team is full. Remove an agent to add another.") : null,
   );
@@ -537,12 +560,13 @@ function showWelcome() {
 
 function renderWelcome() {
   const { repos, agents, github } = state.board;
+  const send = byHand("drag your agent onto the project", "tap your agent, press Send here on the project");
   const steps = [
     [agents.length > 0, "Add an agent", "Give your first agent a name. It's the little orange fellow on the left.",
       () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); }, "Add an agent"],
     [repos.length > 0, "Add a project", "Pick the project you'd like help with.", github.owner ? openImport : null, "Add a project"],
     [agents.some((a) => a.deployedRepos.length), "Put your agent to work",
-      github.connected ? "Drag your agent onto the project, then press Start." : "Once your admin connects GitHub, drag your agent onto the project, then press Start.", null, null],
+      `${github.connected ? send[0].toUpperCase() + send.slice(1) : `Once your admin connects GitHub, ${send}`}, then press Start.`, null, null],
   ];
   const current = steps.findIndex(([done]) => !done);
   return h("section", { class: "welcome", "aria-label": "Getting started" },
@@ -560,27 +584,26 @@ function renderMap() {
   const { repos, agents, github } = state.board;
   const welcome = showWelcome();
   const selected = agentById(state.selected);
-  const draft = state.draft;
 
   const islands = repos.filter((r) => !hiddenRepos.has(r.name)).map((repo) => {
     const here = [];
     for (const agent of agents) {
       const deployed = agent.deployedRepos.includes(repo.name);
-      const wanted = agent.id === state.selected && draft ? draft.repos.includes(repo.name) : agent.repos.includes(repo.name);
+      const wanted = wantsOf(agent).includes(repo.name);
       if (!deployed && !wanted) continue;
       const pending = deployed !== wanted;
       here.push(h("button", {
         class: `mini-agent ${pending ? "pending" : ""} ${agent.busy ? "busy" : ""}`,
         "aria-label": `${agent.name} on ${repo.name}${pending ? (wanted ? ", waiting to start" : ", leaving once you save") : ""}`,
         onpointerdown: (e) => beginDrag(e, agent.id, repo.name),
-        onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(agent.id, "loadout"); } },
+        onclick: (e) => openOnClick(e, agent),
         dataset: { mini: agent.id },
       },
         agent.busy ? h("span", { class: "think", "aria-hidden": "true" }, h("i"), h("i"), h("i")) : null,
         agentSprite({ size: 44, ...moodOf(agent), motion: pending ? "walk" : `${moodOf(agent).motion} roam`, seed: agent.id }),
         h("span", { class: "nametag" }, agent.name)));
     }
-    const reviewed = agents.some((a) => a.deployedRepos.includes(repo.name) && a.codeReview);
+    const reviewed = repo.private && agents.some((a) => a.deployedRepos.includes(repo.name) && a.codeReview);
     const actions = rules.actionsLine(state.board, repo.name);
     const holder = holderOf(repo.name);
     const working = agents.some((a) => isDeploying(a) && (a.deployedRepos.includes(repo.name) || wantsOf(a).includes(repo.name)));
@@ -594,7 +617,7 @@ function renderMap() {
           repo.private ? h("span", { class: "tag" }, "Private") : null,
           reviewed ? h("span", { class: "tag review" }, "Checks changes") : null,
           here.length ? h("span", { class: "tag full", title: "Each project has one agent" }, "Has an agent") : null)),
-      h("div", { class: "platform" }, here.length ? here : h("p", { class: "platform-empty" }, "Drop an agent here")),
+      h("div", { class: "platform" }, here.length ? here : h("p", { class: "platform-empty" }, byHand("Drop an agent here", "No agent yet"))),
       h("div", { class: `owner-line ${repo.slackChannel ? "" : "missing"}` },
         repo.slackChannel
           ? h("span", { title: `Slack channel ${repo.slackChannel}${repo.slackMention ? `, tags ${repo.slackMention}` : ""}` }, svg(ICON.bell), "Your team is notified in Slack")
@@ -614,7 +637,7 @@ function renderMap() {
   return h("section", { class: "map", "aria-label": "Your projects" },
     h("div", { class: "map-head" },
       h("div", null, h("h2", null, "Your projects"),
-        h("p", null, github.owner ? "Each project gets one agent. Drag an agent onto a project, choose what it can do, then press Start." : "Your admin needs to finish connecting GitHub before you can add projects.")),
+        h("p", null, github.owner ? `Each project gets one agent. ${byHand("Drag an agent onto a project", "Tap an agent, then press Send here on a project")}, choose what it can do, then press Start.` : "Your admin needs to finish connecting GitHub before you can add projects.")),
       github.owner ? h("div", { class: "map-actions" },
         h("button", { class: "btn ghost", dataset: { opens: "actions" }, onclick: openActions }, "Connect GitHub Actions"),
         h("button", { class: "btn", dataset: { opens: "import" }, onclick: openImport }, svg(ICON.plus), "Add a project")) : null),
@@ -625,7 +648,7 @@ function renderMap() {
       islands,
       repos.every((r) => hiddenRepos.has(r.name)) && github.owner
         ? (welcome ? null : stateCard({ wide: true, title: "No projects yet",
-            text: "Add your first project, then drag an agent onto it.",
+            text: byHand("Add your first project, then drag an agent onto it.", "Add your first project, then send an agent to it."),
             action: h("button", { class: "btn go", onclick: openImport }, svg(ICON.plus), "Add your first project") }))
         : null),
   );
@@ -682,6 +705,7 @@ function renderLoadout(agent, draft) {
   const allRepos = [...new Set([...draft.repos, ...agent.deployedRepos])].sort();
 
   return h("div", { class: "sheet-body", id: "sheet-panel", role: "tabpanel", "aria-labelledby": "tab-loadout" },
+    renderNews(agent),
     agent.error ? errorBanner(agent) : null,
     renderSkills(agent, draft),
     h("section", { class: "section" },
@@ -692,15 +716,15 @@ function renderLoadout(agent, draft) {
             const move = wanted && !deployed.has(name) ? "adding" : !wanted ? "removing" : "";
             return h("span", { class: `chip ${move}` }, name,
               wanted
-                ? h("button", { "aria-label": `Take ${agent.name} off ${name}`, onclick: () => unassign(agent.id, name) }, svg(ICON.x))
-                : h("button", { "aria-label": `Keep ${agent.name} on ${name}`, onclick: () => assign(agent.id, name) }, "Undo"));
+                ? h("button", { "data-keep": `chip-${name}`, "aria-label": `Take ${agent.name} off ${name}`, onclick: () => unassign(agent.id, name) }, svg(ICON.x))
+                : h("button", { "data-keep": `chip-${name}`, "aria-label": `Keep ${agent.name} on ${name}`, onclick: () => assign(agent.id, name) }, "Undo"));
           }))
-        : h("p", { class: "hint" }, `${agent.name} isn't on a project yet. Drag them onto one, or press “Send ${agent.name} here” on a project.`)),
+        : h("p", { class: "hint" }, `${agent.name} isn't on a project yet. ${byHand("Drag them onto one, or press", "Press")} “Send ${agent.name} here” on a project.`)),
     h("section", { class: "section" },
       h("label", { class: "switch" },
         h("input", { type: "checkbox", checked: draft.codeReview, onchange: (e) => { draft.codeReview = e.target.checked; refreshFoot(); } }),
         h("span", null, h("strong", null, "Check every change"), h("br"),
-          h("span", { class: "hint" }, "Looks over each change to your code and says whether it looks safe, risky or needs a closer look.")))),
+          h("span", { class: "hint" }, "Looks over each change to your code and says whether it looks safe, risky or needs a closer look. AWS does this by itself on private projects only; on a public one, ask in Chat.")))),
     h("section", { class: "section" },
       h("label", { class: "field" },
         h("h3", null, "Special instructions"),
@@ -708,8 +732,17 @@ function renderLoadout(agent, draft) {
         h("textarea", { class: "textarea", maxlength: 4000, "data-keep": "orders", value: draft.orders,
           placeholder: "For example: you look after our checkout. Tell me before anything changes there.",
           oninput: (e) => { draft.orders = e.target.value; refreshFoot(); } }))),
-    agent.consoleUrl ? h("details", { class: "more" }, h("summary", null, "Technical details"), h("a", { href: agent.consoleUrl, target: "_blank", rel: "noopener noreferrer" }, "Open in the AWS console")) : null,
+    agent.consoleUrl ? h("details", { class: "more", "data-keep": `tech-${agent.id}` }, h("summary", null, "Technical details"), h("a", { href: agent.consoleUrl, target: "_blank", rel: "noopener noreferrer" }, "Open in the AWS console")) : null,
   );
+}
+
+// What someone else changed while this agent was being edited, and their version where both did.
+function renderNews(agent) {
+  const news = rules.editNews(state.drafts[agent.id], agent.name);
+  return news && h("div", { class: "banner", role: "note", id: "edit-news" },
+    h("div", null, h("p", null, news.text),
+      news.theirs.length ? h("details", { class: "why", "data-keep": `theirs-${agent.id}` }, h("summary", null, "See their version"),
+        news.theirs.map(([field, value]) => h("code", null, `${field}: ${value}`))) : null));
 }
 
 // ------------------------------------------------------------- playbooks
@@ -800,15 +833,33 @@ const EMPTY_PLAYBOOK = { name: null, title: "", when: "", steps: "", tell: "", a
 
 function openPlaybook(name) {
   const s = name ? skillByName(name) : null;
-  state.playbook = { ...EMPTY_PLAYBOOK, ...(s && { name, title: s.title, when: s.when, steps: s.steps, tell: s.tell, acts: s.acts }),
-    tried: false, busy: false, error: "", confirmDelete: false };
+  const opened = { ...EMPTY_PLAYBOOK, ...(s && { name, title: s.title, when: s.when, steps: s.steps, tell: s.tell, acts: s.acts }) };
+  state.playbook = { ...opened, opened, tried: false, busy: false, error: "", confirmDelete: false, confirmClose: false };
   renderRoom();
   document.querySelector(".playbook-dialog input")?.focus();
 }
 
+// Asks first when something was typed that isn't saved.
 function closePlaybook() {
   const p = state.playbook;
   if (!p || p.busy) return; // the answer belongs to this dialog
+  if (rules.playbookChanged(p, p.opened)) {
+    Object.assign(p, { confirmClose: true, confirmDelete: false });
+    renderRoom();
+    document.querySelector('[data-keep="pb-write"]')?.focus();
+    return;
+  }
+  dropPlaybook();
+}
+
+function keepWriting() {
+  state.playbook.confirmClose = false;
+  renderRoom();
+  document.querySelector(".playbook-dialog input")?.focus();
+}
+
+function dropPlaybook() {
+  const p = state.playbook;
   state.playbook = null;
   renderRoom();
   document.querySelector(`[data-keep="${p.name ? `edit-${CSS.escape(p.name)}` : "add-playbook"}"]`)?.focus();
@@ -839,7 +890,7 @@ function renderPlaybook() {
     h("span", null, h("strong", null, label), h("span", { class: "hint" }, text)));
   const save = (e) => { e.preventDefault(); savePlaybook(); };
 
-  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) closePlaybook(); } },
+  return drawerBack(closePlaybook,
     h("div", { class: "drawer frame playbook-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "playbook-title", "aria-busy": p.busy ? "true" : null },
       h("header", null, h("h2", { id: "playbook-title" }, p.name ? `Edit “${skillByName(p.name)?.title || p.title}”` : "Add your own playbook"),
         h("button", { class: "btn ghost small", type: "button", onclick: closePlaybook }, "Close")),
@@ -852,11 +903,16 @@ function renderPlaybook() {
           choice("suggests", "Suggests a change", state.board.codeFixes
             ? "Also proposes the change that fixes it, which can become a pull request for a person to approve."
             : "Also proposes the change that fixes it, as a GitHub issue on the project or in the findings, for a person to make. Code fixes are off, so no pull request.")),
-        h("details", { class: "more preview" }, h("summary", null, "What the agent reads"),
+        h("details", { class: "more preview", "data-keep": "pb-reads" }, h("summary", null, "What the agent reads"),
           h("pre", { class: "preview-text", id: "pb-preview" }, rules.playbookBody(fields)))),
       h("footer", null,
         p.error ? h("p", { class: "error-text", role: "alert" }, p.error) : null,
-        p.confirmDelete
+        p.confirmClose
+          ? h("div", { class: "confirm-row", role: "alert" }, h("p", null, "Close without saving? What you wrote will be lost."),
+              h("div", { class: "foot-row" },
+                h("button", { class: "btn", type: "button", "data-keep": "pb-write", onclick: keepWriting }, "Keep writing"),
+                h("button", { class: "btn danger", type: "button", onclick: dropPlaybook }, "Close without saving")))
+        : p.confirmDelete
           ? h("div", { class: "confirm-row", role: "alert" }, h("p", null, `Delete “${skillByName(p.name)?.title}” for good? Agents won't be able to use it again. This can't be undone.`),
               h("div", { class: "foot-row" },
                 h("button", { class: "btn", type: "button", disabled: p.busy, "data-keep": "pb-keep", onclick: () => {
@@ -867,7 +923,7 @@ function renderPlaybook() {
                 h("button", { class: `btn danger ${p.busy ? "loading" : ""}`, type: "button", "aria-disabled": p.busy ? "true" : null,
                   "data-keep": "pb-delete-sure", onclick: deletePlaybook }, p.busy ? "Deleting…" : "Delete for good")))
           : h("div", { class: "foot-row" },
-              h("button", { class: `btn go ${p.busy ? "loading" : ""}`, type: "submit", form: "playbook-form", "aria-disabled": p.busy ? "true" : null },
+              h("button", { class: `btn go ${p.busy ? "loading" : ""}`, type: "submit", form: "playbook-form", "data-keep": "pb-save", "aria-disabled": p.busy ? "true" : null },
                 p.busy ? "Saving…" : "Save playbook"),
               h("button", { class: "btn", type: "button", disabled: p.busy, onclick: closePlaybook }, "Cancel"),
               p.name ? h("button", { class: "btn ghost danger", type: "button", disabled: p.busy, "aria-disabled": inUse ? "true" : null, "data-keep": "pb-delete",
@@ -936,7 +992,7 @@ async function deletePlaybook() {
   try {
     await api("DELETE", `/api/skills/${encodeURIComponent(p.name)}`);
     state.board.skills = state.board.skills.filter((s) => s.name !== p.name);
-    if (state.draft) state.draft.skills = state.draft.skills.filter((s) => s !== p.name);
+    syncDrafts();
     state.playbook = null;
     toast(`${title} deleted.`);
     renderRoom();
@@ -968,15 +1024,31 @@ function renderFoot(agent, c) {
   const parts = diffLine(c);
   const busy = isDeploying(agent);
   const label = busy ? "Starting…" : saveLabel(agent);
+  const idle = busy || !c.any; // aria-disabled, not disabled, so the keyboard stays on the button
   return h("div", { class: "sheet-foot", id: "sheet-foot" },
     h("p", { class: "diff" }, busy ? "Starting up. This can take a minute or two."
       : parts.length ? [`${state.draft.name.trim() || agent.name} `, parts.map(([a, b], i) => [i ? " · " : "", a, h("b", null, b)])]
       : agent.status === "ready" ? "All saved. Nothing to do." : "Ready to start."),
     h("div", { class: "foot-row" },
-      h("button", { class: `btn go ${busy ? "loading" : ""}`, disabled: !busy && !c.any, "aria-disabled": busy ? "true" : null, onclick: () => deploy(agent.id) }, label),
+      h("button", { class: `btn go ${busy ? "loading" : ""}`, "data-keep": "save", "aria-disabled": idle ? "true" : null, onclick: () => { if (!idle) deploy(agent.id); } }, label),
+      !busy && rules.unsaved(state.drafts[agent.id])
+        ? h("button", { class: "btn ghost", "aria-label": `Discard your changes to ${agent.name}`, onclick: () => discardEdit(agent.id) }, "Discard") : null,
       h("button", { class: "btn ghost danger", "aria-disabled": busy ? "true" : null,
         onclick: () => busy ? toast(`${agent.name} is still starting up. You can remove it once it's done.`) : askToRemove(agent.id) }, "Remove")),
   );
+}
+
+function discardEdit(agentId) {
+  const edit = state.drafts[agentId];
+  const typed = structuredClone(edit.draft);
+  rules.discard(edit);
+  renderRoom();
+  document.querySelector('[data-keep="save"]')?.focus();
+  toast("Your changes were discarded.", "", { label: "Undo", run: () => {
+    if (state.drafts[agentId] !== edit) return; // the agent is gone
+    Object.assign(edit.draft, typed);
+    renderRoom();
+  } }, 6000);
 }
 
 function refreshFoot() {
@@ -991,11 +1063,22 @@ function refreshFoot() {
 // ----------------------------------------------------------- drag and drop
 
 let drag = null;
+let pressTaken = false; // the drag code already acts on this press, so the click that follows it does nothing
+
+// Taps, and the clicks that screen readers and voice control send, open the agent.
+function openOnClick(event, agent) {
+  const taken = pressTaken && event.detail !== 0;
+  pressTaken = false;
+  if (!taken && !agent.pending) select(agent.id, "loadout");
+}
 
 function beginDrag(event, agentId, fromRepo) {
+  pressTaken = false;
+  if (event.pointerType === "touch") return; // a swipe scrolls the page, a tap clicks
   const agent = agentById(agentId);
   if (event.button !== 0 || !agent || agent.pending || isDeploying(agent)) return;
   event.preventDefault(); // no text selection or native image drag
+  pressTaken = true;
   const origin = event.currentTarget;
   origin.focus({ preventScroll: true });
   cancelDrag();
@@ -1150,6 +1233,8 @@ function assign(agentId, repo) {
   state.draft.repos = [repo]; // one repository per agent: assigning moves the agent
   state.tab = "loadout";
   renderRoom();
+  // "Send here" is gone once pressed: Start is the next step.
+  if (document.activeElement === document.body) document.querySelector('[data-keep="save"]')?.focus({ preventScroll: true });
   if (arriving) landOn(agentId, repo);
   if (!agent.deployedRepos.includes(repo) || leaving.length) {
     toast(`${agent.name} is heading to ${repo}${leaving.length ? ` and leaving ${leaving.join(", ")}` : ""}. Check what it can do, then press Start.`);
@@ -1200,8 +1285,9 @@ async function onRecruit(event) {
     if (i >= 0) state.board.agents[i] = agent; else state.board.agents.push(agent);
     select(agent.id, "loadout");
     const card = document.querySelector(`.agent-card[data-agent="${CSS.escape(agent.id)}"]`);
+    card?.focus({ preventScroll: true });
     if (card) setTimeout(() => card.isConnected && fx.sparkle(card.getBoundingClientRect(), 14), 100);
-    toast(`${agent.name} joined your team. Drag them onto a project.`, "good");
+    toast(`${agent.name} joined your team. ${byHand("Drag them onto a project.", "Next, send them to a project.")}`, "good");
   } catch (e) {
     state.board.agents = state.board.agents.filter((a) => a.id !== temp.id);
     state.recruiting = true;
@@ -1216,17 +1302,21 @@ async function onRecruit(event) {
 async function deploy(agentId) {
   const agent = agentById(agentId);
   if (!agent || isDeploying(agent)) return;
-  const draft = state.draft;
+  const edit = state.drafts[agentId];
+  edit.sent = rules.edits(edit);
+  // The revision lets the server refuse an edit that started from an older version.
+  const body = rules.unsaved(edit) ? { ...edit.sent, revision: edit.revision } : {};
   state.deploying.add(agentId);
   renderRoom();
   try {
-    const updated = await api("PUT", `/api/agents/${agentId}`, {
-      name: draft.name.trim(), skills: draft.skills, orders: draft.orders, codeReview: draft.codeReview, repos: draft.repos,
-    });
+    const updated = await api("PUT", `/api/agents/${agentId}`, body);
     state.deploying.delete(agentId);
     // The board may have been replaced by a poll while deploying.
     const i = state.board.agents.findIndex((a) => a.id === agentId);
     if (i >= 0) state.board.agents[i] = updated;
+    syncDrafts();
+    edit.sent = {};
+    rules.forgetNews(edit);
     toast(`${updated.name} is ready to help${updated.deployedRepos.length ? ` on ${updated.deployedRepos.join(", ")}` : ""}.`, "good");
     renderRoom();
     const shown = state.selected === agentId ? ", .sheet-head .agent-sprite" : "";
@@ -1235,7 +1325,9 @@ async function deploy(agentId) {
   } catch (e) {
     state.deploying.delete(agentId);
     report(e);
-    await refreshBoard();
+    await refreshBoard({ tell: e.status !== 409 }); // a refused save already said it
+    renderRoom();
+    if (e.status === 409 && state.selected === agentId) document.getElementById("edit-news")?.scrollIntoView({ block: "center" });
   }
 }
 
@@ -1273,7 +1365,7 @@ function renderConfirm() {
   const agent = agentById(state.confirm);
   if (!agent) { state.confirm = null; return null; }
   const busy = state.removing;
-  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) closeConfirm(); } },
+  return drawerBack(closeConfirm,
     h("div", { class: "drawer frame confirm-dialog", role: "alertdialog", "aria-modal": "true", "aria-busy": busy ? "true" : null,
       "aria-labelledby": "confirm-title", "aria-describedby": "confirm-text" },
       h("div", { class: "drawer-body" },
@@ -1300,6 +1392,7 @@ async function dismiss(agentId) {
     document.querySelectorAll(`.agent-card[data-agent="${CSS.escape(agentId)}"] .agent-sprite, [data-mini="${CSS.escape(agentId)}"] .agent-sprite, .sheet-head .agent-sprite`)
       .forEach((el) => fx.disintegrate(el));
     state.board.agents = state.board.agents.filter((a) => a.id !== agentId);
+    delete state.drafts[agentId];
     toast(`${agent.name} left your team.`);
     closeSheet();
   } catch (e) {
@@ -1354,11 +1447,19 @@ function closeImport() {
   document.querySelector('.map-head [data-opens="import"]')?.focus();
 }
 
+// The dimmed room around a dialog: pressing it closes the dialog. The press must start there
+// too, so selecting text and letting go outside doesn't close it.
+function drawerBack(close, dialog) {
+  let pressed = false;
+  return h("div", { class: "drawer-back", onpointerdown: (e) => { pressed = e.target === e.currentTarget; },
+    onclick: (e) => { if (pressed && e.target === e.currentTarget) close(); } }, dialog);
+}
+
 window.addEventListener("keydown", (e) => {
   const dialog = document.querySelector(".drawer");
   if (e.key === "Tab" && dialog) {
     // Keyboard focus stays inside an open dialog.
-    const items = [...dialog.querySelectorAll("button, input, textarea, a[href], [tabindex]:not([tabindex='-1'])")].filter((el) => !el.disabled && el.offsetParent);
+    const items = [...dialog.querySelectorAll("button, input, textarea, a[href], summary, [tabindex]:not([tabindex='-1'])")].filter((el) => !el.disabled && el.offsetParent);
     const first = items[0], last = items.at(-1);
     if (!dialog.contains(document.activeElement)) { e.preventDefault(); first?.focus(); }
     else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
@@ -1367,7 +1468,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (e.key !== "Escape") return;
   if (state.confirm) closeConfirm();
-  else if (state.playbook) closePlaybook();
+  else if (state.playbook) { if (state.playbook.confirmClose) keepWriting(); else closePlaybook(); }
   else if (ownerState.repo) closeOwner();
   else if (actionsState.open) closeActions();
   else if (state.importOpen) closeImport();
@@ -1399,7 +1500,7 @@ function renderOwner() {
   const connected = state.board.slack.connected;
   const gap = rules.slackGap(repo, agentById(repo.agent));
   const save = (e) => { e.preventDefault(); saveOwner(repo.name, ownerState.channel.trim(), ownerState.mention.trim()); };
-  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) closeOwner(); } },
+  return drawerBack(closeOwner,
     h("div", { class: "drawer frame owner-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "owner-title" },
       h("header", null, h("h2", { id: "owner-title" }, `Who should hear about ${repo.name}?`), h("button", { class: "btn ghost small", onclick: closeOwner }, "Close")),
       h("form", { class: "drawer-body", onsubmit: save },
@@ -1419,7 +1520,7 @@ function renderOwner() {
             autocomplete: "off", spellcheck: "false", "data-keep": "owner-mention" })),
         ownerState.error ? h("p", { class: "error-text", role: "alert" }, ownerState.error) : null,
         h("div", { class: "foot-row" },
-          h("button", { class: `btn go ${ownerState.busy ? "loading" : ""}`, type: "submit", disabled: !connected, "aria-disabled": ownerState.busy ? "true" : null }, ownerState.busy ? "Saving…" : "Save"),
+          h("button", { class: `btn go ${ownerState.busy ? "loading" : ""}`, type: "submit", "data-keep": "owner-save", disabled: !connected, "aria-disabled": ownerState.busy ? "true" : null }, ownerState.busy ? "Saving…" : "Save"),
           repo.slackChannel ? h("button", { class: "btn", type: "button", disabled: ownerState.busy, onclick: () => testOwner(repo.name) }, "Send a test message") : null,
           repo.slackChannel ? h("button", { class: "btn ghost", type: "button", disabled: ownerState.busy, onclick: () => saveOwner(repo.name, "", "") }, "Notify no one") : null))));
 }
@@ -1534,7 +1635,7 @@ function secretStep(s) {
   return [h("span", { class: "hint" }, s.configured
     ? "A secret is already set. Replace it only if it was lost."
     : "GitHub also needs a secret, so that only GitHub can send alerts here."),
-  h("div", null, h("button", { class: `btn make-secret ${s.busy ? "loading" : ""}`, type: "button", "aria-disabled": s.busy ? "true" : null,
+  h("div", null, h("button", { class: `btn make-secret ${s.busy ? "loading" : ""}`, type: "button", "data-keep": "make-secret", "aria-disabled": s.busy ? "true" : null,
     onclick: s.configured ? () => askToReplace(true) : makeSecret },
   s.busy ? "Making it…" : s.configured ? "Replace secret" : "Create secret")),
   s.saveError ? h("p", { class: "error-text", role: "alert" }, s.saveError) : null];
@@ -1547,7 +1648,7 @@ function renderActions() {
   const ready = !s.loading && !s.loadError;
   const last = rules.lastDelivery(s.last);
   // A click beside the dialog must not throw away a secret that is shown only once.
-  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget && !s.secret) closeActions(); } },
+  return drawerBack(() => { if (!s.secret) closeActions(); },
     h("div", { class: "drawer frame actions-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "actions-title" },
       h("header", null, h("h2", { id: "actions-title" }, "Alerts from GitHub Actions"), h("button", { class: "btn ghost small", onclick: closeActions }, "Close")),
       h("div", { class: "drawer-body", "aria-busy": s.loading ? "true" : null },
@@ -1600,7 +1701,7 @@ function importAction(r) {
 function renderImport() {
   if (!importState.repos && !importState.loading && !importState.error) loadImportable();
   const owner = state.board.github.owner;
-  return h("div", { class: "drawer-back", onclick: (e) => { if (e.target === e.currentTarget) closeImport(); } },
+  return drawerBack(closeImport,
     h("div", { class: "drawer frame", role: "dialog", "aria-modal": "true", "aria-labelledby": "import-title" },
       h("header", null, h("h2", { id: "import-title" }, "Add a project"), h("button", { class: "btn ghost small", onclick: closeImport }, "Done")),
       h("div", { class: "drawer-body", "aria-busy": importState.loading ? "true" : null },
@@ -1636,8 +1737,8 @@ function renderAddByName(owner) {
       ask ? h("input", { class: "input num", name: "id", placeholder: "Number", inputmode: "numeric", "aria-label": "Project number",
         "aria-describedby": "add-by-name-hint", pattern: "[0-9]+", autocomplete: "off", value: importState.number, "data-keep": "import-id",
         oninput: (e) => { importState.number = e.target.value; } }) : null,
-      h("button", { class: "btn", type: "submit" }, "Add")),
-    ask ? h("details", { class: "more" },
+      h("button", { class: "btn", type: "submit", "data-keep": "import-add" }, "Add")),
+    ask ? h("details", { class: "more", "data-keep": "import-help" },
       h("summary", null, "How do I find the number?"),
       h("p", null, "Ask someone who can open the project on GitHub to run this on their computer. It prints the number."),
       h("code", { class: "command" }, rules.numberCommand(owner, importState.name))) : null);
@@ -1688,7 +1789,7 @@ async function importRepo(body, button, settle = () => {}) {
 // ------------------------------------------------------------------ talk
 
 const chatOf = (agentId) => state.chat[agentId]
-  || (state.chat[agentId] = { lines: new Map(), seen: new Set(), ready: false, sending: false, clearing: false, pollFailed: false });
+  || (state.chat[agentId] = { lines: new Map(), seen: new Set(), draft: "", ready: false, sending: false, clearing: false, pollFailed: false });
 
 // The plain sentence, and what AWS or the server actually said one click away, so an
 // operator can pass it on (or fix it) without opening the logs.
@@ -1696,7 +1797,7 @@ function errorBanner(agent) {
   const said = plain(agent.error);
   const detail = agent.errorDetail || (said !== agent.error ? agent.error : "");
   return h("div", { class: "banner bad", role: "alert" }, h("p", null, said),
-    detail ? h("details", { class: "why" }, h("summary", null, "Details"), h("code", null, detail)) : null);
+    detail ? h("details", { class: "why", "data-keep": `why-${agent.id}` }, h("summary", null, "Details"), h("code", null, detail)) : null);
 }
 
 function renderTalk(agent) {
@@ -1724,9 +1825,9 @@ function renderTalk(agent) {
       lines.length ? null : h("div", { class: "quick" }, quick.map((q) => h("button", { type: "button", class: "chip-ask", onclick: () => ask(q) }, q))),
       h("div", { class: "composer-box" },
         h("label", { class: "sr", for: "talk" }, `Your message to ${agent.name}`),
-        h("textarea", { id: "talk", name: "text", rows: 1, maxlength: 8000, "data-keep": "talk", placeholder: `Message ${agent.name}`,
+        h("textarea", { id: "talk", name: "text", rows: 1, maxlength: 8000, value: chat.draft, "data-keep": "talk", placeholder: `Message ${agent.name}`,
           readonly: waiting || chat.clearing, "aria-busy": waiting || chat.clearing ? "true" : null, "aria-describedby": "talk-status",
-          oninput: (e) => fitComposer(e.target),
+          oninput: (e) => { chat.draft = e.target.value; fitComposer(e.target); },
           // On a phone Enter is a new line and the button sends, as in other messaging apps.
           onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !touchScreen()) { e.preventDefault(); e.target.form.requestSubmit(); } } }),
         h("button", { class: `send ${waiting ? "loading" : ""}`, type: "submit", "aria-disabled": waiting ? "true" : null, "data-keep": "send",
@@ -1737,8 +1838,6 @@ function renderTalk(agent) {
           title: "Clears this chat and starts over", "data-keep": "new-chat", onclick: () => newConversation(agent.id) }, "New conversation") : null)) : null,
   );
 }
-
-const touchScreen = () => matchMedia("(pointer: coarse)").matches;
 
 // The message box grows with what is typed, up to a few lines, then scrolls.
 function fitComposer(field) {
@@ -1773,16 +1872,14 @@ async function loadChat(agentId) {
   try {
     const data = await api("GET", `/api/agents/${agentId}/messages`);
     const chat = chatOf(agentId);
+    if (chat.clearing) return; // these are the lines being cleared
     const lines = new Map(data.messages.map((m) => [m.key, m]));
     let changed = lines.size !== chat.lines.size
       || data.messages.some((m) => { const old = chat.lines.get(m.key); return !old || old.text !== m.text || old.done !== m.done || old.role !== m.role; });
     chat.lines = lines;
     const agent = agentById(agentId);
     if (agent && agent.busy !== data.busy) { agent.busy = data.busy; changed = true; }
-    if (changed && state.selected === agentId && state.tab === "talk") {
-      renderRoom();
-      document.getElementById("dialog")?.lastElementChild?.scrollIntoView({ block: "end" });
-    }
+    if (changed && state.selected === agentId && state.tab === "talk") renderRoom();
     for (const key of chat.lines.keys()) chat.seen.add(key);
     chat.ready = true;
     chat.pollFailed = false;
@@ -1797,8 +1894,9 @@ async function loadChat(agentId) {
 }
 
 function pollChat(agentId, busy, ms) {
+  if (state.selected !== agentId) return; // a late answer; the timer belongs to another chat now
   clearTimeout(chatTimer);
-  if (busy && state.selected === agentId && state.tab === "talk") chatTimer = setTimeout(() => loadChat(agentId), ms);
+  if (busy && state.tab === "talk") chatTimer = setTimeout(() => loadChat(agentId), ms);
 }
 
 async function sendMessage(agentId, text) {
@@ -1808,12 +1906,13 @@ async function sendMessage(agentId, text) {
   if (agent.busy) { toast(`Wait for ${agent.name} to finish answering, then send your next message.`); return; }
   chat.sending = true;
   renderRoom();
+  const dialog = document.getElementById("dialog");
+  if (dialog) dialog.scrollTop = dialog.scrollHeight; // their own message comes into view
   fx.sound("send");
   try {
     await api("POST", `/api/agents/${agentId}/messages`, { text });
     agent.busy = true;
-    const field = document.getElementById("talk");
-    if (field) { field.value = ""; fitComposer(field); } // kept until it was sent, so a failure loses nothing
+    if (chat.draft.trim() === text) chat.draft = ""; // kept until it was sent, so a failure loses nothing
   } catch (e) {
     report(e);
   } finally {
@@ -1847,17 +1946,34 @@ async function newConversation(agentId) {
 
 let boardTimer = null;
 
-async function refreshBoard() {
+// Brings every open edit up to date with the board. True when the agent on screen changed.
+// `tell`: say so when a field was changed on both sides, wherever the page is scrolled to.
+function syncDrafts(tell = false) {
+  let moved = false;
+  for (const [id, edit] of Object.entries(state.drafts)) {
+    const agent = agentById(id);
+    if (!agent) { delete state.drafts[id]; continue; }
+    const { took, kept } = rules.rebase(edit, agent, state.board.skills);
+    if (tell && kept.length) toast(`${agent.name} was changed while you were editing. See the note at the top of Setup.`, "bad");
+    if (id === state.selected && took.length + kept.length) moved = true;
+  }
+  return moved;
+}
+
+async function refreshBoard({ tell = true } = {}) {
   try {
     const board = await api("GET", "/api/board");
     if (!session.access) return;
     const typing = ["orders", "name", "skill-filter"].includes(document.activeElement?.dataset?.keep) || Boolean(state.playbook);
+    // An answer that was on its way during a save may be older than what the save returned.
+    board.agents = board.agents.map((a) => { const have = agentById(a.id); return have?.revision > a.revision ? have : a; });
     board.agents.push(...state.board.agents.filter((a) => a.pending));
     state.board = board;
     if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
-    // A playbook deleted elsewhere has no row to untick, so it leaves the draft too.
-    if (state.draft) state.draft.skills = state.draft.skills.filter((n) => board.skills.some((s) => s.name === n));
-    if (!drag && !typing) renderRoom();
+    const moved = syncDrafts(tell);
+    // Nothing new to show: leave the page, and what is selected or open in it, alone.
+    if (!drag && (moved || (!typing && JSON.stringify(board) !== shownBoard))) renderRoom();
+    if (state.selected && state.tab === "talk") loadChat(state.selected); // someone else may be chatting too
   } catch { /* the next tick tries again */ }
 }
 

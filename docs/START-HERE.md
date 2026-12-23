@@ -660,8 +660,9 @@ Who: anyone who can sign in to the crew room.
    name under **Not in the list?** and press **Add**. Then press **Done**.
 2. **Make an agent.** Under **Your agents**, press **Add an agent**, give it a name,
    and press **Add**.
-3. **Put the agent on the project.** Drag the agent onto the project card. (No mouse?
-   Click the agent, then press **Send <agent> here** on the project.)
+3. **Put the agent on the project.** Drag the agent onto the project card. (On a phone
+   or tablet, or without a mouse: tap or click the agent, then press **Send <agent>
+   here** on the project.) A new agent says **Not started yet** until step 5.
 4. **Choose what it can do.** The **Setup** tab lists playbooks, the jobs the agent
    knows. Press **Use recommended** to start with a good set. Each playbook says what it
    lets the agent do: **Looks only**, **Suggests changes** (for a person to approve), or
@@ -676,6 +677,10 @@ and answers in the chat.
 **If not:** the agent shows **Needs a hand**, or a message says *… couldn't get
 started*: see [In the crew room](#in-the-crew-room).
 
+**Changes you haven't saved** stay with the agent while you look at something else, and
+its card says **Unsaved**. Press **Save changes** to keep them, or **Discard** to drop
+them. Reloading the page or signing out drops them too.
+
 **Your own playbooks:** on the **Setup** tab, press **Add your own playbook**. Write
 when to use it, what to check, and who to tell. **What the agent reads** shows the
 exact text the agent gets.
@@ -684,20 +689,18 @@ exact text the agent gets.
 
 Who: whoever owns the project's alarms in AWS.
 
-An alarm only goes to an agent when two things are true:
+An alarm goes to the agent on a project when the alarm, or the server or app it watches,
+has the **tag** `devops-agent-repo` with the repository's name as its value, without the
+organization. For example `devops-agent-repo=orders-service`. The alarm's name doesn't
+matter then.
 
-- The alarm's **name** starts with `symptom-`. For example `symptom-orders-slow`.
-- The alarm, or the server or app it watches, has the **tag** `devops-agent-repo` with
-  the repository's name as its value, without the organization. For example
-  `devops-agent-repo=orders-service`.
+An alarm without that tag is looked into only when its **name** starts with `symptom-`,
+for example `symptom-orders-slow`. It then goes to the main agent, not to a project's.
 
 **Do this:**
 
 1. In the AWS console, open **CloudWatch**, then **Alarms**.
-2. **New alarm:** give it a name that starts with `symptom-`. **Existing alarm:** a name
-   can't be changed, so select it, choose **Actions**, **Copy**, give the copy a name
-   that starts with `symptom-`, and then delete the old one.
-3. Open the alarm, then **Tags**, **Manage tags**, **Add new tag**. Key:
+2. Open the alarm, then **Tags**, **Manage tags**, **Add new tag**. Key:
    `devops-agent-repo`. Value: the repository's name. Save.
 
 If your projects use Terraform, add the tag there instead (for example in the AWS
@@ -706,8 +709,8 @@ provider's `default_tags`), so every new alarm gets it.
 **You should see:** the next time the alarm goes off, its project's agent shows
 **Working on it…** in the crew room.
 
-**If not:** check the spelling of the name prefix and of the tag. Both must match
-exactly.
+**If not:** check the spelling of the tag and its value. Both must match exactly, and the
+project must have a started agent.
 
 ---
 
@@ -847,6 +850,9 @@ Find the message you see, then do what the right column says.
 | *Slack can't be set up from here yet* or *Slack isn't connected yet* | Slack isn't connected | Do the Slack extra (Part 12) |
 | *Check that @Amazon Q is in the channel* | The Slack channel can't receive messages | In that channel, type `/invite @Amazon Q` |
 | *Code fixes are off* | The agent suggests changes, but doesn't open pull requests | Do the code fixes extra (Part 12), or make the changes by hand |
+| *… was changed while you were editing* | Someone else saved this agent. What you typed is still there | Read the note at the top of **Setup**, press **See their version** if you both changed the same thing, then save again |
+| *We couldn't check your sign-in just now* | A short network or AWS problem. You stay signed in | Wait a moment and try again |
+| *This project is already here as …* | The project was renamed on GitHub | Take the agent off the old name and save, remove the old name, then add the new one and choose its Slack channel again |
 | *Reload the page to see the latest* | Someone changed it in another window | Reload the page |
 | *Something went wrong on our side* | Something unexpected broke | Reload the page and try again. If it keeps happening, see [Still stuck](#still-stuck) |
 

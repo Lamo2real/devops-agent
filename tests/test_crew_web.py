@@ -61,6 +61,7 @@ const taken = rules.refusal(board, "shop", "bob", wants);
 assert.equal(taken.stamp, "Taken");
 assert.match(taken.message, /shop already has ANN/);
 assert.match(rules.refusal(board, "blog", "ann", wants).message, /BOB is still moving away from blog/);
+assert.doesNotMatch(taken.message, /drag/i);  // a touch screen has no dragging
 // a draft move counts: the map shows ANN on docs before Save changes
 const draftWants = (a) => (a.id === "ann" ? ["docs"] : a.repos);
 assert.equal(rules.holderOf(board.agents, "docs", "bob", draftWants), ann);
@@ -93,6 +94,70 @@ const behind = { ...running, staleSkills: ["disk-space"] };
 assert.deepEqual(rules.changes(behind, same).updateSkills, ["disk-space"]);
 assert.equal(rules.changes(behind, same).any, true);
 assert.deepEqual(rules.changes(behind, { ...same, skills: [] }).updateSkills, []);  // dropping it is the change
+""")
+
+
+EDITS = BOARD + """
+const skills = ["a", "b", "c"].map((name) => ({ name }));
+const ann = agent("ann", ["shop"], ["shop"], { skills: ["a"], orders: "Old", revision: 3 });
+"""
+
+
+@needs_node
+def test_an_open_edit_follows_what_others_save(tmp_path):
+    run_js(tmp_path, EDITS + """
+const edit = rules.openEdit(ann, skills);
+const draft = edit.draft;
+assert.deepEqual(rules.edits(edit), {});
+const theirs = { ...ann, orders: "Theirs", skills: ["a", "b"], revision: 4 };
+assert.deepEqual(rules.rebase(edit, theirs, skills), { took: ["skills", "orders"], kept: [] });
+assert.equal(edit.draft, draft);  // the page's fields write to this object
+assert.deepEqual([draft.orders, draft.skills, edit.revision], ["Theirs", ["a", "b"], 4]);
+assert.deepEqual(rules.edits(edit), {});  // nothing of theirs looks like an edit of ours
+assert.equal(rules.editNews(edit, "ANN"), null);
+
+draft.name = " Anna ";
+assert.deepEqual(rules.edits(edit), { name: "Anna" });  // a save sends only this
+rules.rebase(edit, { ...theirs, repos: ["blog"], revision: 5 }, skills);
+assert.deepEqual([draft.name, draft.repos, rules.edits(edit)], [" Anna ", ["blog"], { name: "Anna" }]);
+assert.match(rules.editNews(edit, "ANN").text, /^Someone else changed ANN.*Updated here: project\\.$/);
+rules.discard(edit);
+assert.deepEqual([draft.name, rules.unsaved(edit), rules.editNews(edit, "ANN")], ["ANN", false, null]);
+""")
+
+
+@needs_node
+def test_a_field_both_changed_keeps_what_was_typed_and_says_so(tmp_path):
+    run_js(tmp_path, EDITS + """
+const edit = rules.openEdit(ann, skills);
+edit.draft.orders = "Mine";
+edit.draft.skills = ["a", "c"];
+const now = { ...ann, orders: "Theirs", skills: ["b"], revision: 4 };
+assert.deepEqual(rules.rebase(edit, now, skills).kept, ["orders"]);
+assert.equal(edit.draft.orders, "Mine");
+assert.deepEqual(edit.draft.skills, ["b", "c"]);  // they dropped a and added b, we added c
+const news = rules.editNews(edit, "ANN");
+assert.match(news.text, /both changed: special instructions\\. Your version is kept/);
+assert.deepEqual(news.theirs, [["special instructions", "Theirs"]]);
+rules.rebase(edit, now, skills);  // the next poll brings nothing new and keeps the note
+assert.deepEqual(rules.editNews(edit, "ANN"), news);
+""")
+
+
+@needs_node
+def test_our_own_save_coming_back_is_not_someone_elses(tmp_path):
+    run_js(tmp_path, EDITS + """
+const edit = rules.openEdit(ann, skills);
+edit.draft.orders = "First";
+edit.sent = rules.edits(edit);
+edit.draft.orders = "First and more";  // typed while the save was on its way
+assert.deepEqual(rules.rebase(edit, { ...ann, orders: "First", revision: 4 }, skills), { took: [], kept: [] });
+assert.deepEqual(rules.edits(edit), { orders: "First and more" });
+assert.equal(rules.editNews(edit, "ANN"), null);
+// a playbook deleted elsewhere leaves the edit without counting as one
+const other = rules.openEdit(ann, skills);
+rules.rebase(other, ann, []);
+assert.deepEqual([other.draft.skills, rules.unsaved(other)], [[], false]);
 """)
 
 
@@ -171,6 +236,17 @@ assert.deepEqual(Object.keys(bad), ["title", "when", "steps", "tell"]);
 assert.match(bad.title, /Give it a name/);
 assert.match(playbookProblems(playbookFields({ title: "x".repeat(61), when: "w", steps: "s" })).title, /60 characters/);
 assert.deepEqual(playbookProblems(playbookFields({ title: "Överfull", when: "w", steps: "s".repeat(4000) })), {});
+""")
+
+
+@needs_node
+def test_a_playbook_counts_as_changed_only_when_its_text_is(tmp_path):
+    run_js(tmp_path, """
+import { playbookChanged } from "./rules.mjs";
+const opened = { title: "Stuck workers", when: "Queue old", steps: "Look.", tell: "", acts: "looks" };
+assert.equal(playbookChanged({ ...opened, title: "Stuck workers " }, opened), false);
+assert.equal(playbookChanged({ ...opened, steps: "Look twice." }, opened), true);
+assert.equal(playbookChanged({ ...opened, acts: "suggests" }, opened), true);
 """)
 
 
@@ -430,6 +506,20 @@ sent.length = 0;  // refreshed, but the API still says no: no loop
 serve([reply(401), reply(401)], reply(200, { AuthenticationResult: { AccessToken: "new" } }));
 assert.equal((await failure(() => auth.callApi("GET", "/api/board"))).signedOut, true);
 assert.equal(sent.filter((s) => s.url === "/api/board").length, 2);
+""")
+
+
+@needs_node
+def test_a_sign_in_check_that_fails_for_a_moment_keeps_the_session(tmp_path):
+    run_js(tmp_path, API + """
+const kept = (e) => {
+  assert.deepEqual([e.signedOut, e.status], [false, 0]);
+  assert.match(e.message, /couldn't check your sign-in just now/);
+};
+serve([reply(401)], reply(400, { __type: "TooManyRequestsException", message: "Rate exceeded" }));
+kept(await failure(() => auth.callApi("GET", "/api/board")));
+globalThis.fetch = async (url) => { if (url.startsWith("https://cognito-idp.")) throw new TypeError("Failed to fetch"); return reply(401); };
+kept(await failure(() => auth.callApi("GET", "/api/board")));
 """)
 
 

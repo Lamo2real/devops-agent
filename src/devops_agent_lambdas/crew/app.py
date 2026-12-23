@@ -253,6 +253,8 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
         "consoleUrl": f"https://{region}.console.aws.amazon.com/aidevops/home?region={region}#/agentspaces/{space}" if space else "",
         "busy": _held(agent, "chatting", CHAT_STALE_MS),
         "createdAt": agent.get("createdAt", 0),
+        # Goes up when what the agent is set up to do changes; a save sends the one it started from.
+        "revision": agent.get("revision", 0),
     }
 
 
@@ -713,6 +715,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             "createdBy": user,
             "applying": 0,
             "chatting": 0,
+            "revision": 1,
         }
         store.put("AGENT", agent["id"], agent)
         try:
@@ -727,19 +730,27 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
     if match and method == "PUT":
         agent = get_agent(match.group(1))
         repo_items = {r["name"]: r for r in store.list("REPO")}
+        data = _body(event)
         # A playbook the agent already has may be deleted since; Save drops it below.
-        loadout = validate_loadout(_body(event), set(repo_items), set(skills()) | set(agent.get("skills", [])), partial=True)
+        loadout = validate_loadout(data, set(repo_items), set(skills()) | set(agent.get("skills", [])), partial=True)
         if loadout.get("repos", agent.get("repos")) and not os.environ.get("GITHUB_SERVICE_ID"):
             raise HttpError(409, GITHUB_NOT_CONNECTED)
         if not store.claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
             raise HttpError(409, f"{agent['name']} is already being deployed")
         try:
             # Read again under the lock: another deploy may have just finished.
-            agent = {**get_agent(agent["id"]), **loadout}
+            stored = get_agent(agent["id"])
+            revision = stored.get("revision", 0)
+            if data.get("revision", revision) != revision:
+                raise HttpError(409, f"{stored['name']} was changed while you were editing. Look over what changed, then save again.")
+            agent = {**stored, **loadout}
             known = skills()
             agent["skills"] = [s for s in agent.get("skills", []) if s in known]
             occupy(agent, agent.get("repos", []))
-            store.set_fields("AGENT", agent["id"], {**loadout, "skills": agent["skills"], "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
+            loadout["skills"] = agent["skills"]
+            if any(stored.get(key) != value for key, value in loadout.items()):
+                revision += 1
+            store.set_fields("AGENT", agent["id"], {**loadout, "revision": revision, "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
             try:
                 agent = d["crew"].apply(agent, repo_items, known)
             except ApplyError as exc:

@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 PROJECT = "orders-service"
@@ -52,7 +52,8 @@ def page(request, browser, address):
     tab.set_default_timeout(5000)
     problems: list[str] = []
     tab.on("pageerror", lambda error: problems.append(str(error)))
-    tab.on("console", lambda message: problems.append(message.text) if message.type == "error" else None)
+    # A 409 is the server refusing something, which the page then explains.
+    tab.on("console", lambda message: problems.append(message.text) if message.type == "error" and "409" not in message.text else None)
     tab.goto(address)
     yield tab
     context.close()
@@ -132,3 +133,335 @@ def test_a_removed_project_can_be_undone(page):
     expect(project).to_have_count(0)
     button(page, "Undo").click()
     expect(project).to_be_visible()
+
+
+# --- working next to someone else, and never losing what was typed -------------------------
+
+QUICK_POLLS = "const every = window.setInterval; window.setInterval = (run, ms, ...rest) => every(run, ms === 20000 ? 400 : ms, ...rest);"
+
+
+def poll_quickly(page):
+    """The board refreshes every 20 seconds; these tests can't wait that long."""
+    page.add_init_script(QUICK_POLLS)
+    page.reload()
+
+
+def wait_for_polls(page, count=2):
+    for _ in range(count):
+        with page.expect_response("**/api/board"):
+            pass
+    page.wait_for_timeout(50)  # the answer is drawn
+
+
+def api(page, method, path, data=None):
+    """What someone else does, in a browser of their own."""
+    answer = page.request.fetch(page.url.rstrip("/") + path, method=method, data=data)
+    assert answer.ok, answer.text()
+    return answer.json()
+
+
+def agent_id(page, name="Scout"):
+    return next(a["id"] for a in api(page, "GET", "/api/board")["agents"] if a["name"] == name)
+
+
+def card(page, name="Scout"):
+    return page.locator(".agent-card", has_text=name)
+
+
+def instructions(page):
+    return page.get_by_role("textbox", name="Special instructions")
+
+
+def test_someone_elses_save_shows_up_and_is_not_undone(page):
+    poll_quickly(page)
+    add_agent(page)
+    add_project(page)
+    path = f"/api/agents/{agent_id(page)}"
+    api(page, "PUT", path, {"orders": "Theirs"})
+    expect(instructions(page)).to_have_value("Theirs")
+    expect(page.get_by_text("All saved. Nothing to do.")).to_be_visible()
+    # Ours on top of theirs: only the field we changed is sent.
+    page.get_by_role("checkbox", name="Check every change").uncheck()
+    api(page, "PUT", path, {"orders": "Theirs again"})
+    expect(instructions(page)).to_have_value("Theirs again")
+    expect(page.locator("#edit-news")).to_contain_text("Updated here: special instructions")
+    with page.expect_request(lambda r: r.method == "PUT") as sent:
+        button(page, "Save changes").click()
+    assert set(sent.value.post_data_json) == {"codeReview", "revision"}
+    expect(page.get_by_text("Scout is ready to help", exact=False)).to_be_visible()
+    assert api(page, "GET", "/api/board")["agents"][0]["orders"] == "Theirs again"
+    expect(page.locator("#edit-news")).to_have_count(0)
+
+
+def test_an_outdated_save_is_refused_and_keeps_the_typed_text(page):
+    add_agent(page)
+    instructions(page).fill("Mine")
+    api(page, "PUT", f"/api/agents/{agent_id(page)}", {"orders": "Theirs", "codeReview": False})
+    button(page, "Start agent").click()
+    expect(page.get_by_text("Scout was changed while you were editing", exact=False)).to_be_visible()
+    news = page.locator("#edit-news")
+    expect(news).to_contain_text("both changed: special instructions")
+    news.get_by_text("See their version").click()
+    expect(news.get_by_text("special instructions: Theirs")).to_be_visible()
+    expect(instructions(page)).to_have_value("Mine")
+    expect(page.get_by_role("checkbox", name="Check every change")).not_to_be_checked()
+    button(page, "Save changes").click()
+    expect(page.get_by_text("Scout is ready to help", exact=False)).to_be_visible()
+    assert api(page, "GET", "/api/board")["agents"][0]["orders"] == "Mine"
+
+
+def test_a_change_on_both_sides_is_said_before_saving(page):
+    poll_quickly(page)
+    add_agent(page)
+    instructions(page).fill("Mine")
+    api(page, "PUT", f"/api/agents/{agent_id(page)}", {"orders": "Theirs"})
+    expect(page.get_by_text("See the note at the top of Setup", exact=False)).to_have_count(1)
+    expect(page.locator("#edit-news")).to_contain_text("both changed: special instructions")
+    expect(instructions(page)).to_have_value("Mine")
+    wait_for_polls(page)
+    expect(page.get_by_text("See the note at the top of Setup", exact=False)).to_have_count(1)  # said once
+
+
+def test_typed_instructions_wait_until_they_are_saved_or_discarded(page):
+    add_agent(page)
+    instructions(page).fill("Look after the checkout")
+    sheet = page.locator(".sheet").bounding_box()
+    assert sheet["x"] + sheet["width"] < page.viewport_size["width"]  # Save, Discard and Remove fit
+    add_agent(page, "Ranger")
+    expect(instructions(page)).to_have_value("")
+    expect(card(page)).to_contain_text("Unsaved")
+    card(page).click()
+    expect(instructions(page)).to_have_value("Look after the checkout")
+    button(page, "Close Scout").click()
+    card(page).click()
+    expect(instructions(page)).to_have_value("Look after the checkout")
+    button(page, "Discard your changes to Scout").click()
+    expect(instructions(page)).to_have_value("")
+    button(page, "Undo").click()
+    expect(instructions(page)).to_have_value("Look after the checkout")
+
+
+def test_a_half_written_message_stays_with_its_agent(page):
+    start_agent(page)
+    page.get_by_role("tab", name="Chat").click()
+    page.locator("#talk").fill("What about")
+    page.get_by_role("tab", name="Setup").click()
+    page.get_by_role("tab", name="Chat").click()
+    expect(page.locator("#talk")).to_have_value("What about")
+    button(page, "Send to Scout").click()
+    expect(page.locator("#talk")).to_have_value("")
+
+
+def test_a_playbook_being_written_is_not_thrown_away(page):
+    add_agent(page)
+    button(page, "Add your own playbook").click()
+    dialog = page.get_by_role("dialog")
+    steps = dialog.locator("textarea[name=steps]")
+    steps.fill("Look at the queue first.")
+    # A text selection that ends beside the dialog is not a click beside it.
+    box = steps.bounding_box()
+    page.mouse.move(box["x"] + 30, box["y"] + 20)
+    page.mouse.down()
+    page.mouse.move(3, 3)
+    page.mouse.up()
+    expect(steps).to_have_value("Look at the queue first.")
+    expect(button(page, "Keep writing")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(button(page, "Keep writing")).to_be_focused()
+    button(page, "Keep writing").click()
+    expect(steps).to_have_value("Look at the queue first.")
+    page.mouse.click(3, 3)
+    button(page, "Close without saving").click()
+    expect(dialog).to_have_count(0)
+    button(page, "Add your own playbook").click()
+    page.keyboard.press("Escape")  # nothing written: no question
+    expect(dialog).to_have_count(0)
+
+
+# --- opening agents, touch and the keyboard ------------------------------------------------
+
+def test_a_plain_click_opens_an_agent(page):
+    """Screen readers and voice control send a click without any pointer or key."""
+    start_agent(page)
+    for opener in (".agent-card", ".mini-agent"):
+        button(page, "Close Scout").click()
+        expect(page.locator(".sheet")).to_have_count(0)
+        page.locator(opener).evaluate("el => el.click()")
+        expect(page.locator(".sheet")).to_have_count(1)
+    button(page, "Close Scout").click()
+    page.locator(".mini-agent").focus()
+    page.keyboard.press("Space")
+    expect(page.locator(".sheet")).to_have_count(1)
+
+
+def test_dragging_an_agent_does_not_open_it(page):
+    add_agent(page)
+    button(page, "Close Scout").click()
+    box = card(page).bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 40, y + 10, steps=4)
+    expect(page.locator(".drag-ghost")).to_have_count(1)
+    page.mouse.move(x, y, steps=4)
+    page.mouse.up()
+    expect(page.locator(".drag-ghost")).to_have_count(0)
+    expect(page.locator(".sheet")).to_have_count(0)
+    card(page).click()
+    expect(page.locator(".sheet")).to_have_count(1)
+
+
+def test_a_swipe_that_starts_on_an_agent_scrolls_the_page(page):
+    if page.viewport_size["width"] > 500:
+        pytest.skip("a touch screen")
+    for name in ("Scout", "Ranger", "Pilot", "Mapper"):
+        add_agent(page, name)
+    button(page, "Close Mapper").click()
+    # A finger comes after the panel is gone and the page has been drawn; a slow runner needs the wait.
+    expect(page.locator(".sheet")).to_have_count(0)
+    page.evaluate("""async () => {
+        scrollTo(0, 0);
+        window.seen = [];
+        for (const type of ["pointerdown", "pointermove", "touchmove", "pointercancel", "touchend", "scroll"]) addEventListener(type, () => seen.push(type), true);
+        for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    }""")
+    box = card(page).bounding_box()
+    client = page.context.new_cdp_session(page)
+    # Every movement by hand, so a failure can tell "no movement arrived" from "the page refused to scroll".
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    client.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+    for step in range(1, 11):
+        client.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y - 20 * step}]})
+    client.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    try:
+        page.wait_for_function("scrollY > 100", timeout=3000)
+    except PlaywrightError:
+        why = page.evaluate("""([x, y]) => {
+            const under = []; for (let el = document.elementFromPoint(x, y); el; el = el.parentElement)
+                under.push([el.tagName, el.getAttribute("class"), getComputedStyle(el).touchAction, getComputedStyle(el).overflowY].join(" "));
+            return { seen, under, scrollY, page: document.documentElement.scrollHeight, window: innerHeight, browser: navigator.userAgent };
+        }""", [x, y])
+        pytest.fail(f"the swipe did not scroll the page: {why}")
+    expect(page.locator(".sheet")).to_have_count(0)
+    expect(page.get_by_text("Tap an agent, then press Send here", exact=False)).to_be_visible()
+    expect(page.get_by_text("Drag", exact=False)).to_have_count(0)
+    card(page).tap()
+    expect(page.locator(".sheet")).to_have_count(1)
+
+
+def test_the_webhook_address_and_its_copy_button_fit_in_the_dialog(page):
+    page.route("**/api/github/webhook", lambda route: route.fulfill(json={
+        "url": "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.eu-north-1.on.aws/hooks/github", "configured": False, "lastDelivery": None}))
+    button(page, "Connect GitHub Actions").click()
+    expect(button(page, "Copy the webhook URL")).to_be_in_viewport(ratio=1)
+    assert page.locator(".drawer-body").evaluate("el => el.scrollWidth <= el.clientWidth")
+
+
+def test_the_keyboard_keeps_its_place(page):
+    add_agent(page)
+    expect(card(page)).to_be_focused()
+    add_project(page)
+    button(page, "Send Scout here").focus()
+    page.keyboard.press("Enter")
+    expect(button(page, "Start agent")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(button(page, "Starting…")).to_be_focused()
+    expect(button(page, "Save changes")).to_be_focused()
+    button(page, "Close Scout").focus()
+    page.keyboard.press("Enter")
+    expect(card(page)).to_be_focused()
+
+
+def test_the_help_after_the_last_button_can_be_reached(page):
+    page.route("**/api/github/repos", lambda route: route.fulfill(json={"repos": [], "privateVisible": False}))
+    button(page, "Add a project").first.click()
+    page.evaluate("""() => { const real = window.fetch;  // GitHub can't show the project, so its number is asked for
+      window.fetch = (url, init) => (url === "/api/repos" ? Promise.resolve(new Response(JSON.stringify(
+        { error: "hidden wasn't found on GitHub. If it's private, add it with its number." }), { status: 400 })) : real(url, init)); }""")
+    page.get_by_role("textbox", name="Project name").fill("hidden")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("textbox", name="Project number")).to_be_focused()
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.textContent") == "How do I find the number?"
+    page.keyboard.press("Tab")
+    expect(button(page, "Done")).to_be_focused()  # still inside the dialog
+
+
+# --- what a refresh must leave alone -------------------------------------------------------
+
+def test_a_refresh_leaves_scroll_and_details_alone(page):
+    poll_quickly(page)
+    start_agent(page)
+    details = page.locator(".sheet details", has_text="Technical details")
+    details.locator("summary").click()
+    button(page, "Add a project").first.click()
+    body = page.locator(".drawer-body")
+    expect(page.locator(".repo-row").first).to_be_visible()
+    page.set_viewport_size({"width": page.viewport_size["width"], "height": 420})
+    body.evaluate("el => { el.scrollTop = 60; el.sameNode = true; }")
+    wait_for_polls(page)
+    assert body.evaluate("el => el.sameNode") is True  # nothing new, so nothing is drawn again
+    api(page, "POST", "/api/agents", {"name": "Ranger"})
+    expect(card(page, "Ranger")).to_be_attached()
+    assert body.evaluate("el => el.sameNode") is None  # drawn again, and still at the same place
+    assert body.evaluate("el => el.scrollTop") == 60
+    assert details.evaluate("el => el.open")
+
+
+def test_the_chat_shows_what_someone_else_asks(page):
+    poll_quickly(page)
+    start_agent(page)
+    page.get_by_role("tab", name="Chat").click()
+    api(page, "POST", f"/api/agents/{agent_id(page)}/messages", {"text": "Is the queue stuck?"})
+    expect(page.get_by_text("Is the queue stuck?")).to_be_visible()
+    expect(page.get_by_text("Want me to open an issue", exact=False)).to_be_visible(timeout=20000)
+
+
+def test_reading_back_while_an_answer_grows(page):
+    start_agent(page)
+    page.get_by_role("tab", name="Chat").click()
+    log = page.locator("#dialog")
+    for turn in (1, 2):  # the second answer grows below a full screen
+        page.locator("#talk").fill("What needs attention?")
+        button(page, "Send to Scout").click()
+        expect(page.locator(".typing")).to_have_count(1)
+        if turn == 1:
+            expect(button(page, "Send to Scout")).to_be_visible(timeout=15000)
+    assert log.evaluate("el => el.scrollHeight - el.scrollTop - el.clientHeight") < 48  # follows its newest line
+    log.evaluate("el => { el.scrollTop = 0; }")
+    before = page.locator(".typing").inner_text()
+    page.wait_for_function("before => document.querySelector('.typing')?.innerText !== before", arg=before)
+    assert log.evaluate("el => el.scrollTop") == 0
+
+
+MARKDOWN = """## Root cause
+The **worker** stopped, see [PR 12](https://github.com/acme-ab/shop/pull/12).
+
+1. Check `queue.py`
+2. Look at https://example.com/runs/7.
+
+- one
+- [two](javascript:alert(1))
+
+```
+# not a heading
+- https://example.com/code
+```"""
+
+
+def test_chat_draws_headings_lists_and_safe_links(page):
+    html = page.evaluate("""async (text) => { const { renderMarkdownLite } = await import("/markdown.js");
+      const box = document.createElement("div"); box.append(...renderMarkdownLite(text)); return box.innerHTML; }""", MARKDOWN)
+    link = '<a href="{0}" target="_blank" rel="noopener noreferrer">{1}</a>'.format
+    assert html == (
+        "<p><strong>Root cause</strong></p>"
+        f"<p>The <strong>worker</strong> stopped, see {link('https://github.com/acme-ab/shop/pull/12', 'PR 12')}.</p>"
+        f"<ol><li>Check <code>queue.py</code></li><li>Look at {link('https://example.com/runs/7', 'https://example.com/runs/7')}.</li></ol>"
+        "<ul><li>one</li><li>[two](javascript:alert(1))</li></ul>"
+        "<pre># not a heading\n- https://example.com/code</pre>")
+
+
+def test_an_agent_that_was_never_started_says_so(page):
+    add_agent(page)
+    expect(card(page)).to_contain_text("Not started yet")
