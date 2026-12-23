@@ -30,8 +30,9 @@ buys time; your job is the cause.
 4. **Never delete data yourself.** Recommend the cleanup (exact paths and the
    command) and the lasting fix (log rotation, retention, moving data to S3 or
    EFS, lifecycle rules). The owner decides.
-5. **Not grown automatically?** Explain why (not tagged, at its size cap, resized
-   in the last 6 hours, not EBS, LVM, Windows) and what the owner can do now:
+5. **Not grown automatically?** Explain why (not tagged, at its size cap,
+   last size change not finished yet, not on the last partition, no growpart on
+   the server, not EBS, LVM, Windows) and what the owner can do now:
    free space, grow the volume by hand, or tag it so the agent may grow it next
    time.
 6. **Report:** volume and mount, how full and how fast it grows, the cause,
