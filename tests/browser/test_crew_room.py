@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 PROJECT = "orders-service"
@@ -317,12 +317,22 @@ def test_a_swipe_that_starts_on_an_agent_scrolls_the_page(page):
     for name in ("Scout", "Ranger", "Pilot", "Mapper"):
         add_agent(page, name)
     button(page, "Close Mapper").click()
-    page.evaluate("scrollTo(0, 0)")
+    # A finger comes after the panel is gone and the page has been drawn; a slow runner needs the wait.
+    expect(page.locator(".sheet")).to_have_count(0)
+    page.evaluate("""async () => {
+        scrollTo(0, 0);
+        window.seen = [];
+        for (const type of ["pointerdown", "pointercancel", "touchend", "scroll"]) addEventListener(type, () => seen.push(type), true);
+        for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    }""")
     box = card(page).bounding_box()
     client = page.context.new_cdp_session(page)
     client.send("Input.synthesizeScrollGesture", {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2,
                                                   "yDistance": -200, "gestureSourceType": "touch"})
-    assert page.evaluate("scrollY") > 100
+    try:
+        page.wait_for_function("scrollY > 100", timeout=3000)
+    except PlaywrightError:
+        pytest.fail(f"the swipe did not scroll the page: scrollY {page.evaluate('scrollY')}, events {page.evaluate('seen')}")
     expect(page.locator(".sheet")).to_have_count(0)
     expect(page.get_by_text("Tap an agent, then press Send here", exact=False)).to_be_visible()
     expect(page.get_by_text("Drag", exact=False)).to_have_count(0)
