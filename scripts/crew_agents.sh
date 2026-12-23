@@ -15,7 +15,7 @@ find_crew_spaces() {
     arn="arn:aws:aidevops:$REGION:$ACCOUNT:agentspace/$id"
     if ! tag=$(aws devops-agent list-tags-for-resource --region "$REGION" --resource-arn "$arn" \
         --query 'tags."devops-agent-crew"' --output text); then
-      UNREAD+=("$arn (delete it in the AWS DevOps Agent console if it is a crew room agent)")
+      UNREAD+=("$arn (delete it in the AWS Ops Agent console if it is a crew room agent)")
       continue
     fi
     if [[ "$tag" == "$PREFIX" ]]; then CREW_SPACES+=("$id"); fi

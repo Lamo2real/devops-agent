@@ -42,7 +42,10 @@ if [[ "$(cfg CREW_ENABLED)" != "true" ]]; then
   if [[ "$resources" == *'"type": "aws_dynamodb_table",'* ]]; then
     source "$ROOT/scripts/crew_agents.sh"
     find_crew_spaces || die "cannot list Agent Spaces, so it is unknown whether the crew room still has agents"
-    if (( ${#CREW_SPACES[@]} + ${#UNREAD[@]} )); then
+    if (( ${#UNREAD[@]} )); then
+      die "cannot tell whether these Agent Spaces are crew room agents: ${UNREAD[*]}"
+    fi
+    if (( ${#CREW_SPACES[@]} )); then
       die "CREW_ENABLED is off, but the crew room still has ${#CREW_SPACES[@]} agent(s). Set it to true, deploy, remove the agents in the crew room, then turn it off."
     fi
   fi

@@ -488,6 +488,61 @@ def test_fix_merged_while_the_alarm_is_still_on_waits_for_ok(world, monkeypatch)
     assert fixer.handler(ok_event())["status"] == "fixed"
 
 
+def test_a_merged_fix_that_does_not_clear_the_alarm_tells_the_owner_once(world, monkeypatch):
+    open_fix(world, monkeypatch, merged=True, state="closed", alarm="ALARM")
+    start = int(time.time())
+    for hour in range(3):  # the pipeline may still be putting it live
+        fixer.sweep(now=start + hour * 3600)
+    assert world["told"] == []
+    for hour in range(4, 48):
+        fixer.sweep(now=start + hour * 3600)
+    assert len(world["told"]) == 1 and world["store"].get(TASK)["state"] == "MERGED"
+    msg = world["told"][0]
+    assert msg["kind"] == "needs_you" and "merged, but the alarm is still on" in msg["headline"]
+    assert "pipeline finished" in msg["todo"][0] and "symptom-orders-disk" in msg["todo"][1]
+    assert fixer.handler(ok_event())["status"] == "fixed" and world["told"][1]["kind"] == "fixed"
+
+
+@pytest.mark.parametrize("alarms", [[], [{"StateValue": "INSUFFICIENT_DATA"}], None])
+def test_a_merged_fix_is_not_called_useless_when_the_alarm_is_unknown(world, monkeypatch, alarms):
+    open_fix(world, monkeypatch, merged=True, state="closed")
+
+    def describe(AlarmNames):
+        if alarms is None:
+            raise ClientError({"Error": {"Code": "Throttling", "Message": "slow down"}}, "DescribeAlarms")
+        return {"MetricAlarms": alarms}
+    monkeypatch.setattr(fixer._CLIENTS["cloudwatch"], "describe_alarms", describe)
+    start = int(time.time())
+    for hour in (0, 5, 10):
+        fixer.sweep(now=start + hour * 3600)
+    assert world["told"] == [] and world["store"].get(TASK)["state"] == "MERGED"
+
+
+@pytest.mark.parametrize("merging,told", [(True, 1), (False, 0)])
+def test_a_fix_that_does_not_go_live_by_itself_tells_the_owner_once(world, monkeypatch, merging, told):
+    open_fix(world, monkeypatch, merged=False, state="open")
+    start = int(time.time())
+    world["store"].update(TASK, {"autoMerge": merging, "updatedAt": start})
+    fixer.sweep(now=start + 3600)
+    assert world["told"] == []
+    for hour in range(3, 72):
+        fixer.sweep(now=start + hour * 3600)
+    assert len(world["told"]) == told and world["store"].get(TASK)["state"] == "PR_OPEN"
+    if told:
+        msg = world["told"][0]
+        assert msg["kind"] == "needs_you" and "not gone live by itself" in msg["headline"] and "pull/7" in msg["todo"][0]
+        assert "remindedAt" not in world["store"].get(TASK)  # a new firing may still remind today
+
+
+def test_the_owner_hears_about_the_fix_when_the_alarm_record_cannot_be_saved(world, monkeypatch):
+    def throttled(arn, fields, now=None):
+        raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "UpdateItem")
+    monkeypatch.setattr(incidents, "set_alarm_state", throttled)
+    with pytest.raises(ClientError):  # the errors alarm still fires
+        fixer.handler(finished())
+    assert [m["kind"] for m in world["told"]] == ["pr_ready"] and world["store"].get(TASK)["state"] == "PR_OPEN"
+
+
 def test_fix_closed_without_merging_tells_the_owner(world, monkeypatch):
     open_fix(world, monkeypatch, merged=False, state="closed")
     fixer.sweep()

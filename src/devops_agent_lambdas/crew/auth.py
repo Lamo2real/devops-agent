@@ -20,9 +20,13 @@ import time
 import urllib.request
 from typing import Any, Callable
 
+from botocore.exceptions import ClientError
+
 CACHE_SECONDS = 300
 JWKS_SECONDS = 3600
 JWKS_RETRY_SECONDS = 60
+# GetUser errors that mean the token or its user is no longer good (revoked, signed out, removed).
+REJECTED = {"NotAuthorizedException", "UserNotFoundException", "UserNotConfirmedException", "PasswordResetRequiredException"}
 # DER prefix of a SHA-256 DigestInfo (RFC 8017, EMSA-PKCS1-v1_5).
 SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
 
@@ -80,9 +84,9 @@ def _public_key(issuer: str, kid: str, fetch: Callable[[str], dict[str, Any]], n
                     for k in data.get("keys", []) if k.get("kty") == "RSA"
                 }
                 _JWKS.update(keys=keys, at=now)
-            except Exception as exc:
-                if not keys:
-                    raise Unauthorized("sign-in keys unavailable") from exc
+            except Exception:
+                if kid not in keys:  # not the token's fault: the API answers 503, not 401
+                    raise
         return keys.get(kid)
 
 
@@ -131,7 +135,9 @@ def verify(
         raise Unauthorized("bad signature")
     try:
         user = get_user(token)
-    except Exception as exc:  # NotAuthorizedException (revoked, signed out), throttling
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] not in REJECTED:  # throttling, an outage: the API answers 503
+            raise
         raise Unauthorized("token rejected by Cognito") from exc
     attrs = {a["Name"]: a["Value"] for a in user.get("UserAttributes", [])}
     # The e-mail is only an identity once verified; otherwise use the immutable user name.

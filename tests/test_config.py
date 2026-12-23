@@ -2,6 +2,7 @@ import importlib.metadata
 import json
 import re
 import urllib.error
+from types import SimpleNamespace as NS
 
 import pytest
 
@@ -256,6 +257,33 @@ def test_mask_hides_every_address_in_the_settings(tmp_path, capsys):
     masked = {row.removeprefix("::add-mask::") for row in capsys.readouterr().out.splitlines()}
     assert masked == {"Ops@Example.com", "ops@example.com", "ana@example.com", "li@example.com",
                       "first@example.com", "lead@example.com"}
+
+
+def test_mask_hides_the_addresses_of_a_file_with_mistakes_too(tmp_path, capsys):
+    """The next step prints the mistakes, with the addresses in them."""
+    path = tmp_path / "project.env"
+    path.write_text("CREW_ADMIN_EMAILS=Ops@example.com;dev@example.com\nOWNER_CONTACTS='a=li@example.com'\nno setting\n")
+    assert c.main(["--env-file", str(path), "mask"]) == 0
+    out, err = capsys.readouterr()
+    assert {row.removeprefix("::add-mask::") for row in out.splitlines()} == {
+        "Ops@example.com", "ops@example.com", "dev@example.com", "li@example.com"}
+    assert err == ""
+    assert c.main(["--env-file", str(path), "validate"]) == 2
+
+
+def test_starter_plans_again_only_when_the_bootstrap_label_is_removed():
+    text = (c.ROOT / "starter/.github/workflows/ci.yml").read_text()
+    condition = re.search(r"    if: \$\{\{ (.*AWS_PLAN_ROLE_ARN.*) \}\}", text)[1]
+    condition = condition.replace("&&", "and").replace("||", "or")
+
+    def plans(action, label=""):
+        pull = NS(head=NS(repo=NS(full_name="acme-ab/devops-agent")))
+        event = NS(action=action, label=NS(name=label), pull_request=pull)
+        github = NS(event=event, event_name="pull_request", repository="acme-ab/devops-agent")
+        return eval(condition, {"github": github, "vars": NS(AWS_PLAN_ROLE_ARN="arn")})
+
+    assert plans("opened") and plans("synchronize") and plans("unlabeled", "needs-bootstrap")
+    assert not plans("labeled", "needs-bootstrap") and not plans("unlabeled", "auto-merge")
 
 
 def test_workflows_never_print_project_env_from_a_variable_alone():

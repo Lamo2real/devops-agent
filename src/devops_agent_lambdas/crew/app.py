@@ -599,6 +599,13 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         if twin:
             raise HttpError(409, f"This project is already here as {twin}. If its name changed on GitHub, "
                                  f"remove {twin} here first, then add {repo['name']}.")
+        # A new number would leave the agent linked to the old repository on GitHub.
+        old = store.get("REPO", repo["name"])
+        if old and old["id"] != repo["id"]:
+            agent = next((a["name"] for a in store.list("AGENT") if _deployed_on(a, repo["name"])), None)
+            if agent:
+                raise HttpError(409, f"{agent} is still linked to the old {repo['name']}. "
+                                     f"Move {agent} off this project first, then add it again.")
         repo.update(owner=owner, importedAt=d["now_ms"](), importedBy=user)
         # Importing again refreshes the facts and never touches the "agent" lock.
         if not store.create("REPO", repo["name"], {**repo, "agent": ""}):
@@ -892,8 +899,11 @@ def forward(kind: str, payload: dict[str, Any], now: int) -> tuple[int, dict[str
     name = repository.get("name", "")
     if (repository.get("owner") or {}).get("login", "").lower() != os.environ.get("GITHUB_OWNER", "").lower():
         return 200, {"ignored": f"{name} belongs to another owner"}, None
-    if not store.get("REPO", name):
+    # By number first: a typed name can differ in upper and lower case, and names change on GitHub.
+    repo = next((r for r in store.list("REPO") if r["id"] == str(repository.get("id"))), None) or store.get("REPO", name)
+    if not repo:
         return 200, {"ignored": f"{name} is not a project in the Crew Room"}, None
+    name = repo["name"]
     agent = next((a for a in store.list("AGENT") if _deployed_on(a, name)), None)
     if not agent:
         return 200, {"ignored": f"no agent works on {name}"}, None

@@ -25,7 +25,10 @@ plan_role="${AWS_PLAN_ROLE_ARN:-arn:aws:iam::$account:role/$prefix-github-plan}"
 
 log "environment '$env_name' in $repo, deployments only from branch '$branch'"
 # GitHub answers 404 when it is new; keep the reviewers and waiting time someone added.
-current="$(gh api "repos/$repo/environments/$env_name" 2>/dev/null || true)"
+current="$(gh api "repos/$repo/environments/$env_name" 2>/dev/null)" || {
+  [[ "$current" == *'"status":"404"'* ]] || die "cannot read the environment $env_name in $repo; try again"
+  current=""
+}
 [[ "$current" == *'"protection_rules"'* ]] || current=""
 "$PY" "$ROOT/scripts/github_merge.py" environment <<< "$current" \
   | gh api -X PUT "repos/$repo/environments/$env_name" --input - >/dev/null
@@ -54,6 +57,8 @@ if [[ "$(gh api "repos/$repo" --jq .visibility)" == "public" ]]; then
   gh variable delete PROJECT_ENV --repo "$repo" >/dev/null 2>&1 || true
 else
   gh variable set PROJECT_ENV --repo "$repo" < "$ROOT/project.env"
+  # Left from when the repository was public. The workflows would read it first.
+  gh secret delete PROJECT_ENV --repo "$repo" >/dev/null 2>&1 || true
 fi
 if [[ -n "${RUN_SMOKE_TEST:-}" ]]; then
   gh variable set RUN_SMOKE_TEST --repo "$repo" --body "$RUN_SMOKE_TEST"

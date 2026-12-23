@@ -1,6 +1,7 @@
 # AWS DevOps Agent: customer repository
 
-This repository deploys the licensed AWS DevOps Agent product into this organization's
+This repository deploys the licensed AWS DevOps Agent product (AWS now calls the service
+AWS Ops Agent) into this organization's
 own AWS account. It does not carry the product's code: `VERSION` pins a published
 release, and the workflows download that release, check its sha256 and run it with
 this repository's `project.env`. Nothing runs on the vendor's side.
@@ -29,7 +30,7 @@ what you should see, and what to do if you don't. The reference behind it is
 2. `make project.env`, fill it in (`DEPLOY_GITHUB_REPOSITORY` is this repository), then
    `make config`. Open a pull request that adds `project.env` and leave it open.
 3. The AWS administrator checks out that pull request's branch and runs
-   `AWS_PROFILE=customer-admin make bootstrap` once.
+   `AWS_PROFILE=customer-admin make bootstrap` once, signed in to `gh`.
 4. `make github-setup` connects GitHub Actions, makes the `Verify release` check required
    on `main` and allows auto-merge.
 5. Add the secret `UPGRADE_PR_TOKEN` (fine-grained token on this repository with
@@ -62,5 +63,5 @@ changed (an edit here to a file the release left alone stays), with the release 
 
 A newer release closes the older upgrade pull request. Closing one unmerged skips that
 release for good; the next release opens a new one. To roll back, revert the merged
-upgrade pull request. When a run fails (for example an expired `UPGRADE_PR_TOKEN`), it
-opens the issue *Upgrade check failed*.
+upgrade pull request. When a run fails (for example an
+`UPGRADE_PR_TOKEN` that expired or lacks Workflows), it opens the issue *Upgrade check failed*.

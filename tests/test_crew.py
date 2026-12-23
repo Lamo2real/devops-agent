@@ -8,6 +8,7 @@ import os
 import time
 
 import pytest
+from botocore.exceptions import ClientError, ReadTimeoutError
 
 import crew_dev
 from devops_agent_lambdas.crew import app, auth, github
@@ -98,11 +99,43 @@ def test_sign_in_check_that_breaks_is_a_503(d, monkeypatch):
     assert status == 503 and "try again" in body["error"]
 
 
-def test_token_rejected_by_cognito_is_refused(d):
-    def reject(token):
-        raise RuntimeError("NotAuthorizedException")
-    d["get_user"] = reject
+def cognito_error(code):
+    def refuse(token):
+        raise ClientError({"Error": {"Code": code, "Message": "no"}}, "GetUser")
+    return refuse
+
+
+@pytest.mark.parametrize("code", ["NotAuthorizedException", "UserNotFoundException", "UserNotConfirmedException",
+                                  "PasswordResetRequiredException"])
+def test_token_rejected_by_cognito_is_refused(d, code):
+    d["get_user"] = cognito_error(code)
     assert call("GET", "/api/board", token=token_with())[0] == 401
+
+
+@pytest.mark.parametrize("code", ["TooManyRequestsException", "InternalErrorException"])
+def test_a_cognito_problem_does_not_sign_the_operator_out(d, code):
+    d["get_user"] = cognito_error(code)
+    status, body, _ = call("GET", "/api/board", token=token_with())
+    assert status == 503 and "try again" in body["error"]
+
+
+def test_a_cognito_time_out_does_not_sign_the_operator_out(d):
+    def slow(token):
+        raise ReadTimeoutError(endpoint_url="https://cognito-idp.eu-north-1.amazonaws.com")
+    d["get_user"] = slow
+    assert call("GET", "/api/board", token=token_with())[0] == 503
+
+
+@pytest.mark.parametrize("known", [{}, {"old": (1, 1)}])  # a new container; keys rotated since the last fetch
+def test_sign_in_keys_that_cannot_be_fetched_are_a_503(d, monkeypatch, known):
+    def unreachable(issuer):
+        raise OSError("no network")
+    monkeypatch.setattr(auth, "_JWKS", {"keys": known, "at": 0.0})
+    d["check_signature"] = auth.jwks_signature_check(unreachable)
+    header = b64json({"alg": "RS256", "kid": "new"})
+    token = ".".join([header, *token_with().split(".")[1:]])
+    status, body, _ = call("GET", "/api/board", token=token)
+    assert status == 503 and "try again" in body["error"]
 
 
 def test_confirmed_token_is_cached(d):
@@ -555,6 +588,25 @@ def test_reimporting_keeps_the_repositorys_agent(d):
     assert d["store"].get("REPO", "devops-agent-demo-app")["agent"] == first["id"]
 
 
+def test_a_projects_number_changes_only_while_no_agent_is_linked(d):
+    add = lambda number: call("POST", "/api/repos", {"name": "secret-app", "id": number})
+    agent = recruit(repos=())
+    assert add("110")[0] == 201
+    assert add("111")[0] == 201  # a typo corrected before the agent is linked
+    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": ["secret-app"]})[0] == 200
+    assert add("111")[0] == 201  # the same number again
+    status, body, _ = add("222")
+    assert status == 409 and body["error"] == (
+        "Pixel is still linked to the old secret-app. Move Pixel off this project first, then add it again.")
+    assert d["store"].get("REPO", "secret-app")["id"] == "111"
+
+    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": []})[0] == 200
+    assert add("222")[0] == 201
+    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": ["secret-app"]})[0] == 200
+    linked = [a for a in d["devops"].associations if a["serviceId"] == "svc-github"]
+    assert len(linked) == 1 and "222" in json.dumps(linked)
+
+
 def test_a_lock_left_by_an_agent_that_moved_on_is_reclaimed(d):
     first = recruit("Pixel", repos=("devops-agent-demo-app", "orders-service"))
     second = recruit("Bolt", repos=())
@@ -979,7 +1031,6 @@ def test_the_board_says_where_the_agent_itself_posts(d):
 
 
 def test_a_slack_problem_never_fails_the_agents_deploy(d):
-    from botocore.exceptions import ClientError
     agent = recruit()
     call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
     fake = d["devops"]
@@ -1018,7 +1069,6 @@ def test_slack_registered_later_is_found_without_a_restart(d):
 
 
 def test_slack_link_removed_outside_the_app_is_made_again(d):
-    from botocore.exceptions import ClientError
     agent = recruit()
     call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
     call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
@@ -1109,7 +1159,8 @@ def started(d, name="Pixel", repo="devops-agent-demo-app"):
     return d["store"].get("AGENT", agent["id"])
 
 
-def run_payload(repo="devops-agent-demo-app", branch="main", conclusion="failure", owner="acme-ab", action="completed"):
+def run_payload(repo="devops-agent-demo-app", branch="main", conclusion="failure", owner="acme-ab", action="completed",
+                repo_id=1101):
     return {
         "action": action,
         "workflow_run": {
@@ -1117,9 +1168,9 @@ def run_payload(repo="devops-agent-demo-app", branch="main", conclusion="failure
             "conclusion": conclusion, "event": "push", "actor": {"login": "octocat"},
             "html_url": f"https://github.com/{owner}/{repo}/actions/runs/9001",
             "head_commit": {"message": "Cache the leaderboard\n\nWith a longer body."},
-            "updated_at": "2026-12-16T09:30:00Z", "head_repository": {"id": 1101, "name": repo},
+            "updated_at": "2026-12-16T09:30:00Z", "head_repository": {"id": repo_id, "name": repo},
         },
-        "repository": {"id": 1101, "name": repo, "default_branch": "main", "owner": {"login": owner}},
+        "repository": {"id": repo_id, "name": repo, "default_branch": "main", "owner": {"login": owner}},
     }
 
 
@@ -1270,6 +1321,15 @@ def test_a_failed_run_goes_to_the_agent_on_its_project_signed(d):
     assert last["alert"] == {"at": last["at"], "repo": "devops-agent-demo-app", "agent": "Pixel", "forwarded": True}
 
 
+def test_a_failed_run_finds_its_project_by_number_when_the_name_is_spelled_differently(d):
+    secret = webhook_secret(d)
+    started(d)
+    payload = run_payload(repo="DevOps-Agent-Demo-App")
+    assert deliver("workflow_run", payload, secret) == (202, {"forwarded": "Pixel"})
+    last = call("GET", "/api/github/webhook")[1]["lastDelivery"]
+    assert last["alert"]["repo"] == "devops-agent-demo-app"  # the Crew Room's name
+
+
 def test_a_failed_run_on_another_branch_is_medium_and_a_time_out_counts(d):
     secret = webhook_secret(d)
     started(d)
@@ -1354,9 +1414,9 @@ def test_runs_that_need_nothing_are_ignored(d):
         ("workflow_run", run_payload(action="requested")),
         ("push", run_payload()),
         ("workflow_run", run_payload(owner="someone-else")),
-        ("workflow_run", run_payload(repo="web-storefront")),  # not on the map
-        ("workflow_run", run_payload(repo="platform-infra")),  # no agent
-        ("workflow_run", run_payload(repo="orders-service")),  # its agent is not started
+        ("workflow_run", run_payload(repo="web-storefront", repo_id=1104)),  # not on the map
+        ("workflow_run", run_payload(repo="platform-infra", repo_id=1103)),  # no agent
+        ("workflow_run", run_payload(repo="orders-service", repo_id=1102)),  # its agent is not started
     ]
     for kind, payload in ignored:
         status, body = deliver(kind, payload, secret)
@@ -1589,7 +1649,6 @@ def test_without_a_credential_github_is_read_publicly(d, monkeypatch, value):
 
 
 def test_a_secret_that_cannot_be_read_falls_back_to_public_and_is_tried_again_soon(d, monkeypatch):
-    from botocore.exceptions import ClientError
     with_secret(d, monkeypatch, json.dumps({"token": "github_pat_x"}))
     clock = [1000.0]
     d["now_ms"] = lambda: int(clock[0] * 1000)

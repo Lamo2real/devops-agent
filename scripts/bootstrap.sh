@@ -22,8 +22,8 @@ if [[ -z "$sub_prefix" ]] && command -v gh >/dev/null 2>&1; then
   [[ "$sub_prefix" == "CUSTOM" ]] && die "the repository uses a custom OIDC sub claim template; set DEPLOY_GITHUB_OIDC_SUB_PREFIX or restore the default template"
 fi
 if [[ -z "$sub_prefix" ]]; then
-  warn "could not ask GitHub for the OIDC subject format (gh missing or not logged in); assuming repo:$(cfg DEPLOY_GITHUB_REPOSITORY)"
-  sub_prefix="repo:$(cfg DEPLOY_GITHUB_REPOSITORY)"
+  # No guess: with the wrong prefix GitHub cannot sign in to AWS.
+  die "cannot ask GitHub for the OIDC subject format: run gh auth login, or set DEPLOY_GITHUB_OIDC_SUB_PREFIX in project.env"
 fi
 log "GitHub OIDC subject prefix: $sub_prefix"
 
@@ -45,10 +45,11 @@ HCL
     -backend-config="encrypt=true" -backend-config="use_lockfile=true"
 }
 
-if aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
+if head="$(aws s3api head-bucket --bucket "$bucket" 2>&1)"; then
   log "state bucket $bucket exists, using s3://$bucket/$key"
-  if [[ -f "$DIR/terraform.tfstate" && ! -f "$OVERRIDE" ]]; then
-    # An earlier first run stopped after creating the bucket: keep its state.
+  if [[ -s "$DIR/terraform.tfstate" ]]; then
+    # An earlier first run stopped before its state was in the bucket: move it now.
+    # (Terraform leaves an empty file after a finished move.)
     use_s3_backend -migrate-state -force-copy
     rm -f "$DIR/terraform.tfstate" "$DIR/terraform.tfstate.backup"
   else
@@ -62,11 +63,13 @@ if aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
   else
     manage=false   # another environment of the project owns the bucket
   fi
-else
+elif [[ "$head" == *"(404)"* ]]; then
   log "creating state bucket $bucket (first environment of this project)"
   rm -f "$OVERRIDE"
   "${TF[@]}" init -input=false -reconfigure
   manage=true
+else
+  die "cannot check the state bucket $bucket: $head"
 fi
 
 "${TF[@]}" apply -input=false -var-file="$BUILD/bootstrap.tfvars.json" \

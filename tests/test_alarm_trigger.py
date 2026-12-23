@@ -459,7 +459,7 @@ def test_routed_alarm_tells_the_owner_were_on_it(stub, crew, monkeypatch):
     assert (repo, kind) == ("orders-service", "working") and "orders-disk-80" in headline
     assert "disk_used_percent is 85.3, past the limit of 80." in text and "Pixel" in text
     assert thread == slack.thread_for("eu-north-1", "123456789012", "orders-disk-80", evt["detail"]["state"]["timestamp"])
-    assert waiting == "Pixel's findings are in the AWS DevOps Agent web app."  # no promise it cannot keep
+    assert waiting == "Pixel's findings are in the AWS Ops Agent web app."  # no promise it cannot keep
 
 
 def test_disk_alarm_promises_a_next_message_only_with_the_disk_fix_on(stub, crew, monkeypatch):

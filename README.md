@@ -1,6 +1,7 @@
 # AWS DevOps Agent: serverless template for Swedish B2B customers
 
 A forkable template that sets up [AWS DevOps Agent](https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent.html)
+(renamed AWS Ops Agent in December 2026; the AWS console shows the new name)
 in a customer's own AWS account. You configure one file (`project.env`) and deploy with
 one command or from GitHub Actions through OIDC. There are no servers: only managed AWS services,
 small Python Lambda functions and Terraform.
@@ -135,7 +136,7 @@ the template supports both through `GITHUB_MODE`:
 
 | Mode | How GitHub trusts the agent | Set up | Webhooks (deploy events, PR reviews) |
 | --- | --- | --- | --- |
-| `app` (recommended) | The AWS DevOps Agent GitHub App installed on the org, limited to selected repositories | Once per AWS account in the console: AWS DevOps Agent > Capability providers > GitHub > Register. Choose **Read and write** when `GITHUB_CODE_REVIEW=true` (the agent comments on pull requests), otherwise **Read-only**. | Yes |
+| `app` (recommended) | The AWS DevOps Agent GitHub App installed on the org, limited to selected repositories | Once per AWS account in the console: AWS Ops Agent > Capability providers > GitHub > Register. Choose **Read and write** when `GITHUB_CODE_REVIEW=true` (the agent comments on pull requests), otherwise **Read-only**. | Yes |
 | `token` | A fine-grained personal access token stored by the service | Fully in Terraform. Export the token as `DEVOPS_AGENT_GITHUB_TOKEN` (CI: repository secret). | No |
 
 In both modes Terraform connects **only the repositories listed in `GITHUB_REPOS`** to the
@@ -215,7 +216,9 @@ the deploy role, so the role is built so that it cannot hand out more than the s
    environment** named like `ENVIRONMENT`, allows deployments from `DEPLOY_GITHUB_BRANCH`
    only, and sets the repository variables `AWS_DEPLOY_ROLE_ARN` and `AWS_PLAN_ROLE_ARN`.
    Without `gh`, do the same by hand in Settings > Environments and Settings > Secrets and
-   variables > Actions. The branch restriction is required: the AWS role trusts the environment.
+   variables > Actions (`make bootstrap` then needs
+   [a setting](docs/ONBOARDING.md#bootstrap-without-github-access)). The branch restriction
+   is required: the AWS role trusts the environment.
 2. Optional: a manual approval before each deploy. Raise the required approvals in the
    `production-branch` ruleset (running `make github-setup` again keeps your number).
    Required reviewers on the environment do the same, but on a private repository they
@@ -518,9 +521,22 @@ stack, and first what the crew room made itself: its agents' Agent Spaces, its w
 secrets, its Slack topics and its Amazon Q channel configurations. Anything whose tags it cannot read is
 listed before the confirmation and left in place, for the operator to remove by hand.
 The bootstrap stack (state bucket, boundaries, CI roles) stays. Its state is in the
-bucket under `bootstrap/<prefix>.tfstate`; destroy it with Terraform from
-`terraform/bootstrap` before emptying the bucket. An account-level GitHub App registration
+bucket under `bootstrap/<prefix>.tfstate`. An account-level GitHub App registration
 is removed in the console.
+
+To remove the bootstrap stack too, when no environment of the project is left: Terraform
+refuses to delete the state bucket, so take the bucket out of the state first. As the AWS
+administrator, right after a `make bootstrap` on the same computer (it prepares the folder
+and the variables; in a customer repository, start in `.release`):
+
+```bash
+cd terraform/bootstrap
+eval "$(aws configure export-credentials --profile customer-admin --format env)"
+terraform state rm $(terraform state list | grep '^aws_s3_bucket')
+terraform destroy -var-file=../../build/bootstrap.tfvars.json
+```
+
+Then empty and delete the bucket by hand in the S3 console.
 
 ## Repository layout
 

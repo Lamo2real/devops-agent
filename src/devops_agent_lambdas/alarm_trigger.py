@@ -294,7 +294,7 @@ def tell_working(alarm: dict[str, Any], project: dict[str, Any], prefixes: list[
         elif owner.get("channel") and project["agent"].get("slackChannel") == owner["channel"]:
             waiting = f"{project['agent']['name']} posts what it finds here."
         else:
-            waiting = f"{project['agent']['name']}'s findings are in the AWS DevOps Agent web app."
+            waiting = f"{project['agent']['name']}'s findings are in the AWS Ops Agent web app."
         slack.tell_owner(project["repo"], slack.WORKING, f"the alarm *{alarm['name']}* went off.", [
             f"*What happened:* {slack.plain_reason(alarm['reason'], alarm['reason_data'], metric)}",
             f"*Who is on it:* {project['agent']['name']}, the agent on this repository, is finding out why "
