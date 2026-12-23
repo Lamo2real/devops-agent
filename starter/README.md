@@ -42,7 +42,8 @@ what you should see, and what to do if you don't. The reference behind it is
 To keep `project.env` out of the repository instead, add it to `.gitignore`: the workflows
 then use the `PROJECT_ENV` variable that `make github-setup` uploads. Rerun it after each
 change and start the deploy by hand (*Actions*, *deploy*, *Run workflow*). `make pull-env`
-downloads the variable on another machine.
+downloads the variable on another machine. In a public repository `PROJECT_ENV` is a secret,
+which nobody can download again: keep your own copy of the file.
 
 If the release repository is private, also add the secret `DEVOPS_AGENT_RELEASE_TOKEN`
 (read access to its releases). Locally, `gh auth login` is enough.

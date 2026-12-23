@@ -1,4 +1,6 @@
+import importlib.metadata
 import json
+import re
 import urllib.error
 
 import pytest
@@ -257,8 +259,23 @@ def test_mask_hides_every_address_in_the_settings(tmp_path, capsys):
 
 
 def test_workflows_never_print_project_env_from_a_variable_alone():
-    for name in ("ci", "deploy"):
-        text = (c.ROOT / ".github" / "workflows" / f"{name}.yml").read_text()
-        writes = text.count("> project.env")
-        assert writes and text.count("secrets.PROJECT_ENV || vars.PROJECT_ENV") == writes
-        assert text.count("config.py mask") == writes
+    for folder, mask in ((".github", "config.py mask"), ("starter/.github", "::add-mask::$address")):
+        for name in ("ci", "deploy"):
+            text = (c.ROOT / folder / "workflows" / f"{name}.yml").read_text()
+            writes = text.count("> project.env\n")
+            assert writes == 2 and text.count("secrets.PROJECT_ENV || vars.PROJECT_ENV") == writes
+            assert text.count(mask) == writes
+
+
+def test_every_library_in_the_lambda_package_is_pinned():
+    lines = (c.ROOT / "src" / "requirements.txt").read_text().splitlines()
+    pinned = {line.split("==")[0] for line in lines if line and not line.startswith("#")}
+    needed, todo = set(), ["boto3"]
+    while todo:
+        name = todo.pop()
+        if name in needed:
+            continue
+        needed.add(name)
+        requires = importlib.metadata.requires(name) or []
+        todo += [re.match(r"[\w.-]+", r)[0].lower() for r in requires if "extra ==" not in r]
+    assert pinned == needed
