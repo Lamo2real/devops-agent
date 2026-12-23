@@ -102,9 +102,10 @@ Prerequisites: Terraform 1.10 or later, Python 3.10 or later (3.13 recommended),
 `project.env.example` documents every setting. The rules:
 
 - `project.env` is the single place you configure. It is gitignored: `make github-setup`
-  uploads it to the repository variable `PROJECT_ENV`, and the pipeline recreates the file
-  from it, so a public repository never shows your account id. Rerun `make github-setup`
-  after editing it. (In a private fork you may commit it instead; remove it from `.gitignore`.
+  uploads it as `PROJECT_ENV`, and the pipeline recreates the file from it. In a public
+  repository that is a secret, because anyone can read its logs: the settings and every
+  e-mail address in them are hidden there (the account id still shows in role names). In a
+  private one it is a variable. Rerun `make github-setup` after editing it. (In a private fork you may commit it instead; remove it from `.gitignore`.
   The customer starter commits it.)
 - It must not hold secrets; the validator refuses values that look like GitHub, AWS or
   Slack tokens and private keys.

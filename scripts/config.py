@@ -544,11 +544,19 @@ def _write(path: str | None, content: str) -> None:
         pass
 
 
+def email_addresses(cfg: Config) -> list[str]:
+    """Every address in the settings, as written and in lower case."""
+    text = ",".join(",".join(v) if isinstance(v, list) else str(v) for v in cfg.values.values())
+    found = re.findall(r"[^\s,=]+@[^\s,=]+", text)
+    return sorted({form for address in found for form in (address, address.lower())})
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--env-file", default=os.environ.get("PROJECT_ENV_FILE", str(DEFAULT_ENV_FILE)))
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("validate")
+    sub.add_parser("mask", help="GitHub Actions: hide the e-mail addresses in the log")
     get = sub.add_parser("get")
     get.add_argument("key")
     for name in ("backend", "bootstrap", "tfvars"):
@@ -564,6 +572,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"warning: {warning}", file=sys.stderr)
         if args.command == "validate":
             print(f"{Path(args.env_file).name} is valid ({cfg.name_prefix}, {cfg['AWS_REGION']})", file=sys.stderr)
+        elif args.command == "mask":
+            for address in email_addresses(cfg):
+                print(f"::add-mask::{address}")
         elif args.command == "get":
             if args.key == "STATE_BUCKET":
                 print(cfg.state_bucket)

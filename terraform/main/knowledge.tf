@@ -25,7 +25,9 @@ resource "awscc_devopsagent_asset" "agents_md" {
   count          = fileexists(local.agents_md_path) ? 1 : 0
   agent_space_id = local.agentspace_id
   asset_type     = "agents_md"
-  metadata       = jsonencode({ agent_type = "GENERIC" })
+  # status and skill_type are the service's defaults. It stores and returns them,
+  # so leaving them out made every deploy update every asset.
+  metadata = jsonencode({ agent_type = "GENERIC", status = "ACTIVE" })
   files = [{
     path         = "AGENTS.md"
     content_text = file(local.agents_md_path)
@@ -40,6 +42,8 @@ resource "awscc_devopsagent_asset" "skill" {
     name        = each.key
     description = substr(each.value.description, 0, 1024)
     agent_types = ["GENERIC"]
+    skill_type  = "USER"
+    status      = "ACTIVE"
   })
   files = [{
     path         = "SKILL.md"

@@ -142,6 +142,10 @@ run "defaults_pilot" {
     error_message = "Skills must carry agent_types."
   }
   assert {
+    condition     = alltrue([for s in awscc_devopsagent_asset.skill : jsondecode(s.metadata).status == "ACTIVE" && jsondecode(s.metadata).skill_type == "USER"]) && jsondecode(awscc_devopsagent_asset.agents_md[0].metadata).status == "ACTIVE"
+    error_message = "Metadata must match what the service returns, or every deploy updates every asset."
+  }
+  assert {
     condition     = startswith(jsondecode(awscc_devopsagent_asset.skill["incident-investigation"].metadata).description, "Step-by-step")
     error_message = "Skill description must come from SKILL.md frontmatter."
   }

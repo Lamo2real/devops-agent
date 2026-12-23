@@ -71,7 +71,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
    ```
    This creates the deploy environment, makes `Verify release` a required check on
    `main`, allows auto-merge and stores `project.env` in the repository variable
-   `PROJECT_ENV` too (the workflows use it only when the file is not committed).
+   `PROJECT_ENV` too (a secret if the repository is public; the workflows use it only when the file is not committed).
 5. **Let upgrades open pull requests:** add the repository secret `UPGRADE_PR_TOKEN`, a
    fine-grained token on the customer repository with *Contents*, *Pull requests* and
    *Workflows* read/write. Without it, upgrade pull requests are opened with the default

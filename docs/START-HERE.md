@@ -27,8 +27,9 @@ that looks into the problem, finds the cause and tells your team what to do. You
 your agents in the **crew room**, a web page where you put an agent on a project and
 chat with it.
 
-Everything runs in **your own** AWS account and **your own** GitHub organization.
-Nobody outside your company can reach it.
+Everything runs in **your own** AWS account and **your own** GitHub organization. The
+crew room is a web page on the internet, so your team can open it from anywhere. Only
+people you invite can sign in, with a password and a code from their phone.
 
 ---
 

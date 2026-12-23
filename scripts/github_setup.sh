@@ -3,7 +3,8 @@
 #   * environment <ENVIRONMENT>, deployable only from DEPLOY_GITHUB_BRANCH
 #     (the AWS deploy role trusts only this environment)
 #   * repository variables AWS_DEPLOY_ROLE_ARN, AWS_PLAN_ROLE_ARN and
-#     PROJECT_ENV (the contents of project.env; rerun after editing it)
+#     PROJECT_ENV (the contents of project.env; rerun after editing it). In a
+#     public repository PROJECT_ENV is a secret instead.
 #   * a ruleset on DEPLOY_GITHUB_BRANCH: changes only through pull requests
 #     that pass the tests (feature branch -> PR -> merge = production deploy)
 #   * auto-merge allowed (patch upgrades in a starter repository use it)
@@ -42,7 +43,16 @@ fi
 log "repository variables"
 gh variable set AWS_DEPLOY_ROLE_ARN --repo "$repo" --body "$deploy_role"
 gh variable set AWS_PLAN_ROLE_ARN --repo "$repo" --body "$plan_role"
-gh variable set PROJECT_ENV --repo "$repo" < "$ROOT/project.env"
+if [[ "$(gh api "repos/$repo" --jq .visibility)" == "public" ]]; then
+  # Anyone can read a public repository's logs, and GitHub prints variables there.
+  # Settings only: GitHub hides every line of a secret, so a comment line that is just
+  # "#" would hide each "#" in the logs.
+  log "public repository: project.env goes into the secret PROJECT_ENV"
+  grep -Ev '^[[:space:]]*(#|$)' "$ROOT/project.env" | gh secret set PROJECT_ENV --repo "$repo"
+  gh variable delete PROJECT_ENV --repo "$repo" >/dev/null 2>&1 || true
+else
+  gh variable set PROJECT_ENV --repo "$repo" < "$ROOT/project.env"
+fi
 if [[ -n "${RUN_SMOKE_TEST:-}" ]]; then
   gh variable set RUN_SMOKE_TEST --repo "$repo" --body "$RUN_SMOKE_TEST"
 fi
