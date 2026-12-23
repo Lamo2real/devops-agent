@@ -511,6 +511,68 @@ def test_a_disk_filling_up_again_right_after_a_resize_is_not_hidden(aws, sent):
     assert result["action"] == "notified" and "filling up again" in result["reason"] and len(sent) == 1
 
 
+@pytest.mark.parametrize("data,action", [
+    ('{"threshold": 80.0}', "notified"),
+    ('{"threshold": 86}', "notified"),
+    ('{"threshold": 90.0}', "grown-by-another-run"),
+    ("{}", "grown-by-another-run"), ("not json", "grown-by-another-run"), ("[]", "grown-by-another-run"),
+    ('{"threshold": null}', "grown-by-another-run"), (None, "grown-by-another-run"),
+])
+def test_a_small_resize_that_leaves_the_disk_above_its_limit_is_not_hidden(aws, sent, data, action):
+    evt = event()
+    evt["detail"]["state"]["reasonData"] = data
+    expect_instance(aws)
+    expect_command(aws, "acme-pilot-disk-report",
+                   f"{REPORT}size_kb={104 * 2 ** 20}\nused_kb={90 * 2 ** 20}\nused_pct=86%\n", C1)
+    expect_volume(aws, 105, [resizing(after=105, minutes=10)])
+    expect_mods(aws, resizing(after=105, minutes=10))
+    result = dr.remediate(dr.parse_alarm(evt, ["symptom-"]), CFG, NOW)
+    assert result["action"] == action
+    if action == "notified":
+        assert "still, or again, above its alarm limit" in result["reason"] and len(sent) == 1
+    else:
+        assert sent == []
+
+
+SNAPSHOT_LIMITS = ["SnapshotCreationPerVolumeRateExceeded", "ConcurrentSnapshotLimitExceeded"]
+
+
+@pytest.mark.parametrize("code", SNAPSHOT_LIMITS)
+@pytest.mark.parametrize("state", ["modifying", "completed"])
+def test_two_alarms_at_the_same_moment_wait_for_the_first_ones_resize(aws, sent, slack_sent, code, state):
+    expect_up_to_decision(aws)
+    aws["ec2"].add_client_error("create_snapshot", code, "wait")
+    expect_mods(aws)  # the first run has its snapshot, but did not resize yet
+    aws["ec2"].add_client_error("create_snapshot", code, "wait")
+    expect_mods(aws, resizing(state))
+    expect_mods(aws, resizing(state))
+    expect_command(aws, "acme-pilot-disk-report", AFTER, C2)
+    expect_mods(aws, resizing(state))
+    assert dr.remediate(dr.parse_alarm(event(), ["symptom-"]), CFG, NOW, clock())["action"] == "grown-by-another-run"
+    assert sent == [] and slack_sent == []
+
+
+def test_a_snapshot_limit_without_another_resize_is_tried_again(aws, sent):
+    expect_up_to_decision(aws)
+    aws["ec2"].add_client_error("create_snapshot", SNAPSHOT_LIMITS[0], "wait")
+    expect_mods(aws, resizing("failed"))  # an older change that never happened
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", AFTER, C2)
+    aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "completed"}]}, {"SnapshotIds": ["snap-1"]})
+    assert run()["action"] == "grown" and len(sent) == 1
+
+
+def test_a_snapshot_limit_that_stays_is_reported(aws, sent):
+    expect_up_to_decision(aws)
+    for _ in range(3):
+        aws["ec2"].add_client_error("create_snapshot", SNAPSHOT_LIMITS[1], "wait")
+        expect_mods(aws)
+    aws["ec2"].add_client_error("create_snapshot", SNAPSHOT_LIMITS[1], "wait")
+    with pytest.raises(dr.ClientError):
+        run()
+    assert len(sent) == 1 and "automatic fix failed" in sent[0][1]
+
+
 @pytest.mark.parametrize("code", ["IncorrectModificationState", "VolumeModificationRateExceeded"])
 def test_losing_the_race_to_resize_waits_for_the_winner(aws, sent, slack_sent, code):
     expect_up_to_decision(aws)

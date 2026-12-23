@@ -56,6 +56,8 @@ MOUNT_PATH = re.compile(r"^/[A-Za-z0-9_./-]{0,200}$")
 INSTANCE_ID = re.compile(r"^i-[0-9a-f]{8,17}$")
 SUPPORTED_LAYOUTS = {"disk", "part"}
 SUPPORTED_FS = {"ext2", "ext3", "ext4", "xfs"}
+# Another snapshot of this volume was just started, most likely by another run.
+SNAPSHOT_LIMITS = {"SnapshotCreationPerVolumeRateExceeded", "ConcurrentSnapshotLimitExceeded"}
 MAX_GIB_BY_TYPE = {"standard": 1024}
 # Time the Lambda keeps for the final notification, and needs from the resize on.
 RESERVE_SECONDS = 45
@@ -111,6 +113,14 @@ class Clock:
 
 # --- reading the alarm ------------------------------------------------------------------
 
+def threshold_of(state: dict[str, Any]) -> float | None:
+    """The alarm's limit in percent, or None when the event does not say."""
+    try:
+        return float(json.loads(state["reasonData"])["threshold"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def parse_alarm(event: dict[str, Any], prefixes: list[str]) -> dict[str, Any] | None:
     detail = event.get("detail") or {}
     name = detail.get("alarmName", "")
@@ -131,6 +141,7 @@ def parse_alarm(event: dict[str, Any], prefixes: list[str]) -> dict[str, Any] | 
         # Same value the alarm router uses for the Slack thread of this alarm firing.
         "since": (detail.get("state") or {}).get("timestamp") or event.get("time", ""),
         "reason": (detail.get("state") or {}).get("reason", ""),
+        "threshold": threshold_of(detail.get("state") or {}),
         "instance": "", "path": "", "device": "", "fstype": "",
         "problem": "",
     }
@@ -318,20 +329,37 @@ def modifications_of(volume_id: str) -> list[dict[str, Any]]:
 
 # --- growing --------------------------------------------------------------------------------
 
+def start_snapshot(volume_id: str, target: int, **request: Any) -> str:
+    """The new snapshot's id. AWS allows one per volume at a time (or per 15 seconds), so when two
+    alarms fire together the second run is refused: Busy once the first one's resize shows."""
+    for attempt in range(4):
+        try:
+            return client("ec2").create_snapshot(VolumeId=volume_id, **request)["SnapshotId"]
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] not in SNAPSHOT_LIMITS or attempt == 3:
+                raise
+            time.sleep(20)
+            # The size, not "in progress": a small volume may be done by now.
+            if any(int(m.get("TargetSize") or 0) >= target and m.get("ModificationState") != "failed"
+                   for m in modifications_of(volume_id)):
+                raise Busy from exc
+    raise AssertionError("not reached")
+
+
 def grow(alarm: dict[str, Any], volume: dict[str, Any], target: int, report: dict[str, str],
          cfg: dict[str, Any], clock: Clock, progress: dict[str, Any]) -> dict[str, str]:
     """Snapshot, resize, grow the file system. Records each step in `progress`."""
     ec2 = client("ec2")
     vid = volume["VolumeId"]
-    snapshot = ec2.create_snapshot(
-        VolumeId=vid,
+    snapshot = start_snapshot(
+        vid, target,
         Description=f"Before automatic resize {volume['Size']}->{target} GiB ({alarm['name']})"[:255],
         TagSpecifications=[{"ResourceType": "snapshot", "Tags": [
             {"Key": "Name", "Value": f"{vid} before resize"},
             {"Key": "devops-agent-remediation", "Value": cfg["project"] or "disk"},
             {"Key": "devops-agent-alarm", "Value": alarm["name"][:255]},
         ]}],
-    )["SnapshotId"]
+    )
     progress["snapshot"] = snapshot
 
     # A snapshot is a point-in-time copy from the moment it starts; it finishes in the background.
@@ -389,6 +417,13 @@ def grow_file_system(alarm: dict[str, Any], report: dict[str, str], cfg: dict[st
     return after
 
 
+def above_limit(alarm: dict[str, Any], report: dict[str, str]) -> bool:
+    try:
+        return alarm["threshold"] is not None and float(report["used_pct"].rstrip("%")) >= alarm["threshold"]
+    except (KeyError, ValueError):
+        return False
+
+
 def wait_for_other_run(alarm: dict[str, Any], volume_id: str, report: dict[str, str], cfg: dict[str, Any],
                        clock: Clock) -> int:
     """The new size, once the server uses it; the other run tells the owner. Only looks, because the
@@ -400,6 +435,10 @@ def wait_for_other_run(alarm: dict[str, Any], volume_id: str, report: dict[str, 
             if int(report.get("used_kb") or 0) * 1024 > before * GIB:  # more data than the old disk could hold
                 raise Stop("the disk was made bigger a few minutes ago and is filling up again. AWS allows no new "
                            "change until it is done with the last one",
+                           ["Free up space on the server (old logs, caches, temporary files) and check what fills the disk."])
+            if above_limit(alarm, report):
+                raise Stop("the disk was made bigger a few minutes ago but is still, or again, above its alarm limit. "
+                           "AWS allows no new change until it is done with the last one",
                            ["Free up space on the server (old logs, caches, temporary files) and check what fills the disk."])
             return target
         if clock.left() < 60:

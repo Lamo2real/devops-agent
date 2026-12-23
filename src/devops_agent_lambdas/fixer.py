@@ -42,6 +42,10 @@ ENDED = {
     "Investigation Cancelled": "CANCELED",
 }
 DAY = 24 * 3600
+# How long a fix may take before the owner hears that it is stuck: to go live by itself, and
+# to clear the alarm once merged.
+AUTO_MERGE_SECONDS = 2 * 3600
+MERGED_SECONDS = 3 * 3600
 TERMINAL = {"COMPLETED", "FAILED", "TIMED_OUT", "CANCELED", "SKIPPED"}
 VERDICTS = {"FIX", "NO_CODE_FIX", "NEEDS_HUMAN"}
 
@@ -478,7 +482,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
     try:
         if status != "COMPLETED":
             raise NoFix(f"the agent could not finish looking into it (the investigation ended as {status.lower()}).",
-                        [f"Look at the alarm: {alarm_url}", "Open the investigation in the AWS DevOps Agent web app."])
+                        [f"Look at the alarm: {alarm_url}", "Open the investigation in the AWS Ops Agent web app."])
         now = int(now if now is not None else time.time())
         pointer = incidents.alarm_state(incident["alarmArn"])
         full_repo = f"{cfg['owner']}/{incident['repo']}"
@@ -502,7 +506,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
         summary = summary_of(incident["agentSpaceId"], incident["executionId"], record_id) if incident.get("executionId") else ""
         if not summary:
             raise NoFix("the agent finished but wrote no findings we can use.",
-                        ["Open the investigation in the AWS DevOps Agent web app."])
+                        ["Open the investigation in the AWS Ops Agent web app."])
 
         stage = "read"
         branch, base_sha = repo.default_branch()
@@ -514,14 +518,14 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
         except ValueError:
             if time.monotonic() - started > 240:  # no time left in this run to ask again
                 raise NoFix("the agent did not describe a change we could use.",
-                            ["Open the investigation in the AWS DevOps Agent web app."]) from None
+                            ["Open the investigation in the AWS Ops Agent web app."]) from None
             answer, chat = ask(incident["agentSpaceId"], "That was not one JSON object in a ```json block. "
                                "Answer again with only that block, in the format I gave.", chat)
             try:
                 proposal = parse(answer)
             except ValueError:
                 raise NoFix("the agent did not describe a change we could use.",
-                            ["Open the investigation in the AWS DevOps Agent web app."]) from None
+                            ["Open the investigation in the AWS Ops Agent web app."]) from None
 
         reason = str(proposal.get("reason") or "").strip()[:600]
         if proposal["verdict"] != "FIX":
@@ -551,8 +555,6 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
         merging = cfg["auto_merge"] and repo.auto_merge(pull)
         incidents.update(task, {"state": incidents.PR_OPEN, "prUrl": pull["html_url"], "prNumber": int(pull["number"]),
                                 "autoMerge": merging, "reason": reason})
-        incidents.set_alarm_state(incident["alarmArn"], {"openTask": task, "openPrUrl": pull["html_url"],
-                                                         "openPrNumber": int(pull["number"]), "fixTimes": tried + [now]})
         what = [f"*What was wrong:* {slack_text(reason)}",
                 f"*What we changed:* {slack_text('; '.join(proposal.get('_changes', [])))} "
                 f"<{pull['html_url']}|See the change>"]
@@ -565,6 +567,9 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
                 "Check it makes sense, then press Merge. Your pipeline puts it live.",
                 "We post here when the alarm is back to normal.",
             ])
+        # Last: when this fails, the owner knows about the fix already.
+        incidents.set_alarm_state(incident["alarmArn"], {"openTask": task, "openPrUrl": pull["html_url"],
+                                                         "openPrNumber": int(pull["number"]), "fixTimes": tried + [now]})
         LOG.info(json.dumps({"msg": "fix proposed", "task": task, "pr": pull["html_url"], "autoMerge": merging}))
         return {"status": "pr", "pr": pull["html_url"]}
     except NoFix as exc:
@@ -659,32 +664,60 @@ def closed(incident: dict[str, Any], arn: str) -> None:
         ["Fix it by hand, or reopen and merge the fix if it was closed by mistake."])
 
 
-def alarm_is_ok(incident: dict[str, Any]) -> bool:
+def not_live(incident: dict[str, Any]) -> None:
+    """Auto-merge is on, but a check failed or a review is missing. Said once."""
+    incidents.update(incident["sk"], {"stuckToldAt": int(time.time())})
+    tell(incident, slack.NEEDS_YOU, "the fix has not gone live by itself.", [
+        f"*What was wrong:* {slack_text(incident.get('reason') or incident['alarmName'])}"],
+        [f"Look at its checks and merge it: {incident['prUrl']}"])
+
+
+def still_on(incident: dict[str, Any]) -> None:
+    """Merged hours ago, but the alarm never went back to normal. Said once."""
+    incidents.update(incident["sk"], {"stillOnToldAt": int(time.time())})
+    tell(incident, slack.NEEDS_YOU, "the fix is merged, but the alarm is still on.", [
+        f"*What was wrong:* {slack_text(incident.get('reason') or incident['alarmName'])}",
+        f"*What we did:* changed the code. <{incident['prUrl']}|See the change>"],
+        ["Check that your pipeline finished putting it live.",
+         f"If it did, look at the alarm: {console_url(incident.get('region', ''), incident['alarmName'])}"])
+
+
+def alarm_value(incident: dict[str, Any]) -> str:
+    """OK, ALARM or INSUFFICIENT_DATA; "" when the alarm is gone or cannot be read."""
     try:
         alarms = client("cloudwatch").describe_alarms(AlarmNames=[incident["alarmName"]])
     except (ClientError, BotoCoreError):
         LOG.warning("could not read alarm %s", incident["alarmName"], exc_info=True)
-        return False
+        return ""
     found = alarms.get("MetricAlarms", []) + alarms.get("CompositeAlarms", [])
-    return bool(found) and found[0].get("StateValue") == "OK"
+    return found[0].get("StateValue", "") if found else ""
 
 
-def follow_up(incident: dict[str, Any]) -> None:
+def follow_up(incident: dict[str, Any], now: float | None = None) -> None:
     """A fix waiting on GitHub: merged (and the alarm OK?), closed, or still open."""
     if not incident.get("prNumber"):
         return
+    now = int(now if now is not None else time.time())
     full_repo = f"{settings()['owner']}/{incident['repo']}"
     pull = github_app.Repo.connect(full_repo, secret()).pull(int(incident["prNumber"]))
     arn = incident["alarmArn"]
     if pull.get("merged"):
-        if alarm_is_ok(incident):
+        value = alarm_value(incident)
+        if value == "OK":
             fixed(incident, arn)
         elif incident["state"] == incidents.PR_OPEN:
             # Merged; "Fixed" comes when the alarm is back to normal. A new firing may be fixed again.
-            incidents.update(incident["sk"], {"state": incidents.MERGED})
+            incidents.update(incident["sk"], {"state": incidents.MERGED, "mergedAt": now})
             release(incident, arn, {"openPrUrl": "", "openPrNumber": 0})
+        elif value == "ALARM" and not incident.get("stillOnToldAt"):
+            # Merged before mergedAt was kept: the last update was the merge.
+            if int(incident.get("mergedAt") or incident.get("updatedAt") or now) < now - MERGED_SECONDS:
+                still_on(incident)
     elif pull.get("state") == "closed":
         closed(incident, arn)
+    elif incident.get("autoMerge") and not incident.get("stuckToldAt"):
+        if int(incident.get("updatedAt") or now) < now - AUTO_MERGE_SECONDS:
+            not_live(incident)
 
 
 def sweep(now: float | None = None) -> dict[str, Any]:
@@ -693,7 +726,7 @@ def sweep(now: float | None = None) -> dict[str, Any]:
     done, failed = 0, 0
     for incident in incidents.open_ones(incidents.PR_OPEN) + incidents.open_ones(incidents.MERGED):
         try:
-            follow_up(incident)
+            follow_up(incident, now)
         except Exception:  # noqa: BLE001 - one incident must not stop the others
             LOG.warning("could not follow up %s", incident["sk"], exc_info=True)
             failed += 1
@@ -712,7 +745,7 @@ def give_up(incident: dict[str, Any], reason: str, headline: str) -> None:
     incidents.update(incident["sk"], {"state": incidents.NEEDS_YOU, "reason": reason})
     tell(incident, slack.NEEDS_YOU, headline, [
         f"*Alarm:* <{console_url(incident.get('region', ''), incident['alarmName'])}|{incident['alarmName']}>"],
-        ["Open the investigation in the AWS DevOps Agent web app and decide what to do."])
+        ["Open the investigation in the AWS Ops Agent web app and decide what to do."])
 
 
 def linked(incident: dict[str, Any], primary: dict[str, Any]) -> None:
