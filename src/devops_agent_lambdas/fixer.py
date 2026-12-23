@@ -993,12 +993,13 @@ def closed(incident: dict[str, Any], now: int) -> str:
     cid, attempt, task = incident["caseId"], incident["attempt"], incident["sk"]
     case = cases.get(cid) or {}
     ours = case.get("state") if case.get("attempt") == attempt else ""
+    newer = case.get("attempt", 0) > attempt  # its fix must wait for this one when people open this one again
     if not incident.get("closedAt") or ours == cases.PR_OPEN:
         cases.hand_over(cid, "fix-closed", attempt=attempt, now=now, late=True,
                         todo=["Fix it by hand, or reopen and merge the fix if it was closed by mistake."])
         incidents.update(task, {"closedAt": now, "autoMerge": False, "reason": cases.REASONS["fix-closed"]}, now)
         release(incident)
-    elif ours != cases.HANDED_OVER or incident["closedAt"] <= now - CLOSED_FOR:
+    elif not (newer or ours == cases.HANDED_OVER) or incident["closedAt"] <= now - CLOSED_FOR:
         incidents.update(task, {"state": incidents.NEEDS_YOU}, now)
     return "closed"
 

@@ -47,6 +47,7 @@ LOOKUP_TRIES = 3
 SAY_DELAYS = [m * MINUTE for m in (1, 1, 2, 5, 10, 15, 30)]
 SAY_TRIES = 8
 MAX_WAIT = 60 * MINUTE                          # whatever the other side asks for
+STORE_PAUSES = (1, 2, 4)                        # seconds between the tries to store that a message was sent
 ENOUGH_TIME = 60_000                            # milliseconds a job needs to be worth starting
 # AWS says no and will say it again: a person gets the case at once.
 REFUSED = {"AccessDeniedException", "ResourceNotFoundException", "ValidationException", "InvalidParameterException",
@@ -138,7 +139,7 @@ def say(job: dict[str, Any]) -> bool:
         LOG.error("could not send %s: %s", job["sk"], type(exc).__name__)
         error, wait = f"an unexpected error ({type(exc).__name__})", 0
     else:
-        cases.sent(job) if wanted else cases.finish_job(job)
+        _store(cases.sent if wanted else cases.finish_job, job)
         return True
     if job["attempts"] >= SAY_TRIES:
         return not cases.gave_up(job, error)
@@ -146,6 +147,18 @@ def say(job: dict[str, Any]) -> bool:
         cases.fall_back(job)
     cases.retry_job(job, error, max(wait, SAY_DELAYS[job["attempts"] - 1]))
     return True
+
+
+def _store(step: Any, job: dict[str, Any]) -> None:
+    """The message is out. While that is not stored it is sent again later, so a table that fails now and then is asked a few times."""
+    for pause in STORE_PAUSES:
+        try:
+            step(job)
+            return
+        except Exception:  # noqa: BLE001 - the last try below raises
+            LOG.warning("could not store that %s was sent; trying again", job["sk"], exc_info=True)
+            time.sleep(pause)
+    step(job)
 
 
 def follow(job: dict[str, Any]) -> bool:
@@ -307,7 +320,7 @@ def _under_way(cid: str, attempt: int, task: dict[str, Any]) -> None:
     fixes = case["agentId"] and case["repo"] and cases.effective_policy(
         projects.repo_item(case["repo"]), os.environ.get("CODE_FIXES_ENABLED") == "true", False, case["source"]) != "look"
     note = notify.note(
-        "working", notify.WORKING, f"{_subject(case)}.", happened=_happened(case),
+        "working", notify.WORKING, f"The agent looks at the {_name(case)} now." if case["attempt"] > 1 else f"{_subject(case)}.", happened=_happened(case),
         did=f"{case['agentName']} is finding out why.", todo=case["todo"],
         waiting="When the cause is known, you get a fix to check or are told what to do." if fixes
         else "When the cause is known, you are told what it is and what to do.")

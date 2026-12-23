@@ -327,7 +327,7 @@ def decide(req: Request) -> dict[str, Any]:
         raise refuse(400, "give one of repo, ignore and undo")
     if repo and not req.deps["store"].get("REPO", repo):
         raise refuse(400, f"{repo} is not a project in the crew room. Add it first.")
-    ignored = choice[2] and bool((cases.route_of(arn).get("decision") or {}).get("ignore"))
+    ignored = not choice[1] and bool((cases.route_of(arn).get("decision") or {}).get("ignore"))
     cases.decide(arn, req.user, repo=repo, ignore=choice[1], undo=choice[2], name=name)
     if ignored:
         _ours_again(req, arn)
@@ -336,7 +336,7 @@ def decide(req: Request) -> dict[str, Any]:
 
 
 def _ours_again(req: Request, arn: str) -> None:
-    """'Not ours' was taken back. CloudWatch sends no event while a state stays the same, so we ask once:
+    """'Not ours' was taken back, or a project was chosen instead. CloudWatch sends no event while a state stays the same, so we ask once:
     an alarm that is on and has no live case gets one now, and a case that waited only for the alarm to be
     OK is closed when it is."""
     try:

@@ -645,6 +645,42 @@ def test_an_unexpected_error_never_shows_its_text(world, caplog):
     assert "ValueError" in job["lastError"] and "secret" not in job["lastError"] + caplog.text + str(cases.get(cid)["timeline"])
 
 
+@pytest.mark.parametrize("fails,times", [(3, 1), (4, 2)])
+def test_a_sent_message_is_stored_when_the_table_fails_a_few_times(world, monkeypatch, fails, times):
+    told(world)
+    real, left, waited = cases.sent, [None] * fails, []
+
+    def flaky(job):
+        if left:
+            left.pop()
+            raise ClientError({"Error": {"Code": "InternalServerError", "Message": "no"}}, "TransactWriteItems")
+        return real(job)
+    monkeypatch.setattr(cases, "sent", flaky)
+    monkeypatch.setattr(desk.time, "sleep", waited.append)
+    (sk,) = [j["sk"] for j in world.db.jobs("say") if j["target"] == "slack"]
+    if times == 1:
+        assert desk.handler({"jobs": [sk]}) == {"ran": 1, "failed": 0}
+    else:  # it stays in the list, and the run says so
+        with pytest.raises(desk.DeskFailed):
+            desk.handler({"jobs": [sk]})
+    assert world.keys("slack") == ["hand-over"] and waited == [1, 2, 4]
+    assert bool([j for j in world.db.jobs("say") if j["sk"] == sk]) == (times == 2)
+
+
+@pytest.mark.parametrize("make,first,again", [
+    (fire, "The alarm orders-5xx went off.", "The agent looks at the alarm orders-5xx now."),
+    (ticket, "The ticket INC0010001 came in.", "The agent looks at the ticket INC0010001 now."),
+])
+def test_a_second_look_does_not_say_that_it_just_came_in(world, make, first, again):
+    cid = make(world)
+    world.minutes(2)
+    cases.hand_over(cid, "no-findings")
+    cases.restart(cid, "op")
+    world.minutes(2)
+    assert [note["headline"].replace(ARN.split(":", 6)[6], "orders-5xx") for where, key, note in world.sent
+            if (where, key) == ("slack-default", "working")] == [first, again]
+
+
 def test_nobody_reached_is_red_and_fails_the_run(world):
     world.db.items.pop(("SETTING", "notify"))
     cid = fire(world)
@@ -678,6 +714,25 @@ def test_messages_of_a_case_go_out_in_order_and_a_late_working_note_is_dropped(w
     world.sent.clear()
     world.minutes(3)
     assert world.keys("slack") == ["hand-over"]
+
+
+@pytest.mark.parametrize("meanwhile", ["taken", "closed", "handed over again", "nothing"])
+def test_a_reminder_that_could_not_be_sent_is_dropped_when_it_is_no_longer_true(world, meanwhile):
+    cid = told(world)
+    world.minutes(1)
+    cases.say(cid, notify.note("reminder", notify.NEEDS_YOU, "Nobody has taken this yet."))
+    world.send_fails["slack"] = notify.NotDelivered("down")
+    world.minutes(1)
+    if meanwhile == "taken":
+        cases.take(cid, "a person")
+    elif meanwhile == "closed":
+        cases.done(cid, "a person")
+    elif meanwhile == "handed over again":
+        cases.move(cid, ("HANDED_OVER",), "PR_OPEN")
+        cases.hand_over(cid, "fix-closed", late=True)
+    world.send_fails.clear()
+    world.minutes(3)
+    assert ("reminder" in world.keys("slack")) == (meanwhile == "nothing") and not world.db.jobs("say")
 
 
 def test_a_message_about_no_case_is_sent(world):

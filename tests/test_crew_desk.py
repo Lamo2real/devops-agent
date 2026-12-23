@@ -369,11 +369,11 @@ def test_an_ignored_alarm_that_is_taken_back_needs_a_project_again(full):
     assert "legacy-ftp-cpu" not in {a["name"] for a in body["ignored"]}
 
 
-def ignore_and_undo(d, name, state, between=lambda: None):
+def ignore_and_undo(d, name, state, between=lambda: None, then=None):
     d["read_alarms"] = lambda arns: [{**alarm(name, now() - 600), "state": state}] if arns == [arn_of(name)] else []
     assert call("POST", "/api/alarms/decide", {"arn": arn_of(name), "ignore": True})[0] == 200
     between()
-    assert call("POST", "/api/alarms/decide", {"arn": arn_of(name), "undo": True})[0] == 200
+    assert call("POST", "/api/alarms/decide", {"arn": arn_of(name), **(then or {"undo": True})})[0] == 200
 
 
 @pytest.mark.parametrize("state,ends", [("ALARM", "HANDED_OVER"), ("OK", "SETTLED"), ("INSUFFICIENT_DATA", "HANDED_OVER")])
@@ -393,6 +393,13 @@ def test_an_alarm_that_went_off_while_it_was_ignored_gets_a_case_with_undo(d, st
     found = cases.page()[0]
     assert [c["state"] for c in found] == ["NEW"] * made
     assert cases.open_alarm(went_off, 60)[1] == "repeat" if made else True  # AWS sends the old event once more
+
+
+def test_an_alarm_that_went_off_while_it_was_ignored_gets_a_case_with_a_project(d):
+    call("POST", "/api/repos", {"name": "orders-service"})
+    went_off = alarm("legacy-ftp-cpu", now() - 600)
+    ignore_and_undo(d, "legacy-ftp-cpu", "ALARM", lambda: cases.ignore_alarm(went_off, "operator-ignore"), {"repo": "orders-service"})
+    assert [c["state"] for c in cases.page()[0]] == ["NEW"]
 
 
 def test_undo_works_when_aws_does_not_answer(d):

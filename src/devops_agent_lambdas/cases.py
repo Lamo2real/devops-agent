@@ -320,9 +320,10 @@ def _queue(case: dict[str, Any], note: dict[str, Any] | None, now: int, to: Iter
 
 
 def _forget(case: dict[str, Any], keys: Iterable[str]) -> None:
-    """These messages may be sent again in this attempt."""
+    """These messages may be sent again in this attempt, and fall back to the default channels again."""
+    gone = {f"{case['attempt']}:{key}{end}" for key in keys for end in ("", "#default")}
     for field in ("said", "reached"):
-        case[field] = set(case.get(field) or ()) - {f"{case['attempt']}:{key}" for key in keys}
+        case[field] = set(case.get(field) or ()) - gone
 
 
 def _story(case: dict[str, Any], followed: dict[str, Any] | None = None) -> str:
@@ -1408,9 +1409,12 @@ def waits_for(job: dict[str, Any], case: dict[str, Any] | None) -> bool:
 
 
 def outdated(job: dict[str, Any], case: dict[str, Any] | None) -> bool:
-    """A 'we're on it' for a case that has moved on since: finish_job(job) without sending."""
-    return bool(case) and job["note"]["kind"] == notify.WORKING and (
-        case["attempt"] != job["attempt"] or case["state"] != job["state"])
+    """A 'we're on it' for a case that has moved on since, or a 'nobody has taken this yet' that somebody
+    took or that was handed over anew since: finish_job(job) without sending."""
+    if not case or not (job["note"]["kind"] == notify.WORKING or job["key"] == "reminder"):
+        return False
+    return case["attempt"] != job["attempt"] or case["state"] != job["state"] or (
+        job["key"] == "reminder" and bool(case.get("takenBy") or case["stateAt"] > job["createdAt"]))
 
 
 def sent(job: dict[str, Any], now: float | None = None) -> bool:

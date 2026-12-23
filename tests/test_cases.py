@@ -1605,6 +1605,16 @@ def test_a_message_that_fell_back_is_not_told_there_again_after_a_restart(db):  
     assert not cases.fall_back(job, now=NOW + 120)  # its own channel is still broken: "no agent is looking at it" is old by now
 
 
+def test_the_reminder_of_a_new_hand_over_falls_back_too(db):  # noqa: F811
+    cid = opened("INVESTIGATING")
+    job = {**cases._job(cases.get(cid), "say", "reminder", "slack", NOW, note=note("reminder", notify.NEEDS_YOU))["put"], "attempts": 3}
+    cases.hand_over(cid, "fix-closed", now=NOW)
+    assert cases.fall_back(job, now=NOW) and not cases.fall_back(job, now=NOW)
+    cases.move(cid, ("HANDED_OVER",), "PR_OPEN", now=NOW + 60)  # people opened the fix again
+    cases.hand_over(cid, "fix-closed", now=NOW + 120, late=True)
+    assert cases.fall_back(job, now=NOW + 180)
+
+
 def test_nothing_per_alarm_or_page_reads_the_whole_history(db):  # noqa: F811
     for i in range(1500):  # 90 days of cases that are over
         cases._commit([{"put": {**cases._new_case("ticket" if i % 2 else "alarm", f"20261{i // 1000:03}T{i:06}Z-a-{i:012x}", "old", NOW), "state": "FIXED"}}])

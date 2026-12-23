@@ -672,6 +672,28 @@ def test_a_fix_that_was_closed_reopened_and_merged_ends_fixed(world, seen_open):
     assert world.heard()[-1] == ":white_check_mark: Fixed" and not world.read("The cause is still there")
 
 
+def test_a_fix_opened_again_after_investigate_again_gets_no_second_fix_next_to_it(world):
+    fix_is_ready(world)
+    world.github.closed = True
+    world.now += MINUTE
+    world.sweep()
+    assert cases.restart(world.case()["sk"], PERSON) == "restarted"
+    world.minutes()
+    world.sweep()  # still closed, and the case is on its second investigation
+    world.github.closed = False
+    world.now += 15 * MINUTE
+    world.sweep()
+    world.ends(2)
+    assert len(world.github.pulls) == 1 and world.case()["state"] == "PR_OPEN" and world.case()["links"]["pr"].endswith("/pull/7")
+    world.minutes()
+    assert world.read("A fix for this is already waiting to be merged.")
+    world.merge()
+    world.now += 5 * MINUTE
+    world.sweep()
+    world.ok()
+    assert cases.shown(world.case()) == "Fixed"
+
+
 # --- a Lambda that dies ------------------------------------------------------------------------------
 
 def alarm_journey(world, rerun):
