@@ -348,7 +348,8 @@ give it in GiB, Slack in GB.
 ## Crew room (web app)
 
 An optional app, hosted in the same AWS account, where people manage a team of agents
-in plain words: add an agent, choose what it can do, drag it onto a project, press
+in plain words: add an agent, choose what it can do, drag it onto a project (on a
+touch screen: tap it, then *Send here*), press
 Start, and chat with it. (In AWS terms each agent is its own Agent Space, a project is a GitHub
 repository, "what it can do" is a set of playbooks (skills), and Start is a deploy.) Turn it on with
 `CREW_ENABLED=true` and list the people in `CREW_ADMIN_EMAILS`; the deploy output

@@ -603,7 +603,7 @@ function renderMap() {
         agentSprite({ size: 44, ...moodOf(agent), motion: pending ? "walk" : `${moodOf(agent).motion} roam`, seed: agent.id }),
         h("span", { class: "nametag" }, agent.name)));
     }
-    const reviewed = agents.some((a) => a.deployedRepos.includes(repo.name) && a.codeReview);
+    const reviewed = repo.private && agents.some((a) => a.deployedRepos.includes(repo.name) && a.codeReview);
     const actions = rules.actionsLine(state.board, repo.name);
     const holder = holderOf(repo.name);
     const working = agents.some((a) => isDeploying(a) && (a.deployedRepos.includes(repo.name) || wantsOf(a).includes(repo.name)));
@@ -724,7 +724,7 @@ function renderLoadout(agent, draft) {
       h("label", { class: "switch" },
         h("input", { type: "checkbox", checked: draft.codeReview, onchange: (e) => { draft.codeReview = e.target.checked; refreshFoot(); } }),
         h("span", null, h("strong", null, "Check every change"), h("br"),
-          h("span", { class: "hint" }, "Looks over each change to your code and says whether it looks safe, risky or needs a closer look.")))),
+          h("span", { class: "hint" }, "Looks over each change to your code and says whether it looks safe, risky or needs a closer look. AWS does this by itself on private projects only; on a public one, ask in Chat.")))),
     h("section", { class: "section" },
       h("label", { class: "field" },
         h("h3", null, "Special instructions"),
