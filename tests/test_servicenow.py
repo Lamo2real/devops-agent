@@ -982,3 +982,21 @@ def test_the_fake_does_what_an_instance_does(snow, clock):
     with pytest.raises(outbound.Unreachable):
         snow.request("GET", "https://other.service-now.com/api/now/table/incident")
     assert snow.request("GET", "https://example.service-now.com/api/now/table/incident").status == 401
+
+
+def test_the_check_gives_no_tick_to_a_ticket_that_never_becomes_a_case(snow, db):  # noqa: F811
+    closed = snow.add_ticket(snow.group, "Over", state="7")
+    found = servicenow.check(closed)[-1]
+    assert not found["ok"] and "closed already" in found["plain"]
+    ticket = snow.add_ticket(snow.group, "Slow")
+    db.items[("SETTING", "servicenow")]["groups"] = [{"sysId": "f" * 32, "name": "Others", "since": 0}]
+    found = servicenow.check(ticket)[-1]
+    assert not found["ok"] and "not one of the chosen groups" in found["plain"]
+
+
+def test_a_sign_in_refused_with_403_is_not_a_tick(snow, db, monkeypatch):  # noqa: F811
+    answer = snow.request
+    monkeypatch.setattr(snow, "request", lambda method, url, *a: servicenow.outbound.Reply(403, {}, b"{}")
+                        if url.endswith("/oauth_token.do") else answer(method, url, *a))
+    first = servicenow.check()[0]
+    assert (first["step"], first["ok"]) == ("sign-in", False) and "refused our sign-in" in first["plain"]
