@@ -172,20 +172,32 @@ resource "aws_cloudwatch_event_rule" "fixer_sweep" {
   schedule_expression = "rate(15 minutes)"
 }
 
+# "Pause the agent" and a project's own choice are only stored. This takes auto-merge back from
+# open fixes within a minute, and does nothing when there is none to stop.
+resource "aws_cloudwatch_event_rule" "fixer_switches" {
+  count               = local.crew_count
+  name                = "${local.name_prefix}-fix-switches"
+  state               = "ENABLED"
+  description         = "Every minute: no fix goes live by itself after a pause, or when its project no longer allows it"
+  schedule_expression = "rate(1 minute)"
+}
+
 locals {
   fixer_rules = {
     for key, rule in {
       investigations = aws_cloudwatch_event_rule.fixer_investigations
       alarm_ok       = aws_cloudwatch_event_rule.fixer_alarm_ok
       sweep          = aws_cloudwatch_event_rule.fixer_sweep
+      switches       = aws_cloudwatch_event_rule.fixer_switches
     } : key => { name = one(rule[*].name), arn = one(rule[*].arn) }
   }
 }
 
 resource "aws_cloudwatch_event_target" "fixer" {
-  for_each = var.crew_enabled ? toset(["investigations", "alarm_ok", "sweep"]) : toset([])
+  for_each = var.crew_enabled ? toset(["investigations", "alarm_ok", "sweep", "switches"]) : toset([])
   rule     = local.fixer_rules[each.key].name
   arn      = aws_lambda_function.fixer[0].arn
+  input    = each.key == "switches" ? jsonencode({ check = "switches" }) : null
   retry_policy {
     maximum_retry_attempts       = 8
     maximum_event_age_in_seconds = 3600
@@ -196,7 +208,7 @@ resource "aws_cloudwatch_event_target" "fixer" {
 }
 
 resource "aws_lambda_permission" "fixer" {
-  for_each      = var.crew_enabled ? toset(["investigations", "alarm_ok", "sweep"]) : toset([])
+  for_each      = var.crew_enabled ? toset(["investigations", "alarm_ok", "sweep", "switches"]) : toset([])
   statement_id  = "AllowEventBridge-${each.key}"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.fixer[0].function_name

@@ -260,8 +260,9 @@ def _start(job: dict[str, Any], case: dict[str, Any]) -> None:
         parent = cases.storm_parent(case, decision.repo)
         if parent and cases.join(cid, parent, "storm"):
             return None
-    if not cases.reserve(cid, int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20)):
-        return _give(case, "daily-limit")
+    limit = int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20)
+    if not cases.reserve(cid, limit):
+        return _give(case, "ticket-limit" if not alarm and cases.tickets_full(limit) else "daily-limit")
 
     # Stored before the task is made: a run after a crash looks for the task in this Agent Space.
     # Without an agent of its own the project stays on the case, for its channel. The main agent has no id,
@@ -468,6 +469,7 @@ def _no_agent(case: dict[str, Any]) -> str:
 TODO = {
     "paused": "Look at it yourself, or end the pause in the crew room and press Investigate again.",
     "daily-limit": "Look at it yourself, or press Investigate again tomorrow. An admin can change MAX_INVESTIGATIONS_PER_DAY.",
+    "ticket-limit": "Look at it yourself, or press Investigate again tomorrow. An admin can change MAX_INVESTIGATIONS_PER_DAY.",
     "could-not-start": "Look at it yourself, or press Investigate again in the crew room.",
 }
 

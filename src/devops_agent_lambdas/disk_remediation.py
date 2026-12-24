@@ -561,6 +561,22 @@ def open_case(event: dict[str, Any]) -> str:
         return ""
 
 
+def ignored(alarm: dict[str, Any]) -> bool:
+    """Did a person say Not ours, or has the alarm the ignore tag? Then its disk is left alone too. A project a
+    person chose wins over the tag, as in the alarm router. When this cannot be read, the disk comes first."""
+    if not crew_on() or not alarm.get("arn"):
+        return False
+    try:
+        use_quick_table()
+        decision = cases.route_of(alarm["arn"]).get("decision") or {}
+        if decision:
+            return bool(decision.get("ignore"))
+        return str(alarms.tags(alarm, [projects.IGNORE_TAG]).get(projects.IGNORE_TAG) or "").strip().lower() == "true"
+    except Exception:  # noqa: BLE001 - see above
+        LOG.error("could not read whether %s is ignored; going on", alarm["name"], exc_info=True)
+        return False
+
+
 STILL_FULL = "Free up space on the server (old logs, caches, temporary files): the disk is still above its alarm limit."
 
 
@@ -571,7 +587,8 @@ def tell_case(alarm: dict[str, Any], result: str, headline: str, *, happened: st
     quiet: another run says it. person: somebody must act, also when it was grown. Never raises."""
     if not alarm.get("caseId"):
         return
-    disk = {"result": result, "text": notes.clip(" ".join(t for t in (did, why) if t), 1200), "size": int(size), "at": int(time.time())}
+    disk = {"result": result, "text": notes.clip(" ".join(t for t in (did, why) if t), 1200), "size": int(size), "at": int(time.time()),
+            "todo": [notes.clip(t, 350) for t in todo or []]}  # the end of the investigation repeats them (fixer.end)
     try:
         before = (cases.get(alarm["caseId"]) or {}).get("disk") or {}
         # Of a bigger disk only the size is news: the same run tried again says the rest in other words.
@@ -647,6 +664,13 @@ def check_allowed(repo: str) -> None:
         raise Stop("this project is set to look and tell only, so the agent changed nothing",
                    ["Free up space on the server (old logs, caches, temporary files), or make the disk bigger.",
                     "To let the agent make disks bigger, choose another setting than Look and tell only for this project in the crew room."])
+
+
+def plain(exc: Exception) -> str:
+    """Why it stopped, for the case. What AWS wrote is in the e-mail to the owner and in the log."""
+    if isinstance(exc, ClientError):
+        return f"AWS refused a step ({exc.response['Error']['Code']}). The log of the disk fix says which one."
+    return "AWS did not answer." if isinstance(exc, BotoCoreError) else str(exc)
 
 
 def notify(cfg: dict[str, Any], owner: str, subject: str, lines: list[str]) -> None:
@@ -867,7 +891,7 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
             tell_case(alarm, "not-grown", f"The disk on server {alarm['instance']} was made bigger, but the last step failed.",
                       happened=f"The disk at {alarm['path']} was almost full.",
                       did=f"We made the disk {size} GB (backup copy {progress.get('snapshot', '?')} first).",
-                      why=f"The server does not use the new space yet. {reason}",
+                      why=f"The server does not use the new space yet. {plain(exc)}",
                       todo=["Finish on the server: " + ", then ".join(f"`{c}`" for c in finish_commands(alarm, report)),
                             size_in_code(f"{size} GB")])
             notify(cfg, owner, f"Disk on {where} resized, file system not grown: action needed", [
@@ -897,7 +921,7 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
                           f"(optional cap: {TAG_MAX_GIB}=<GiB>)."]
             tell_case(alarm, "not-grown", f"The disk on server {alarm['instance'] or '?'} is almost full and we could not make it bigger.",
                       happened=f"The disk at {alarm['path'] or '?'} is {report.get('used_pct') or 'almost'} full.",
-                      why=f"We could not make it bigger: {reason}",
+                      why=f"We could not make it bigger: {plain(exc)}",
                       todo=[*(todo or ["Free up space on the server (old logs, caches, temporary files), or make the disk bigger."]), *advice])
             notify(cfg, owner, f"Disk almost full on {where}: " + ("automatic fix failed" if failed else "action needed"), [
                 "A disk is running out of space and the agent did not grow it automatically. " + snap, "",
@@ -920,6 +944,9 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
         return {"action": "ignored"}
     LOG.info("disk alarm %s", json.dumps(alarm))
     alarm.update(event=event, tags=alarms.event_tags(event["detail"]))
+    if ignored(alarm):
+        LOG.info("%s is ignored, so its disk is left alone", alarm["name"])
+        return {"action": "ignored"}
     alarm["caseId"] = open_case(event)
     clock = Clock(context.get_remaining_time_in_millis if context else None)
     return remediate(alarm, cfg, datetime.now(timezone.utc), clock)
