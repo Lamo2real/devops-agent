@@ -379,7 +379,9 @@ function readAddress() {
   return { view: SCREENS[view] ? view : "agents", id };
 }
 
+let opened = null; // the address that openScreen() read last
 function openScreen() {
+  opened = location.hash;
   const to = readAddress();
   if (state.view !== to.view) SCREENS[state.view]?.leave?.();
   const from = state.view === "cases" && to.view === "cases" && arg;
@@ -391,6 +393,7 @@ function openScreen() {
 
 window.addEventListener("hashchange", () => {
   if (!state.board || !session.access) return;
+  if (location.hash === opened) return; // it changed while the room was loading, and the start opened it already
   for (const d of DIALOGS) if (d.isOpen()) d.close();
   if (state.confirm) closeConfirm();
   if (state.importOpen) closeImport();
