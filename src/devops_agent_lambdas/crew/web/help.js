@@ -1,7 +1,7 @@
 // Help: the button at the top right, the panel, and the strip it folds to when it is in the way. It lives in
 // <div id="help"> next to the room, because the room is drawn again all the time and would lose what is typed.
 // The server keeps the conversation (docs: tests/fixtures/assistant_contract.json); nothing here changes anything
-// in the crew room, and "Show me" only points. Files are in help_files.js, pure parts in help_rules.js.
+// in the crew room, and "Show me" only points. Files are in help_files.js, voice in help_talk.js, pure parts in help_rules.js.
 
 import { h, svg, ICON } from "./dom.js";
 import { FILE_SAYS, HELP_NAME, HELP_SAYS, helpForAdmin } from "./copy.js";
@@ -23,6 +23,7 @@ const phone = () => matchMedia("(max-width: 860px)").matches;
 const fresh = () => ({
   open: false, folded: false, view: "talk", // view: talk, kept, part (of the guide), signin
   data: null, lines: new Map(), loadError: "",
+  checking: false, // AWS is asked if the model works now
   draft: "", about: null, plain: false, // about: what the question is about; plain: the person took the chip away
   pending: null,   // the question on its way: {text, files, busy, note, confirm}
   full: false,     // the last question did not fit in what is left of today
@@ -59,10 +60,12 @@ const $box = h("textarea", { id: "help-text", rows: 1, placeholder: `Ask ${HELP_
 const $add = h("button", { class: "btn help-add", type: "button", "data-keep": "help-add", "aria-expanded": "false", onclick: () => { s.menu = !s.menu; draw(); if (s.menu) $menu.querySelector("button")?.focus(); } }, svg(ICON.plus), h("span", null, "Add"));
 const $menu = h("div", { class: "help-menu frame", role: "group", "aria-label": "Add something" });
 const $tools = h("div", { class: "help-tools" }); // Dictate and Talk go here
+const $compose = h("div", { class: "help-compose" });
 const $send = h("button", { class: "btn go help-send", type: "submit", "data-keep": "help-send" });
 const $pick = h("input", { type: "file", multiple: true, hidden: true, "aria-label": "Files", tabindex: "-1", onchange: () => { const list = [...$pick.files]; $pick.value = ""; files.addFiles(list); focusBox(); } });
 const $foot = h("form", { class: "help-foot", onsubmit: (e) => { e.preventDefault(); submit(); } },
-  $files, $ask, $chip, $menu, h("div", { class: "help-compose" }, $box, $add, $tools, $send), $note, h("p", { class: "hint help-limits" }, FILE_SAYS.limits), $pick);
+  $files, $ask, $chip, $menu, $compose, $note, h("p", { class: "hint help-limits" }, FILE_SAYS.limits), $pick);
+$compose.append($box, $add, $tools, $send);
 const $drop = h("div", { class: "help-drop", "aria-hidden": "true" }, svg(ICON.plus), h("span", null, "Drop files here"));
 const $panel = h("aside", { class: "help-panel", "aria-labelledby": "help-title", hidden: true },
   h("header", { class: "help-head" }, $back, $title, $new, button("Close", () => close(), { class: "btn ghost small", "data-keep": "help-close" })), $body, $foot, $drop);
@@ -143,6 +146,7 @@ export function open({ opener = "" } = {}) {
 
 function close() {
   const { opener } = s;
+  away();
   Object.assign(s, { open: false, folded: false, menu: false, showing: null, view: "talk", opener: "", leaving: null });
   files.closeEditor();
   point("");
@@ -154,6 +158,7 @@ function close() {
 
 // Out of the way, with everything kept.
 function fold(showing) {
+  away();
   Object.assign(s, { folded: true, menu: false, showing });
   drawFrame();
   drawStrip();
@@ -268,7 +273,7 @@ async function load({ all = true } = {}) {
     if (data.state === "off" || data.state === "switched-off") { s.on = shell.help.on = false; drop(); shell.render(); return; }
     if (was && !data.busy) { const last = lines().at(-1); say(last?.role === "help" ? `${HELP_NAME} has answered.` : lineWords(last)); }
     for (const part of added) part.lines?.(lines());
-    if (data.busy) wait = added.some((part) => part.fast?.()) ? 500 : 1500;
+    if (data.busy) wait = added.some((part) => part.active?.()) ? 500 : 1500;
   } catch (e) {
     if (e.signedOut || mine !== seen) return;
     s.loadError = e.status ? HELP_SAYS.failed : HELP_SAYS.offline;
@@ -281,6 +286,7 @@ async function load({ all = true } = {}) {
 let retry = null; // a question that waits for one of the three places
 
 async function submit() {
+  for (const part of added) await part.finish?.(); // what is being dictated belongs to it
   const text = $box.value.trim();
   if (busy() || s.pending) return;
   if (!works() || noMoney() || files.busy() || files.asking()) { drawFoot(); return; }
@@ -291,16 +297,24 @@ async function submit() {
 
 // Sends one question. It leaves the box only when the server has it, so nothing is lost.
 // `done` and `fail` are for a spoken one: it was sent, or it never will be.
-export async function send({ text, spoken = false, language = "", again = null, done = null, fail = null }) {
+async function send({ text, spoken = false, language = "", again = null, done = null, fail = null, signal = null }) {
   const mine = seen;
   const about = aboutNow();
-  s.pending = { text, spoken, language, again, done, fail, about, busy: true, note: "", confirm: null, names: again ? [] : files.all().filter((c) => c.state !== "failed").map((c) => c.name) };
+  const q = s.pending = { text, spoken, language, again, done, fail, signal, about, busy: true, note: "", confirm: null, names: again ? [] : files.all().filter((c) => c.state !== "failed").map((c) => c.name) };
   draw({ down: true });
   const ids = again || (files.any() ? await files.ready() : []);
-  if (mine !== seen || !s.pending) return;
-  if (!ids) { s.pending = null; draw(); return; } // the card says what went wrong
-  s.pending.ids = ids;
+  if (mine !== seen || s.pending !== q) return;
+  if (!ids) { letBe(); return; } // the card says what went wrong
+  q.ids = ids;
   await post();
+}
+
+// The question is not sent, and nothing is wrong.
+function letBe() {
+  const q = s.pending;
+  s.pending = null;
+  draw();
+  q?.fail?.(Object.assign(new Error("not sent"), { quiet: true }));
 }
 
 async function post(confirm = false) {
@@ -333,7 +347,7 @@ async function post(confirm = false) {
       else if (e.code === "answering") s.data = { ...s.data, busy: true };
       if (e.status === 400 && q.ids.length) files.sendAgain();
       s.trouble = e.code === "budget" ? "" : e.code === "answering" ? HELP_SAYS.answering : !e.status && !e.slow ? HELP_SAYS.offline : e.message;
-      s.unsent = s.trouble && e.code !== "answering" ? q : null;
+      s.unsent = s.trouble && e.code !== "answering" && !q.signal ? q : null; // spoken words go back to the box
       if (e.code === "budget" || e.code === "answering") load({ all: false });
       say(s.trouble || budgetWords());
     }
@@ -343,9 +357,9 @@ async function post(confirm = false) {
 
 const forget = () => { s.trouble = ""; s.unsent = null; };
 
-export async function stop() {
+async function stop() {
   clearTimeout(retry);
-  if (s.pending) { s.pending.fail?.(new Error(HELP_SAYS.stopped)); s.pending = null; draw(); focusBox(); if (!busy()) return; }
+  if (s.pending) { letBe(); focusBox(); if (!busy()) return; }
   try { await api("POST", "/api/assistant/stop", {}); } catch (e) { report(e); }
   await load({ all: false });
 }
@@ -416,7 +430,7 @@ function draw({ down = false } = {}) {
   $back.hidden = s.view !== "kept" && s.view !== "part";
   $new.hidden = !talk || !lines().length;
   $new.setAttribute("aria-disabled", String(busy() || Boolean(s.pending)));
-  $foot.hidden = !talk || !works();
+  $foot.hidden = !works() || !(talk || added.some((part) => part.active?.())); // the microphone is never on without its bar
   drawBody(down);
   drawFoot();
 }
@@ -424,7 +438,7 @@ function draw({ down = false } = {}) {
 let drawn = "";
 function drawBody(down = false) {
   s.asked = shell.where().screen;
-  const now = JSON.stringify([s.view, lines(), s.pending, s.trouble, s.loadError, s.guide, s.part, s.data?.state, s.data?.problem, busy(), noMoney(), s.leaving, s.asked, failures.length]);
+  const now = JSON.stringify([s.view, lines(), s.pending, s.trouble, s.loadError, s.guide, s.part, s.data?.state, s.data?.problem, s.checking, busy(), noMoney(), s.leaving, s.asked, failures.length]);
   if (now === drawn && !down && $body.firstChild) return;
   const same = drawn.startsWith(`["${s.view}"`);
   drawn = now;
@@ -495,7 +509,7 @@ function renderLine(line, last) {
 
 function sendLast() {
   const line = lines().findLast((l) => l.role === "person");
-  if (line) send({ text: line.text, spoken: line.spoken, again: (line.files || []).filter((f) => !f.gone).map((f) => f.id) });
+  if (line) send({ text: line.text, again: (line.files || []).filter((f) => !f.gone).map((f) => f.id) });
 }
 
 function renderAnswer(line) {
@@ -533,8 +547,21 @@ function blocked(words, action = null, guide = true) {
 }
 
 function renderNotReady(data) {
-  const waiting = data.problem === "starting";
-  return blocked(HELP_SAYS[data.problem] || HELP_SAYS["model-access"], waiting ? button("Try again", () => load(), { "data-keep": "help-retry" }) : forAdmin(helpForAdmin(data.model)));
+  const again = button(s.checking ? "Trying…" : "Try again", tryModel, { "data-keep": "help-retry", "aria-disabled": s.checking ? "true" : null });
+  return blocked(HELP_SAYS[data.problem] || HELP_SAYS["model-access"], data.problem === "starting" ? again : [forAdmin(helpForAdmin(data.model)), again]);
+}
+
+// Asks AWS once more, with one very small question. Without it the crew room would believe the old answer for 15 minutes.
+async function tryModel() {
+  if (s.checking) return;
+  const mine = seen;
+  s.checking = true;
+  draw();
+  try { await api("POST", "/api/assistant/check", {}); } catch (e) { if (!e.signedOut && mine === seen && e.code !== "budget") s.loadError = e.message; }
+  if (mine !== seen) return;
+  s.checking = false;
+  await load();
+  if (works()) focusBox();
 }
 
 function budgetWords() {
@@ -547,14 +574,14 @@ function drawFoot() {
   const q = s.pending, going = busy() || Boolean(q && !q.confirm), limit = s.data?.budget?.limitUsd;
   redraw($files, files.render());
   redraw($ask, q?.confirm ? [h("p", null, HELP_SAYS.confirm(Number(q.confirm).toFixed(2), limit)), h("div", { class: "button-row" },
-    button("Send it", () => post(true), { class: "btn go small", "data-keep": "help-confirm" }), button("Don't send", () => { s.pending = null; draw(); $box.focus(); }, { "data-keep": "help-dont" }))] : null);
+    button("Send it", () => post(true), { class: "btn go small", "data-keep": "help-confirm" }), button("Don't send", () => { letBe(); focusBox(); }, { "data-keep": "help-dont" }))] : null);
   $ask.hidden = !q?.confirm;
   redraw($chip, renderChip());
   $add.setAttribute("aria-expanded", String(s.menu));
   $menu.hidden = !s.menu;
   $foot.classList.toggle("choosing", s.menu);
   if (s.menu) redraw($menu, renderMenu());
-  const off = !going && (noMoney() || files.busy() || files.asking() || (!s.draft.trim() && !files.any()));
+  const off = !going && (noMoney() || files.busy() || files.asking() || (!s.draft.trim() && !files.any() && !added.some((part) => part.writing?.())));
   $send.setAttribute("aria-disabled", String(off));
   $send.classList.toggle("stop", going);
   $send.type = going ? "button" : "submit";
@@ -563,7 +590,7 @@ function drawFoot() {
   $foot.classList.toggle("filled", Boolean(s.draft.trim()) || files.any());
   const words = q?.note || (files.asking() ? "Answer the question on the file first." : files.busy() ? "Wait for your files, then send." : q?.busy ? "Sending" : noMoney() ? "" : rules.moneyLeft(s.data?.budget, HELP_SAYS));
   if ($note.textContent !== words) $note.textContent = words;
-  for (const part of added) part.drawn?.({ filled: Boolean(s.draft.trim()) || files.any(), going });
+  for (const part of added) part.drawn?.({ filled: Boolean(s.draft.trim()) || files.any(), going, spent: noMoney() });
 }
 
 function renderMenu() {
@@ -825,21 +852,47 @@ async function setSwitch(on) {
   shell.render();
 }
 
-// ----------------------------------------------------------- for help_voice.js
+// ------------------------------------------------------------ for help_talk.js
 
 const added = [];
-// A part of the panel that another module brings: {tools: node beside the box, bar: node instead of the box,
-// drawn({filled, going}), lines(messages), fast(): poll every half second, escape(): true when it used Esc, reset()}.
+// Another module's part of the panel. Nodes: tools (beside the box), above and under (the box). What help.js tells it:
+// drawn({filled, going, spent}), lines(messages), away() (the panel closes or folds), reset() (signing out). What it
+// asks: active() keeps the foot in every view, writing() (words are on their way to the box), finish() waits for them,
+// escape() is true when it used the key.
 export function addPart(part) {
   added.push(part);
   if (part.tools) $tools.append(part.tools);
-  if (part.bar) $foot.append(part.bar);
+  if (part.above) $compose.before(part.above);
+  if (part.under) $compose.after(part.under);
 }
-export const askAloud = ({ text, language, signal }) => new Promise((done, fail) => {
-  signal?.addEventListener("abort", () => stop());
-  send({ text, spoken: true, language, done, fail });
-});
-export const panel = { box: $box, foot: $foot, setDraft: (text) => { setDraft(text); drawFoot(); }, data: () => s.data, draw };
+function away() { for (const part of added) part.away?.(); }
+
+const pause = (ms) => new Promise((done) => { setTimeout(done, ms); });
+async function untilFree(signal) { for (let i = 0; busy() && !signal?.aborted && i < 150; i++) await pause(200); }
+
+// A spoken question. `signal`: the person went on talking, so it need not be sent any more.
+export async function askAloud({ text, language, signal }) {
+  await untilFree(signal);
+  return new Promise((done, fail) => {
+    if (signal.aborted) { fail(new Error("not needed")); return; }
+    signal.addEventListener("abort", () => { if (s.pending?.signal === signal) { clearTimeout(retry); letBe(); } });
+    send({ text, spoken: true, language, done, fail, signal });
+  });
+}
+
+// Stops the answer, and waits until the next question can be sent.
+export async function stopAnswer() {
+  if (!busy()) return;
+  await stop();
+  await untilFree();
+}
+
+export const panel = {
+  box: $box, foot: $foot, data: () => s.data, focus: focusBox,
+  changed: () => draw(),
+  setDraft: (text) => { setDraft(text); drawFoot(); },
+  spent() { s.full = true; draw({ down: true }); },
+};
 
 Object.assign(shell.help, { ask, follow, show: () => open() });
 drawFrame(); // nothing to see until the board says Help is on

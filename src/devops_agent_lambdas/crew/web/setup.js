@@ -4,11 +4,12 @@ import { h, svg, ICON } from "./dom.js";
 import { session } from "./auth.js";
 import * as channels from "./channels.js";
 import * as servicenow from "./servicenow.js";
+import { HELP_NAME, HELP_SAYS } from "./copy.js";
 import * as help from "./help.js";
 import { api, askAbout, box, busyButton, clear, drawerBack, focusOn, go, load, modal, report, shell, show, toast, when } from "./ui.js";
 
 const steps = box();
-const s = { sub: "", asking: false, busy: false };
+const s = { sub: "", asking: false, busy: false, checking: false };
 
 const get = () => api("GET", "/api/setup");
 
@@ -19,12 +20,12 @@ export function open(sub) {
 }
 export const refresh = () => (s.sub ? servicenow.refresh() : load(steps, get, { quiet: true }));
 export const title = () => (s.sub ? "ServiceNow" : "Setup");
-export function reset() { Object.assign(s, { sub: "", asking: false, busy: false }); clear(steps); servicenow.reset(); }
+export function reset() { Object.assign(s, { sub: "", asking: false, busy: false, checking: false }); clear(steps); servicenow.reset(); }
 
 // Where a line is put right. Lines without a place here are for the admin, and their text says so.
 // `again`: worth opening when it is done, too.
 const PLACES = [
-  { is: /^help$/, label: "Open Help", open: () => shell.help.show() },
+  { is: /^help$/, label: "Check Help", open: checkHelp },
   { is: /servicenow/, label: "Open ServiceNow", open: () => go("setup/servicenow"), again: true },
   { is: /alarms/, label: "Open Alarms", open: () => go("alarms") },
   { is: /agent|project/, label: "Open Agents", open: () => go("agents") },
@@ -51,8 +52,24 @@ function renderStep(step, i, current) {
     h("span", { class: "step-dot", "aria-hidden": "true" }, step.state === "ok" ? svg(ICON.check) : sign || String(i + 1)),
     h("div", null, h("strong", null, step.title, h("span", { class: "sr" }, ` (${word})`)), step.help ? h("p", null, step.help) : null,
       step.id === "help" ? help.renderSwitch() : open ? askAbout({ place: at, label: step.title, question: `How do I get “${step.title}” done?` }) : null),
-    place ? h("button", { class: `btn small ${i === current ? "go" : "ghost"}`, type: "button", onclick: () => place.open(step),
+    step.id === "help" && s.checking ? busyButton({ busy: true, busyLabel: "Checking…", kind: "small", "data-keep": "step-help" })
+      : place ? h("button", { class: `btn small ${i === current ? "go" : "ghost"}`, type: "button", onclick: () => place.open(step),
       "data-keep": `step-${step.id}`, "aria-label": `${place.label}: ${step.title}` }, step.state === "ok" ? "Change" : place.label) : null);
+}
+
+// One very small question to the model, with the app's own rights. It costs next to nothing.
+async function checkHelp() {
+  if (s.checking) return;
+  s.checking = true;
+  shell.render();
+  try {
+    const { ok, code } = await api("POST", "/api/assistant/check", {});
+    toast(ok ? `${HELP_NAME} works.` : HELP_SAYS[code] || HELP_SAYS["model-access"], ok ? "good" : "bad");
+  } catch (e) { report(e); }
+  s.checking = false;
+  await load(steps, get, { quiet: true });
+  shell.render();
+  if (document.activeElement === document.body) focusOn('[data-keep="step-help"], [data-keep="help-switch"]');
 }
 
 function draw({ steps: all }) {

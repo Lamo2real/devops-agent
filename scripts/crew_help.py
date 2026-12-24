@@ -10,6 +10,7 @@ pretend model streams, so a wrong field fails here instead of in a customer's ac
 
 from __future__ import annotations
 
+import base64
 import functools
 import io
 import json
@@ -129,7 +130,7 @@ class FakeModel:
         """Only the clean-up of dictation uses this one."""
         check_request("bedrock-runtime", "Converse", request)
         self.calls.append(request)
-        turn = self.script.pop(0) if self.script else None
+        turn = self.script.pop(0) if self.script and not isinstance(self.script[0], list) else None  # a list is for an answer
         if isinstance(turn, BaseException):
             raise turn
         said = request["messages"][-1]["content"][0]["text"].removeprefix("<dictated>\n").removesuffix("\n</dictated>")
@@ -242,13 +243,36 @@ def help_deps(delay: float = 0.0) -> dict[str, Any]:
     }
 
 
-def dev_help(deps: dict[str, Any], ends: str) -> None:
-    """The next question ends like this (POST /api/dev/help). limit: today's money is used up; '' gives it back."""
+def dev_help(deps: dict[str, Any], ends: str | None = None, script: list[Any] | None = None, used: float | None = None, full: bool | None = None) -> None:
+    """How the next questions end (POST /api/dev/help).
+
+    ends    one of ENDS, or limit: today's money is used up. '' is well again, with all the money back
+    script  exactly these, one entry for each call: a name from ENDS, {"say": text, "stop"?: reason} or {"use": what, "first"?: text}
+    used    USD used today
+    full    others take the three places, or give them back
+    """
     from devops_agent_lambdas import table
     from devops_agent_lambdas.crew import assistant
 
-    if ends not in ("", "limit", *ENDS):
-        raise ValueError(f"ends: one of limit, {', '.join(ENDS)}")
-    deps["help_fakes"].model.script = ENDS[ends]() if ends in ENDS else []
-    key = assistant._count_key(deps["now_ms"]())
-    table.db().transact([{"update": ("COUNT", key), "set": {"n": assistant._limit() if ends == "limit" else 0}}])
+    if ends is not None:
+        if ends not in ("", "limit", *ENDS):
+            raise ValueError(f"ends: one of limit, {', '.join(ENDS)}")
+        script, used = [ends] if ends in ENDS else [], assistant._limit() / 1e6 if ends == "limit" else 0
+    now_ms, writes = deps["now_ms"](), []
+    if script is not None:
+        turns = deps["help_fakes"].model.script = []
+        for entry in script:
+            turns += ENDS[entry]() if isinstance(entry, str) else [
+                say(entry["say"], entry.get("stop", "end_turn")) if "say" in entry else use(entry["use"], first=entry.get("first", ""))]
+    if used is not None:
+        writes.append({"update": ("COUNT", assistant._count_key(now_ms)), "set": {"n": int(used * 1e6)}})
+    if full is not None:
+        writes += [{"update": ("HELPSTATE", slot), "set": {"busyAt": now_ms if full else 0, "sub": "others" if full else ""}} for slot in assistant.SLOTS]
+    if writes:
+        table.db().transact(writes)
+
+
+def dev_help_state(deps: dict[str, Any]) -> dict[str, Any]:
+    """What reached the bucket and the voice, for the browser tests (GET /api/dev/help)."""
+    fakes = deps["help_fakes"]
+    return {"files": {key: base64.b64encode(data).decode() for key, data in fakes.bucket.files.items()}, "spoken": [c["Text"] for c in fakes.speech.calls]}

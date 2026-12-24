@@ -1,7 +1,7 @@
 """Help in a real browser: the panel, files, the picture editor, Show me and what happens when it can't answer.
 
-The backend is fake_help.py, which holds every request against the contract
-(tests/fixtures/assistant_contract.json); everything else comes from fake_desk.py.
+Help is the real backend with a pretend Claude behind it (real_help.py); the cases, channels and settings
+around it come from fake_desk.py.
 """
 
 import base64
@@ -10,11 +10,13 @@ import time
 
 import pytest
 from fake_desk import ME, FakeDesk
-from fake_help import CONTRACT, LIMITS, PLACES, FakeHelp, answer, line
 from playwright.sync_api import expect
+from real_help import CONTRACT, LIMITS, PLACES, Help
 from test_crew_room import add_agent, button, fits, poll_quickly, wait_for_polls
 from test_desk_screens import PROJECTS, open_case, until, visit
 
+HELP = True  # conftest.py: Help is on in this crew room
+LIMIT_WORDS = "20 pictures. 5 documents, up to 4.5 MB each. 14 MB together."
 STEPS = ("You can fix this here.\n\n1. Open **ServiceNow**. [[go:setup.servicenow]]\n2. Type the address.\n"
          "3. Pause the agent. [[go:setup.pause]]\n\n[[guide:servicenow-tickets-preview]]")
 
@@ -28,12 +30,13 @@ def desk(page):
 
 @pytest.fixture
 def helper(page, desk):
-    fake = FakeHelp()
     desk.attach(page)
-    fake.attach(page, desk)
+    desk.steps.append({"id": "help", "state": "ok", "title": "Help", "help": ""})
     page.reload()
     expect(button(page, "Help")).to_be_visible()
-    return fake
+    real = Help(page)
+    yield real
+    assert not real.wrong
 
 
 def phone(page) -> bool:
@@ -88,33 +91,55 @@ def drag(page, selector, kind, names=("a.txt",)):
 
 
 def test_a_question_is_answered_with_steps_places_and_sources(page, helper):
-    helper.script = [[{"status": "looking", "looking": "Setup", "done": False}, {"text": "You can fix this here.\n\n1. Open it. [[go:set", "status": "writing", "done": False}, answer(STEPS)]]
+    helper.will({"use": "setup"}, STEPS)
     visit(page, "setup")
     open_help(page)
     expect(panel(page).get_by_text("Looking at: Setup", exact=True)).to_be_visible()
+    page.evaluate("""window.seen = []; new MutationObserver(() => seen.push(document.querySelector('.help-body').innerText)).observe(document.querySelector('.help-body'), { childList: true, subtree: true })""")
     ask(page, "What is left to do?")
     expect(box(page)).to_have_value("")
     expect(button(page, "Stop")).to_be_visible()
-    expect(panel(page).get_by_text("Looking at Setup", exact=True)).to_be_visible()
-    expect(panel(page).get_by_text("Open it.")).to_be_visible()
-    assert "[[" not in panel(page).inner_text()  # a half marker is never shown
     expect(button(page, "Show me: Setup, ServiceNow")).to_be_visible()
-    expect(button(page, "Send")).to_be_visible()
-    assert "[[" not in panel(page).inner_text()
+    expect(button(page, "Stop")).to_have_count(0)
+    assert not [x for x in page.evaluate("seen") if "[[" in x]  # a half marker is never shown
     assert helper.asked[0]["about"] == {"screen": "setup", "item": "", "tab": "", "dialog": "", "place": ""}
     assert "recent" not in helper.asked[0]
     assert fits(page)
-    button(page, "12.1 ServiceNow tickets (Preview)").click()
-    expect(panel(page).get_by_role("heading", name="12.1 ServiceNow tickets (Preview)")).to_be_focused()
-    expect(panel(page).get_by_text("This part is “optional”. It takes about ten minutes. See Part 6 first.")).to_be_visible()
-    expect(panel(page).locator(".help-table dt code")).to_have_text("SERVICENOW_MODE")
+    source = panel(page).locator(".help-sources button")
+    expect(source).to_have_text("12.1 ServiceNow tickets (Preview)")
+    source.click()
+    expect(panel(page).get_by_role("heading", name="12.1 ServiceNow tickets (Preview)").first).to_be_focused()
+    expect(panel(page).locator(".help-part")).to_contain_text("SERVICENOW_MODE")
+    assert fits(page) and "](" not in panel(page).inner_text() and "| ---" not in panel(page).inner_text()
     button(page, "Back").click()
     expect(button(page, "Show me: Setup, ServiceNow")).to_be_visible()
 
 
+def test_it_says_where_it_is_looking(page, helper):
+    helper.will({"use": "alarms", "first": "I look at your alarms first, so that the answer fits this crew room. " * 3}, "Two alarms need a project.")
+    open_help(page)
+    ask(page, "Why did nobody get my alarm?")
+    expect(panel(page).get_by_text("Thinking", exact=True).or_(panel(page).get_by_text("I look at your alarms")).first).to_be_visible()
+    expect(panel(page).get_by_text("Two alarms need a project.")).to_be_visible()
+
+
+def test_an_agent_can_be_shown(page, helper):
+    add_agent(page)
+    agent = page.request.get(page.url.split("#")[0] + "api/board").json()["agents"][0]
+    helper.will(f"Scout knows that project. Ask it under Chat.\n\n1. Open Scout. [[go:agent.{agent['id']}]] [[go:agent.nobody]]")
+    visit(page, "setup")
+    open_help(page)
+    ask(page, "Which server costs the most?")
+    expect(panel(page).get_by_role("button", name="Show me")).to_have_count(1)
+    button(page, "Show me: Agents, Scout").click()
+    card = page.locator(".agent-card", has_text="Scout")
+    expect(card).to_have_css("outline-width", "4px")
+    expect(card).to_be_in_viewport()
+
+
 def test_the_admin_gets_the_technical_steps_to_copy(page, helper):
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
-    helper.script = [[answer("Your admin has to fix this.\n\n**Copy for your admin**\n\n1. Set `ALERT_EMAILS`.\n2. Merge.\n\nNothing else is left for you.")]]
+    helper.will("Your admin has to fix this.\n\n**Copy for your admin**\n\n1. Set `ALERT_EMAILS`.\n2. Merge.\n\nNothing else is left for you.")
     open_help(page)
     ask(page, "Why is this open?")
     button(page, "Copy for your admin").click()
@@ -128,7 +153,7 @@ def test_the_chip_can_be_taken_away_and_nothing_typed_is_ever_sent(page, helper,
     ask(page, "One")
     until(page, lambda: len(helper.asked) == 1)
     assert helper.asked[0]["about"]["item"] == desk.cases[0]["id"]
-    expect(button(page, "Send")).to_be_visible()
+    expect(button(page, "Stop")).to_have_count(0)
     button(page, "Don't send where I am").click()
     ask(page, "Two")
     until(page, lambda: len(helper.asked) == 2)
@@ -197,6 +222,7 @@ def test_the_button_covers_no_other_button(page, helper):
 def test_every_place_is_on_its_screen_once_and_is_only_pointed_at(page, helper, desk):
     add_agent(page)
     page.evaluate("window.clicked = []; document.addEventListener('click', (e) => { if (!e.target.closest('#help')) window.clicked.push(e.target.textContent); }, true)")
+    helper.had("Where?", "\n".join(f"1. Look here. [[go:{place}]]" for place in PLACES))
     needs = {"agents.start": "agent", "agents.talk": "agent", "agents.playbooks": "agent", "cases.investigate": "case", "cases.take": "case"}
     for place, (label, address) in PLACES.items():
         visit(page, address)
@@ -208,7 +234,6 @@ def test_every_place_is_on_its_screen_once_and_is_only_pointed_at(page, helper, 
         target = page.locator(f'[data-place="{place}"]')
         expect(target).to_have_count(1)
         page.evaluate("window.clicked = []")
-        helper.lines = [line("1-0", "person", "Where?"), line("1-1", "help", **{k: v for k, v in answer(f"1. Look here. [[go:{place}]]").items() if k != "role"})]
         open_help(page)
         button(page, f"Show me: {label}").click()
         expect(target).to_have_css("outline-width", "4px")
@@ -221,7 +246,7 @@ def test_every_place_is_on_its_screen_once_and_is_only_pointed_at(page, helper, 
 
 
 def test_show_me_leaves_the_target_free_and_walks_through_the_steps(page, helper):
-    helper.script = [[answer(STEPS)]]
+    helper.will(STEPS)
     open_help(page)
     ask(page, "How do I connect ServiceNow?")
     button(page, "Show me: Setup, ServiceNow").click()
@@ -250,7 +275,7 @@ def test_show_me_leaves_the_target_free_and_walks_through_the_steps(page, helper
 
 
 def test_show_me_asks_before_a_window_with_typed_text_closes(page, helper):
-    helper.lines = [line("1-0", "person", "Where?"), line("1-1", "help", **{k: v for k, v in answer(STEPS).items() if k != "role"})]
+    helper.had("Where?", STEPS)
     button(page, "Add a project").first.click()
     page.get_by_role("dialog").get_by_role("textbox").last.fill("orders")
     open_help(page)
@@ -320,11 +345,10 @@ def test_a_crew_room_that_does_not_open_can_be_asked_about(page, helper, desk):
 
 
 def test_sign_in_help_needs_no_session_and_no_help(page, helper):
-    helper.on = False
     page.wait_for_function("window.crewDev")
     page.evaluate("crewDev.signin.step = 'signin'; sessionStorage.clear(); crewDev.renderStart()")
     button(page, "Trouble signing in?").click()
-    expect(panel(page).get_by_text("“Wrong e-mail or password”")).to_be_visible()
+    expect(panel(page).get_by_text("“This account is turned off”")).to_be_visible()
     expect(page.locator(".help-foot")).to_be_hidden()
     assert fits(page)
     page.keyboard.press("Escape")
@@ -336,21 +360,20 @@ def test_sign_in_help_needs_no_session_and_no_help(page, helper):
 
 def test_not_turned_on_in_aws_gives_the_admin_the_steps(page, helper):
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
-    helper.state, helper.problem = "not-ready", "model-access"
-    button(page, "Help").click()
+    helper.will("not-ready", "starting", "Ready now.")
+    open_help(page)
+    ask(page, "Hello?")
     expect(panel(page).get_by_text("Help is not turned on yet. Ask your admin.")).to_be_visible()
     button(page, "Copy for your admin").click()
     until(page, lambda: "make bootstrap" in page.evaluate("navigator.clipboard.readText()"))
     copied = page.evaluate("navigator.clipboard.readText()")
     assert "Claude Sonnet 5.5" in copied and "AWS Sales" in copied
     panel(page).get_by_text("Open the guide").click()
-    button(page, "When something is wrong").click()
-    expect(panel(page).get_by_role("heading", name="When something is wrong")).to_be_visible()
-    helper.state, helper.problem = "not-ready", "starting"
-    button(page, "Close").click()
-    button(page, "Help").click()
+    panel(page).locator(".help-guide li button").first.click()
+    expect(panel(page).locator(".help-part")).to_be_visible()
+    button(page, "Back").click()
+    button(page, "Try again").click()  # this asks AWS again
     expect(panel(page).get_by_text("AWS is still turning this on. It can take 15 minutes.")).to_be_visible()
-    helper.state, helper.problem = "on", ""
     button(page, "Try again").click()
     expect(box(page)).to_be_visible()
 
@@ -359,10 +382,12 @@ def test_the_daily_limit_says_when_it_ends_and_shows_the_guide(page, helper, des
     page.expected.append("429")
     desk.pause = {"on": True, "by": ME, "at": int(time.time())}
     page.reload()
-    helper.script = [(429, {"error": "Used up.", "code": "budget"})]
+    helper.dev(used=4.2)
     open_help(page)
+    expect(page.locator(".help-note")).to_have_text("About 0.80 of 5 USD left today.")
+    helper.dev(used=4.9)  # colleagues asked meanwhile
     ask(page, "What now?")
-    at = page.evaluate("at => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })", helper.resets)
+    at = page.evaluate("at => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })", helper.state()["budget"]["resetsAt"])
     expect(panel(page).get_by_text(f"Help has used today's 5 USD. It works again at {at}.")).to_be_visible()
     expect(panel(page).get_by_text("Open the guide")).to_be_visible()
     expect(box(page)).to_have_value("What now?")
@@ -370,22 +395,23 @@ def test_the_daily_limit_says_when_it_ends_and_shows_the_guide(page, helper, des
 
 
 def test_no_connection_keeps_the_question(page, helper):
-    page.expected += ["ERR_FAILED"]
+    page.expected += ["ERR_INTERNET_DISCONNECTED"]
+    helper.will("Here is the answer.")
     open_help(page)
-    helper.offline = True
+    page.context.set_offline(True)
     ask(page, "Are you there?")
     expect(panel(page).get_by_text("No connection. Your question is kept. Try again when you are online.").first).to_be_visible()
     expect(box(page)).to_have_value("Are you there?")
-    helper.offline = False
+    page.context.set_offline(False)
     panel(page).get_by_role("button", name="Try again").first.click()
     expect(panel(page).get_by_text("Here is the answer.")).to_be_visible()
     expect(box(page)).to_have_value("")
-    assert len(helper.asked) == 1
+    assert len([m for m in helper.state()["messages"] if m["role"] == "person"]) == 1
 
 
 @pytest.mark.parametrize("code,words", [("busy", "AWS is busy. Try again in a minute."), ("refused", "I can't help with that one."), ("failed", "That didn't work. Try again in a moment.")])
 def test_what_went_wrong_has_its_own_sentence(page, helper, code, words):
-    helper.script = [[{"role": "system", "code": code}], [answer("Now it works.")]]
+    helper.will(code, "Now it works.")
     open_help(page)
     ask(page, "Hello?")
     expect(panel(page).get_by_text(words)).to_be_visible()
@@ -399,41 +425,68 @@ def test_what_went_wrong_has_its_own_sentence(page, helper, code, words):
 
 def test_a_full_house_sends_the_question_by_itself_and_stop_takes_it_back(page, helper):
     page.expected.append("429")
-    full = (429, {"error": "Three at once.", "code": "queue"})
-    helper.script = [full, [answer("Your turn.")], full]
+    waits = panel(page).get_by_text("Help is answering others. Your question is sent as soon as it can.")
+    helper.will("Your turn.")
+    helper.dev(full=True)
     open_help(page)
     ask(page, "First")
-    expect(panel(page).get_by_text("Help is answering others. Your question is sent as soon as it can.")).to_be_visible()
-    expect(panel(page).get_by_text("Your turn.")).to_be_visible(timeout=8000)
+    expect(waits).to_be_visible()
+    helper.dev(full=False)
+    expect(panel(page).get_by_text("Your turn.")).to_be_visible(timeout=12000)
+    expect(button(page, "Stop")).to_have_count(0)
+    helper.dev(full=True)
     ask(page, "Second")
-    expect(panel(page).get_by_text("Help is answering others.", exact=False)).to_be_visible()
+    expect(waits).to_be_visible()
     button(page, "Stop").click()
     expect(box(page)).to_have_value("Second")
+    asked = len(helper.asked)
     page.wait_for_timeout(3500)
-    assert len(helper.asked) == 3
+    assert len(helper.asked) == asked
 
 
 def test_an_answer_can_be_stopped_and_a_cut_one_goes_on(page, helper):
-    helper.script = [[{"text": "Well", "done": False, "status": "writing"}] * 40, [answer("Half of it", cut=True)], [answer("The rest.")]]
+    helper.will("Well, this one takes its time. " + "word " * 600, "cut", "The rest.")
     open_help(page)
     ask(page, "Long one")
-    expect(panel(page).get_by_text("Well")).to_be_visible()
+    expect(panel(page).get_by_text("Well, this one")).to_be_visible()
     button(page, "Stop").click()
-    expect(panel(page).get_by_text("Stopped.")).to_be_visible()
+    expect(button(page, "Stop")).to_have_count(0)
     ask(page, "Again")
-    expect(panel(page).get_by_text("This answer was cut off.")).to_be_visible()
+    expect(panel(page).get_by_text("This answer was cut off.").last).to_be_visible()
     button(page, "Go on").click()
     expect(panel(page).get_by_text("The rest.")).to_be_visible()
 
 
 def test_a_costly_file_is_sent_only_after_a_yes(page, helper):
-    helper.script = [(409, {"error": "Costly.", "code": "confirm", "usd": 0.8}), [answer("Read it.")]]
+    helper.will("I read it.")
     open_help(page)
+    give(page, ("report.pdf", "application/pdf", b"%PDF-1.7\n" + b"<< /Type /Page >>\n" * 60 + b"%%EOF"))
+    expect(page.locator(".help-file")).to_contain_text("Ready")
     ask(page, "Read this")
-    expect(panel(page).get_by_text("This is a long document. Reading it costs about 0.80 of today's 5 USD. Send it?")).to_be_visible()
+    question = panel(page).get_by_text(re.compile(r"This is a long document\. Reading it costs about 0\.\d\d of today's 5 USD\. Send it\?"))
+    expect(question).to_be_visible()
+    button(page, "Don't send").click()
+    expect(question).to_have_count(0)
+    expect(box(page)).to_have_value("Read this")
+    button(page, "Send").click()
     button(page, "Send it").click()
-    expect(panel(page).get_by_text("Read it.")).to_be_visible()
-    assert [q["confirm"] for q in helper.asked] == [False, True]
+    expect(panel(page).get_by_text("I read it.")).to_be_visible()
+    assert [q["confirm"] for q in helper.asked] == [False, False, True]
+
+
+def test_a_file_that_is_gone_goes_up_again(page, helper):
+    page.expected.append("400")
+    helper.will("I read it.")
+    open_help(page)
+    with page.expect_response(lambda answer: answer.url.endswith("/api/assistant/files")) as made:
+        give(page, ("notes.txt", "text/plain", b"notes"))
+    expect(page.locator(".help-file")).to_contain_text("Ready")
+    page.request.delete(f"{helper.home}api/assistant/files/{made.value.json()['id']}")  # as after a day
+    ask(page, "Read this")
+    expect(panel(page).get_by_text("A file is no longer here. Add it again.")).to_be_visible()
+    button(page, "Try again").click()
+    expect(panel(page).get_by_text("I read it.")).to_be_visible()
+    assert [f["data"] for f in helper.sent_files()] == [b"notes"]
 
 
 def test_a_session_that_ends_keeps_the_question_only_for_the_same_person(page, helper, desk):
@@ -453,12 +506,12 @@ def test_a_session_that_ends_keeps_the_question_only_for_the_same_person(page, h
             open_help(page)
         box(page).fill("My half question")
         page.evaluate("sessionStorage.removeItem('crew.refresh')")
-        helper.refuse["POST /api/assistant/messages"] = (401, {"error": "no"})
+        helper.refuse("POST", "/api/assistant/messages", 401)
         button(page, "Send").click()
         expect(page.get_by_text("Your session ended. Sign in again. Your question is kept.")).to_be_visible()
         expect(panel(page)).to_be_hidden()
         assert "My half question" not in page.content()
-        helper.refuse.clear()
+        helper.well("/api/assistant/messages")
         sign_in(who)
         if kept:
             expect(box(page)).to_have_value("My half question")
@@ -470,7 +523,8 @@ def test_a_session_that_ends_keeps_the_question_only_for_the_same_person(page, h
 
 def test_signing_out_leaves_nothing_on_the_page(page, helper):
     open_help(page)
-    helper.hold_parts = True
+    held = []
+    page.route(re.compile(r"/api/assistant/files/\w+/0$"), lambda route: held.append(route))
     give(page, ("notes.txt", "text/plain", b"private notes"))
     expect(panel(page).get_by_text("Sending,", exact=False)).to_be_visible()
     box(page).fill("private question")
@@ -478,7 +532,8 @@ def test_signing_out_leaves_nothing_on_the_page(page, helper):
         button(page, "Close").click()
     button(page, "Sign out").click()
     expect(page.locator(".start")).to_be_visible()
-    helper.release()
+    for route in held:
+        route.abort()
     page.wait_for_timeout(200)
     assert "private" not in page.content() and "notes.txt" not in page.content()
     assert page.evaluate("document.querySelector('#help-text').value") == ""
@@ -486,7 +541,7 @@ def test_signing_out_leaves_nothing_on_the_page(page, helper):
 
 
 def test_a_new_conversation_and_what_is_kept(page, helper):
-    helper.lines = [line("1-0", "person", "Old question"), line("1-1", "help", "Old answer")]
+    helper.had("Old question", "Old answer")
     open_help(page)
     expect(panel(page).get_by_text("Old answer")).to_be_visible()
     button(page, "New conversation").click()
@@ -510,16 +565,17 @@ def test_the_switch_on_setup_turns_help_off_for_everybody(page, helper, desk):
     expect(button(page, "Help")).to_be_visible()
 
 
-def test_without_help_there_is_no_trace_of_it(page, desk):
-    fake = FakeHelp()
-    fake.state = "off"
-    desk.attach(page)
-    fake.attach(page, desk)
-    page.reload()
+def test_help_is_checked_from_setup(page, helper, desk):
+    helper.will("starting", "Ready now.")
+    desk.steps[-1].update(state="warn", help="Press Check Help to see if it works.")
     visit(page, "setup")
-    expect(page.locator(".setup-step").first).to_be_visible()
-    expect(button(page, "Help")).to_be_hidden()
-    expect(page.locator(".ask-help, .help-switch")).to_have_count(0)
+    check = button(page, "Check Help: Help")
+    check.click()
+    expect(page.locator(".toast.bad")).to_contain_text("AWS is still turning this on.")
+    expect(check).to_be_visible()
+    check.click()
+    expect(page.locator(".toast.good")).to_contain_text("Help works.")
+    assert helper.state()["state"] == "on"
 
 
 # ---------------------------------------------------------------------- files
@@ -530,28 +586,29 @@ def test_files_have_a_card_each_and_one_bad_one_does_not_stop_the_others(page, h
     open_help(page)
     button(page, "Add").click()
     menu = page.locator(".help-menu")
-    expect(menu.get_by_text("20 pictures. 5 documents, up to 4.5 MB each. 14 MB together.")).to_be_visible()
+    expect(menu.get_by_text(LIMIT_WORDS)).to_be_visible()
     expect(menu.get_by_text("Doesn't work: zip files, programs, files with macros.")).to_be_visible()
     page.keyboard.press("Escape")
     expect(menu).to_be_hidden()
-    big = b"%PDF-1.7" + b"x" * (LIMITS["partBytes"] + 10)
-    helper.refuse["locked.pdf"] = "password"
-    give(page, ("screen.png", "image/png", picture(page)), ("report.pdf", "application/pdf", big), ("locked.pdf", "application/pdf", b"%PDF-1.7 locked"),
-         ("tools.zip", "application/zip", b"PK\x03\x04"), ("long.log", "text/plain", b"line\n" * 10))
+    big = b"%PDF-1.7\n<< /Type /Page >>\n" + b"x" * LIMITS["partBytes"] + b"\n%%EOF"
+    helper.will("Here is the answer.")
+    give(page, ("screen.png", "image/png", picture(page)), ("report.pdf", "application/pdf", big), ("locked.pdf", "application/pdf", b"%PDF-1.7\ntrailer << /Encrypt 5 0 R >>\n%%EOF"),
+         ("tools.zip", "application/zip", b"PK\x03\x04"), ("app.log", "text/plain", b"all is well here\n" * 8000))
     cards = page.locator(".help-file")
     expect(cards).to_have_count(5)
     expect(cards.nth(1)).to_contain_text("Ready")
     expect(cards.nth(2)).to_contain_text("This file has a password. Save a copy without it and add that.")
     expect(cards.nth(3)).to_contain_text("This kind of file can't be added.")
     expect(cards.nth(4)).to_contain_text("Long file. Help reads the start, the end and the lines around errors.")
-    assert "screen.png" not in [f["name"] for f in helper.files.values()]  # a picture stays here until it is sent
+    assert helper.in_bucket() == 2  # a picture stays here until it is sent
     expect(page.locator("#help .sr[role=status]")).to_contain_text("4 files added. 1 could not be added.")
     ask(page, "What is in these?")
     expect(panel(page).get_by_text("Here is the answer.")).to_be_visible()
-    sent = [helper.files[i]["name"] for i in helper.asked[0]["files"]]
-    assert sent == ["screen.png", "report.pdf", "long.log"]
+    sent = helper.sent_files()
+    assert [(f["name"], f["kind"]) for f in sent] == [("screen.png", "picture"), ("report.pdf", "document"), ("app.log", "text")]
+    assert sent[1]["data"] == big
     expect(cards).to_have_count(0)
-    assert [len(p) for p in helper.files[helper.asked[0]["files"][1]]["parts"]] == [LIMITS["partBytes"], 18]
+    expect(panel(page).locator(".help-names li")).to_have_text(["screen.png", "report.pdf", "app.log"])
 
 
 def test_removing_a_file_makes_room_and_a_lost_upload_can_be_tried_again(page, helper):
@@ -563,11 +620,11 @@ def test_removing_a_file_makes_room_and_a_lost_upload_can_be_tried_again(page, h
     button(page, "Remove 0.csv").click()
     expect(cards).to_have_count(5)
     expect(cards.last).to_contain_text("Ready")
-    until(page, lambda: helper.deleted)
-    helper.refuse["POST /api/assistant/files"] = (500, {"error": "internal error"})
+    until(page, lambda: helper.in_bucket() == 5)
+    helper.refuse("POST", "/api/assistant/files", 500)
     give(page, ("a.log", "text/plain", b"a"))
     expect(cards.last).to_contain_text("The connection was lost.")
-    helper.refuse.clear()
+    helper.well("/api/assistant/files")
     cards.last.get_by_role("button", name="Try again").click()
     expect(cards.last).to_contain_text("Ready")
 
@@ -576,11 +633,11 @@ def test_a_likely_password_is_asked_about_before_it_leaves(page, helper):
     open_help(page)
     give(page, ("app.log", "text/plain", b"password=not-a-real-one"))
     expect(panel(page).get_by_text("This looks like it has a password in it. Remove it, or send it anyway?")).to_be_visible()
-    assert not helper.files
+    assert helper.in_bucket() == 0
     box(page).fill("Look")
     expect(button(page, "Send")).to_have_attribute("aria-disabled", "true")
     button(page, "Send it anyway").click()
-    until(page, lambda: helper.files)
+    until(page, lambda: helper.in_bucket() == 1)
 
 
 def test_very_long_text_becomes_a_file_and_a_pasted_picture_a_card(page, helper):
@@ -615,10 +672,10 @@ def test_only_the_edited_picture_leaves_the_device(page, helper):
     button(page, "Use this picture").click()
     expect(page.locator(".help-editor")).to_have_count(0)
     ask(page, "What is this?")
-    until(page, lambda: helper.asked and not helper.steps)
-    seen = pixels(page, b"".join(helper.files[helper.asked[0]["files"][0]]["parts"]))
+    until(page, lambda: helper.asked and not helper.state()["busy"])
+    seen = pixels(page, helper.sent_files()[0]["data"])
     assert (seen["size"], seen["left"], seen["right"]) == ([400, 200], [255, 255, 255], [0, 0, 0])
-    assert len(helper.files) == 1
+    assert helper.in_bucket() == 1
 
 
 def test_a_part_of_a_picture_can_be_kept_and_a_photo_loses_its_location(page, helper):
@@ -633,8 +690,8 @@ def test_a_part_of_a_picture_can_be_kept_and_a_photo_loses_its_location(page, he
     button(page, "Keep only this").click()
     button(page, "Use this picture").click()
     ask(page, "And these?")
-    until(page, lambda: helper.asked)
-    big, small = (b"".join(helper.files[i]["parts"]) for i in helper.asked[0]["files"])
+    until(page, lambda: helper.asked and not helper.state()["busy"])
+    big, small = (f["data"] for f in helper.sent_files())
     assert b"GPSLatitude" in photo and b"GPSLatitude" not in big
     assert pixels(page, big)["size"] == [2576, 859]
     width, height = pixels(page, small)["size"]

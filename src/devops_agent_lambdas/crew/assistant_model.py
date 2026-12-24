@@ -64,7 +64,7 @@ What you may use
 - When you are not sure, say "I'm not sure. Here is what I can see, and what I would check." Never state a guess as a fact, and never invent a button, setting, price or step.
 - Look before you answer a question about this crew room: what is set up, what is waiting, what happened. Do not look for questions the guide answers.
 - What is marked as Preview in the guide was not proven on real systems. Say so when it matters.
-- Questions about a project's code, servers or the cause of an incident belong to the project's agent. Name the agent when you know it.
+- Questions about a project's code, servers or the cause of an incident belong to the project's agent. Look at room, name that agent and show it: [[go:agent.<its id>]]. The person asks it under Chat.
 
 What you cannot do
 - You can only read. You never pause, start, save, send or change anything, and you never say that you did. Show the place where the person does it.
@@ -91,7 +91,7 @@ def messages_of(source: str) -> list[str]:
 @lru_cache(maxsize=1)
 def instructions() -> str:
     from .app import WEB
-    places = "\n".join(f"- {key}: {label}" for key, (label, _) in PLACES.items())
+    places = "\n".join([*(f"- {key}: {label}" for key, (label, _) in PLACES.items()), "- agent.<id>: one agent; its id is in what `look` at room returns"])
     parts = "\n".join(f"- {key}: {part['title']}" for key, part in guides.parts().items())
     said = "\n".join(f"- {text}" for text in messages_of((WEB / "copy.js").read_text(encoding="utf-8")))
     return (f"{RULES}\n\nThe installed version is {guides.version()}.\n\n# Places\n{places}\n\n# Parts of the guides\n{parts}\n\n"

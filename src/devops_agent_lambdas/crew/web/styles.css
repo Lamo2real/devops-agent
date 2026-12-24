@@ -1195,7 +1195,7 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
 
 .help-foot { border-top: 1px solid var(--stone); padding: var(--sp-3) var(--sp-4) max(var(--sp-3), env(safe-area-inset-bottom)); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); background: var(--night-2); }
 .help-tray { max-height: 28vh; overflow-y: auto; }
-.choosing :is(.help-tray, .help-limits) { display: none; } /* the menu says it, and needs the room */
+.choosing :is(.help-tray, .help-limits, .help-voice-under) { display: none; } /* the menu says it, and needs the room */
 .help-tray:empty, .help-chip-row:empty, .help-note:empty, .help-tools:empty { display: none; }
 .help-chip { display: inline-flex; align-items: center; max-width: 100%; border: 1px solid var(--stone-hi); border-radius: var(--r-md); background: var(--night); font-size: var(--t-xs); color: var(--dim); }
 .help-chip span { padding: 6px 0 6px 10px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
@@ -1208,6 +1208,24 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
 .help-compose textarea:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
 .help-tools { display: flex; gap: var(--sp-2); }
 .help-send { margin-left: auto; }
+/* dictating and talking (help_talk.js) */
+.help-voice-tools { display: contents; }
+.help-voice { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border: 1px solid var(--ink); border-radius: var(--r-md); background: var(--night); }
+.help-voice.over { border-color: var(--stone-hi); font-size: var(--t-sm); }
+.help-voice-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); min-height: 32px; }
+.help-voice-row .btn { flex: none; }
+.help-voice-state { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.talking .help-voice-state { font-size: var(--t-lg); line-height: 1.3; }
+.help-voice.over .help-voice-state { font-weight: 400; }
+.help-level { height: 6px; border-radius: 99px; background: var(--stone); overflow: hidden; }
+.help-level i { display: block; height: 100%; background: var(--ink); transform: scaleX(0); transform-origin: 0 50%; transition: transform 0.1s linear; }
+.help-heard { font-size: var(--t-sm); max-height: 84px; overflow-y: auto; overflow-wrap: anywhere; }
+.help-heard i { font-style: normal; color: var(--dim); }
+.help-voice-under { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); font-size: var(--t-sm); }
+.help-speak { display: flex; align-items: center; gap: var(--sp-2); color: var(--dim); }
+.help-language { width: auto; max-width: 220px; min-height: 36px; padding: 4px 8px; font-size: var(--t-sm); }
+.help-mute { margin-left: auto; }
+.talking :is(#help-text, .help-send) { display: none; }
 .btn.help-send.stop { --face: var(--ink); --edge: #000; --text: #fff; border-color: #000; }
 .btn.help-send.stop:hover { background: #333; }
 .help-note { font-size: var(--t-sm); color: var(--dim); }
@@ -1287,10 +1305,17 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
   .help-add { padding: 0 14px; }
   .help-add span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .help-send { padding: 0 14px; }
+  .help-add { order: -1; }
+  .has-voice .help-compose textarea { padding-right: 48px; }
+  .help-dictate { width: 44px; padding: 0; margin-left: calc(-44px - var(--sp-2)); border-color: transparent; background: none; }
+  .help-dictate span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .dictating .help-dictate { border-color: var(--ink); background: var(--night-2); }
+  .has-voice:not(.filled, .dictating) .help-send:not(.stop), .filled .help-talk, .has-voice .help-send.stop ~ .help-talk { display: none; }
+  .help-language { font-size: 16px; min-height: var(--control-h); }
   .help-strip { justify-content: space-between; }
   .help-strip .button-row { width: 100%; }
   .help-strip .btn { flex: 1; min-height: var(--control-h); }
   .help-chip button { width: 44px; height: 44px; }
 }
-@media (prefers-reduced-motion: reduce) { .help-state i { animation: none; } .help-progress i { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .help-state i { animation: none; } .help-progress i, .help-level i { transition: none; } }
 @media (forced-colors: active) { .edit-box, .help-row, .help-strip { border-color: CanvasText; } }

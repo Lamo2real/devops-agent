@@ -18,7 +18,8 @@ It starts with sample projects, and cases in every state (scripts/crew_samples.p
                                 a test alarm or ticket that goes through its life in seconds;
                                 without "ends", each press shows the next ending
     POST /api/dev/help {"ends"}  how the next question to Help ends (scripts/crew_help.py): busy, broken,
-                                not-ready, starting, refused, cut, failed or limit; "" is well again
+                                not-ready, starting, refused, cut, failed or limit; "" is well again.
+                                "script", "used" and "full" say it more exactly
     GET  /api/dev/messages      what Slack, Teams, e-mail and the tickets got, newest first
 """
 
@@ -567,12 +568,14 @@ def dev_route(desk: Any, method: str, path: str, body: str) -> tuple[int, Any]:
             return 202, {"id": desk.send_test(path.rsplit("/", 1)[-1], ends)}
         except (ValueError, AttributeError) as exc:
             return 400, {"error": str(exc)}
-    if (method, path) == ("POST", "/api/dev/help"):
-        from crew_help import dev_help
+    if path == "/api/dev/help":
+        from crew_help import dev_help, dev_help_state
         from devops_agent_lambdas.crew import app
+        if method == "GET":
+            return 200, dev_help_state(app._DEPS)
         try:
-            dev_help(app._DEPS, json.loads(body or "{}").get("ends", ""))
-        except (ValueError, AttributeError) as exc:
+            dev_help(app._DEPS, **json.loads(body or '{"ends": ""}'))
+        except (ValueError, AttributeError, TypeError, KeyError) as exc:
             return 400, {"error": str(exc)}
         return 200, {}
     return 404, {"error": "not found"}

@@ -19,19 +19,19 @@ from . import app, desk_routes, guides
 
 # id -> (label, screen). The target on the screen carries data-place="<id>".
 PLACES: dict[str, tuple[str, str]] = {
-    "agents.add": ("Agents, Add agent", "agents"),
-    "agents.project": ("Agents, Add project", "agents"),
+    "agents.add": ("Agents, Add an agent", "agents"),
+    "agents.project": ("Agents, Add a project", "agents"),
     "agents.start": ("Agents, Start agent", "agents"),
-    "agents.talk": ("Agents, Talk", "agents"),
-    "agents.playbooks": ("Agents, Playbooks", "agents"),
-    "agents.actions": ("Agents, Actions", "agents"),
+    "agents.talk": ("Agents, Chat", "agents"),
+    "agents.playbooks": ("Agents, What it can do", "agents"),
+    "agents.actions": ("Agents, Connect GitHub Actions", "agents"),
     "cases.list": ("Cases", "cases"),
     "cases.investigate": ("Cases, Investigate again", "cases"),
-    "cases.take": ("Cases, Take over", "cases"),
+    "cases.take": ("Cases, I've got it", "cases"),
     "alarms.check": ("Alarms, Check my alarms", "alarms"),
-    "alarms.decide": ("Alarms, choose a project", "alarms"),
+    "alarms.decide": ("Alarms, Needs a project", "alarms"),
     "setup.steps": ("Setup", "setup"),
-    "setup.channels": ("Setup, channels", "setup"),
+    "setup.channels": ("Setup, Default channel", "setup"),
     "setup.email": ("Setup, Alert e-mail", "setup"),
     "setup.servicenow": ("Setup, ServiceNow", "setup/servicenow"),
     "setup.pause": ("Setup, Pause the agent", "setup"),
@@ -45,6 +45,9 @@ ADDRESS = re.compile(r"[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9
 
 def place(place_id: str) -> dict[str, str] | None:
     found = PLACES.get(place_id)
+    if not found and (agent := re.fullmatch(r"agent\.([A-Za-z0-9-]{1,64})", place_id)):  # one of the team's agents
+        row = db().get("AGENT", agent[1])
+        found = (f"Agents, {row['name']}", "agents") if row else None
     return {"id": place_id, "label": found[0], "hash": found[1]} if found else None
 
 
@@ -78,7 +81,7 @@ def _setup(req: desk_routes.Request, _: str) -> Any:
 def _room(req: desk_routes.Request, _: str) -> Any:
     board = app.board()
     count = db().get("COUNT", f"{cases._day(req.now)}#investigations") or {}
-    agent = ("name", "status", "error", "errorDetail", "repos", "deployedRepos", "skills", "staleSkills", "codeReview", "slackChannel", "slackStatus", "busy")
+    agent = ("id", "name", "status", "error", "errorDetail", "repos", "deployedRepos", "skills", "staleSkills", "codeReview", "slackChannel", "slackStatus", "busy")
     repo = ("name", "private", "agent", "policy", "channels")
     names = {a["id"]: a["name"] for a in board["agents"]}
     return {

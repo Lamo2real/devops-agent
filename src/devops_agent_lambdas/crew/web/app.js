@@ -22,6 +22,7 @@ import * as channels from "./channels.js";
 import * as policy from "./policy.js";
 import * as getapp from "./getapp.js";
 import * as help from "./help.js";
+import "./help_talk.js"; // Dictate and Talk in the panel
 
 const $app = document.getElementById("app");
 
@@ -620,7 +621,7 @@ function renderBarracks() {
       class: `agent-card ${state.selected === agent.id ? "selected" : ""} ${state.spawned === agent.id ? "spawn" : ""} ${agent.pending ? "pending" : ""}`,
       role: "button", tabindex: 0, "aria-busy": agent.pending ? "true" : null, "aria-disabled": agent.pending ? "true" : null,
       "aria-label": agent.pending ? `${agent.name}, ${text}` : `${agent.name}, ${text}${unsaved ? ", unsaved changes" : ""}. ${byHand("Drag onto a project, or press Enter to open.", "Tap to open.")}`,
-      dataset: { agent: agent.id },
+      dataset: { agent: agent.id, place: `agent.${agent.id}` },
       onpointerdown: (e) => beginDrag(e, agent.id, null),
       onclick: (e) => openOnClick(e, agent),
       onkeydown: (e) => { if (!agent.pending && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); select(agent.id, "loadout"); } },

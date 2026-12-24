@@ -145,11 +145,11 @@
  },
  "places": {
   "agents.add": [
-   "Agents, Add agent",
+   "Agents, Add an agent",
    "agents"
   ],
   "agents.project": [
-   "Agents, Add project",
+   "Agents, Add a project",
    "agents"
   ],
   "agents.start": [
@@ -157,15 +157,15 @@
    "agents"
   ],
   "agents.talk": [
-   "Agents, Talk",
+   "Agents, Chat",
    "agents"
   ],
   "agents.playbooks": [
-   "Agents, Playbooks",
+   "Agents, What it can do",
    "agents"
   ],
   "agents.actions": [
-   "Agents, Actions",
+   "Agents, Connect GitHub Actions",
    "agents"
   ],
   "cases.list": [
@@ -177,7 +177,7 @@
    "cases"
   ],
   "cases.take": [
-   "Cases, Take over",
+   "Cases, I've got it",
    "cases"
   ],
   "alarms.check": [
@@ -185,7 +185,7 @@
    "alarms"
   ],
   "alarms.decide": [
-   "Alarms, choose a project",
+   "Alarms, Needs a project",
    "alarms"
   ],
   "setup.steps": [
@@ -193,7 +193,7 @@
    "setup"
   ],
   "setup.channels": [
-   "Setup, channels",
+   "Setup, Default channel",
    "setup"
   ],
   "setup.email": [
@@ -1008,6 +1008,37 @@
      "status": 200,
      "body": {
       "on": false
+     }
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/assistant/check",
+   "request": {},
+   "responses": [
+    {
+     "case": "works",
+     "status": 200,
+     "body": {
+      "ok": true,
+      "code": ""
+     }
+    },
+    {
+     "case": "refused by AWS",
+     "status": 200,
+     "body": {
+      "ok": false,
+      "code": "not-ready"
+     }
+    },
+    {
+     "case": "over today's limit",
+     "status": 429,
+     "body": {
+      "error": "Help has used today's 5 USD, or this needs more than is left.",
+      "code": "budget"
      }
     }
    ]

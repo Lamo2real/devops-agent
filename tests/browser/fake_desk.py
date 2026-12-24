@@ -115,7 +115,7 @@ class FakeDesk:
     # --- wiring ---
 
     def attach(self, page) -> None:
-        page.route("**/api/**", self._route)
+        page.route(re.compile(r"/api/(?!assistant|dev/)"), self._route)  # Help is answered by the real backend
 
     def _route(self, route) -> None:
         request, url = route.request, urlsplit(route.request.url)
@@ -159,8 +159,6 @@ class FakeDesk:
 
     def answer(self, method: str, path: str, query: dict, body: dict):
         who = {"by": ME, "at": int(time.time())}
-        if path == "/api/assistant":  # Help is off here; fake_help.py turns it on
-            return 200, {"state": "off"}
         if path == "/api/cases/summary":
             return 200, self.summary
         if path == "/api/cases":
