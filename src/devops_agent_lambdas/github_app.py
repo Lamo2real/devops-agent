@@ -278,16 +278,20 @@ class Repo:
         return bool(self._mutate(query, pull, "turned off"))
 
     @staticmethod
-    def merges_by_us(pull: dict[str, Any]) -> bool:
+    def merges_by_us(pull: dict[str, Any], asked: bool) -> bool:
         """Is auto-merge on because this credential turned it on? It also opened the pull request. When
-        GitHub does not say who did, it counts as ours; what a person turned on stays theirs."""
+        GitHub does not say who did, it counts as ours; what a person turned on stays theirs. With a person's
+        token both have the same name, so then it is ours only when we asked for it."""
         on = pull.get("auto_merge")
-        who = ((on or {}).get("enabled_by") or {}).get("login")
-        return bool(on) and (not who or who == (pull.get("user") or {}).get("login"))
+        who = (on or {}).get("enabled_by") or {}
+        login = str(who.get("login") or "")
+        if not on or (login and login != (pull.get("user") or {}).get("login")):
+            return False
+        return asked or not login or who.get("type") == "Bot" or login.endswith("[bot]")
 
-    def auto_merge(self, pull: dict[str, Any]) -> bool:
+    def auto_merge(self, pull: dict[str, Any]) -> bool | None:
         """Ask GitHub to merge the pull request once the required checks pass. False when
-        the repository does not allow it (no branch protection, or auto-merge off)."""
+        the repository does not allow it (no branch protection, or auto-merge off), None when we cannot know."""
         query = ("mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) "
                  "{ clientMutationId } }")
         on = self._mutate(query, pull, "turned on")
@@ -296,7 +300,7 @@ class Repo:
                 on = bool(self.pull(pull["number"]).get("auto_merge"))
             except GitHubError:
                 LOG.warning("could not see if %s merges by itself", pull.get("html_url"), exc_info=True)
-        return bool(on)
+        return on
 
     def _mutate(self, query: str, pull: dict[str, Any], what: str) -> bool | None:
         """True: done. False: GitHub refused. None: no answer, so it may be done or not."""
