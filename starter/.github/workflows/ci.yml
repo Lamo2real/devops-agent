@@ -2,8 +2,9 @@ name: ci
 
 # Pull requests: download and verify the pinned release, validate project.env
 # and plan with the read-only role. "Verify release" is the check that
-# `make github-setup` makes required on the production branch, so upgrade pull
-# requests merge only when it passes.
+# `make github-setup` makes required on the production branch. It is the last job and
+# passes only when the others did, the plan included, so an upgrade never merges by
+# itself on a failed or unfinished plan.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
@@ -12,9 +13,16 @@ on:
 permissions:
   contents: read
 
+# One run at a time for a pull request, and only the newest counts. GitHub looks at the last
+# "Verify release", so a run for a label must not pass while an older run still plans.
+# An upgrade pull request gets three labels: the runs before the last one are cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  verify:
-    name: Verify release
+  check:
+    name: Release and settings
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -53,13 +61,8 @@ jobs:
 
   plan:
     name: Terraform plan (read-only role)
-    needs: verify
-    # Not again for a label: an upgrade pull request gets three. Only removing
-    # needs-bootstrap plans again, with the new plan role. One plan per pull request.
-    concurrency:
-      group: plan-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
-    if: ${{ (github.event.action != 'labeled' && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-bootstrap')) && vars.AWS_PLAN_ROLE_ARN != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: check
+    if: ${{ vars.AWS_PLAN_ROLE_ARN != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -105,3 +108,37 @@ jobs:
           DEVOPS_AGENT_GITHUB_TOKEN: ${{ secrets.DEVOPS_AGENT_GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: make plan
+
+  verify:
+    # Started by hand there is no plan, so that run must not count as the required check.
+    name: ${{ github.event_name == 'pull_request' && 'Verify release' || 'Result without a plan' }}
+    needs: [check, plan]
+    # Always: GitHub counts a skipped job as passed.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Release, settings and plan
+        env:
+          CHECK: ${{ needs.check.result }}
+          PLAN: ${{ needs.plan.result }}
+          AUTO_MERGE: ${{ contains(github.event.pull_request.labels.*.name, 'auto-merge') }}
+        run: |
+          if [ "$CHECK" != success ]; then
+            echo "::error::The job 'Release and settings' of this run did not pass ($CHECK). Open it and read its last red lines."
+            exit 1
+          fi
+          case "$PLAN" in
+            success) echo "The release, the settings and the plan are fine." ;;
+            skipped)
+              # No plan role yet, a pull request from a fork, or a run started by hand.
+              if [ "$AUTO_MERGE" = true ]; then
+                echo "::error::There is no Terraform plan, so this update does not install itself. The variable AWS_PLAN_ROLE_ARN is missing: run make github-setup."
+                exit 1
+              fi
+              echo "::notice::Nothing was planned: the variable AWS_PLAN_ROLE_ARN is missing (make github-setup sets it), or this is not a pull request from this repository."
+              ;;
+            *)
+              echo "::error::The job 'Terraform plan (read-only role)' of this run did not finish ($PLAN). Open it and read its last red lines."
+              exit 1
+              ;;
+          esac

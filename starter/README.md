@@ -57,7 +57,7 @@ changed (an edit here to a file the release left alone stays), with the release 
 
 | Release | Label | What happens |
 | --- | --- | --- |
-| Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes, then deploys |
+| Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes (the release, the settings and the plan), then deploys |
 | Minor or major, it replaces a file edited here, or it could not include workflow files (no `UPGRADE_PR_TOKEN`) | `needs-review` | Waits for someone to review and merge; the workflow changes to make by hand are listed at the top |
 | Changes the bootstrap stack (any level) | `needs-bootstrap` | Never auto-merges. `Verify release` fails until the AWS administrator has run `make bootstrap` on the pull request's branch and removed the label |
 

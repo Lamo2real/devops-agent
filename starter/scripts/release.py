@@ -45,6 +45,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable, Iterable
@@ -71,6 +72,8 @@ LABELS = {
     "needs-review": ("fbca04", "Waits for a review"),
     "needs-bootstrap": ("b60205", "AWS admin runs make bootstrap, then removes this label"),
 }
+# The check that `make github-setup` requires on the production branch (starter/Makefile).
+REQUIRED_CHECK = "Verify release"
 BOT = ("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com")
 
 
@@ -503,6 +506,21 @@ def write_plan(out: Path, plan: dict, body: str, version_text: str, files: Files
         target.chmod(mode & 0o777)
 
 
+def check_is_required(base: str, run: Runner) -> bool:
+    """Whether a ruleset makes REQUIRED_CHECK required on the base branch. Without it,
+    `gh pr merge --auto` merges at once, before any check has run."""
+    try:
+        rules = json.loads(run(["gh", "api", "repos/{owner}/{repo}/rules/branches/"
+                                + urllib.parse.quote(base, safe="") + "?per_page=100"]))
+    except (subprocess.CalledProcessError, ValueError):
+        return False
+    return any(
+        check.get("context") == REQUIRED_CHECK
+        for rule in rules if rule.get("type") == "required_status_checks"
+        for check in rule["parameters"]["required_status_checks"]
+    )
+
+
 def open_pr(root: Path, out: Path, base: str, has_pr_token: bool, run: Runner) -> str | None:
     """Open the planned upgrade pull request; return its URL, or None when
     there is nothing to open."""
@@ -540,7 +558,10 @@ def open_pr(root: Path, out: Path, base: str, has_pr_token: bool, run: Runner) -
     ]).strip()
     print(f"opened {url}", file=sys.stderr)
 
-    if plan["auto_merge"]:
+    if plan["auto_merge"] and not check_is_required(base, run):
+        print(f"::warning::auto-merge is left off: the check {REQUIRED_CHECK!r} is not required on {base}, so GitHub "
+              "would merge before the checks have run. Run make github-setup, and merge this one by hand.", file=sys.stderr)
+    elif plan["auto_merge"]:
         try:
             run(["gh", "pr", "merge", url, "--auto", "--squash", "--delete-branch"])
         except subprocess.CalledProcessError:

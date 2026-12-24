@@ -2,6 +2,8 @@ import importlib.metadata
 import json
 import re
 import subprocess
+import sys
+import textwrap
 import urllib.error
 from types import SimpleNamespace as NS
 
@@ -227,6 +229,37 @@ def test_cli_get_and_validate(tmp_path, capsys):
     assert c.main(["--env-file", str(tmp_path / "missing.env"), "validate"]) == 2
 
 
+def test_a_missing_settings_file_says_how_to_make_it_in_this_kind_of_repository(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(c, "ROOT", tmp_path)
+    assert c.main(["--env-file", str(tmp_path / "project.env"), "validate"]) == 2
+    assert "cp project.env.example project.env" in capsys.readouterr().err
+    (tmp_path / "release.json").write_text("{}")  # a customer repository runs a release
+    assert c.main(["--env-file", str(tmp_path / "project.env"), "validate"]) == 2
+    err = capsys.readouterr().err
+    assert "make project.env" in err and "cp " not in err
+
+
+def test_validate_names_values_of_the_example_and_a_missing_repository(tmp_path, capsys):
+    f = tmp_path / "project.env"
+
+    def warnings(**settings):
+        f.write_text("".join(f"{k}={v}\n" for k, v in env(**settings).items()))
+        assert c.main(["--env-file", str(f), "validate"]) == 0
+        return [line for line in capsys.readouterr().err.splitlines() if "example" in line or "is empty: make" in line]
+
+    own = {"AWS_ACCOUNT_ID": "111122223333", "DEPLOY_GITHUB_REPOSITORY": "acme/ops"}
+    assert [w.split()[1] for w in warnings()] == ["AWS_ACCOUNT_ID", "DEPLOY_GITHUB_REPOSITORY"]
+    assert warnings(**own) == []
+    assert [w.split()[1] for w in warnings(**own, GITHUB_MODE="app")] == ["GITHUB_OWNER", "GITHUB_REPOS"]
+    assert "DEPLOY_GITHUB_REPOSITORY is empty" in warnings(**{**own, "DEPLOY_GITHUB_REPOSITORY": ""})[0]
+
+
+def test_reviews_off_says_that_crew_room_agents_have_their_own_switch():
+    crew = {"CREW_ENABLED": "true", "CREW_ADMIN_EMAILS": "ops@example.com", "GITHUB_MODE": "app"}
+    assert "Check every change" in "\n".join(c.load(env(**crew, GITHUB_CODE_REVIEW="false")).warnings)
+    assert "Check every change" not in "\n".join(c.load(env(**crew)).warnings)
+
+
 def test_repo_entries_with_ids_skip_lookup():
     def http_get(url, headers):
         assert url.endswith("/platform-infra")
@@ -309,19 +342,70 @@ def test_mask_hides_the_addresses_of_a_file_with_mistakes_too(tmp_path, capsys):
     assert c.main(["--env-file", str(path), "validate"]) == 2
 
 
-def test_starter_plans_again_only_when_the_bootstrap_label_is_removed():
-    text = (c.ROOT / "starter/.github/workflows/ci.yml").read_text()
-    condition = re.search(r"    if: \$\{\{ (.*AWS_PLAN_ROLE_ARN.*) \}\}", text)[1]
+def starter_job(name, workflow="ci"):
+    """The text of one job of a starter workflow."""
+    text = (c.ROOT / f"starter/.github/workflows/{workflow}.yml").read_text()
+    return re.search(rf"(?ms)^  {name}:\n.*?(?=^  \w+:\n|\Z)", text)[0]
+
+
+def last_script(text):
+    return textwrap.dedent(text[text.rindex("        run: |\n") + len("        run: |\n"):])
+
+
+def test_starter_plans_every_pull_request_run_and_cancels_the_older_ones():
+    """GitHub looks at the newest "Verify release". A run for a label that skipped the plan
+    passed while the plan of the run before it was still going, or had failed."""
+    condition = re.search(r"    if: \$\{\{ (.*AWS_PLAN_ROLE_ARN.*) \}\}", starter_job("plan"))[1]
     condition = condition.replace("&&", "and").replace("||", "or")
 
-    def plans(action, label=""):
-        pull = NS(head=NS(repo=NS(full_name="acme-ab/devops-agent")))
+    def plans(action, label="", role="arn", fork=False, event_name="pull_request"):
+        pull = NS(head=NS(repo=NS(full_name="someone/fork" if fork else "acme-ab/devops-agent")))
         event = NS(action=action, label=NS(name=label), pull_request=pull)
-        github = NS(event=event, event_name="pull_request", repository="acme-ab/devops-agent")
-        return eval(condition, {"github": github, "vars": NS(AWS_PLAN_ROLE_ARN="arn")})
+        github = NS(event=event, event_name=event_name, repository="acme-ab/devops-agent")
+        return eval(condition, {"github": github, "vars": NS(AWS_PLAN_ROLE_ARN=role)})
 
     assert plans("opened") and plans("synchronize") and plans("unlabeled", "needs-bootstrap")
-    assert not plans("labeled", "needs-bootstrap") and not plans("unlabeled", "auto-merge")
+    assert plans("labeled", "auto-merge") and plans("unlabeled", "auto-merge")
+    assert not plans("opened", role="") and not plans("opened", fork=True) and not plans("", event_name="workflow_dispatch")
+    head = (c.ROOT / "starter/.github/workflows/ci.yml").read_text().split("\njobs:\n")[0]
+    assert "\nconcurrency:\n  group: ci-${{ github.event.pull_request.number" in head
+    assert "\n  cancel-in-progress: true" in head
+
+
+@pytest.mark.parametrize("check, plan, auto_merge, passes", [
+    ("success", "success", "true", True),
+    ("success", "failure", "true", False),
+    ("success", "cancelled", "true", False),
+    ("success", "failure", "false", False),
+    ("success", "", "false", False),
+    ("failure", "skipped", "false", False),
+    ("cancelled", "skipped", "true", False),
+    ("success", "skipped", "true", False),  # no plan role: an update does not install itself
+    ("success", "skipped", "false", True),  # the first pull request, before make github-setup
+])
+def test_the_required_check_of_the_starter_needs_the_plan(check, plan, auto_merge, passes):
+    job = starter_job("verify")
+    assert "'Verify release'" in job and "    needs: [check, plan]\n" in job
+    assert "    if: ${{ always() }}\n" in job  # GitHub counts a skipped job as passed
+    run = subprocess.run(["bash", "-eo", "pipefail", "-c", last_script(job)], capture_output=True, text=True,
+                         env={"CHECK": check, "PLAN": plan, "AUTO_MERGE": auto_merge, "PATH": "/usr/bin:/bin"})
+    assert (run.returncode == 0) is passes, run.stdout
+    assert ("::error::" in run.stdout) is not passes
+
+
+@pytest.mark.parametrize("role, branch, words", [
+    ("arn", "main", ""), ("", "main", "AWS_DEPLOY_ROLE_ARN is missing"), ("arn", "trial", "is for the branch trial")])
+def test_a_starter_deploy_that_deploys_nothing_is_red(tmp_path, role, branch, words):
+    (tmp_path / ".release" / "scripts").mkdir(parents=True)
+    (tmp_path / ".release" / "scripts" / "config.py").write_text((c.ROOT / "scripts/config.py").read_text())
+    (tmp_path / ".release" / "project.env").write_text(EXAMPLE)
+    (tmp_path / "project.env").write_text(EXAMPLE)
+    script = "python3() { \"$PYTHON\" \"$@\"; }\n" + last_script(starter_job("config", "deploy"))
+    run = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=tmp_path, capture_output=True, text=True,
+                         env={"PYTHON": sys.executable, "PATH": "/usr/bin:/bin", "DEPLOY_ROLE": role,
+                              "GITHUB_REF_NAME": branch, "GITHUB_OUTPUT": str(tmp_path / "out")})
+    assert (run.returncode == 0) is not words, run.stderr
+    assert words in run.stdout
 
 
 def test_workflows_never_print_project_env_from_a_variable_alone():
