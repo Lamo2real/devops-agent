@@ -516,7 +516,8 @@ def test_what_nobody_investigates_reaches_the_projects_own_channel(world, monkey
         world.fire(name)
     world.minutes(5)
     assert not world.tasks and {(world.case(n)["state"], world.case(n)["reason"], world.case(n)["repo"]) for n in names} == {("HANDED_OVER", why, REPO)}
-    assert world.heard(OWN) == [ACT] * 4 and world.heard() == [] and len(world.heard("email")) == 4
+    warned = [":information_source: Update"] if why == "daily-limit" else []  # most of today's investigations are used
+    assert world.heard(OWN) == [ACT] * 4 and world.heard() == warned and len(world.heard("email")) == 4
     assert all(len(world.read(name, OWN)) == 1 for name in names)
     if why == "paused":
         cases.set_pause(False, PERSON)

@@ -807,3 +807,12 @@ def test_it_stops_before_its_time_is_up_and_the_next_run_goes_on(world):
     assert len(world.tasks) == 1
     world.minutes(1)
     assert len(world.tasks) == 2
+
+
+def test_a_ticket_hears_that_only_the_tickets_have_used_their_part(world, monkeypatch):
+    monkeypatch.setenv("MAX_INVESTIGATIONS_PER_DAY", "4")
+    world.db.items[("COUNT", "2026-12-11#investigations")] = {"pk": "COUNT", "sk": "2026-12-11#investigations", "n": 2, "tickets": 2, "told": 1}
+    cid = ticket(world)
+    world.minutes(2)
+    case = cases.get(cid)
+    assert case["reason"] == "ticket-limit" and "their half" in case["reasonText"] and "tomorrow" in case["todo"][0] and not world.tasks

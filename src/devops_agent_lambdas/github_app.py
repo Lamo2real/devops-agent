@@ -166,6 +166,8 @@ def http(method: str, url: str, token: str, body: Any = None, auth: str = "Beare
 class Repo:
     """One repository, through a token limited to it."""
 
+    refused = False  # did GitHub say no to the last change of auto-merge? Not when it was only busy
+
     def __init__(self, full_name: str, token: str, call: Any = None):
         if not REPO.match(full_name):
             raise GitHubError(f"not a repository name: {full_name!r}")
@@ -273,9 +275,16 @@ class Repo:
             self.api("PATCH", f"/git/refs/heads/{branch}", {"sha": sha, "force": True})
 
     def stop_auto_merge(self, pull: dict[str, Any]) -> bool:
-        """Take that back: the pull request waits for a person. False when GitHub did not do it."""
+        """Take that back: the pull request waits for a person. False when it is still on, or we cannot know."""
         query = "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }"
-        return bool(self._mutate(query, pull, "turned off"))
+        if self._mutate(query, pull, "turned off"):
+            return True
+        try:  # another run may have turned it off a moment ago, or the answer got lost
+            now = self.pull(pull["number"])
+        except GitHubError:
+            LOG.warning("could not see if %s still merges by itself", pull.get("html_url"), exc_info=True)
+            return False
+        return "auto_merge" in now and not now["auto_merge"]
 
     @staticmethod
     def merges_by_us(pull: dict[str, Any], asked: bool) -> bool:
@@ -303,7 +312,8 @@ class Repo:
         return on
 
     def _mutate(self, query: str, pull: dict[str, Any], what: str) -> bool | None:
-        """True: done. False: GitHub refused. None: no answer, so it may be done or not."""
+        """True: done. False: not done. None: no answer, so it may be done or not. refused: GitHub does not allow it."""
+        self.refused = False
         try:
             out = self._call("POST", f"{API}/graphql", self.token, {"query": query, "variables": {"id": pull["node_id"]}})
         except GitHubError as exc:
@@ -311,5 +321,6 @@ class Repo:
             return None if not exc.status or exc.status >= 500 else False
         if out.get("errors"):
             LOG.warning("auto-merge not %s for %s: %s", what, pull.get("html_url"), out["errors"])
+            self.refused = not any(e.get("type") == "RATE_LIMITED" for e in out["errors"])
             return False
         return True

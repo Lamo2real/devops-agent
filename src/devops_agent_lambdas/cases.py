@@ -77,6 +77,7 @@ REASONS = {
     "other-account": "It comes from another AWS account or Region, which we do not read.",
     "lookup-failed": "We could not find out which project this belongs to, because the lookup failed.",
     "daily-limit": "The limit of investigations for today is reached.",
+    "ticket-limit": "Tickets have used their half of today's investigations. The rest is kept for alarms.",
     "could-not-start": "We could not start an investigation.",
     "paused": "The agent is paused.",
     # the investigation
@@ -92,6 +93,7 @@ REASONS = {
     "needs-human": "A person has to decide or do this.",
     "no-github-access": "We could not reach the repository on GitHub.",
     "fix-failed": "We could not make the fix.",
+    "fix-unknown": "GitHub did not answer, so we do not know if the fix was made.",
     "too-many-fixes": "Earlier fixes for this did not last, so a person should look.",
     "fix-waiting": "The fix has been waiting for a week.",
     "fix-closed": "The fix was closed without being merged.",
@@ -107,7 +109,9 @@ REASONS = {
     "alarm-ok": "The alarm is back to normal.",
     "ticket-closed": "The ticket was closed.",
     "closed-by-person": "A person closed it.",
+    "replaced": "The alarm went off again later, and a newer case goes on from there.",
     "joined": "It has the same cause as another case, so they are handled together.",
+    "joined-elsewhere": "AWS joined this to another investigation, which we cannot follow.",
     "storm": "Several alarms of this project went off together, so they are handled together.",
     "triage-skipped": "AWS decided that this needs no investigation.",
     "tag-ignore": "The alarm has the tag devops-agent-ignore=true.",
@@ -119,8 +123,9 @@ REASONS = {
     "test-no-agent": "The agent of this project is gone.",
 }
 UNPLACED = {"no-project", "not-on-board", "other-account"}  # at most 10 a day one by one, no reminder
-# An alarm that is OK again closes only a hand-over that found and did nothing.
-SETTLES = {"no-project", "could-not-start", "no-findings", "daily-limit", "lookup-failed", "no-agent"}
+# An alarm that is OK again closes only a hand-over that found and did nothing, see settles().
+SETTLES = {"no-project", "could-not-start", "no-findings", "daily-limit", "lookup-failed", "no-agent", "paused"}
+EARLIER = "What was found is from the investigation before."
 
 # --- time limits (overdue()) ------------------------------------------------------------------
 
@@ -199,6 +204,12 @@ def shown(case: dict[str, Any]) -> str:
     if state == HANDED_OVER or (state == PR_OPEN and not case.get("autoMerge")):
         return WAITING_FOR_YOU
     return {FIXED: SHOWN_FIXED, SETTLED: CLOSED, IGNORED: CLOSED}.get(state or "", WORKING_ON_IT)
+
+
+def settles(case: dict[str, Any]) -> bool:
+    """Is this hand-over over when its alarm is OK again? Not with findings: those need a person. The agent
+    can be paused before it looked, or after it found something."""
+    return case["state"] == HANDED_OVER and case["reason"] in SETTLES and not case["found"]
 
 
 def _size(value: Any) -> int:
@@ -331,7 +342,7 @@ def _queue(case: dict[str, Any], note: dict[str, Any] | None, now: int, to: Iter
 
 def _forget(case: dict[str, Any], keys: Iterable[str]) -> None:
     """These messages may be sent again in this attempt, and fall back to the default channels again."""
-    gone = {f"{case['attempt']}:{key}{end}" for key in keys for end in ("", "#default")}
+    gone = {f"{case['attempt']}:{key}{end}" for key in keys for end in ("", "#default", "#email")}
     for field in ("said", "reached"):
         case[field] = set(case.get(field) or ()) - gone
 
@@ -354,6 +365,11 @@ def _enter(case: dict[str, Any], state: str, now: int, reason: str = "", text: s
         case["todo"] = []  # "check the pull request, press Merge": that is done
     if state not in (SETTLED, JOINED):
         case.update(closedBy="", closedAt=0)
+    # Investigate again found nothing, or did not get as far as looking. A joined case shows what the other one found.
+    before = case.pop("lastLook", None) if state in ENDED and state != JOINED else None
+    if before and not case["found"]:
+        case.update(found=before["found"], did=case["did"] or before["did"], links={**before["links"], **case["links"]})
+        text = f"{text} {EARLIER}"
     reasons = " ".join(t for t in (REASONS[reason] if reason else "", text.strip()) if t)
     case.update(state=state, stateAt=now, reason=reason, reasonText=reasons, outcome="",
                 endedAt=now if state in ENDED else 0, settledFrom="", newsRev=case["rev"])
@@ -566,11 +582,15 @@ def open_alarm(alarm: dict[str, Any], window_minutes: int, now: float | None = N
                 "firedCount": int((route or {}).get("firedCount") or 0) + 1, **({"test": True} if alarm.get("test") else {})}
         if not case or _starts_over(case, window, at, int(alarm.get("holdUntil") or 0) > at + SUPPRESSED):
             # Only the alarm's own case: one it was joined to also speaks for other alarms.
-            if last and last["state"] == HANDED_OVER and last["reason"] == "fix-did-not-help":
+            old: list[Op] = []
+            if last and last["state"] == HANDED_OVER and _untouched(last) and not last.get("followers"):
+                _enter(_begin(last), SETTLED, at, "replaced")  # nobody has to act on it any more
+                old = [_save(last, at)]
+            elif last and last["state"] == HANDED_OVER and (last["reason"] == "fix-did-not-help" or _untouched(last)):
                 replaced = last["sk"]
             case = _new_alarm_case(alarm, at)
             ops = [{"put": case, "if": [("pk", "missing")]}, _route_op(route, arn, at, **seen, caseId=cid),
-                   _job(case, "start", "start", "desk", at, case["holdUntil"])]
+                   _job(case, "start", "start", "desk", at, case["holdUntil"]), *old]
             answer = "new"
         else:
             both = _pair(last, case)
@@ -593,12 +613,19 @@ def _pair(own: dict[str, Any], case: dict[str, Any]) -> list[dict[str, Any]]:
     return [_begin(own)] if own["sk"] == case["sk"] else [_begin(case), _begin(own)]
 
 
+def _untouched(case: dict[str, Any]) -> bool:
+    """Nobody looked into it: no investigation, now or before, and no person. The disk fix left no steps."""
+    return not (case.get("takenBy") or case["taskId"] or case["found"] or (case.get("disk") or {}).get("todo"))
+
+
 def _starts_over(case: dict[str, Any], window: int, now: int, held: bool = False) -> bool:
     if case["state"] in OPEN:
         return False
     # Nobody looked into it then: it had no project or agent, or was muted and OK again before the start.
     # That can be different now, so the desk decides again. It tells people once a day about the same alarm.
     if case["state"] == SETTLED and case["reason"] == "alarm-ok" and case["settledFrom"] in UNPLACED | {"", "no-agent"}:
+        return True
+    if case["state"] == SETTLED and case["reason"] == "alarm-ok" and case["settledFrom"] == "paused" and not paused():
         return True
     if case["state"] == SETTLED and held:  # in a mute window: a new case waits until that ends
         return True
@@ -624,6 +651,13 @@ def _count_firing(case: dict[str, Any], route: dict[str, Any], alarm: dict[str, 
         return "again", _give(case, "fix-did-not-help", now, todo=CHECK_THE_FIX)
     if case["state"] == SETTLED:
         before = case.get("settledFrom")
+        if before == "paused":  # and it still is, see _starts_over(). People were asked already, so they only hear that it is on again.
+            told = case["flapping"]
+            ops = _give(case, "paused", now, tell=False)
+            case["flapping"] = True
+            return "repeat", ops + ([] if told else _queue(case, notify.note(
+                f"again-{case['firedCount']}", notify.UPDATE, f"The alarm {case['title']} went off again. The agent is still paused.",
+                waiting="It can go on and off. We do not write about every change."), now))
         if before and before == route.get("toldCode") and route["toldAt"] > now - TOLD_FOR:  # told today already
             return "repeat", _give(case, before, now, detail=f"Told on {_day(route['toldAt'])}.", tell=False)
         return "again", _give(case, "again", now, key="again")
@@ -752,7 +786,7 @@ def alarm_ok(arn: str, ok_since: Any = None, case_id: str = "", now: float | Non
         # A check does not say when the OK began, so on its own it proves nothing about a new merge.
         after = case["okAt"] >= case["mergedAt"] and (ok_since is not None or noted)
         fixed = case["state"] == MERGED and (after or at >= case["mergedAt"] + OK_PROOF)
-        settled = case["state"] == HANDED_OVER and case["reason"] in SETTLES
+        settled = settles(case)
         on = still_on(case) if fixed or settled else []
         if on and fixed and at >= case["mergedAt"] + MERGED_LIMIT:
             return "told", _give(case, "fix-did-not-help", at, todo=CHECK_THE_FIX, detail=f"Still on: {named(on)}.")
@@ -1000,7 +1034,7 @@ def _give(case: dict[str, Any], code: str, now: int, *, key: str = "hand-over", 
     if _used(case, key):
         key = f"{key}-r{case['rev']}"
     note = notify.note(key, notify.NEEDS_YOU, headline, happened=happened, found=case["found"], did=case["did"],
-                       why="" if case["reasonText"] == headline else case["reasonText"], todo=case["todo"] or ["Look at it and decide what to do."])
+                       why="" if case["reasonText"].endswith(headline) else case["reasonText"], todo=case["todo"] or ["Look at it and decide what to do."])
     return _queue(case, note, now) + _followers(case, now)
 
 
@@ -1249,6 +1283,9 @@ def restart(case_id: str, by: str, now: float | None = None) -> str:
             chosen = ((route or {}).get("decision") or {}).get("repo") or ""
         if chosen and chosen != case["repo"]:  # what a person chose since is shown at once, not only when the desk has run
             case.update(repo=chosen, how="operator", agentName="", links={k: v for k, v in case["links"].items() if k != "repo"})
+        if case["found"]:  # kept until the agent finds something new: it may not get that far
+            case["lastLook"] = {"found": case["found"], "did": case["did"],
+                                "links": {k: v for k, v in case["links"].items() if k in ("pr", "investigation") and v}}
         case.update(attempt=case["attempt"] + 1, restartedAt=at, joinedTo="", taskId="", executionId="", found="", did="", todo=[], closedFrom="",
                     takenBy="", takenAt=0, delivery="", ticketDelivery="", okAt=0, mergedAt=0, holdUntil=0, againAt=0, flapping=False, autoMerge=False,
                     disk={}, links={k: v for k, v in case["links"].items() if k not in ("pr", "investigation")})
@@ -1359,7 +1396,7 @@ def desk_tries(case: dict[str, Any], now: float | None = None) -> bool:
 
 def reserve(case_id: str, limit: int, now: float | None = None) -> bool:
     """May this attempt start an investigation today? Counted once per attempt, however often it is
-    asked. Tickets may use at most half of the limit. At 80 % the default channel is told, once a day."""
+    asked. Tickets may use at most half of the limit."""
     at = _now(now)
     count = f"{_day(at)}#investigations"
 
@@ -1374,15 +1411,26 @@ def reserve(case_id: str, limit: int, now: float | None = None) -> bool:
         return "yes", [{"update": ("COUNT", count), "add": {"n": 1, **({"tickets": 1} if ticket else {})},
                         "set": {"expires_at": at + 7 * DAY},
                         "if": [("n", "<?", limit), *([("tickets", "<?", half)] if ticket else [])]}]
-    if _change(case_id, step, at) != "yes":
-        return False
+    may = _change(case_id, step, at) == "yes"
+    _tell_limit(limit, at)
+    return may
+
+
+def tickets_full(limit: int, now: float | None = None) -> bool:
+    """Is there still room today, only not for tickets?"""
+    row = db().get("COUNT", f"{_day(_now(now))}#investigations") or {}
+    return int(row.get("n") or 0) < limit
+
+
+def _tell_limit(limit: int, at: int) -> None:
+    """At 80 % the default channel is told, once a day, whatever used the last places."""
+    count = f"{_day(at)}#investigations"
     row = db().get("COUNT", count) or {}
     if int(row.get("n") or 0) * 10 >= limit * 8 and not row.get("told"):
         tell(f"limit-{_day(at)}", notify.note(
             "limit-80", notify.UPDATE, f"{row['n']} of {limit} investigations for today are used.",
             waiting="Above the limit, people get the alarm or ticket directly. An admin can change MAX_INVESTIGATIONS_PER_DAY."),
             also=[{"update": ("COUNT", count), "set": {"told": 1}, "if": [("told", "missing")]}], now=at)
-    return True
 
 
 def unreserve(case_id: str, attempt: int, now: float | None = None) -> bool:
@@ -1407,8 +1455,13 @@ def investigations_today(now: float | None = None) -> int:
 def count_run(limit: int, now: float | None = None) -> bool:
     """May one more investigation start today that has no case (a failed GitHub Actions run)? Counts it."""
     at = _now(now)
-    return db().transact([{"update": ("COUNT", f"{_day(at)}#investigations"), "add": {"n": 1},
-                           "set": {"expires_at": at + 7 * DAY}, "if": [("n", "<?", limit)]}])
+    may = db().transact([{"update": ("COUNT", f"{_day(at)}#investigations"), "add": {"n": 1},
+                          "set": {"expires_at": at + 7 * DAY}, "if": [("n", "<?", limit)]}])
+    try:
+        _tell_limit(limit, at)
+    except Exception:  # noqa: BLE001 - the run is counted; failing here would count it again on the next delivery
+        LOG.warning("could not say that most investigations of today are used", exc_info=True)
+    return may
 
 
 def tell(name: str, note: dict[str, Any], to: Iterable[str] | None = None, also: Iterable[Op] = (),
@@ -1541,19 +1594,22 @@ def _end_job(job: dict[str, Any], step: Callable[[dict[str, Any]], str], now: in
 
 def fall_back(job: dict[str, Any], now: float | None = None) -> bool:
     """A project's own channel failed FALL_BACK_TRIES times: the default channels (or e-mail) get the message too,
-    once, whichever of its channels fail. The job itself goes on trying. True when this call queued it."""
-    at = _now(now)
-    if job["target"] not in (notify.SLACK, notify.TEAMS):
+    once, whichever of its channels fail. A default channel that failed so often: the alert e-mail gets it, unless
+    it did already or another channel reached people. The job itself goes on trying. True when this call queued it."""
+    at, own = _now(now), job["target"] in (notify.SLACK, notify.TEAMS)
+    if not job["caseId"] or not (own or job["target"] in (notify.SLACK_DEFAULT, notify.TEAMS_DEFAULT)):
         return False
 
     def step(case: dict[str, Any]) -> tuple[str, list[Op] | None]:
         # No note can have this key. The attempt of the message: the case may have been started again since.
-        mark, said = f"{job['attempt']}:{job['key']}#default", set(case.get("said") or ())
-        if mark in said:
+        this, said = f"{job['attempt']}:{job['key']}", set(case.get("said") or ())
+        mark = f"{this}#{'default' if own else 'email'}"
+        if mark in said or (not own and this in (case.get("reached") or ())):
             return "before", None
         case["said"] = said | {mark}
         mailed = notify.asks(job["note"]) and setting("notify").get("alwaysEmail") is not False
-        targets = [t for t in notify.default_targets() if not (t == notify.EMAIL and mailed)]
+        mail = [notify.EMAIL] if os.environ.get("ALERT_EMAILS_SET") == "true" else []
+        targets = [t for t in (notify.default_targets() if own else mail) if not (t == notify.EMAIL and mailed)]
         jobs = [{"put": {**job, "sk": f"{job['caseId']}#{job['attempt']}#{job['key']}#{t}", "target": t, "dueAt": at, "leaseUntil": 0,
                          "lease": "", "attempts": 0, "lastError": "", "createdAt": at}} for t in targets]
         return "queued" if jobs else "nowhere", jobs

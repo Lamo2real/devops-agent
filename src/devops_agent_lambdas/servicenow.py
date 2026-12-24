@@ -240,7 +240,7 @@ class Client:
             "grant_type": "client_credentials", "client_id": self._id, "client_secret": self._secret}).encode())
         if reply.status in (400, 401, 403):
             raise ServiceNowError("ServiceNow refused our sign-in. Check the client ID and the client secret, that the client credentials "
-                                  "grant is switched on, and that the OAuth application has an active user.", reply.status)
+                                  "grant is switched on, and that the OAuth application has an active user.", 401)  # also for 403: elsewhere that means "signed in, but not allowed"
         data = _json(reply, False)
         if not isinstance(data.get("access_token"), str) or not data["access_token"]:
             raise ServiceNowError("ServiceNow refused our sign-in.", reply.status)
@@ -827,8 +827,12 @@ def check(sys_id: str = "", write_test: bool = False) -> list[dict[str, Any]]:
     elif why == "old":
         step("ticket", False, f"We can read {ticket['number']}, but it is not taken in: it was made before its group was chosen. "
                               "Only newer tickets are taken in.")
+    elif not chosen and not known:
+        step("ticket", False, f"We can read {ticket['number']}, but it is not taken in: its group is not one of the chosen groups.")
+    elif not ticket["active"] and not known:
+        step("ticket", False, f"We can read {ticket['number']}, but it is not taken in: it is closed already. Try an open ticket.")
     else:
-        step("ticket", True, f"We can read {ticket['number']}." + ("" if chosen else " Its group is not one of the chosen groups."))
+        step("ticket", True, f"We can read {ticket['number']}.")
     if not write_test:
         return steps
     if mode() != "notes":

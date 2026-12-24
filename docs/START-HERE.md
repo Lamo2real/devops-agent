@@ -896,7 +896,8 @@ asks first.
 **Which messages come by e-mail?** Everything a person has to act on is also sent to
 `ALERT_EMAILS`. Once a default channel is confirmed, you can turn that off with **Always
 e-mail what needs a person**. When a project's channel fails three times, the message also
-goes to the default channel.
+goes to the default channel. When a default channel fails three times, and no other default
+channel got the message, it goes to `ALERT_EMAILS`.
 
 **A default channel or the alert e-mail stops working?** When a message there could not be
 sent, the card **Channels** on the **Setup** page comes first and shows why. Press **Fix this**, send
@@ -919,8 +920,9 @@ watches, like a server or a database.
 2. Read the result, like *8 of 12 alarms have a project.*
 3. Go through the list **Needs a project**. For each alarm, choose the project next to
    **Belongs to** and press **Save**. Is nobody in your team responsible for it? Press
-   **Not ours**: the agent leaves it alone from then on. **Undo** takes either choice back. If
-   the alarm is on at that moment, it gets a case again.
+   **Not ours**: the agent leaves it alone from then on, and the full-disk fix does too.
+   **Undo** takes either choice back. If you undo **Not ours** while the alarm is on, it gets a
+   case again.
 
 **You should see:** *Every alarm we know has its place*.
 
@@ -946,7 +948,7 @@ No Terraform? Add the tag in the AWS console: **CloudWatch**, **Alarms**, open t
 **Tags**, **Manage tags**, **Add new tag**.
 
 Should the agent never look at an alarm? Press **Not ours**, or give the alarm the tag
-`devops-agent-ignore=true`.
+`devops-agent-ignore=true`. Nobody hears about it any more, also when it is about a full disk.
 
 **If not:**
 - **It names a project that is not in the crew room:** add the project (Part 11, step 1), or
@@ -1004,7 +1006,8 @@ The buttons on a case that a person has to handle:
 - **I've got it** stops the reminder and shows your team that you are on it.
 - **Take it over** appears when a colleague has the case. It is yours from then on.
 - **Done** closes the case. When a colleague has it, you are asked first.
-- **Investigate again** starts a new investigation. It counts for the daily limit.
+- **Investigate again** starts a new investigation. It counts for the daily limit. When it
+  cannot start or finds nothing, or when AWS skips it, the case shows what was found before.
 - **Choose its project** appears when the crew room doesn't know whose alarm or ticket it is.
   For an alarm it opens **Alarms**, for a ticket the ServiceNow page.
 
@@ -1016,6 +1019,10 @@ signs out the tabs that share its sign-in.
 minutes. When an investigation takes longer than 45 minutes your team hears that the agent is
 still looking. After 2 hours a person gets the case. When nobody presses **I've got it**
 within 30 minutes, one reminder is sent. After that it stays in the list, in silence.
+
+**A case can close by itself** when its alarm is back to normal and the agent did not find
+anything: it was paused, the daily limit was reached, it could not start, or it had no project or
+agent. A case with findings stays until a person presses **Done**.
 
 Cases are kept for 90 days after their last change.
 
@@ -1156,6 +1163,8 @@ few minutes.
 | *We cannot see this ticket* | Check the number. If it is right, the user may not read that ticket |
 | *… it is not taken in: its priority is …* | The ticket is less important than your choice under **Which priorities?** Change that choice, or try another ticket |
 | *… it is not taken in: it was made before its group was chosen* | Only newer tickets are taken. Try a new one |
+| *… it is not taken in: its group is not one of the chosen groups* | Choose that group (step 4 above), or try a ticket of a chosen group |
+| *… it is not taken in: it is closed already* | Try an open ticket |
 | *ServiceNow accepted the call but did not add the note* | The user may not write `work_notes` |
 | *Nothing was written: SERVICENOW_MODE is not set to notes* | Step 1, with `notes` |
 
@@ -1186,12 +1195,15 @@ For planned work, or when something looks wrong. In the crew room, open **Setup*
 **You should see:** *The agent is paused.* at the top of every page, with a button
 **Resume**.
 
-- **What stops:** new investigations (one that already runs is finished), new fixes, fixes that would merge by themselves, disks
-  made bigger, and notes on tickets.
+- **What stops:** new investigations, new fixes, fixes that would merge by themselves, disks
+  made bigger, and notes on tickets. It can take a minute or two until GitHub no longer merges a
+  fix that was waiting for its checks. Such a fix then waits for a person, also after **Resume**.
 - **What goes on:** your team still hears about every alarm and ticket, in the same channels
-  as always, and gets it to look at. Alarms marked **Not ours** stay silent.
+  as always, and gets it to look at. Alarms marked **Not ours** stay silent. An investigation
+  that is running already goes on, and so does a merge that a person turned on at GitHub.
 
-Press **Resume** when you are ready. Alarms that came in during the pause stay with your team.
+Press **Resume** when you are ready. Alarms that came in during the pause stay with your team
+while they are on. The case of one that is back to normal closes by itself.
 To let the agent look at one after all, open its case and press **Investigate again**.
 
 ### See who changed what
@@ -1328,6 +1340,11 @@ Find the message you see, then do what the right column says.
 | *Your admin has not turned this on* | A setting in `project.env` limits what the agent may do | Turn on [code fixes](ONBOARDING.md#code-fixes), if you want them |
 | *The agent is paused* | Somebody paused it. **History** shows who | Press **Resume** when it is safe |
 | *The limit of investigations for today is reached* | `MAX_INVESTIGATIONS_PER_DAY` | Look at the alarm yourself, or press **Investigate again** tomorrow (a day ends at midnight UTC). If it happens often, first fix the alarm that goes off all the time, then raise the number |
+| *Tickets have used their half of today's investigations* | Tickets may use half of `MAX_INVESTIGATIONS_PER_DAY`, so that alarms are always looked at | The same: look at the ticket yourself, or press **Investigate again** tomorrow |
+| *The fix has not gone live by itself* | A check on GitHub is red or not done, or a review is missing | Open the pull request. When a check is red, do not merge it: find out why first |
+| *GitHub did not allow that* on a fix that should merge by itself | The repository doesn't allow auto-merge, or its default branch has no rule with required checks | Check and merge this one yourself. Then change those settings ([Code fixes](ONBOARDING.md#code-fixes)) |
+| *GitHub did not answer, so we do not know if the fix was made* | GitHub had a problem at that moment | Look in the project for a pull request from the branch in the steps. Merge it if it makes sense, or close it |
+| *Code fixes were turned off, but this fix may still go live by itself* | GitHub still merges it when its checks pass, and the crew room has no key any more to stop that | Open the pull request, and merge or close it |
 | *We could not start an investigation* | AWS refused it or did not answer | Open the case: it shows the reason when AWS gave one. Press **Investigate again**. Still the same: open the project's agent and see if it says **Needs a hand** |
 | *The note on the ServiceNow ticket could not be sent* | ServiceNow refused the note | Open **Setup**, press the button on the card **ServiceNow**, and press **Check connection** with that ticket's number (Part 12.1) |
 | *No tickets were read in the last 15 minutes* | ServiceNow doesn't answer, or the sign-in changed | The same: **Check connection** says which step fails |

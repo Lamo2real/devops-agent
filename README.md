@@ -433,7 +433,7 @@ checked, whatever its name. The first of these that gives an answer decides:
 
 1. What a person chose on the **Alarms** page.
 2. The tag `devops-agent-repo=<repository name>` on the alarm. (`devops-agent-ignore=true` there
-   means: leave it alone.)
+   means: leave it alone, also when its disk is full.)
 3. The same tag on what the alarm watches, and after that on its cluster or load balancer.
 4. For a composite alarm, the same steps for the alarms it combines.
 

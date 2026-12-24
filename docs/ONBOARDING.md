@@ -181,7 +181,7 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | What | Limit |
 | --- | --- |
 | Agents | 12, one for each project |
-| Investigations | `MAX_INVESTIGATIONS_PER_DAY` in a day (UTC). Tickets use at most half. Failed GitHub Actions runs count too. An investigation that AWS did not start is not counted. At 80 % the default channel is told. Above it nothing is investigated: a person gets the alarm or ticket, in the same channel as always |
+| Investigations | `MAX_INVESTIGATIONS_PER_DAY` in a day (UTC). Tickets use at most half. Failed GitHub Actions runs count too. An investigation that AWS did not start is not counted. At 80 % the default channel is told. Above the limit nothing is investigated: a person gets the alarm or ticket, in the same channel as always |
 | Cost at that limit | 20 a day of 8 minutes, every day, is about USD 2,400 a month; 5 a day about USD 600. Longer ones cost more. Chats and pull request reviews are extra and are not limited here |
 | Start | If an investigation cannot start, people hear it after about 10 minutes, and a person gets the case after about 30 |
 | Length | After 45 minutes people hear that the agent is still looking. After 2 hours a person gets the case; findings that come later are sent as an update |
@@ -191,8 +191,9 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | A fix that waits | A reminder after a day. After a week a person gets the case |
 | A fix that was closed without merging | A person gets the case. Opened again within a week: the case waits for it as before |
 | A merged fix | The alarm goes off again, or is still on after 2 hours: a person gets the case. When it goes off after that, a new case goes on from there |
+| The same alarm again | Within `DEDUP_WINDOW_MINUTES` it stays in its case. After that it gets a new one. When nobody had looked into the old case, that one is closed |
 | GitHub does not answer | Three tries, about half an hour apart. Then a person gets the case |
-| Messages | Tried 8 times. After three failures in a project's channel, the default channel gets it too. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a default channel or the alert e-mail failed |
+| Messages | Tried 8 times. After three failures in a project's channel, the default channel gets it too; after three in a default channel, `ALERT_EMAILS` does, unless another default channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a default channel or the alert e-mail failed |
 | ServiceNow | At most 50 groups. New tickets are read every minute |
 
 Not covered: other AWS accounts and Regions, scaling alarms that AWS makes itself, and the
@@ -477,7 +478,11 @@ and tell only** no fix is made there.
    A closed fix that is opened again within a week is followed again. A fix that should merge itself and has not
    after two hours (a failed check, for example) waits for a person from then on. So does one
    whose project no longer lets fixes merge by themselves, or that is open while the agent is
-   paused.
+   paused. That is checked every minute.
+
+Before you turn code fixes off, merge or close the fixes that are open: the GitHub key is deleted
+at once, so the crew room can no longer stop a fix that merges by itself. People get a message
+about each one.
 
 When there is no code fix (a one-off spike, a problem elsewhere, a decision only a
 person can make), your team hears that, with the steps to take. After the disk fix made

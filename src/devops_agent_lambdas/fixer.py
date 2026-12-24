@@ -120,6 +120,10 @@ OPEN_IT = "Open the investigation in the AWS Ops Agent web app."
 AGAIN = "Press Investigate again in the crew room if the agent should look once more."
 CHECK_AND_MERGE = ["Open the pull request and check that the change makes sense.",
                    "Press Merge on GitHub. Your pipeline puts it live."]
+LOOK_AT_CHECKS = ["Open the pull request and look at its checks. Is one red? Then do not merge it: find out why first.",
+                  "When every check is green and the change makes sense, press Merge."]
+NOT_BY_ITSELF = ("It may go live by itself here, but GitHub did not allow that. The repository has to allow auto-merge, and its default "
+                 "branch needs a rule with required checks (onboarding guide, 'Code fixes').")
 
 
 def size_rank(match: "re.Match[str]") -> int:
@@ -542,18 +546,18 @@ def end(incident: dict[str, Any], case: dict[str, Any], code: str, *, headline: 
     state, answer = incidents.NO_FIX if code == "no-code-fix" else incidents.NEEDS_YOU, ""
     if over and disk.get("result") == "grown":
         note = notify.note("fixed", notify.FIXED, cases.REASONS["disk-grown"], found=found, did=disk.get("text", ""),
-                           todo=(todo or []) if found else [])
+                           todo=[*((todo or []) if found else []), *(disk.get("todo") or [])])
         answer = cases.move(cid, from_states, cases.FIXED, {"found": found, "did": disk.get("text", ""), "todo": note["todo"]},
                             note, reason="disk-grown", attempt=attempt)
         state = incidents.FIXED if answer == "moved" else state
-    elif over and code in cases.SETTLES:
+    elif over and code in cases.SETTLES and not (found or latest["found"] or latest.get("lastLook")):
         note = notify.note("settled", notify.SETTLED, f"The alarm {incident['subject']} is back to normal.")
         answer = cases.move(cid, from_states, cases.SETTLED, None, note, reason="alarm-ok", detail=cases.REASONS[code],
                             attempt=attempt)
         state = incidents.NO_FIX if answer == "moved" else state
     if answer != "moved":
         cases.hand_over(cid, code, attempt=attempt, headline=headline, happened=happened,
-                        found=found, did=did, todo=todo or [], detail=detail, from_states=(cases.NEW, cases.INVESTIGATING), late=True,
+                        found=found, did=did, todo=[*(todo or []), *(disk.get("todo") or [])], detail=detail, from_states=(cases.NEW, cases.INVESTIGATING), late=True,
                         key=(incident.get("executionId") or incident["sk"]) if completed else "")
     incidents.update(incident["sk"], {"state": state, "reason": notify.redact(detail or cases.REASONS[code])[:1000]})
     LOG.info(json.dumps({"msg": "no fix", "task": incident["sk"], "code": code, "state": state}))
@@ -561,7 +565,7 @@ def end(incident: dict[str, Any], case: dict[str, Any], code: str, *, headline: 
 
 
 def opened(incident: dict[str, Any], case: dict[str, Any], pull: dict[str, Any], merging: bool, pointer: dict[str, Any],
-           found: str = "", did: str = "", headline: str = "") -> dict[str, Any]:
+           found: str = "", did: str = "", headline: str = "", why: str = "") -> dict[str, Any]:
     """There is a pull request: the case waits for it, and a person hears so."""
     cid, task, url, number = case["sk"], incident["sk"], pull["html_url"], int(pull["number"])
     after = ("We write again when the alarm is back to normal." if incident.get("alarmArn") else
@@ -573,7 +577,7 @@ def opened(incident: dict[str, Any], case: dict[str, Any], pull: dict[str, Any],
                            found=found, did=did, waiting=after)
     else:
         note = notify.note("pr", notify.PR_READY, headline or "We made a fix. A person needs to check it and press Merge.",
-                           found=found, did=did, waiting=after,
+                           found=found, did=did, why=why, waiting=after,
                            todo=CHECK_AND_MERGE)
     fields = {"links": {"pr": url}, "autoMerge": merging, "todo": note["todo"],
               **{k: v for k, v in (("found", found), ("did", did)) if v}}
@@ -639,6 +643,16 @@ def ours(incident: dict[str, Any], pull: dict[str, Any]) -> bool:
     return github_app.Repo.merges_by_us(pull, bool(asked))
 
 
+def may_merge(incident: dict[str, Any], source: str) -> bool:
+    """May a fix go live by itself now? Asked right before it is turned on: people may have changed it meanwhile."""
+    return policy_of(incident, source) == "auto" and not cases.paused()
+
+
+def not_by_itself(repo: github_app.Repo, may: bool, merging: bool) -> str:
+    """Why a fix waits for a person although it may go live by itself: GitHub said no. '' when we do not know."""
+    return NOT_BY_ITSELF if may and not merging and repo.refused else ""
+
+
 def start_auto_merge(repo: github_app.Repo, incident: dict[str, Any], pull: dict[str, Any]) -> bool:
     incidents.set_asked(incident["repo"], pull["number"], True)  # first: the answer may get lost
     on = repo.auto_merge(pull)
@@ -672,17 +686,25 @@ def already_made(incident: dict[str, Any], case: dict[str, Any], found: str, now
     if pull.get("merged_at"):
         return opened(incident, case, pull, True, {"fixTimes": lately(incidents.alarm_state(incident["fixKey"]), now) + [now]},
                       incident.get("reason") or found, incident["did"])
-    may = policy_of(incident, case["source"]) == "auto" and not cases.paused()
+    may = may_merge(incident, case["source"])
     if not may and ours(incident, pull):
         stop_auto_merge(repo, incident, pull)  # when that fails, follow_up() tries again
     merging = may and (bool(pull.get("auto_merge")) or start_auto_merge(repo, incident, pull))
     return opened(incident, case, pull, merging, {"fixTimes": lately(incidents.alarm_state(incident["fixKey"]), now) + [now]},
-                  incident.get("reason") or found, incident["did"])
+                  incident.get("reason") or found, incident["did"], why=not_by_itself(repo, may, merging))
 
 
 def sentence(text: Any) -> str:
     text = str(text).strip()
     return text[:1].upper() + text[1:] + ("" if not text or text[-1] in ".!?" else ".")
+
+
+def refusal(exc: github_app.GitHubError) -> str:
+    """What GitHub said, for a person. Its own words are in the log."""
+    if not exc.status:
+        return sentence(exc)  # our words
+    what = {401: "GitHub does not accept our key", 403: "GitHub does not allow this", 404: "GitHub does not show us this repository"}
+    return f"{what.get(exc.status, 'GitHub refused this')} (error {exc.status})."
 
 
 def words_of(proposal: dict[str, Any]) -> list[str]:
@@ -885,8 +907,10 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
                        f"(AWS DevOps Agent) after alarm {incident['alarmName']}.")
             body = pr_body(incident, proposal, summary, alarms.console_url(incident["alarmArn"]))
         pull = repo.propose(branch_of(incident), branch, base_sha, files, message=message, title=title, body=body)
-        merging = policy == "auto" and start_auto_merge(repo, incident, pull)
-        return opened(incident, case, pull, merging, {"fixTimes": tried + [now]}, reason or found, did)
+        may = may_merge(incident, case["source"])
+        merging = may and start_auto_merge(repo, incident, pull)
+        return opened(incident, case, pull, merging, {"fixTimes": tried + [now]}, reason or found, did,
+                      why=not_by_itself(repo, may, merging))
     except Outdated:
         left_behind(incident)
         # Only while the record is of this attempt: linked() may have given it to the new one.
@@ -911,7 +935,8 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
         }[stage]
         if incident.get("did"):  # an earlier run was cut off while it made one
             headline = "GitHub does not let us look, so we do not know if a fix was made."
-        end(incident, case, "no-github-access", headline=headline, found=found, detail=sentence(exc), todo=[
+        end(incident, case, "no-github-access", headline=headline, found=found,
+            detail=" ".join([*([headline] if incident.get("did") else []), refusal(exc)]), todo=[
             "Check the GitHub App is installed on this repository with Contents and Pull requests set to "
             "Read and write, and its key is in the secret (onboarding guide, 'Code fixes').", *words_of(proposal)])
         return {"status": "github-error", "reason": str(exc)}
@@ -964,8 +989,8 @@ def linked(incident: dict[str, Any], task: dict[str, Any], now: float | None = N
         return "joined"
     joined = bool(primary) and cases.join(incident["caseId"], primary["caseId"], now=now)
     if not joined:
-        cases.hand_over(incident["caseId"], "joined", attempt=incident["attempt"], now=now, from_states=(cases.NEW, cases.INVESTIGATING),
-                        headline="AWS joined this to another investigation, which we cannot follow.", todo=[OPEN_IT])
+        cases.hand_over(incident["caseId"], "joined-elsewhere", attempt=incident["attempt"], now=now,
+                        from_states=(cases.NEW, cases.INVESTIGATING), todo=[OPEN_IT])
     incidents.update(incident["sk"], {"state": incidents.PARKED, "reason": "joined to another investigation"})
     return "joined" if joined else "handed-over"
 
@@ -980,6 +1005,10 @@ def skipped(incident: dict[str, Any], task: dict[str, Any], now: float | None = 
         cases.hand_over(incident["caseId"], "needs-human", attempt=incident["attempt"], now=now, from_states=(cases.INVESTIGATING,),
                         headline="AWS decided that the first of these alarms needs no investigation, but others are still on.",
                         detail=f"Still on: {cases.named(others)}.", todo=["Look at the alarms that are still on.", AGAIN])
+    elif case and case.get("lastLook"):  # Investigate again: what was found before still needs a person
+        cases.hand_over(incident["caseId"], "needs-human", attempt=incident["attempt"], now=now, from_states=(cases.INVESTIGATING,),
+                        headline="AWS decided that this needs no new investigation. What was found before still needs a person.",
+                        detail="AWS decided that this needs no new investigation.", todo=["Read what was found before and decide what to do."])
     cases.move(incident["caseId"], (cases.INVESTIGATING,), cases.IGNORED, reason="triage-skipped",
                detail=str(task.get("statusReason") or ""), attempt=incident["attempt"], now=now)
     incidents.update(incident["sk"], {"state": incidents.PARKED, "reason": "skipped by AWS"})
@@ -999,8 +1028,9 @@ def more_findings(incident: dict[str, Any], execution: str, record_id: str = "")
     if case["state"] in (*cases.OPEN, cases.JOINED):
         cases.say(case["sk"], notify.note(findings_key(execution), notify.UPDATE, headline, found=found), attempt=incident["attempt"])
     else:
-        # Findings are something to act on, so a reason that closes with the alarm no longer fits.
-        keep = case["state"] == cases.HANDED_OVER and case["reason"] and case["reason"] not in cases.SETTLES
+        # Findings are something to act on, so a reason that closes with the alarm no longer fits. A pause still does:
+        # it is why nothing was changed.
+        keep = case["state"] == cases.HANDED_OVER and case["reason"] and (case["reason"] == "paused" or case["reason"] not in cases.SETTLES)
         cases.hand_over(case["sk"], case["reason"] if keep else "needs-human", attempt=incident["attempt"],
                         headline=headline, found=found, from_states=(), late=True, key=execution)
     incidents.update(incident["sk"], {"moreFrom": ""})
@@ -1107,8 +1137,17 @@ def left_behind(incident: dict[str, Any]) -> None:
 def take_back(left: dict[str, Any], now: int) -> None:
     """Nobody follows this fix any more, so it may not go live by itself. People hear of one they do not know."""
     branch = left["sk"]
+
+    def out_of_sight(why: str) -> None:
+        if left["autoMerge"] or (not left["told"] and incidents.asked_in(left["repo"])):
+            cases.say(left["caseId"], notify.note("left-fix-on", notify.NEEDS_YOU, "An earlier fix may still go live by itself.", did=left["did"], why=why,
+                                                  todo=[f"Look in {left['repo']} for a pull request from the branch {branch}. Merge it if it still makes sense, or close it."]), now=now)
+        elif not left["told"]:  # it was never set to merge by itself
+            cases.say(left["caseId"], notify.note("left-fix", notify.UPDATE, "An earlier run may have made a fix that waits on GitHub.", did=left["did"], why=why,
+                                                  todo=[f"Look in {left['repo']} for a pull request from the branch {branch}. Merge it if it still makes sense, or close it."]), now=now)
+        incidents.left_fix_done(branch)
     if not settings()["secret"]:
-        return incidents.left_fix_done(branch)
+        return out_of_sight("Code fixes are turned off, so we can no longer see it on GitHub.")
     try:
         repo = connect(left)
         pull = repo.find_pull(branch)
@@ -1116,11 +1155,7 @@ def take_back(left: dict[str, Any], now: int) -> None:
         if left["leftAt"] > now - (7 * DAY if temporary(exc) else DAY):
             raise
         LOG.warning("could not look for the fix left on %s", branch, exc_info=True)
-        if left["autoMerge"] or not left["told"]:
-            cases.say(left["caseId"], notify.note("left-fix-on", notify.NEEDS_YOU, "An earlier fix may still go live by itself.", did=left["did"],
-                                                  why="We can no longer see it on GitHub.",
-                                                  todo=[f"Look in {left['repo']} for a pull request from the branch {branch}. Merge it if it still makes sense, or close it."]), now=now)
-        return incidents.left_fix_done(branch)
+        return out_of_sight("We can no longer see it on GitHub.")
     followed = pull and any(i.get("prNumber") == pull["number"] and i["repo"].lower() == left["repo"].lower()
                             for i in incidents.open_ones(incidents.PR_OPEN))
     if pull and pull.get("state") != "closed" and not followed:  # else follow_up() looks after it
@@ -1170,9 +1205,18 @@ def reopened(incident: dict[str, Any], now: int) -> None:
 def follow_up(incident: dict[str, Any], now: float | None = None) -> str:
     """A fix waiting on GitHub: merged, closed, or still open. The case first, then the record: a run
     that is cut off in between does it all again, and nothing is said twice."""
-    if not incident.get("prNumber") or not settings()["secret"]:
-        return "waiting"  # code fixes are off since: the case has its own deadlines
+    if not incident.get("prNumber"):
+        return "waiting"
     now = int(now if now is not None else time.time())
+    if not settings()["secret"]:  # code fixes are off since: the case has its own deadlines
+        if incident.get("autoMerge"):  # GitHub still merges it, and without the key we cannot take that back
+            cases.say(incident["caseId"], notify.note(
+                "not-followed", notify.PR_READY, "Code fixes were turned off, but this fix may still go live by itself.",
+                why="We have no key for GitHub any more, so we cannot stop it or see if it was merged.",
+                todo=["Open the pull request. Merge it if it makes sense. If it should not go live, close it."]),
+                {"autoMerge": False}, attempt=incident["attempt"], now=now)
+            incidents.update(incident["sk"], {"autoMerge": False}, now)
+        return "waiting"
     if not incident.get("caseId"):
         incidents.adopt(incident)
     cid, attempt, task, arn = incident["caseId"], incident["attempt"], incident["sk"], incident.get("alarmArn") or ""
@@ -1203,9 +1247,9 @@ def follow_up(incident: dict[str, Any], now: float | None = None) -> str:
     if incident.get("closedAt"):
         reopened(incident, now)
     stopped = ""
-    if not pull.get("auto_merge") and incidents.asked(incident["repo"], incident["prNumber"]):
-        incidents.set_asked(incident["repo"], incident["prNumber"], False)  # it is off: from now on it is a person's choice
     by_us = ours(incident, pull)  # what GitHub says counts: its answer to us may have been lost
+    if not by_us and incidents.asked(incident["repo"], incident["prNumber"]):
+        incidents.set_asked(incident["repo"], incident["prNumber"], False)  # off, or turned on by a person: from now on it is a person's choice
     if by_us or (incident.get("autoMerge") and not pull.get("auto_merge")):
         stopped = ("The agent is paused, so the fix does not go live by itself." if cases.paused() else
                    "This project no longer lets fixes merge by themselves, so a person needs to check it and press Merge."
@@ -1217,10 +1261,32 @@ def follow_up(incident: dict[str, Any], now: float | None = None) -> str:
         # Paused, not allowed any more, or a check failed or a review is missing: from now on it waits for a person.
         case = cases.get(cid) or {}
         cases.say(cid, notify.note("not-live", notify.PR_READY, stopped or "The fix has not gone live by itself.", found=case.get("found", ""),
-                                   did=case.get("did", ""), todo=["Look at the checks of the pull request, then merge it."]),
+                                   did=case.get("did", ""), todo=LOOK_AT_CHECKS),
                   {"autoMerge": False}, attempt=attempt, now=now)
         incidents.update(task, {"autoMerge": False}, now)
     return "waiting"
+
+
+def switches(now: float | None = None) -> dict[str, Any]:
+    """Every minute: a fix that merges by itself may not go live after a person paused the agent or lowered
+    what it may do here. Asks GitHub only about a fix that has to be stopped."""
+    now = int(now if now is not None else time.time())
+    paused, failed, stopped = bool(cases.paused()), 0, 0
+
+    def stops(item: dict[str, Any]) -> bool:
+        return paused or policy_of(item, item.get("source") or "alarm") != "auto"
+    # The records, not the cases: a case can have moved on while its fix still merges by itself.
+    fixes = [i for i in incidents.open_ones(incidents.PR_OPEN) if i.get("prNumber") and not i.get("closedAt")
+             and (i.get("autoMerge") or incidents.asked(i["repo"], i["prNumber"])) and stops(i)]
+    left = [f for f in incidents.left_fixes() if f["autoMerge"] and stops(f)]
+    for step, item in [*((follow_up, i) for i in fixes), *((take_back, f) for f in left)]:
+        try:
+            step(item, now)
+            stopped += 1
+        except Exception:  # noqa: BLE001 - one fix must not stop the others
+            LOG.warning("could not stop %s from going live by itself", item["sk"], exc_info=True)
+            failed += 1
+    return {"status": "checked", "handled": stopped, "failed": failed}
 
 
 # --- the sweep --------------------------------------------------------------------------------
@@ -1276,9 +1342,10 @@ def finish(incident: dict[str, Any], status: str, now: int) -> int:
     return 1
 
 
-def give_up(incident: dict[str, Any], code: str, headline: str, now: int, found: str = "") -> None:
+def give_up(incident: dict[str, Any], code: str, headline: str, now: int, found: str = "", todo: tuple[str, ...] = ()) -> None:
     cases.hand_over(incident["caseId"], code, attempt=incident["attempt"], now=now, headline=headline, found=found, late=bool(found),
-                    from_states=(cases.NEW, cases.INVESTIGATING), todo=[OPEN_IT, "Decide what to do.", AGAIN])
+                    detail="" if headline == cases.REASONS[code] else headline,  # the page of a case shows no headline
+                    from_states=(cases.NEW, cases.INVESTIGATING), todo=[*todo, OPEN_IT, "Decide what to do.", AGAIN])
     left_behind(incident)
     incidents.update(incident["sk"], {"state": incidents.NEEDS_YOU, "reason": headline}, now)
 
@@ -1302,9 +1369,14 @@ def look(incident: dict[str, Any], now: int) -> str:
                     return ""
             except (github_app.GitHubError, NoFix, ClientError, BotoCoreError):
                 LOG.warning("could not look for the fix of %s", incident["sk"], exc_info=True)
-            give_up(incident, "fix-failed", "GitHub did not answer, so we do not know if the fix was made." if incident.get("noAnswer") and incident.get("did")
-                    else "GitHub did not answer, so no fix was made." if incident.get("noAnswer")
-                    else "We tried to make a fix three times and it failed each time.", now, found)
+            if incident.get("noAnswer") and incident.get("did"):
+                give_up(incident, "fix-unknown", cases.REASONS["fix-unknown"], now, found,
+                        (f"Look in {incident['repo']} for a pull request from the branch {branch_of(incident)}. Merge it if it makes sense, or close it.",))
+            elif incident.get("noAnswer"):
+                give_up(incident, "fix-failed", "GitHub did not answer, so no fix was made.", now, found)
+            else:
+                give_up(incident, "fix-failed", "We tried to make a fix three times and it failed each time.", now, found,
+                        ("Ask an AWS administrator to look at the fixer's log: it says what went wrong.",))
             return ""
     try:
         task = client("devops").get_backlog_task(agentSpaceId=incident["agentSpaceId"], taskId=incident["sk"])["task"]
@@ -1409,6 +1481,11 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     _ANSWER_BY[0] = time.monotonic() + left - ANSWER_RESERVE
     source, kind = event.get("source"), event.get("detail-type", "")
     try:
+        if event.get("check") == "switches":  # terraform/main/fixes.tf sends this every minute
+            result = switches()
+            if result["failed"]:
+                raise SweepIncomplete(f"{result['failed']} fixes may still go live by themselves")
+            return result
         if source == "aws.aidevops" and (kind in ENDED or kind in (LINKED, SKIPPED)):
             return on_investigation(event)
         if source == "aws.cloudwatch" and ((event.get("detail") or {}).get("state") or {}).get("value") == "OK":
