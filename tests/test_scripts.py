@@ -169,6 +169,13 @@ def test_destroy_stops_when_it_cannot_list_the_crew_secrets(destroy):
     assert not destroy.commands("terraform", "apply")
 
 
+def test_destroy_says_that_the_cases_and_users_go_too(destroy, tmp_path, stub_bin):
+    assert "all cases, their history" in destroy.run("destroy.sh", answer="no\n").stderr
+    (tmp_path / "plain").mkdir()
+    plain = Scripts(tmp_path / "plain", stub_bin)
+    assert "all cases" not in plain.run("destroy.sh", answer="no\n").stderr
+
+
 def test_destroy_asks_first_and_deletes_nothing_without_yes(destroy):
     prefix = destroy.config("NAME_PREFIX")
     destroy.respond([("list-agent-spaces", "s1\n", 0), ("agentspace/s1", f"{prefix}\n", 0)])
@@ -442,6 +449,19 @@ def test_a_pull_request_plan_takes_no_lock_and_a_deploy_waits_for_it(deploy):
         assert "-lock-timeout=10m" in command and "-lock=false" not in command
 
 
+@pytest.mark.parametrize("answer, words", [
+    ("An error occurred (404) when calling the HeadBucket operation: Not Found", "not found. Run: make bootstrap"),
+    ("An error occurred (403) when calling the HeadBucket operation: Forbidden", "cannot check the state bucket"),
+    ("Could not connect to the endpoint URL", "Could not connect to the endpoint URL"),
+])
+def test_deploy_says_why_it_cannot_use_the_state_bucket(deploy, answer, words):
+    deploy.respond([("head-bucket", answer, 254)])
+    run = deploy.run("deploy.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and words in run.stderr
+    assert ("make bootstrap" in run.stderr) is ("(404)" in answer)
+    assert not deploy.commands("terraform")
+
+
 CREW_STATE = json.dumps({"resources": [{"type": "aws_dynamodb_table", "name": "crew"}]}, indent=2)
 
 
@@ -527,3 +547,22 @@ def test_live_check_fails_on_a_broken_or_open_crew_room(crew_site, path, answer)
     crew_site[1][path] = answer
     run = check_live(crew_site[0])
     assert run.returncode == 1 and f"{path} answered {answer[0]}" in run.stderr
+
+
+# --- smoke_test.py -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rules, words", [
+    ([(" init ", "", 1)], "cannot open the Terraform state"),
+    ([(" output ", "", 1)], "cannot read the Terraform state"),
+    ([(" output ", "{}", 0)], "nothing is deployed yet"),
+])
+def test_the_smoke_test_says_in_words_what_is_missing(tmp_path, stub_bin, rules, words):
+    scripts = Scripts(tmp_path, stub_bin)
+    (scripts.root / "src").symlink_to(ROOT / "src")
+    scripts.respond(rules)
+    run = subprocess.run([sys.executable, str(scripts.root / "scripts" / "smoke_test.py")], capture_output=True, text=True,
+                         env={"PATH": f"{stub_bin}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(scripts.log),
+                              "STUB_RESPONSES": str(scripts.responses)})
+    assert run.returncode != 0
+    assert words in run.stderr and "Traceback" not in run.stderr

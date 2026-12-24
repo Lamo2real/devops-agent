@@ -83,6 +83,9 @@ fi
 
 "${TF[@]}" plan -destroy -input=false -var-file="$BUILD/terraform.tfvars.json" -out="$BUILD/destroy.tfplan"
 warn "this permanently deletes the Agent Space $PREFIX and its investigations"
+if [[ "$(cfg CREW_ENABLED)" == "true" ]]; then
+  warn "the crew room goes too: all cases, their history, the chats, the settings made there and everyone's sign-in. They cannot be brought back"
+fi
 if (( ${#CREW_SPACES[@]} )); then
   warn "the crew room's ${#CREW_SPACES[@]} agent(s) are deleted too: ${CREW_SPACES[*]}"
 fi
