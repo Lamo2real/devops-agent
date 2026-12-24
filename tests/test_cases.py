@@ -2289,7 +2289,44 @@ def test_an_alarm_that_comes_back_after_the_pause_is_investigated(db, still):  #
     cases.hand_over(cid, "paused", now=NOW)
     cases.alarm_ok(ARN, stamp(NOW + 60), now=NOW + 60)
     cases.set_pause(still, "op", now=NOW + 90)
-    assert cases.open_alarm(alarm(NOW + 120), 60, now=NOW + 120)[1] == ("again" if still else "new")
+    assert cases.open_alarm(alarm(NOW + 120), 60, now=NOW + 120)[1] == ("repeat" if still else "new")
+
+
+def test_an_alarm_that_goes_on_and_off_during_a_pause_is_investigated_after_it(db):  # noqa: F811
+    cases.set_pause(True, "op", now=NOW)
+    cid = opened()
+    cases.hand_over(cid, "paused", now=NOW)
+    for at in (60, 180, 300):  # OK, and on again a minute later
+        cases.alarm_ok(ARN, stamp(NOW + at), now=NOW + at)
+        assert state(cid) == "SETTLED"
+        cases.open_alarm(alarm(NOW + at + 60), 60, now=NOW + at + 60)
+        assert state(cid) == "HANDED_OVER" and cases.get(cid)["reason"] == "paused"
+    kinds = [j["note"]["kind"] for j in says(db)]
+    assert kinds.count(notify.NEEDS_YOU) == 1 and kinds.count(notify.UPDATE) == 1  # asked once, and told once that it came back
+    cases.alarm_ok(ARN, stamp(NOW + 420), now=NOW + 420)
+    assert state(cid) == "SETTLED"
+    cases.set_pause(False, "op", now=NOW + 430)
+    new, how = cases.open_alarm(alarm(NOW + 440), 60, now=NOW + 440)
+    assert how == "new" and new["sk"] != cid and new["state"] == "NEW"
+
+
+@pytest.mark.parametrize("end", ["IGNORED", "SETTLED"])
+def test_every_end_without_new_findings_shows_the_earlier_ones(db, end):  # noqa: F811
+    cid = opened("INVESTIGATING")
+    cases.hand_over(cid, "needs-human", found="The queue is full.", now=NOW)
+    cases.restart(cid, "op", now=NOW + 1)
+    cases.move(cid, ("NEW",), end, reason="operator-ignore" if end == "IGNORED" else "ticket-closed", now=NOW + 2)
+    case = cases.get(cid)
+    assert case["found"] == "The queue is full." and case["reasonText"].endswith(cases.EARLIER) and "lastLook" not in case
+
+
+def test_an_old_case_with_steps_of_the_disk_fix_stays_open(db):  # noqa: F811
+    cid = opened()
+    cases.update(cid, {"disk": {"result": "not-grown", "text": "", "size": 0, "at": NOW, "todo": ["Finish on the server."]}}, now=NOW)
+    cases.hand_over(cid, "daily-limit", now=NOW)
+    at = NOW + 25 * HOUR
+    assert cases.open_alarm(alarm(at), 60, now=at)[1] == "new"
+    assert state(cid) == "HANDED_OVER" and cases.get(cid)["disk"]["todo"] == ["Finish on the server."]
 
 
 @pytest.mark.parametrize("code", ["daily-limit", "paused", "could-not-start", "investigation-failed"])

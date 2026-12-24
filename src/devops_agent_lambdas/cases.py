@@ -360,6 +360,11 @@ def _enter(case: dict[str, Any], state: str, now: int, reason: str = "", text: s
         case["todo"] = []  # "check the pull request, press Merge": that is done
     if state not in (SETTLED, JOINED):
         case.update(closedBy="", closedAt=0)
+    # Investigate again found nothing, or did not get as far as looking. A joined case shows what the other one found.
+    before = case.pop("lastLook", None) if state in ENDED and state != JOINED else None
+    if before and not case["found"]:
+        case.update(found=before["found"], did=case["did"] or before["did"], links={**before["links"], **case["links"]})
+        text = f"{text} {EARLIER}"
     reasons = " ".join(t for t in (REASONS[reason] if reason else "", text.strip()) if t)
     case.update(state=state, stateAt=now, reason=reason, reasonText=reasons, outcome="",
                 endedAt=now if state in ENDED else 0, settledFrom="", newsRev=case["rev"])
@@ -599,8 +604,8 @@ def _pair(own: dict[str, Any], case: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _untouched(case: dict[str, Any]) -> bool:
-    """Nobody looked into it: no investigation, now or before, and no person."""
-    return not (case.get("takenBy") or case["taskId"] or case["found"])
+    """Nobody looked into it: no investigation, now or before, and no person. The disk fix left no steps."""
+    return not (case.get("takenBy") or case["taskId"] or case["found"] or (case.get("disk") or {}).get("todo"))
 
 
 def _starts_over(case: dict[str, Any], window: int, now: int, held: bool = False) -> bool:
@@ -636,6 +641,13 @@ def _count_firing(case: dict[str, Any], route: dict[str, Any], alarm: dict[str, 
         return "again", _give(case, "fix-did-not-help", now, todo=CHECK_THE_FIX)
     if case["state"] == SETTLED:
         before = case.get("settledFrom")
+        if before == "paused":  # and it still is, see _starts_over(). People were asked already, so they only hear that it is on again.
+            told = case["flapping"]
+            ops = _give(case, "paused", now, tell=False)
+            case["flapping"] = True
+            return "repeat", ops + ([] if told else _queue(case, notify.note(
+                f"again-{case['firedCount']}", notify.UPDATE, f"The alarm {case['title']} went off again. The agent is still paused.",
+                waiting="It can go on and off. We do not write about every change."), now))
         if before and before == route.get("toldCode") and route["toldAt"] > now - TOLD_FOR:  # told today already
             return "repeat", _give(case, before, now, detail=f"Told on {_day(route['toldAt'])}.", tell=False)
         return "again", _give(case, "again", now, key="again")
@@ -999,10 +1011,6 @@ def _give(case: dict[str, Any], code: str, now: int, *, key: str = "hand-over", 
     same attempt (a late fix that did not help, a second firing after Done): that is news, so a key that
     was used gets the number of this change."""
     todo = [todo] if isinstance(todo, str) else list(todo)
-    before = case.pop("lastLook", None)
-    if before and not found and not case["found"]:  # Investigate again found nothing, or did not get as far as looking
-        case.update(found=before["found"], did=before["did"], links={**before["links"], **case["links"]})
-        detail = f"{detail} {EARLIER}".strip()
     case.update({k: v for k, v in (("found", found), ("did", did), ("todo", todo)) if v}, asked=tell)
     if tell and case["state"] == NEW:  # no investigation covers the alarms that joined it, and no message named them all
         earlier = case.get("earlier") or ()  # the same alarm, not one more

@@ -948,7 +948,7 @@ The buttons on a case that a person has to handle:
 - **Take it over** appears when a colleague has the case. It is yours from then on.
 - **Done** closes the case. When a colleague has it, you are asked first.
 - **Investigate again** starts a new investigation. It counts for the daily limit. When it
-  cannot start or finds nothing, the case shows what was found before.
+  cannot start or finds nothing, or when AWS skips it, the case shows what was found before.
 - **Choose its project** appears when the crew room doesn't know whose alarm or ticket it is.
   For an alarm it opens **Alarms**, for a ticket the ServiceNow page.
 
