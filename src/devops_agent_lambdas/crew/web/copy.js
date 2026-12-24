@@ -17,6 +17,7 @@ export const VOICE_SAYS = {
   cleaning: "Writing it down",
   thinking: "Thinking",
   speaking: "Speaking. Talk to interrupt.",
+  speakingMuted: "Speaking",
   echo: "Speaking. Tap to interrupt.",
   muted: "Muted",
   unread: "Listening. That answer couldn't be read aloud.",
@@ -129,7 +130,7 @@ export const helpForAdmin = (model) => [
   "1. In project.env, check ASSISTANT_ENABLED=true and ASSISTANT_MODEL. Merge if you change them.",
   "2. As the AWS administrator, run: make bootstrap",
   "   Answer y when it asks to turn the models on. To run only that step: make bootstrap ONLY=help-models",
-  "3. Wait up to 15 minutes, then ask a question in the crew room again.",
+  `3. Wait up to 15 minutes, then press Try again in ${HELP_NAME}.`,
   "Does AWS still refuse after that? AWS gives some accounts access to these models separately. Contact AWS Sales.",
 ].join("\n");
 

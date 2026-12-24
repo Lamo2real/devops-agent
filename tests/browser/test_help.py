@@ -392,6 +392,10 @@ def test_the_daily_limit_says_when_it_ends_and_shows_the_guide(page, helper, des
     expect(panel(page).get_by_text("Open the guide")).to_be_visible()
     expect(box(page)).to_have_value("What now?")
     expect(button(page, "Send")).to_have_attribute("aria-disabled", "true")
+    helper.dev(used=0)  # the next day
+    button(page, "Close").click()
+    open_help(page)
+    expect(button(page, "Send")).to_have_attribute("aria-disabled", "false")
 
 
 def test_no_connection_keeps_the_question(page, helper):

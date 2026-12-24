@@ -2,6 +2,7 @@
 // that takes the place of the message box while talking. help_voice.js does the listening and speaking,
 // help.js the conversation; this file only connects and draws them.
 
+import { VOICE_SAYS } from "./copy.js";
 import { h, svg, ICON } from "./dom.js";
 import { createVoice, putWords } from "./help_voice.js";
 import { addPart, askAloud, panel, stopAnswer } from "./help.js";
@@ -100,7 +101,7 @@ let shown = ""; // the mode that is drawn
 function draw() {
   const { mode, name, text } = voice.state, here = Boolean(voice.ready);
   const talking = mode === "talk", asks = name === "notice" && !quiet;
-  const words = quiet ? "" : text;
+  const words = quiet ? "" : name === "speaking" && voice.muted ? VOICE_SAYS.speakingMuted : text;
   panel.foot.classList.toggle("talking", talking);
   panel.foot.classList.toggle("dictating", mode === "dictate");
   panel.foot.classList.toggle("has-voice", here);

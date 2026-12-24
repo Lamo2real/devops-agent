@@ -26,7 +26,7 @@ const fresh = () => ({
   checking: false, // AWS is asked if the model works now
   draft: "", about: null, plain: false, // about: what the question is about; plain: the person took the chip away
   pending: null,   // the question on its way: {text, files, busy, note, confirm}
-  full: false,     // the last question did not fit in what is left of today
+  full: 0,         // until then: the last question did not fit in what is left of today
   guide: null, part: null, back: "", menu: false, showing: null, leaving: null,
   opener: "",
 });
@@ -36,7 +36,7 @@ let seen = 0; // goes up at sign-out, so an answer that comes later is dropped
 const limits = () => s.data?.limits || files.LIMITS;
 const lines = () => [...s.lines.values()];
 const works = () => s.data?.state === "on";
-const noMoney = () => s.full || rules.usedUp(s.data?.budget, Date.now());
+const noMoney = () => Date.now() < s.full || rules.usedUp(s.data?.budget, Date.now());
 const busy = () => Boolean(s.data?.busy);
 const button = (label, onclick, attrs = {}) => h("button", { class: "btn small", type: "button", onclick, ...attrs }, label);
 const link = (label, onclick, attrs = {}) => h("button", { class: "link-btn", type: "button", onclick, ...attrs }, label);
@@ -132,7 +132,7 @@ export async function wake() {
 
 export function open({ opener = "" } = {}) {
   if (!s.open) s.opener = opener;
-  Object.assign(s, { about: null, plain: false });
+  Object.assign(s, { about: null, plain: false, full: 0 });
   if (s.ready && s.draft === s.ready) setDraft(""); // written by the page for another subject
   s.ready = "";
   Object.assign(s, { open: true, folded: false, showing: null, view: "talk" });
@@ -329,7 +329,7 @@ async function post(confirm = false) {
     s.pending = null;
     q.done?.({ key });
     if (!q.again) { files.letGo(); if ($box.value.trim() === q.text) setDraft(""); }
-    Object.assign(s, { about: null, plain: false, full: false });
+    Object.assign(s, { about: null, plain: false, full: 0 });
     s.data = { ...s.data, busy: true };
     say(`${HELP_NAME} is thinking.`);
     await load({ all: false });
@@ -343,7 +343,7 @@ async function post(confirm = false) {
     else {
       s.pending = null;
       q.fail?.(e);
-      if (e.code === "budget") s.full = true;
+      if (e.code === "budget") s.full = s.data.budget.resetsAt;
       else if (e.code === "answering") s.data = { ...s.data, busy: true };
       if (e.status === 400 && q.ids.length) files.sendAgain();
       s.trouble = e.code === "budget" ? "" : e.code === "answering" ? HELP_SAYS.answering : !e.status && !e.slow ? HELP_SAYS.offline : e.message;
@@ -588,9 +588,11 @@ function drawFoot() {
   $send.onclick = going ? (e) => { e.preventDefault(); stop(); } : null; // stopping makes it Send again, before the press is over
   if ($send.textContent !== (going ? "Stop" : "Send")) $send.replaceChildren(going ? "Stop" : "Send");
   $foot.classList.toggle("filled", Boolean(s.draft.trim()) || files.any());
+  $foot.classList.toggle("going", going);
   const words = q?.note || (files.asking() ? "Answer the question on the file first." : files.busy() ? "Wait for your files, then send." : q?.busy ? "Sending" : noMoney() ? "" : rules.moneyLeft(s.data?.budget, HELP_SAYS));
   if ($note.textContent !== words) $note.textContent = words;
   for (const part of added) part.drawn?.({ filled: Boolean(s.draft.trim()) || files.any(), going, spent: noMoney() });
+  fit(); // other buttons leave it another width
 }
 
 function renderMenu() {
@@ -812,7 +814,7 @@ addEventListener("drop", (e) => {
   files.addFiles(list);
 });
 
-files.setUp({ changed: () => { s.menu = false; if (s.trouble && files.all().length === 0) forget(); s.full = false; draw(); }, say, limits });
+files.setUp({ changed: () => { s.menu = false; if (s.trouble && files.all().length === 0) forget(); s.full = 0; draw(); }, say, limits });
 
 // ------------------------------------------------------------------- setup
 
@@ -891,7 +893,7 @@ export const panel = {
   box: $box, foot: $foot, data: () => s.data, focus: focusBox,
   changed: () => draw(),
   setDraft: (text) => { setDraft(text); drawFoot(); },
-  spent() { s.full = true; draw({ down: true }); },
+  spent() { s.full = s.data.budget.resetsAt; draw({ down: true }); },
 };
 
 Object.assign(shell.help, { ask, follow, show: () => open() });

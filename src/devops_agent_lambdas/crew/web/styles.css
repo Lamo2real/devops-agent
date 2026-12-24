@@ -1310,7 +1310,7 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
   .help-dictate { width: 44px; padding: 0; margin-left: calc(-44px - var(--sp-2)); border-color: transparent; background: none; }
   .help-dictate span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .dictating .help-dictate { border-color: var(--ink); background: var(--night-2); }
-  .has-voice:not(.filled, .dictating) .help-send:not(.stop), .filled .help-talk, .has-voice .help-send.stop ~ .help-talk { display: none; }
+  .has-voice:not(.filled, .dictating) .help-send:not(.stop), .filled .help-talk, .going .help-talk { display: none; }
   .help-language { font-size: 16px; min-height: var(--control-h); }
   .help-strip { justify-content: space-between; }
   .help-strip .button-row { width: 100%; }

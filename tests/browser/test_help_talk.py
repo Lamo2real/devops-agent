@@ -123,6 +123,8 @@ def test_talking_interrupts_a_long_answer(page, talk):
     stream.hear("What about tickets ?", "r2")
     expect(panel(page).get_by_text("It is fine.", exact=True)).to_be_visible(timeout=15000)
     assert [q["text"] for q in talk.asked] == ["Tell me all?", "What about tickets?"]
+    button(page, "Mute").click()
+    expect(talk.bar).not_to_contain_text("Talk to interrupt")
     page.keyboard.press("Escape")  # ends the talk, not the panel
     expect(box(page)).to_be_visible()
 

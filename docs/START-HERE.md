@@ -1194,6 +1194,8 @@ questions, pictures and files are processed in several EU regions of AWS, not on
      you are ready, or set `ASSISTANT_ENABLED=false`.
 
 3. Wait for the green tick on the pull request, and merge.
+4. After the deploy, open **Setup** in the crew room. Next to **Help**, press **Check Help** if the
+   button is there. **You should see** *Help works.*
 
 **Another model later?** Change `ASSISTANT_MODEL` on a branch. Before you merge, the AWS
 administrator runs `AWS_PROFILE=customer-admin make bootstrap ONLY=help-models` on it. AWS turns
@@ -1241,6 +1243,30 @@ your agents know your projects. It changes nothing.
    cover** on a picture to take out what nobody should see.
 3. **Show me** in an answer points at the right button. You press it yourself. On a phone, Help
    folds to a strip at the bottom; **Back to Help** opens it again.
+
+**With your voice**, if your admin turned it on. Choose your language next to **I speak** first.
+
+- **Dictate** (on a phone, the microphone in the box) writes down what you say. Press **Done**, read
+  it, and press **Send**. Filler words are taken out; **Show what I said** puts them back.
+- **Talk** is a conversation. Ask, and wait a moment: Help answers on the screen and aloud, then
+  listens again. Talk, or press **Interrupt**, to stop an answer. **Mute** turns the microphone off
+  for a while, **Stop talking** ends it. Closing Help ends it too.
+
+| Help says | Do this |
+| --- | --- |
+| *Help has used today's 5 USD* | It works again at the time it says. Your admin can raise `ASSISTANT_DAILY_USD` |
+| *Help is answering others* | Wait. Your question is sent by itself |
+| *AWS is busy* or *That didn't work* | Press **Try again** after a minute |
+| *This answer was cut off* | Press **Go on** |
+| *No connection* | Your question is kept. Press **Try again** when you are online |
+| *AWS is still turning this on* | Wait up to 15 minutes, then press **Try again** |
+| *Help is not turned on yet* | Press **Copy for your admin** and send it to your admin |
+| *The microphone is blocked* | Allow the microphone in your browser's settings for this page, then press again |
+| *No microphone found* | Connect one, or type |
+| *Another app may be using the microphone* | Close that app and press again |
+| *The connection was lost* or *Stopped listening* | Press the button it names. What you said is kept |
+| *Voice can't connect* | Your network may block it. Ask your network team to allow secure connections to `transcribestreaming` in your voice region, on port 8443. Typing still works |
+| *Voice is busy right now* | Try again in a minute, or type |
 
 Don't send passwords or keys. **What is kept** in Help says who answers and how long things stay.
 **Setup** has a switch, **Help for everybody**, that turns it off for the whole team. Can't sign in?
