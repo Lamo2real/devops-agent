@@ -21,7 +21,7 @@ use std::{
 use links::{Go, go, open_outside};
 use serde::Serialize;
 use tauri::{
-    AppHandle, Manager, Runtime, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Manager, Runtime, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
     menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
     webview::{NewWindowResponse, PageLoadEvent},
 };
@@ -46,10 +46,12 @@ struct Shell {
 }
 
 fn main() {
-    tauri::Builder::default()
-        .manage(Shell::default())
+    let app = tauri::Builder::default();
+    // A Mac has one menu for the app. Elsewhere each window gets its own (`build`).
+    #[cfg(target_os = "macos")]
+    let app = app.menu(menu);
+    app.manage(Shell::default())
         .invoke_handler(tauri::generate_handler![start_view, open_room])
-        .menu(menu)
         .on_menu_event(|app, event| {
             let app = app.clone();
             match event.id().as_ref() {
@@ -176,19 +178,29 @@ fn own_page(url: &Url) -> bool {
     own
 }
 
+/// On Linux a menu that windows share is missing from the ones that open after another has closed.
+fn build(app: &AppHandle, window: WebviewWindowBuilder<'_, Wry, AppHandle>) -> tauri::Result<()> {
+    #[cfg(not(target_os = "macos"))]
+    let window = window.menu(menu(app)?);
+    #[cfg(target_os = "macos")]
+    let _ = app;
+    window.build().map(drop)
+}
+
 fn show_start(app: &AppHandle, view: View) {
     *app.state::<Shell>().view.lock().unwrap() = view;
     let shown = match app.get_webview_window(START) {
         Some(window) => window.reload().and_then(|()| window.set_focus()),
-        None => WebviewWindowBuilder::new(app, START, WebviewUrl::App("index.html".into()))
-            .title("Crew Room")
-            .inner_size(560.0, 640.0)
-            .min_inner_size(380.0, 480.0)
-            .center()
-            .on_navigation(own_page)
-            .on_new_window(|_, _| NewWindowResponse::Deny)
-            .build()
-            .map(drop),
+        None => build(
+            app,
+            WebviewWindowBuilder::new(app, START, WebviewUrl::App("index.html".into()))
+                .title("Crew Room")
+                .inner_size(560.0, 640.0)
+                .min_inner_size(380.0, 480.0)
+                .center()
+                .on_navigation(own_page)
+                .on_new_window(|_, _| NewWindowResponse::Deny),
+        ),
     };
     if let Err(e) = shown {
         eprintln!("the start page could not be shown: {e}");
@@ -198,13 +210,14 @@ fn show_start(app: &AppHandle, view: View) {
 fn show_licences(app: &AppHandle) {
     let shown = match app.get_webview_window(LICENCES) {
         Some(window) => window.set_focus(),
-        None => WebviewWindowBuilder::new(app, LICENCES, WebviewUrl::App("licences.html".into()))
-            .title("Licences")
-            .inner_size(760.0, 720.0)
-            .on_navigation(own_page)
-            .on_new_window(|_, _| NewWindowResponse::Deny)
-            .build()
-            .map(drop),
+        None => build(
+            app,
+            WebviewWindowBuilder::new(app, LICENCES, WebviewUrl::App("licences.html".into()))
+                .title("Licences")
+                .inner_size(760.0, 720.0)
+                .on_navigation(own_page)
+                .on_new_window(|_, _| NewWindowResponse::Deny),
+        ),
     };
     if let Err(e) = shown {
         eprintln!("the licences could not be shown: {e}");
@@ -268,7 +281,7 @@ fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
     // The other systems let a page copy text after a press without being asked.
     #[cfg(target_os = "linux")]
     let builder = builder.enable_clipboard_access();
-    builder.build()?;
+    build(app, builder)?;
 
     // Never a blank window: if the page does not come, say so and offer to try again.
     let (app, room) = (app.clone(), room.clone());

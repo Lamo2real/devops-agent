@@ -199,9 +199,9 @@ def choose_change_address() -> None:
         run("osascript", "-e", 'tell application "System Events" to tell process "Crew Room" to click menu item "Change address…" '
             'of menu "Crew Room" of menu bar item "Crew Room" of menu bar 1')
     elif WINDOWS:
-        powershell("(New-Object -ComObject WScript.Shell).SendKeys('{F10}{DOWN}{DOWN}{ENTER}')")
+        powershell("(New-Object -ComObject WScript.Shell).SendKeys('{F10}{DOWN}c')")
     else:
-        run("xdotool", "key", "--delay", "300", "F10", "Down", "Return")
+        run("xdotool", "key", "--delay", "300", "F10", "Down", "Down", "Return")
 
 
 def to_front() -> None:
