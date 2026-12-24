@@ -60,6 +60,9 @@ locals {
   agent_boundary_name  = "${local.name_prefix}-agent-boundary"
   lambda_boundary_arn  = "${local.iam}:policy/${local.lambda_boundary_name}"
   agent_boundary_arn   = "${local.iam}:policy/${local.agent_boundary_name}"
+  # The files people send to Help (terraform/main/crew.tf computes the same name).
+  help_bucket_name = "${local.name_prefix}-help-${local.account}"
+  help_bucket_arn  = "arn:${local.partition}:s3:::${local.help_bucket_name}"
 
   # Only these AWS managed policies may be attached to project roles.
   allowed_managed_policies = [
@@ -326,6 +329,35 @@ data "aws_iam_policy_document" "lambda_boundary" {
     sid       = "CrewSelfInvoke"
     actions   = ["lambda:InvokeFunction"]
     resources = [local.function_glob]
+  }
+  # Help in the crew room (terraform/main/crew.tf). The main stack narrows the models to the two in use and
+  # voice to one Region.
+  dynamic "statement" {
+    for_each = var.assistant_enabled ? [1] : []
+    content {
+      sid     = "CrewHelpModel"
+      actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+      resources = [
+        "arn:${local.partition}:bedrock:*::foundation-model/anthropic.claude-*",
+        "arn:${local.partition}:bedrock:${var.aws_region}:${local.account}:inference-profile/*anthropic.claude-*",
+      ]
+    }
+  }
+  dynamic "statement" {
+    for_each = var.assistant_enabled ? [1] : []
+    content {
+      sid       = "CrewHelpVoice"
+      actions   = ["transcribe:StartStreamTranscriptionWebSocket", "polly:SynthesizeSpeech"]
+      resources = ["*"]
+    }
+  }
+  dynamic "statement" {
+    for_each = var.assistant_enabled ? [1] : []
+    content {
+      sid       = "CrewHelpFiles"
+      actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+      resources = ["${local.help_bucket_arn}/*"]
+    }
   }
 }
 

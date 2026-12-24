@@ -221,7 +221,7 @@
   "place": "[[go:<place id>]]",
   "source": "[[guide:<guide id>]]"
  },
- "guideId": "The heading in small letters, without a number in front ('Part 6.', '12.1') and without '(10 minutes)' behind; every run of other signs is one '-'. crew/guide.py has the function.",
+ "guideId": "The heading in small letters, without a number in front ('Part 6.', '12.1') and without '(10 minutes)' behind; every run of other signs is one '-'. part_id() in crew/guides.py.",
  "signInHelp": "/sign-in-help.md",
  "voices": [
   {

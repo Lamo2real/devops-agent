@@ -76,6 +76,12 @@ variable "disk_remediation_enabled" {
   default     = false
 }
 
+variable "assistant_enabled" {
+  type        = bool
+  description = "ASSISTANT_ENABLED: Help in the crew room may use the Claude models and voice, and has a bucket for the files people send it."
+  default     = false
+}
+
 variable "tags" {
   type        = map(string)
   description = "Tags applied to every resource."

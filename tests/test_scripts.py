@@ -385,6 +385,59 @@ def test_bootstrap_of_a_second_environment_leaves_the_shared_bucket_alone(bootst
     assert bootstrap.commands("apply", "-var=manage_state_bucket=false")
 
 
+@pytest.mark.parametrize("own,manage", [([], "false"), ([{"mode": "managed", "type": "aws_s3_bucket", "name": "state"}], "true"),
+                                        ([{"mode": "data", "type": "aws_s3_bucket", "name": "state"}], "false")])
+def test_bootstrap_does_not_take_the_bucket_of_help_for_the_state_bucket(bootstrap, own, manage):
+    helps = {"mode": "managed", "type": "aws_s3_bucket", "name": "help", "instances": [{"attributes": {"type": "aws_s3_bucket"}}]}
+    bootstrap.respond([("state pull", json.dumps({"resources": [helps, *own]}, indent=2), 0)])
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    assert bootstrap.commands("apply", f"-var=manage_state_bucket={manage}")
+
+
+def test_bootstrap_stops_at_a_state_it_cannot_understand(bootstrap):
+    bootstrap.respond([("state pull", "not json", 0)])
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "cannot understand the bootstrap state" in run.stderr
+    assert not bootstrap.commands("terraform", " apply ")
+
+
+HELP_ON = {"CREW_ENABLED": "true", "CREW_ADMIN_EMAILS": "ops@example.com", "ASSISTANT_ENABLED": "true"}
+
+
+def with_help(tmp_path, stub_bin, code: int, settings=HELP_ON) -> Scripts:
+    """The step that turns the models on is tested in test_help_foundation.py; here it only says that it ran."""
+    scripts = Scripts(tmp_path, stub_bin, settings)
+    (scripts.root / "scripts/help_models.py").write_text(f"import sys; print('models step', file=sys.stderr); sys.exit({code})\n")
+    scripts.respond([("state pull", BUCKET_STATE, 0)])
+    return scripts
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_bootstrap_turns_the_models_of_help_on_last_and_succeeds_without_them(tmp_path, stub_bin, code):
+    scripts = with_help(tmp_path, stub_bin, code)
+    run = scripts.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    assert run.stderr.index("Bootstrap done.") < run.stderr.index("models step")
+    assert ("make bootstrap ONLY=help-models" in run.stderr) == bool(code)
+    assert json.loads((scripts.root / "build/bootstrap.tfvars.json").read_text())["assistant_enabled"] is True
+
+
+def test_bootstrap_without_help_does_not_ask_about_models(tmp_path, stub_bin):
+    run = with_help(tmp_path, stub_bin, 0, {}).run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0 and "models step" not in run.stderr
+
+
+def test_the_models_of_help_can_be_turned_on_without_terraform(tmp_path, stub_bin):
+    scripts = with_help(tmp_path, stub_bin, 0)
+    run = scripts.run("bootstrap.sh", ONLY="help-models")
+    assert run.returncode == 0 and "models step" in run.stderr
+    assert not scripts.commands("terraform") and scripts.commands("sts get-caller-identity")
+    assert scripts.run("bootstrap.sh", ONLY="everything").returncode != 0
+    off = with_help(tmp_path / "off", stub_bin, 0, {}).run("bootstrap.sh", ONLY="help-models")
+    assert off.returncode != 0 and "ASSISTANT_ENABLED=true" in off.stderr and "models step" not in off.stderr
+
+
 def test_bootstrap_rerun_never_plans_to_delete_the_state_bucket(bootstrap):
     (bootstrap.root / "terraform/bootstrap/backend_override.tf").write_text("terraform {}\n")
     bootstrap.respond([("state pull", BUCKET_STATE, 0)])

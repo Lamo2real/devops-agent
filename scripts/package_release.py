@@ -143,15 +143,21 @@ def bootstrap_digest(files: dict[str, bytes]) -> str:
     return h.hexdigest()
 
 
-def zip_dir(src: Path) -> bytes:
-    """Reproducible zip of a directory (the Lambda package)."""
+# In the Lambda package: the version Help names (crew/guides.py).
+VERSION_FILE = "devops_agent_lambdas/crew/guide/VERSION"
+
+
+def zip_dir(src: Path, version: str) -> bytes:
+    """Reproducible zip of a directory (the Lambda package), with the version in it."""
     buf = io.BytesIO()
+    files = {p.relative_to(src).as_posix(): p for p in src.rglob("*") if p.is_file()}
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(p for p in src.rglob("*") if p.is_file()):
-            info = zipfile.ZipInfo(path.relative_to(src).as_posix(), date_time=(2000, 1, 1, 0, 0, 0))
-            info.external_attr = (0o755 if path.stat().st_mode & 0o111 else 0o644) << 16
+        for name in sorted({*files, VERSION_FILE}):
+            path = files.get(name) if name != VERSION_FILE else None
+            info = zipfile.ZipInfo(name, date_time=(2000, 1, 1, 0, 0, 0))
+            info.external_attr = (0o755 if path and path.stat().st_mode & 0o111 else 0o644) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
-            zf.writestr(info, path.read_bytes())
+            zf.writestr(info, path.read_bytes() if path else f"{version}\n".encode())
     return buf.getvalue()
 
 
@@ -185,6 +191,7 @@ def build(
     lambda_dir: Path,
     out: Path,
     bootstrap_changed: bool = False,
+    help_model_changed: bool = False,
 ) -> dict:
     """Write the release files to out and return the manifest."""
     check_version(version)
@@ -202,7 +209,7 @@ def build(
         # compare digests (starter/scripts/release.py).
         "bootstrap_changed": bootstrap_changed,
     }
-    files["lambda.zip"] = zip_dir(lambda_dir)
+    files["lambda.zip"] = zip_dir(lambda_dir, version)
     files["release.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
 
     out.mkdir(parents=True, exist_ok=True)
@@ -235,6 +242,13 @@ def build(
             "merged. Upgrade pull requests for this release never auto-merge.",
             "",
         ]
+    if help_model_changed:
+        notes += [
+            "**Help uses another Claude model from this release on.** With `ASSISTANT_ENABLED=true` and the default",
+            "`ASSISTANT_MODEL`, the AWS administrator runs `make bootstrap ONLY=help-models` on the upgrade's branch",
+            "before it is merged. Until then Help cannot answer; everything else works.",
+            "",
+        ]
     notes += [
         "**Was your repository made from v1.0.0?** Upgrades then change only `VERSION`, not the",
         "workflows. Copy the newer files over once: docs/START-HERE.md, Part 13, \"Repositories",
@@ -263,14 +277,41 @@ def git(*args: str) -> str:
     return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True, text=True).stdout
 
 
+def last_release(version: str) -> str:
+    """The newest release tag before version, or nothing."""
+    tags = [t for t in git("tag", "--list", "v*").split() if VERSION_RE.match(t)]
+    return max((t for t in tags if parse(t) < parse(version)), key=parse, default="")
+
+
 def changed_since_last(version: str) -> bool:
     """Does the bootstrap differ from the newest release tag before version? Both sides as committed:
     `terraform init` in `make test` adds this computer's provider hash to the lock file in the folder."""
-    tags = [t for t in git("tag", "--list", "v*").split() if VERSION_RE.match(t)]
-    older = sorted((t for t in tags if parse(t) < parse(version)), key=parse)
+    older = last_release(version)
+    return bool(older) and digest_at(older) != digest_at("HEAD")
+
+
+def default_help_models(config_py: bytes, example_env: bytes) -> str:
+    """The Claude models of Help with the default settings. Empty: that release has no Help."""
+    if b"ASSISTANT_ENABLED" not in config_py:
+        return ""
+    env = with_settings(example_env.decode(), {"ASSISTANT_ENABLED": "true", "CREW_ENABLED": "true", "CREW_ADMIN_EMAILS": "ops@example.com"})
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "config.py").write_bytes(config_py)
+        (Path(tmp) / "project.env").write_text(env)
+        run = subprocess.run([sys.executable, f"{tmp}/config.py", "--env-file", f"{tmp}/project.env", "get", "ASSISTANT_MODELS"],
+                             capture_output=True, text=True)
+    if run.returncode:
+        raise ReleaseError(f"config.py cannot name the models of Help:\n{run.stderr}")
+    return run.stdout.strip()
+
+
+def help_model_changed_since_last(version: str) -> bool:
+    older = last_release(version)
     if not older:
         return False
-    return digest_at(older[-1]) != digest_at("HEAD")
+    before, now = (default_help_models(*(git("show", f"{ref}:{path}").encode() for path in BOOTSTRAP_INPUT_SOURCES))
+                   for ref in (older, "HEAD"))
+    return bool(before) and before != now
 
 
 def digest_at(ref: str) -> str:
@@ -314,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.lambda_dir),
             Path(args.out),
             bootstrap_changed=changed_since_last(args.version),
+            help_model_changed=help_model_changed_since_last(args.version),
         )
         print(json.dumps(manifest))
         return 0

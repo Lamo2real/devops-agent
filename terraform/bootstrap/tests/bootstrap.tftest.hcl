@@ -103,6 +103,7 @@ run "the_lambda_boundary_fits_with_the_longest_names" {
     environment              = "pilot"
     aws_region               = "ap-southeast-2"
     disk_remediation_enabled = true
+    assistant_enabled        = true
   }
   assert {
     condition = length(jsonencode({ Version = "2012-10-17", Statement = [
@@ -115,6 +116,55 @@ run "the_lambda_boundary_fits_with_the_longest_names" {
   assert {
     condition     = contains(flatten([for st in data.aws_iam_policy_document.lambda_boundary.statement : st.actions]), "autoscaling:DescribeTags")
     error_message = "The project of an Auto Scaling group is read from its tags."
+  }
+}
+
+run "help_adds_nothing_when_it_is_off" {
+  command = plan
+  assert {
+    condition     = length(aws_s3_bucket.help) == 0 && !anytrue([for st in data.aws_iam_policy_document.lambda_boundary.statement : startswith(st.sid, "CrewHelp")])
+    error_message = "Without ASSISTANT_ENABLED there is no bucket for Help and no right to use a model."
+  }
+}
+
+run "help_has_its_models_and_a_private_bucket" {
+  command = plan
+  variables {
+    environment         = "prod"
+    manage_state_bucket = false
+    assistant_enabled   = true
+  }
+  assert {
+    condition = jsonencode({ for st in data.aws_iam_policy_document.lambda_boundary.statement : st.sid => [sort(st.actions), sort(st.resources)] if startswith(st.sid, "CrewHelp") }) == jsonencode({
+      CrewHelpModel = [["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"], [
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
+        "arn:aws:bedrock:eu-north-1:123456789012:inference-profile/*anthropic.claude-*",
+      ]]
+      CrewHelpVoice = [["polly:SynthesizeSpeech", "transcribe:StartStreamTranscriptionWebSocket"], ["*"]]
+      CrewHelpFiles = [["s3:DeleteObject", "s3:GetObject", "s3:PutObject"], ["arn:aws:s3:::acme-orders-prod-help-123456789012/*"]]
+    })
+    error_message = "The boundary lets Help use Claude, voice and its own bucket, and nothing more."
+  }
+  assert {
+    condition     = aws_s3_bucket.help[0].bucket == "acme-orders-prod-help-123456789012" && aws_s3_bucket.help[0].force_destroy && length(aws_s3_bucket.state) == 0
+    error_message = "Every environment has its own bucket for Help, also one that does not own the state bucket."
+  }
+  assert {
+    condition = alltrue([
+      aws_s3_bucket_public_access_block.help[0].block_public_acls, aws_s3_bucket_public_access_block.help[0].block_public_policy,
+      aws_s3_bucket_public_access_block.help[0].ignore_public_acls, aws_s3_bucket_public_access_block.help[0].restrict_public_buckets,
+      aws_s3_bucket_ownership_controls.help[0].rule[0].object_ownership == "BucketOwnerEnforced",
+      one(aws_s3_bucket_lifecycle_configuration.help[0].rule[0].expiration).days == 1,
+      one(data.aws_iam_policy_document.help_bucket.statement).effect == "Deny",
+    ])
+    error_message = "The bucket is private, takes only encrypted connections and forgets after a day."
+  }
+  assert {
+    condition = !anytrue([
+      for a in flatten([for st in concat(data.aws_iam_policy_document.deploy.statement, data.aws_iam_policy_document.plan.statement) : st.actions if st.effect == "Allow"]) :
+      startswith(a, "bedrock:") || startswith(a, "polly:") || startswith(a, "transcribe:") || startswith(a, "aws-marketplace:")
+    ])
+    error_message = "GitHub Actions gets no right to use the models."
   }
 }
 

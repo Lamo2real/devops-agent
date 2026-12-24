@@ -1,5 +1,6 @@
 """Crew room: cases, alarms, channels, pause, history, ServiceNow and setup (crew/desk_routes.py)."""
 
+import copy
 import json
 import re
 import sys
@@ -1027,6 +1028,21 @@ def test_an_agent_posts_in_slack_only_after_somebody_authorized_it(d):
     calls = len(d["devops"].calls)
     steps()  # a valid link is not asked about again
     assert len(d["devops"].calls) == calls
+
+
+def test_the_list_of_steps_reads_only_and_the_setup_screen_asks_about_slack(d, monkeypatch):
+    agent = recruit()
+    d["devops"].slack_status = "pending-confirmation"
+    call("PUT", OWNER, {"slackChannel": "C0123ABCD9"})
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": [GAME]})
+    before, calls = copy.deepcopy(d["store"].items), len(d["devops"].calls)
+    req = desk_routes.Request({}, "ops@example.com", d)
+    shown = {s["id"]: s["state"] for s in desk_routes.setup_steps(req, d["store"].list("AGENT"))}
+    assert shown["slack-agent"] == "todo"
+    assert d["store"].items == before and len(d["devops"].calls) == calls
+    d["devops"].slack_status = "valid"  # the screen itself asks AWS, and keeps the answer
+    assert steps()["slack-agent"]["state"] == "ok"
+    assert d["store"].items != before and len(d["devops"].calls) > calls
 
 
 def test_setup_works_when_aws_does_not_answer_about_slack(d):

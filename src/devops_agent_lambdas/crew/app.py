@@ -58,7 +58,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import alarms, cases, projects, slack
-from . import auth, desk_routes, github, relay, vault
+from . import auth, desk_routes, github, guides, relay, vault
 from ..chat import ChatFailed
 from .agents import CREW_TAG, GITHUB_NOT_CONNECTED, ApplyError, Crew, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
@@ -165,14 +165,15 @@ def respond(status: int, body: Any, headers: dict[str, str] | None = None) -> di
 def static(path: str) -> dict[str, Any]:
     # Looked up, never opened by the visitor's path: a strange one can't fail or escape.
     name = path.lstrip("/")
-    if name not in WEB_FILES:
+    if name not in WEB_FILES and name != guides.SIGN_IN_HELP:
         name = "index.html"  # single page app
     kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
     if name.endswith(".js"):
         kind = "text/javascript"
     elif name.endswith(".webmanifest"):
         kind = "application/manifest+json"
-    data = WEB_FILES[name].read_bytes()
+    # The build makes the sign-in help a file; from the source tree it is cut from the guide here.
+    data = WEB_FILES[name].read_bytes() if name in WEB_FILES else guides.sign_in_help().encode()
     return {
         "statusCode": 200,
         "headers": {"Content-Type": f"{kind}; charset=utf-8" if kind.startswith("text") else kind,
