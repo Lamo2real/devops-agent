@@ -1,70 +1,140 @@
-// Setup: one ordered list with the single next step per line, and the switch that pauses the agent.
+// Setup: one numbered path until everything works, then what is connected. The server says what is
+// done; path.js draws the path, guide.js the way to a channel, connected.js the cards. The switch that
+// pauses the agent is here, too.
 
-import { h, svg, ICON } from "./dom.js";
+import { h } from "./dom.js";
 import { session } from "./auth.js";
-import * as channels from "./channels.js";
+import * as rules from "./rules.js";
+import * as path from "./path.js";
+import * as guide from "./guide.js";
+import * as connected from "./connected.js";
 import * as servicenow from "./servicenow.js";
-import { api, box, busyButton, clear, drawerBack, focusOn, go, load, report, shell, show, toast, when } from "./ui.js";
+import { api, box, busyButton, clear, drawerBack, focusOn, go, load, put, report, say, shell, show, toast, when } from "./ui.js";
 
-const steps = box();
-const s = { sub: "", asking: false, busy: false };
+const look = box(); // {readyAt, current, steps, notify}
+// opened: a step a person opened, instead of the one that is next. was: the step on screen after the last
+// look, and its state. again: "Go through the steps again", for this visit. until: how long to keep looking.
+const NEW = { sub: "", opened: "", was: null, again: false, ready: false, until: 0, asking: false, busy: false };
+const s = { ...NEW };
 
-const get = () => api("GET", "/api/setup");
+const get = (fresh) => async () => {
+  const [setup, notify] = await Promise.all([
+    api("GET", `/api/setup${fresh ? "?fresh=1" : ""}`),
+    api("GET", "/api/settings/notify").catch((e) => { if (e.signedOut) throw e; return null; }),
+  ]);
+  return { ...setup, notify };
+};
+
+const step = (id) => look.data?.steps.find((x) => x.id === id);
+const showsCards = () => Boolean(look.data?.readyAt) && !s.again && !s.opened;
+// The one open step. A guide that still asks something keeps its step open, though the step is done.
+const openId = () => (guide.asking() ? "messages" : s.opened || (look.data?.readyAt ? "" : rules.openStep(look.data?.steps || [])));
 
 export function open(sub) {
   s.sub = sub === "servicenow" ? sub : "";
+  s.opened = s.sub ? "" : path.isStep(sub) ? sub : "";
+  Object.assign(s, { was: null, again: false });
+  if (s.opened !== "messages" && look.data?.readyAt) guide.reset();
   if (s.sub) servicenow.open();
-  else load(steps, get, { quiet: Boolean(steps.data) });
+  else check({ quiet: Boolean(look.data) });
 }
-export const refresh = () => (s.sub ? servicenow.refresh() : load(steps, get, { quiet: true }));
+export function leave() { Object.assign(s, { again: false, ready: false, until: 0, opened: "", was: null }); guide.reset(); clearTimeout(timer); }
+export const refresh = () => (s.sub ? servicenow.refresh() : check());
 export const title = () => (s.sub ? "ServiceNow" : "Setup");
-export function reset() { Object.assign(s, { sub: "", asking: false, busy: false }); clear(steps); servicenow.reset(); }
+export function reset() { clearTimeout(timer); Object.assign(s, NEW); guide.reset(); clear(look); servicenow.reset(); }
 
-// Where a line is put right. Lines without a place here are for the admin, and their text says so.
-// `again`: worth opening when it is done, too.
-const PLACES = [
-  { is: /servicenow/, label: "Open ServiceNow", open: () => go("setup/servicenow"), again: true },
-  { is: /alarms/, label: "Open Alarms", open: () => go("alarms") },
-  { is: /agent|project/, label: "Open Agents", open: () => go("agents") },
-  { is: /e-?mail/, label: "Send a test", open: (step) => channels.open("", `step-${step.id}`, '[data-keep="test-email"]') },
-  { is: /channel|notify|teams|slack/, label: "Choose channels", open: (step) => channels.open("", `step-${step.id}`), again: true },
-];
-const ADMIN_ONLY = { "alert-email": "todo" }; // the address is set in project.env, not here
-function placeOf(step) {
-  if (step.state === "off" || ADMIN_ONLY[step.id] === step.state) return null;
-  const place = PLACES.find((p) => p.is.test(step.id));
-  return step.state === "ok" && !place?.again ? null : place;
+// ------------------------------------------------------------- looking again
+
+let timer = null;
+const here = () => shell.state?.view === "setup" && !s.sub;
+
+async function check({ fresh = false, quiet = true } = {}) {
+  await load(look, get(fresh), { quiet });
+  if (here() && look.data) settle();
 }
 
-const MARK = { ok: ["Done", null], todo: ["To do", null], warn: ["Needs a look", "!"], off: ["Off", "–"] };
-
-function renderStep(step, i, current) {
-  const [word, sign] = MARK[step.state] || MARK.todo;
-  const place = placeOf(step);
-  return h("li", { class: `step setup-step ${step.state} ${i === current ? "now" : ""}`, "aria-current": i === current ? "step" : null },
-    h("span", { class: "step-dot", "aria-hidden": "true" }, step.state === "ok" ? svg(ICON.check) : sign || String(i + 1)),
-    h("div", null, h("strong", null, step.title, h("span", { class: "sr" }, ` (${word})`)), step.help ? h("p", null, step.help) : null),
-    place ? h("button", { class: `btn small ${i === current ? "go" : "ghost"}`, type: "button", onclick: () => place.open(step),
-      "data-keep": `step-${step.id}`, "aria-label": `${place.label}: ${step.title}` }, step.state === "ok" ? "Change" : place.label) : null);
+// After a look: the step on screen may be done now. Then the next one opens, and people are told.
+function settle() {
+  const { was } = s;
+  if (!guide.asking() && s.opened && was?.id === s.opened && was.state !== "done" && step(s.opened)?.state === "done") s.opened = "";
+  const id = openId(), now = { id, state: step(id)?.state, readyAt: look.data.readyAt };
+  s.was = now;
+  if (was && was.id !== id && step(was.id)?.state === "done" && was.state !== undefined) {
+    const finished = !was.readyAt && now.readyAt;
+    if (finished) s.ready = true;
+    shell.refreshBoard();
+    shell.render();
+    say(finished ? "Done. You are ready. The rest is optional." : id ? `Done. Next: ${path.titleOf(id)}.` : "Done.");
+    // Whoever writes in a dialog is left alone.
+    if (!document.querySelector(".drawer")) { focusOn(id ? `#setup-${id} h3` : "#content h2", { preventScroll: true }); path.showStep(id); }
+  } else if (was && was.id !== id) shell.render();
+  watch();
 }
 
-function draw({ steps: all }) {
-  const current = all.findIndex((x) => x.state === "todo" || x.state === "warn");
-  const left = all.filter((x) => x.state === "todo" || x.state === "warn").length;
-  return [
-    h("p", { class: left ? "hint" : "notice", role: "status" }, left ? `${left} of ${all.length} need you. Start with the marked one.` : "Everything is set up."),
-    h("ol", { class: "steps setup-steps frame" }, all.map((x, i) => renderStep(x, i, current))),
-  ];
+// While something is on its way the page looks every 5 seconds, for at most 10 minutes.
+const LOOK_FOR = 10 * 60 * 1000;
+function watch() {
+  clearTimeout(timer);
+  const id = openId();
+  const waits = step(id)?.state === "waiting";
+  if (waits && !s.until) s.until = Date.now() + LOOK_FOR;
+  if (!waits && !path.away(id)) s.until = 0;
+  if (Date.now() < s.until) timer = setTimeout(() => (document.hidden || !here() ? watch() : check({ fresh: id === "github" })), 5000);
 }
+
+// Coming back from AWS, GitHub or Slack in another tab.
+let last = 0;
+function cameBack() {
+  if (document.hidden || !here() || !look.data || !session.access || Date.now() - last < 3000) return;
+  last = Date.now();
+  check({ fresh: true });
+}
+window.addEventListener("focus", cameBack);
+document.addEventListener("visibilitychange", cameBack);
+
+// What the path, the guide and the cards can do here.
+const room = {
+  look: (fresh = false) => check({ fresh }),
+  keepLooking: () => { s.until = Date.now() + LOOK_FOR; watch(); },
+  take: (setup) => { put(look, { ...setup, notify: look.data?.notify ?? null }); shell.render(); settle(); },
+  open: (id) => {
+    s.opened = id === s.opened && !look.data.readyAt ? "" : id;
+    s.was = null;
+    shell.render(); settle();
+    focusOn(openId() ? `#setup-${openId()} h3` : "#content h2", { preventScroll: true });
+    path.showStep(openId());
+  },
+  // A guide has come to its end.
+  finish: async () => {
+    s.opened = look.data.readyAt ? s.opened : "";
+    await check();
+    if (look.data?.readyAt && s.opened) go("setup");
+  },
+};
+
+// ------------------------------------------------------------------- drawing
 
 export function render() {
   if (s.sub) return servicenow.render();
   return [
-    h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, "Setup"),
-      h("p", null, "What has to be in place so that a person hears about every alarm and ticket."))),
-    show(steps, () => load(steps, get), draw, { rows: 7 }),
-    renderPause(),
+    h("header", { class: "page-head setup-head" }, h("h2", { tabindex: "-1" }, "Setup"), look.data && showsCards() ? connected.status(look.data) : null),
+    show(look, () => check({ quiet: false }), draw, { rows: 7 }),
+    look.data ? renderPause() : null,
   ];
+}
+
+function draw(data) {
+  if (showsCards()) {
+    return [
+      s.ready ? path.readyCard() : null,
+      connected.render(data, room),
+      h("div", null, h("button", { class: "link-btn", type: "button", "data-keep": "setup-again", onclick: () => { s.again = true; shell.render(); focusOn("#content h2"); scrollTo(0, 0); } }, "Go through the steps again")),
+    ];
+  }
+  const id = openId();
+  // Opened from a card: only that step, and the way back.
+  if (data.readyAt && !s.again) return path.single(data, id, room);
+  return path.render(data, id, room, s.again ? () => { Object.assign(s, { again: false, opened: "" }); shell.render(); focusOn("#content h2"); scrollTo(0, 0); } : null);
 }
 
 // ------------------------------------------------------------------- pause
@@ -76,8 +146,8 @@ function renderPause() {
   return h("section", { class: "pause-card frame", "aria-labelledby": "pause-title" },
     h("div", null, h("h3", { id: "pause-title" }, on ? "The agent is paused" : "Pause the agent"),
       h("p", { class: "hint" }, on ? "Resume it when you are ready. Alarms that came in meanwhile stay with your team until somebody presses Investigate again."
-        : "For planned work, or when something looks wrong. It stops investigations, fixes and notes on tickets. Your team still hears about every alarm.")),
-    on ? busyButton({ busy: s.busy, label: "Resume", busyLabel: "Resuming…", kind: "go", "data-keep": "resume-setup", onclick: () => setPause(false) })
+        : "For planned work, or when something looks wrong. Nothing new is looked into, fixed or written on tickets. Your team still hears about every alarm.")),
+    on ? busyButton({ busy: s.busy, label: "Resume", busyLabel: "Resuming…", "data-keep": "resume-setup", onclick: () => setPause(false) })
       : h("button", { class: "btn", type: "button", "data-keep": "pause", onclick: ask }, "Pause the agent"));
 }
 
@@ -123,7 +193,7 @@ export const dialog = {
   render: () => drawerBack(closeAsk, h("div", { class: "drawer frame confirm-dialog pause-dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "ask-pause", "aria-describedby": "ask-pause-text" },
     h("div", { class: "drawer-body" },
       h("h2", { id: "ask-pause" }, "Pause the agent for everybody?"),
-      h("p", { id: "ask-pause-text" }, "Until somebody resumes it, no new investigation starts, no fix is made or merged, no disk is made bigger and no ticket gets a note. Your team still hears about every alarm and ticket."),
+      h("p", { id: "ask-pause-text" }, "Until somebody resumes it, no new investigation starts, no fix is made or merged, no disk is made bigger and no ticket gets a note. An investigation that already runs is finished. Your team still hears about every alarm and ticket."),
       h("div", { class: "foot-row" },
         h("button", { class: "btn", type: "button", onclick: closeAsk }, "Keep it working"),
         busyButton({ busy: s.busy, label: "Pause the agent", busyLabel: "Pausing…", kind: "danger", "data-keep": "pause-now", onclick: () => setPause(true) })))),

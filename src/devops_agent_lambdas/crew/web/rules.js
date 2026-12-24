@@ -32,13 +32,13 @@ export function addByNameHint(privateVisible) {
   if (privateVisible == null) return "Type the project's name and press Add.";
   return privateVisible
     ? "Private projects are listed too. Type a project's name and press Add."
-    : "Private projects aren't listed. Type the name and press Add; if GitHub can't find it, you'll be asked for its number.";
+    : "Private projects are not listed. Type the name.";
 }
 
 export function noProjectsText(privateVisible) {
   return privateVisible
     ? "We didn't find any projects. Type a project's name below and press Add."
-    : "We didn't find any public projects. Private ones aren't listed: type the name below and press Add.";
+    : "We didn't find any public projects. Private ones are not listed: type the name and press Add.";
 }
 
 // Only the server knows whether it reads GitHub with the key, so only its answer for
@@ -501,15 +501,48 @@ export function channelLine(repo) {
   return { missing: false, text: `${have.map((c) => (c.kind === "teams" ? "Teams" : KINDS[c.kind])).join(" and ")}${untested.length ? ", not confirmed" : ""}` };
 }
 
-// Only what was changed is sent; an emptied Slack channel takes its person along.
+// Only what was changed is sent; an emptied Slack channel takes its person along. `slack` and `teams`: the
+// names the channels have now.
 export function channelEdits(saved, typed) {
   const out = {};
-  const channel = typed.slackChannel.trim(), mention = typed.slackMention.trim();
-  if (channel !== saved.slackChannel) out.slackChannel = channel;
+  const channel = typed.slackChannel.trim(), mention = typed.slackMention.trim(), label = (typed.slackLabel || "").trim();
+  const moved = channel !== saved.slackChannel;
+  if (moved) out.slackChannel = channel;
+  if (channel && label !== (saved.slackLabel || "")) Object.assign(out, { slackChannel: channel, slackLabel: label });
   if (!channel && saved.slackMention) out.slackMention = "";
   else if (channel && mention !== saved.slackMention) out.slackMention = mention;
-  if (typed.teamsUrl.trim()) Object.assign(out, { teamsUrl: typed.teamsUrl.trim(), teamsLabel: typed.teamsLabel.trim() || "Teams channel" });
+  if (out.slackChannel && typed.slackTeamId?.trim()) out.slackTeamId = typed.slackTeamId.trim();
+  const teams = (typed.teamsLabel || "").trim();
+  if (typed.teamsUrl.trim()) Object.assign(out, { teamsUrl: typed.teamsUrl.trim(), ...(teams ? { teamsLabel: teams } : {}) });
+  else if (teams && teams !== (saved.teamsLabel || "")) out.teamsLabel = teams;
   return out;
+}
+
+// What a person pasted as "the channel": every link Slack gives, or the bare ID. The server reads it the
+// same way (slack.py parse_address), and the tests give both the same texts.
+export function slackAddress(text) {
+  const given = String(text || "").trim();
+  const link = given.match(/^https:\/\/app\.slack\.com\/client\/([TE][A-Z0-9]{8,12})\/([CGD][A-Z0-9]{8,12})(?:[/?#]\S*)?$/);
+  const archive = given.match(/^https:\/\/[a-z0-9-]+(?:\.enterprise)?\.slack\.com\/archives\/([CGD][A-Z0-9]{8,12})(?:[/?#]\S*)?$/);
+  const bare = given.toUpperCase().match(/^[CGD][A-Z0-9]{8,12}$/);
+  const channel = link ? link[2] : archive ? archive[1] : bare ? bare[0] : "";
+  if (channel.startsWith("D")) return { channel: "", team: "", error: "This is a direct message. Open a channel." };
+  if (!channel) return { channel: "", team: "", error: "This is not a Slack channel. Copy the channel's link in Slack and paste it here." };
+  return { channel, team: link?.[1].startsWith("T") ? link[1] : "", error: "" };
+}
+
+// ------------------------------------------------------------------ Setup
+
+const closed = (step) => ["done", "skipped"].includes(step.state);
+
+// The step to do now: the first of the path that is neither done nor skipped, "" when none is left.
+export const openStep = (steps) => steps.find((s) => !s.optional && !closed(s))?.id || "";
+
+// How far the path is. Optional steps do not count.
+export function progress(steps) {
+  const path = steps.filter((s) => !s.optional);
+  const done = path.filter((s) => s.state === "done").length;
+  return { done, total: path.length, text: `${done} of ${path.length} done` };
 }
 
 // ------------------------------------------------------------------ ServiceNow

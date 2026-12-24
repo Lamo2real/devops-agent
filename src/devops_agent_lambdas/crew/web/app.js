@@ -13,7 +13,7 @@ import { ACTS, actsLabel, plain } from "./copy.js";
 import * as rules from "./rules.js";
 import { renderMarkdownLite } from "./markdown.js";
 import { callApi, config, session, borrowSession, cognito, joinTabs, sendResetCode, resetPassword, tellSignedOut } from "./auth.js";
-import { api, copyRow, drawerBack, keepFocus, keepFocusHere, refreshTimes, report, shell, stateCard, toast, touchScreen } from "./ui.js";
+import { api, copyRow, drawerBack, go, keepFocus, keepFocusHere, refreshTimes, report, shell, stateCard, toast, touchScreen } from "./ui.js";
 import * as cases from "./cases.js";
 import * as alarms from "./alarms.js";
 import * as setup from "./setup.js";
@@ -398,6 +398,7 @@ function openScreen() {
 window.addEventListener("hashchange", () => {
   if (!state.board || !session.access) return;
   if (location.hash === opened) return; // it changed while the room was loading, and the start opened it already
+  fromSetup = "";
   for (const d of DIALOGS) if (d.isOpen()) d.close();
   if (state.confirm) closeConfirm();
   if (state.importOpen) closeImport();
@@ -622,38 +623,8 @@ function renderBarracks() {
   );
 }
 
-// First run: three plain steps, ticked off as they happen. Hidden for good once dismissed.
-const welcomeHidden = () => localStorage.getItem("crew.welcome") === "hidden";
-function showWelcome() {
-  const { repos, agents } = state.board;
-  return !welcomeHidden() && !(agents.length && repos.length && agents.some((a) => a.deployedRepos.length));
-}
-
-function renderWelcome() {
-  const { repos, agents, github } = state.board;
-  const send = byHand("drag your agent onto the project", "tap your agent, press Send here on the project");
-  const steps = [
-    [agents.length > 0, "Add an agent", "Give your first agent a name. It's the little orange fellow on the left.",
-      () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); }, "Add an agent"],
-    [repos.length > 0, "Add a project", "Pick the project you'd like help with.", github.owner ? openImport : null, "Add a project"],
-    [agents.some((a) => a.deployedRepos.length), "Put your agent to work",
-      `${github.connected ? send[0].toUpperCase() + send.slice(1) : `Once your admin connects GitHub, ${send}`}, then press Start.`, null, null],
-  ];
-  const current = steps.findIndex(([done]) => !done);
-  return h("section", { class: "welcome", "aria-label": "Getting started" },
-    h("div", { class: "welcome-head" },
-      h("div", null, h("h3", null, "Let's get you started"), h("p", null, "It only takes three small steps.")),
-      h("button", { class: "btn ghost small", type: "button", onclick: () => { localStorage.setItem("crew.welcome", "hidden"); renderRoom(); keepFocusHere("#content"); } }, "Hide")),
-    h("ol", { class: "steps" }, steps.map(([done, title, text, act, label], i) =>
-      h("li", { class: `step ${done ? "done" : ""} ${i === current ? "now" : ""}`, "aria-current": i === current ? "step" : null },
-        h("span", { class: "step-dot", "aria-hidden": "true" }, done ? svg(ICON.check) : String(i + 1)),
-        h("div", null, h("strong", null, title, done ? h("span", { class: "sr" }, " (done)") : null), h("p", null, text),
-          i === current && act ? h("button", { class: "btn go small", type: "button", onclick: act }, label) : null)))));
-}
-
 function renderMap() {
   const { repos, agents, github } = state.board;
-  const welcome = showWelcome();
   const selected = agentById(state.selected);
 
   const islands = repos.filter((r) => !hiddenRepos.has(r.name)).map((repo) => {
@@ -706,16 +677,14 @@ function renderMap() {
         h("p", null, github.owner ? `Each project gets one agent. ${byHand("Drag an agent onto a project", "Tap an agent, then press Send here on a project")}, choose what it can do, then press Start.` : "Your admin needs to finish connecting GitHub before you can add projects.")),
       github.owner ? h("div", { class: "map-actions" },
         h("button", { class: "btn ghost", dataset: { opens: "actions" }, onclick: openActions }, "Connect GitHub Actions"),
-        h("button", { class: "btn", dataset: { opens: "import" }, onclick: openImport }, svg(ICON.plus), "Add a project")) : null),
+        h("button", { class: "btn", dataset: { opens: "import" }, onclick: () => openImport() }, svg(ICON.plus), "Add a project")) : null),
     github.connected ? null : h("div", { class: "banner", role: "note" },
-      h("p", null, "GitHub isn't connected yet. Your agents can still answer questions about your cloud account, but they can only work on your projects once your admin finishes connecting GitHub.")),
-    welcome ? renderWelcome() : null,
+      h("p", null, github.problem || "GitHub is not connected yet.", " Your agents can still answer questions about your AWS account. ", h("a", { href: "#setup/github" }, "Connect GitHub in Setup"), ".")),
     h("div", { class: "islands" },
       islands,
       repos.every((r) => hiddenRepos.has(r.name)) && github.owner
-        ? (welcome ? null : stateCard({ wide: true, title: "No projects yet",
-            text: byHand("Add your first project, then drag an agent onto it.", "Add your first project, then send an agent to it."),
-            action: h("button", { class: "btn go", onclick: openImport }, svg(ICON.plus), "Add your first project") }))
+        ? stateCard({ wide: true, title: "No projects yet", text: "Setup takes you through it, one small step at a time.",
+            action: h("a", { class: "btn go", href: "#setup" }, "Open Setup") })
         : null),
   );
 }
@@ -736,7 +705,7 @@ function renderSheet() {
   const draft = state.draft;
   const c = rules.changes(agent, draft);
   const [cls, text] = statusText(agent);
-  const tabs = [["loadout", "Setup"], ["talk", "Chat"]];
+  const tabs = [["loadout", "What it does"], ["talk", "Chat"]];
 
   const tabBar = h("div", { class: "tabs", role: "tablist", "aria-label": `About ${agent.name}`,
     onkeydown: (e) => {
@@ -1305,7 +1274,7 @@ function assign(agentId, repo) {
   // "Send here" is gone once pressed: Start is the next step.
   if (document.activeElement === document.body) document.querySelector('[data-keep="save"]')?.focus({ preventScroll: true });
   if (arriving) landOn(agentId, repo);
-  if (!agent.deployedRepos.includes(repo) || leaving.length) {
+  if (fromSetup !== agentId && (!agent.deployedRepos.includes(repo) || leaving.length)) {
     toast(`${agent.name} is heading to ${repo}${leaving.length ? ` and leaving ${leaving.join(", ")}` : ""}. Check what it can do, then press Start.`);
   }
 }
@@ -1368,6 +1337,44 @@ async function onRecruit(event) {
   }
 }
 
+// The first agent of a project, from Setup: everything is filled in, so one press on "Start agent" is
+// enough. `id`: an agent that was made before and works on nothing yet.
+let fromSetup = "";
+const FIRST_NAME = "Pixel";
+async function firstAgent(repo, id) {
+  let agent = agentById(id);
+  if (!agent) {
+    agent = await api("POST", "/api/agents", { name: FIRST_NAME });
+    shell.changes++;
+    state.board.agents.push(agent);
+  }
+  await refreshBoard();
+  if (!agentById(agent.id)) return;
+  fromSetup = agent.id;
+  openAgent(agent.id);
+  assign(agent.id, repo);
+  state.draft.skills = rules.withRecommended(state.draft.skills, state.board.skills);
+  renderRoom();
+  const name = document.getElementById("agent-name");
+  name?.focus();
+  name?.select();
+}
+
+function openAgent(id) {
+  go("agents");
+  openScreen(); // at once, so the panel is there when this returns
+  select(id, "loadout");
+}
+
+function startAgain(id) {
+  const agent = agentById(id);
+  if (!agent) return;
+  state.drafts[id] ||= rules.openEdit(agent, state.board.skills);
+  deploy(id);
+}
+
+Object.assign(shell, { addProject: (then) => openImport({ then }), addAgent: firstAgent, openAgent, startAgent: startAgain });
+
 // Each agent starts on its own: starting one never waits for, or blocks, another.
 async function deploy(agentId) {
   const agent = agentById(agentId);
@@ -1377,6 +1384,8 @@ async function deploy(agentId) {
   // The revision lets the server refuse an edit that started from an older version.
   const body = rules.unsaved(edit) ? { ...edit.sent, revision: edit.revision } : {};
   state.deploying.add(agentId);
+  if (fromSetup === agentId && state.view === "agents") go("setup"); // its step shows how far it is
+  fromSetup = "";
   renderRoom();
   try {
     const updated = await api("PUT", `/api/agents/${agentId}`, body);
@@ -1392,11 +1401,13 @@ async function deploy(agentId) {
     const shown = state.selected === agentId ? ", .sheet-head .agent-sprite" : "";
     document.querySelectorAll(`[data-agent="${CSS.escape(agentId)}"] .agent-sprite${shown}`).forEach((el) => el.classList.add("cheer"));
     celebrateDeploy(updated);
+    if (state.view === "setup") setup.refresh();
   } catch (e) {
     state.deploying.delete(agentId);
     report(e);
     await refreshBoard({ tell: e.status !== 409 }); // a refused save already said it
     renderRoom();
+    if (state.view === "setup") setup.refresh();
     if (e.status === 409 && state.selected === agentId) document.getElementById("edit-news")?.scrollIntoView({ block: "center" });
   }
 }
@@ -1517,20 +1528,23 @@ function keepRepo(name) {
 
 // `privateVisible`: GitHub shows private projects too, null until the list has come (see rules.addByNameHint).
 // `askNumber`: GitHub couldn't find the typed name, so the form asks for its number.
-const importState = { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false };
+// `then`: Setup waits for one project; the dialog closes once it is added. `added`: something was.
+const importState = { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false, then: null, added: false };
 
-function openImport() {
+function openImport({ then = null } = {}) {
   // Ask GitHub again each time: the list may have changed, or the last try failed.
-  Object.assign(importState, { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false });
+  Object.assign(importState, { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false, then, added: false });
   state.importOpen = true;
   renderRoom();
   document.querySelector(".drawer button")?.focus();
 }
 
 function closeImport() {
+  const { then, added } = importState;
   state.importOpen = false;
   renderRoom();
-  document.querySelector('.map-head [data-opens="import"]')?.focus();
+  (document.querySelector('.map-head [data-opens="import"], [data-opens="import"]') || document.querySelector('[data-keep="card-github"], [data-keep="setup-more"]'))?.focus();
+  if (then && added) then();
 }
 
 window.addEventListener("keydown", (e) => {
@@ -1684,29 +1698,32 @@ function importAction(r) {
 
 function renderImport() {
   if (!importState.repos && !importState.loading && !importState.error) loadImportable();
-  const owner = state.board.github.owner;
+  const { owner } = state.board.github;
+  const hidden = importState.privateVisible === false; // GitHub shows public projects only, so the name comes first
+  const byName = renderAddByName(owner, hidden);
   return drawerBack(closeImport,
-    h("div", { class: "drawer frame", role: "dialog", "aria-modal": "true", "aria-labelledby": "import-title" },
-      h("header", null, h("h2", { id: "import-title" }, "Add a project"), h("button", { class: "btn ghost small", onclick: closeImport }, "Done")),
+    h("div", { class: "drawer frame import-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "import-title" },
+      h("header", null, h("h2", { id: "import-title" }, importState.then ? "Choose a project" : "Add a project"), h("button", { class: "btn ghost small", type: "button", onclick: closeImport }, importState.then ? "Close" : "Done")),
       h("div", { class: "drawer-body", "aria-busy": importState.loading ? "true" : null },
+        hidden ? byName : null,
         importState.loading ? h("p", { class: "hint", role: "status" }, "Looking up your projects…") : null,
         importState.error ? h("div", { class: "banner bad", role: "alert" }, h("p", null, importState.error),
-          h("button", { class: "btn small", type: "button", onclick: openImport }, "Try again")) : null,
+          h("button", { class: "btn small", type: "button", onclick: () => openImport({ then: importState.then }) }, "Try again")) : null,
         (importState.repos?.length || 0) > FILTER_FROM
           ? h("input", { class: "input", type: "search", placeholder: "Find a project", "aria-label": "Find a project", value: importState.filter,
               "data-keep": "import-filter", oninput: (e) => { importState.filter = e.target.value; $app.querySelector(".repo-list")?.replaceWith(importRows()); } })
           : null,
+        hidden && importState.repos?.length ? h("h3", null, "Public projects") : null,
         importRows()),
-      renderAddByName(owner)));
+      hidden ? null : byName));
 }
 
-// "Not in the list?": the name is enough, unless GitHub can't show the project; then
-// its number too, with the command that prints it.
-function renderAddByName(owner) {
+// The name is enough, unless GitHub can't show the project; then its number too, with the command that prints it.
+function renderAddByName(owner, first) {
   const ask = importState.askNumber;
-  return h("footer", { class: "import-foot" },
+  return h(first ? "section" : "footer", { class: `import-foot ${first ? "first" : ""}` },
     h("div", null,
-      h("h3", null, "Not in the list?"),
+      h("h3", null, first ? "Type its name" : "Not in the list?"),
       h("p", { class: "hint", id: "add-by-name-hint" }, ask
         ? "GitHub can't show this project to us. Add its number, the ID GitHub gives every project, and press Add again."
         : rules.addByNameHint(importState.privateVisible))),
@@ -1721,9 +1738,9 @@ function renderAddByName(owner) {
       ask ? h("input", { class: "input num", name: "id", placeholder: "Number", inputmode: "numeric", "aria-label": "Project number",
         "aria-describedby": "add-by-name-hint", pattern: "[0-9]+", autocomplete: "off", value: importState.number, "data-keep": "import-id",
         oninput: (e) => { importState.number = e.target.value; } }) : null,
-      h("button", { class: "btn", type: "submit", "data-keep": "import-add" }, "Add")),
+      h("button", { class: `btn ${first ? "go" : ""}`, type: "submit", "data-keep": "import-add" }, "Add")),
     ask ? h("details", { class: "more", "data-keep": "import-help" },
-      h("summary", null, "How do I find the number?"),
+      h("summary", null, "How do I find it?"),
       h("p", null, "Ask someone who can open the project on GitHub to run this on their computer. It prints the number."),
       h("code", { class: "command" }, rules.numberCommand(owner, importState.name))) : null);
 }
@@ -1769,8 +1786,10 @@ async function importRepo(body, button, settle = () => {}) {
     else { state.board.repos.push(repo); state.arrived = repo.name; }
     const row = importState.repos?.find((r) => r.name === repo.name);
     if (row) row.imported = true;
-    toast(`${repo.name} was added.`, "good");
+    if (!importState.then) toast(`${repo.name} was added.`, "good"); // Setup says it itself
     settle(null);
+    importState.added = true;
+    if (importState.then && state.importOpen) { closeImport(); state.arrived = null; return; }
   } catch (e) { report(e); settle(e); }
   renderRoom();
   state.arrived = null;
@@ -1802,7 +1821,7 @@ function renderTalk(agent) {
   const dialog = h("div", { class: "dialog", id: "dialog" },
     lines.length ? lines.map((line, i) => renderLine(agent, line, chat, runs[i])) : h("div", { class: "empty-talk" },
       agentSprite({ size: 72, eyes: deployed ? "square" : "hollow", seed: agent.id }),
-      h("p", null, deployed ? `${agent.name} is ready to chat. Ask anything: how things are going, what went wrong, what to do next.` : `Start ${agent.name} first (on the Setup tab), then you can chat.`)));
+      h("p", null, deployed ? `${agent.name} is ready to chat. Ask anything: how things are going, what went wrong, what to do next.` : `Start ${agent.name} first (under What it does), then you can chat.`)));
 
   const status = chat.clearing ? "Starting over…" : chat.sending ? "Sending…" : agent.busy ? `${agent.name} is answering…` : "";
   return h("div", { class: "sheet-body talk", id: "sheet-panel", role: "tabpanel", "aria-labelledby": "tab-talk" },
@@ -1944,7 +1963,7 @@ function syncDrafts(tell = false) {
     const agent = agentById(id);
     if (!agent) { delete state.drafts[id]; continue; }
     const { took, kept } = rules.rebase(edit, agent, state.board.skills);
-    if (tell && kept.length) toast(`${agent.name} was changed while you were editing. See the note at the top of Setup.`, "bad");
+    if (tell && kept.length) toast(`${agent.name} was changed while you were editing. See the note at the top of What it does.`, "bad");
     if (id === state.selected && took.length + kept.length) moved = true;
   }
   return moved;

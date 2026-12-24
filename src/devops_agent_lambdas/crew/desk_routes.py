@@ -738,7 +738,7 @@ def notify_view() -> dict[str, Any]:
         c["problem"] = problem({"slack": notify.SLACK_DEFAULT, "teams": notify.TEAMS_DEFAULT}[c["kind"]],
                                max(c["confirmedAt"], (row.get("channelsSetAt") or {}).get(c["kind"], 0) // 1000))
     confirmed = row.get("emailConfirmedAt", 0)
-    return {"slackMention": row.get("slackMention", ""), "channels": channels,
+    return {"slackChannel": row.get("slackChannel", ""), "slackMention": row.get("slackMention", ""), "channels": channels,
             "alwaysEmail": row.get("alwaysEmail") is not False, "emailConfirmedAt": confirmed,
             "emailsSet": emails_set(), "emailProblem": problem(notify.EMAIL, confirmed) if emails_set() else ""}
 
