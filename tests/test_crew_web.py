@@ -270,7 +270,27 @@ assert.deepEqual(cases.map(playbookBody), python);
 @needs_node
 def test_owner_news_promises_only_what_was_set_up(tmp_path):
     run_js(tmp_path, """
-import { ownerNews, slackGap } from "./rules.mjs";
+import { ownerNews, slackGap, slackLeft, slackMoves } from "./rules.mjs";
+const started = { name: "Ann", agentSpaceId: "s", slackChannel: "", slackLinked: "", slackStatus: "", slackOff: false };
+const [none, one, two] = ["", "C1", "C2"].map((slackChannel) => ({ slackChannel }));
+const linked = { ...started, slackChannel: "C1", slackLinked: "C1", slackStatus: "valid" };
+const waiting = { ...linked, slackChannel: "", slackStatus: "pending-confirmation" };
+assert.equal(slackMoves(one, null), false);
+assert.equal(slackMoves(one, { ...started, agentSpaceId: "" }), false);
+for (const [repo, agent, left, gap] of [
+  [one, linked, /^$/, /^$/], [none, started, /^$/, /^$/],
+  [one, started, /isn't linked yet/, /Press Save to try again/],                          // the first link failed
+  [two, linked, /isn't linked yet/, /Press Save to try again/],                           // the move failed
+  [none, linked, /channel you removed/, /channel you removed/],                           // the removal failed
+  [one, waiting, /^$/, /Press Authorize/],
+  [none, waiting, /channel you removed/, /channel you removed/],
+  [two, waiting, /isn't linked yet/, /Press Save to try again/],                          // the message from AWS is in the old channel
+  [one, { ...waiting, slackStatus: "invalid" }, /isn't linked yet/, /Press Save to try again/],
+  [one, { ...started, slackOff: true }, /^$/, /Ask your admin to finish/],                // pressing Save changes would do nothing
+]) {
+  assert.match(slackLeft(repo, agent), left);
+  assert.match(slackGap(repo, agent), gap);
+}
 assert.equal(ownerNews("shop", "C1", "none", "Ann"), "Saved. Updates about shop will go to your Slack channel.");
 assert.match(ownerNews("shop", "C1", "linked", "Ann"), /Ann posts there too\\.$/);
 assert.match(ownerNews("shop", "C1", "waiting", "Ann"), /once somebody presses Authorize/);
@@ -288,7 +308,7 @@ assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "C1"
 assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "", slackChannel: "" }), "");  // not started yet
 assert.equal(slackGap({ slackChannel: "" }, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), "");
 assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), /^Ann doesn't post in this channel yet/);
-assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "", slackStatus: "pending-confirmation" }), /Press Authorize/);
+assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "", slackLinked: "C1", slackStatus: "pending-confirmation" }), /Press Authorize/);
 """)
 
 

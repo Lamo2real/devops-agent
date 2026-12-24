@@ -255,6 +255,8 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
         "agentSpaceId": space or "",
         "slackChannel": posts_in(applied),
         "slackStatus": (applied.get("slack") or {}).get("status", ""),
+        "slackLinked": (applied.get("slack") or {}).get("channel", ""),  # also while it does not post there yet
+        "slackOff": bool(applied.get("slackOff")),  # Slack was not registered for agents at the last try
         "appUrl": applied.get("operatorAppUrl", ""),
         "webhook": bool(applied.get("webhook")),
         "consoleUrl": f"https://{region}.console.aws.amazon.com/aidevops/home?region={region}#/agentspaces/{space}" if space else "",
@@ -465,9 +467,9 @@ def validate_playbook(data: dict[str, Any]) -> dict[str, Any]:
 
 def same_title(title: str, known: dict[str, dict[str, Any]], other_than: str = "") -> dict[str, Any] | None:
     """Another playbook people would mistake for this one."""
-    key = team_name(title)
+    key = team_name(title)  # "" for a title without a letter a-z or a digit
     return next((s for s in known.values() if s["name"] != other_than
-                 and (team_name(s["title"]) == key or s["name"] == key)), None)
+                 and (key in (team_name(s["title"]), s["name"]) if key else s["title"].casefold() == title.casefold())), None)
 
 
 def clash_message(title: str, clash: dict[str, Any]) -> str:
@@ -786,6 +788,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         if not store.claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
             raise HttpError(409, f"{agent['name']} is being deployed; try again in a moment")
         try:
+            agent = get_agent(agent["id"])  # again under the lock: a deploy may have just finished
             d["crew"].dismiss(agent)
             store.delete("AGENT", agent["id"])
         except ApplyError as exc:

@@ -61,7 +61,10 @@ resource "aws_ssm_document" "disk_report" {
           "  LAST=$(cat /sys/class/block/\"$DISK\"/*/start | sort -n | tail -1)",
           "  if [ \"$(cat \"$P/start\")\" = \"$LAST\" ]; then echo last_partition=yes; else echo last_partition=no; fi",
           "  if command -v growpart >/dev/null; then echo growpart=yes; else echo growpart=no; fi",
+          "  echo \"table=$(blkid -p -s PTTYPE -o value \"/dev/$DISK\" 2>/dev/null || true)\"",
           "fi",
+          # ext4's own size: df leaves out its tables, which are large when it was made for many small files.
+          "dumpe2fs -h \"$SRC\" 2>/dev/null | awk -F: '/^Block count/{c=$2} /^Block size/{s=$2} END{if (c && s) printf \"fs_bytes=%.0f\\n\", c*s}' || true",
           "df -P -k \"$M\" | tail -1 | awk '{print \"size_kb=\"$2; print \"used_kb=\"$3; print \"used_pct=\"$5}'",
           "echo \"top=$(timeout 45 du -xk --max-depth=1 \"$M\" 2>/dev/null | sort -rn | sed -n '2,6p' | awk '{printf \"%s %.1fG;\", $2, $1/1048576}' || true)\"",
         ]

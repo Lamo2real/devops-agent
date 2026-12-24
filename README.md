@@ -151,7 +151,7 @@ The most important settings:
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `AWS_REGION` | `eu-north-1` | Stockholm. Also in Europe: Frankfurt, Ireland, London and Paris ([all Regions](https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent-supported-regions.html)). Only alarms of this Region are read. EU Agent Spaces keep inference in EU regions. |
-| `OPERATOR_AUTH` | `iam` | `idc` for IAM Identity Center (Entra ID or Okta with MFA), recommended for production. |
+| `OPERATOR_AUTH` | `iam` | Keep `iam`. `idc` (IAM Identity Center) is not ready: the deploy role has no rights for it yet, so AWS will probably refuse the deploy. |
 | `DIRECTED_ACTIONS_ENABLED` | `false` | Keep off. On, an operator can approve changes the agent asks for, but the agent can still change nothing: this template gives it no role that may. |
 | `AGENT_LOCALE` | service default | Language of answers, e.g. `sv-SE`. |
 | `GITHUB_MODE` | `off` | `app` or `token`, see the next section. |
@@ -560,8 +560,8 @@ docs/                      START-HERE.md, ONBOARDING.md; design/ (the crew room'
 - The daily limit counts investigations, not minutes or money. Set an AWS Budgets alert too.
 - GitHub App registration (`GITHUB_MODE=app`) is a one-time browser step per AWS account;
   AWS does not offer it through an API. Token mode is fully automated.
-- The operator web app is public HTTPS; private access is not documented by AWS. Use
-  IAM Identity Center with MFA.
+- The operator web app is public HTTPS; private access is not documented by AWS.
+  Operators open it through the AWS console, so ask for MFA there.
 - What looks like a password or key is taken out of messages, but personal data is not. Mask it
   in application logs.
 - Private EKS API endpoints: verify that the agent can reach them, or add a private connection.

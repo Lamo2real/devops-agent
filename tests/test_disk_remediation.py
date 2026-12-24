@@ -874,3 +874,77 @@ def test_the_email_promises_an_investigation_only_without_the_crew_room(aws, sen
     assert ("The crew room shows whether an investigation looks into the cause" in body) is (crew_url is not None)
     assert ("cause: https://crew.example.com/" in body) is bool(crew_url)
     assert ("Check why the disk filled up." in body) is (how != "not grown")
+
+
+@pytest.mark.parametrize("unused", [False, True])
+def test_a_grown_disk_that_is_still_above_its_limit_asks_for_a_person(aws, sent, case, unused):
+    evt = event()
+    evt["detail"]["state"]["reasonData"] = '{"threshold": 80.0}'
+    after = "size_kb=157286400\nused_kb=140000000\nused_pct=89%\n"
+    if unused:
+        expect_instance(aws)
+        expect_command(aws, "acme-pilot-disk-report", REPORT, C1)
+        expect_volume(aws, 150)
+        expect_command(aws, "acme-pilot-disk-grow", after, C2)
+    else:
+        expect_up_to_decision(aws)
+        expect_snapshot_and_resize(aws)
+        expect_command(aws, "acme-pilot-disk-grow", after, C2)
+        aws["ec2"].add_response("describe_snapshots", {"Snapshots": [{"SnapshotId": "snap-1", "State": "completed"}]}, {"SnapshotIds": ["snap-1"]})
+    dr.remediate(dr.parse_alarm(evt, ["symptom-"]), CFG, NOW)
+    (msg,) = case.told
+    assert msg["kind"] == "needs_you" and "still almost full" in msg["headline"] and "Free up space" in msg["todo"][0]
+    assert case.disk["result"] == "grown"
+    assert sent[0][1].startswith("Disk still almost full") and "Free up space" in sent[0][2]
+
+
+def test_ext4_made_for_small_files_is_not_taken_for_a_disk_with_unused_space():
+    report = dr.parse_report(part_report(part_gib=100, fs_gib=93))
+    assert dr.has_unused_space(report, 100) is True  # as df says it
+    assert dr.has_unused_space({**report, "fs_bytes": str(100 * GIB - 2 ** 21)}, 100) is False
+    assert dr.has_unused_space({**report, "fs_bytes": ""}, 100) is True  # not said: as before
+
+
+@pytest.mark.parametrize("size,part,unused,decision", [
+    (1500, 1500, False, ("grow", 2048)),
+    (2048, 2048, False, "allowed maximum of 2048"),
+    (3000, 2048, False, "allowed maximum of 2048"),  # grown before: the rest can never be used
+    (3000, 1500, True, ("finish", 3000)),
+])
+def test_an_old_partition_table_is_never_grown_past_what_it_can_use(size, part, unused, decision):
+    report = {**dr.parse_report(part_report(disk_gib=part, part_gib=part, fs_gib=int(part * 0.98))), "table": "dos"}
+    assert dr.has_unused_space(report, size) is unused
+    action, value = dr.decide(volume(TAGGED, size=size), [], {**CFG, "max_gib": 16384}, NOW, unused, dr.old_partition_table(report))
+    assert (action, value) == decision if isinstance(decision, tuple) else action == "notify" and decision in value
+
+
+def test_a_disk_still_too_full_is_said_when_the_check_after_it_fails(aws, sent, case):
+    evt = event()
+    evt["detail"]["state"]["reasonData"] = '{"threshold": 80.0}'
+    expect_up_to_decision(aws)
+    expect_snapshot_and_resize(aws)
+    expect_command(aws, "acme-pilot-disk-grow", "size_kb=157286400\nused_kb=140000000\nused_pct=89%\n", C2)
+    aws["ec2"].add_client_error("describe_snapshots", "RequestLimitExceeded")
+    dr.remediate(dr.parse_alarm(evt, ["symptom-"]), CFG, NOW)
+    assert case.told[0]["kind"] == "needs_you" and "89% full" in case.told[0]["did"]
+    assert sent[0][1].startswith("Disk still almost full") and "Free up space" in sent[0][2]
+
+
+@pytest.mark.parametrize("tags", [TAGGED, {}])
+def test_a_full_disk_with_an_old_partition_table_is_not_told_to_grow(aws, sent, case, tags):
+    expect_instance(aws)
+    expect_command(aws, "acme-pilot-disk-report", part_report(disk_gib=2048, part_gib=2048, fs_gib=2010) + "table=dos\n", C1)
+    aws["ec2"].add_response("describe_volumes", {"Volumes": [volume(tags, size=2048)]}, {"VolumeIds": [VOLUME]})
+    dr.remediate(dr.parse_alarm(event(), ["symptom-"]), {**CFG, "max_gib": 16384}, NOW)
+    (msg,) = case.told
+    assert "MBR" in msg["why"] and "GPT" in msg["todo"][0] and "bigger" not in " ".join(msg["todo"])
+    assert "GPT" in sent[0][2] and "grow the volume" not in sent[0][2]
+
+
+def test_finishing_a_disk_past_what_its_partition_table_can_use_says_so(aws, sent, case):
+    expect_instance(aws)
+    expect_command(aws, "acme-pilot-disk-report", part_report(disk_gib=1500, part_gib=1500, fs_gib=1470) + "table=dos\n", C1)
+    expect_volume(aws, 3000)
+    expect_command(aws, "acme-pilot-disk-grow", "size_kb=2107000000\nused_kb=1\nused_pct=67%\n", C2)
+    assert run()["action"] == "file-system-grown"
+    assert "uses 2 TB of it" in case.told[0]["did"] and "uses all of it" not in case.told[0]["did"]

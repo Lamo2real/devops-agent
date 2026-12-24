@@ -654,6 +654,19 @@ def test_dismiss_deletes_the_agent_space(d):
     assert call("GET", "/api/board")[1]["agents"] == []
 
 
+def test_an_agent_whose_start_just_finished_leaves_nothing_behind(d, monkeypatch):
+    agent = recruit()
+    claim = d["store"].claim
+
+    def start_finishes_first(*args):
+        monkeypatch.setattr(d["store"], "claim", claim)
+        assert call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})[0] == 200
+        return claim(*args)
+    monkeypatch.setattr(d["store"], "claim", start_finishes_first)
+    assert call("DELETE", f"/api/agents/{agent['id']}")[0] == 200
+    assert "delete_agent_space" in d["devops"].names()
+
+
 def test_the_terraform_agent_space_is_never_dismissed(d):
     agent = recruit()
     d["store"].set_fields("AGENT", agent["id"], {"applied": {"agentSpaceId": "space-main"}})
@@ -1020,6 +1033,35 @@ def test_without_slack_in_devops_agent_the_owner_still_gets_plain_messages(d):
     assert status == 200 and not [c for n, c in d["devops"].calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
     assert repo["agentSlack"] == "unavailable"  # the agent itself cannot post there
     assert call("GET", "/api/board")[1]["agents"][0]["slackChannel"] == ""
+
+
+def test_slack_for_agents_that_is_not_set_up_is_said_until_it_is(d):
+    agent = recruit()
+    shown = lambda: call("GET", "/api/board")[1]["agents"][0]  # noqa: E731
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    assert shown()["slackOff"] is False
+    d["devops"].slack_registered = False
+    path = "/api/repos/devops-agent-demo-app/owner"
+    call("PUT", path, {"slackChannel": "C0123ABCD9"})
+    assert shown()["slackOff"] is True and shown()["slackLinked"] == ""
+    d["devops"].slack_registered = True
+    assert call("PUT", path, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "linked"  # saved again, nothing else changed
+    assert shown()["slackOff"] is False and shown()["slackLinked"] == "C0123ABCD9"
+
+
+def test_a_slack_link_aws_calls_invalid_is_made_again(d):
+    agent = recruit()
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    d["devops"].slack_status = "invalid"
+    path = "/api/repos/devops-agent-demo-app/owner"
+    assert call("PUT", path, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "unavailable"
+    d["devops"].slack_status = "valid"
+    d["devops"].calls.clear()
+    assert call("PUT", path, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "linked"
+    assert [n for n in d["devops"].names() if n in ("disassociate_service", "associate_service")] == ["disassociate_service", "associate_service"]
+    d["devops"].calls.clear()
+    call("PUT", path, {"slackChannel": "C0123ABCD9"})  # a working one is left alone
+    assert not {"disassociate_service", "associate_service", "update_association"} & set(d["devops"].names())
 
 
 def test_the_board_says_where_the_agent_itself_posts(d):

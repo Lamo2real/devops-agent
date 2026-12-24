@@ -144,6 +144,15 @@ def test_names_never_clash(d):
     assert (status, body["error"]) == (409, "a playbook called Check database health already exists")
 
 
+def test_titles_in_another_alphabet_are_not_each_others_doubles(d):
+    first, second = (write(title=title)[1]["name"] for title in ("One", "Two"))
+    new = {"when": "x", "steps": "y", "tell": "", "acts": "looks"}
+    assert call("PUT", f"/api/skills/{first}", {**new, "title": "注文"})[0] == 200
+    assert call("PUT", f"/api/skills/{second}", {**new, "title": "在庫"})[0] == 200
+    status, body, _ = call("PUT", f"/api/skills/{second}", {**new, "title": "注文"})
+    assert (status, body["error"]) == (409, "a playbook called 注文 already exists")
+
+
 def test_a_team_has_at_most_forty_playbooks(d):
     for i in range(app.MAX_PLAYBOOKS):
         assert write(title=f"Playbook {i}")[0] == 201

@@ -72,7 +72,10 @@ function keep(answer, sent = {}) {
     if (repo) Object.assign(repo, row);
     const agent = agentById(repo?.agent);
     if (agent && agentSlack === "linked") agent.slackChannel = row.slackChannel || "";
-    if (agent && agentSlack) agent.slackStatus = agentSlack === "waiting" ? "pending-confirmation" : "";
+    if (agent && ["linked", "waiting"].includes(agentSlack)) agent.slackLinked = row.slackChannel || "";
+    // The other answers do not say how the link is now.
+    if (agent && agentSlack === "linked") agent.slackStatus = "";
+    if (agent && agentSlack === "waiting") agent.slackStatus = "pending-confirmation";
   }
   shell.changes++;
   const { typed } = s;
@@ -84,22 +87,27 @@ function keep(answer, sent = {}) {
 async function save(event) {
   event.preventDefault();
   const body = rules.channelEdits(s.saved, s.typed);
+  const repo = s.repo && repoOf(s.repo);
+  if (!Object.keys(body).length && repo && rules.slackMoves(repo, agentById(repo.agent))) { // moving the agent failed: once more
+    await send({ slackChannel: repo.slackChannel || "" }, false); // the newest one: a colleague may have changed it
+    return;
+  }
   if (!Object.keys(body).length) { Object.assign(s, { error: "", note: "Nothing was changed." }); shell.render(); return; }
   await send(body);
 }
 
-async function send(body) {
+async function send(body, tryIt = true) {
   let news = "Saved.";
   const ok = await run("save", async () => {
     const agentSlack = keep(await api("PUT", path(), body), body);
     s.replacing = false;
-    if ("slackChannel" in body) s.tests.slack = null;
+    if ("slackChannel" in body && tryIt) s.tests.slack = null;
     if ("teamsUrl" in body) s.tests.teams = null;
     if (s.repo && "slackChannel" in body) news = rules.ownerNews(s.repo, body.slackChannel, agentSlack, agentById(repoOf(s.repo)?.agent)?.name || "Your agent");
   }, sayError);
   if (!ok) return;
   // A new channel is tried at once; the person says whether it arrived.
-  for (const kind of ["slack", "teams"]) if (body[kind === "slack" ? "slackChannel" : "teamsUrl"]) await test(kind);
+  for (const kind of tryIt ? ["slack", "teams"] : []) if (body[kind === "slack" ? "slackChannel" : "teamsUrl"]) await test(kind);
   s.note = news;
   shell.render();
   keepFocus(...("slackChannel" in body ? ['[data-keep="ch-slackChannel"]'] : "teamsUrl" in body ? ["[name=teamsUrl]"] : []), ".channels-dialog header button");
