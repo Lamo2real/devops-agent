@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -100,6 +101,11 @@ class Site(ThreadingHTTPServer):
         self.address = f"http://localhost:{self.server_address[1]}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
+    def server_bind(self) -> None:
+        # HTTPServer looks up this computer's name here, and macOS then asks about the local network.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", self.server_address[1]
+
     def stop(self) -> None:
         self.shutdown()
         self.server_close()
@@ -176,6 +182,26 @@ def enter() -> None:
         powershell("(New-Object -ComObject WScript.Shell).SendKeys('{ENTER}')")
     else:
         run("xdotool", "key", "Return")
+
+
+def press_reload() -> None:
+    if MAC:
+        run("osascript", "-e", 'tell application "System Events" to keystroke "r" using command down')
+    elif WINDOWS:
+        powershell("(New-Object -ComObject WScript.Shell).SendKeys('^r')")
+    else:
+        run("xdotool", "key", "ctrl+r")
+
+
+def choose_change_address() -> None:
+    """The second item of the menu, on Windows and Linux reached with the keyboard."""
+    if MAC:
+        run("osascript", "-e", 'tell application "System Events" to tell process "Crew Room" to click menu item "Change address…" '
+            'of menu "Crew Room" of menu bar item "Crew Room" of menu bar 1')
+    elif WINDOWS:
+        powershell("(New-Object -ComObject WScript.Shell).SendKeys('{F10}{DOWN}{DOWN}{ENTER}')")
+    else:
+        run("xdotool", "key", "--delay", "300", "F10", "Down", "Return")
 
 
 def to_front() -> None:
@@ -310,6 +336,31 @@ def smoke(command: list[str], shots: Path) -> None:
     room = Site(port, outside.address)
     enter()  # "Try again" has the focus
     until("Try again opens the crew room", lambda: "commands" in room.reports)
+
+    print("# Reload, with and without an answer", flush=True)
+    room.reports.clear()
+    to_front()
+    press_reload()
+    until("Reload loads the page again", lambda: "commands" in room.reports)
+    room.stop()
+    press_reload()
+    time.sleep(8)
+    picture(shots, "4-reload-without-answer")
+    room = Site(port, outside.address)
+    to_front()
+    enter()
+    until("the app offered to try again instead of a blank window", lambda: "commands" in room.reports)
+
+    print("# Change address", flush=True)
+    other = Site(outside=outside.address)
+    to_front()
+    choose_change_address()
+    time.sleep(5)
+    picture(shots, "5-change-address")
+    paste_and_enter(other.address)
+    until("the other crew room is opened", lambda: "commands" in other.reports)
+    check("it gets nothing of the first one", other.reports["kept"] == [None, None], other.reports["kept"])
+    until("the app remembers the new address", lambda: SAVED.read_text() == f"{other.address}/")
     quit_app(app)
     print("All good.")
 
