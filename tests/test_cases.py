@@ -761,6 +761,9 @@ def test_the_policy_is_never_more_than_the_settings_allow(chosen, fixes, auto, s
     assert order.index(got) <= order.index(ceiling)
     wanted = {"": "auto", "nonsense": "look"}.get(chosen, chosen)  # no choice: whatever is allowed
     assert got == min(wanted, ceiling, key=order.index)
+    # What the agent read outside this AWS account never merges by itself, and changes nothing else.
+    outside = cases.effective_policy({"policy": chosen} if chosen else None, fixes, auto, source, outside=True)
+    assert outside == ("suggest" if got == "auto" else got)
 
 
 def test_people_see_four_states():

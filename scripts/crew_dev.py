@@ -140,6 +140,46 @@ class FakeStore:
             item[field] = ""
 
 
+def check_shape(name: str, kwargs: dict[str, Any], patterns: bool = False) -> None:
+    """Refuses a call that boto3 itself would refuse, by its own model. patterns: also what AWS would
+    refuse for the form of a text."""
+    import re
+
+    import botocore.session
+    from botocore import xform_name
+    from botocore.exceptions import ParamValidationError
+    from botocore.validate import ParamValidator
+
+    if not _MODEL:
+        model = botocore.session.get_session().get_service_model("devops-agent")
+        _MODEL.update({xform_name(op): model.operation_model(op).input_shape for op in model.operation_names})
+    shape = _MODEL[name]
+    report = ParamValidator().validate(kwargs, shape)
+    if not patterns:  # the made-up ids of this file are shorter than the real ones
+        report._errors = [e for e in report._errors if e[0] != "invalid length"]
+    if report.has_errors():
+        raise ParamValidationError(report=report.generate_report())
+
+    def walk(value: Any, shape: Any, at: str) -> None:
+        if shape.type_name == "structure":
+            for key, inner in value.items():
+                walk(inner, shape.members[key], f"{at}.{key}")
+        elif shape.type_name == "list":
+            for inner in value:
+                walk(inner, shape.member, at)
+        elif shape.type_name == "string":
+            pattern = shape.metadata.get("pattern", "")
+            if shape.enum and value not in shape.enum or len(value) > shape.metadata.get("max", len(value)) \
+                    or (pattern and "\\p{" not in pattern and not re.fullmatch(pattern, value)):
+                raise ClientError({"Error": {"Code": "ValidationException", "Message": f"{at} has the wrong form"}}, name)
+
+    if patterns:
+        walk(kwargs, shape, name)
+
+
+_MODEL: dict[str, Any] = {}
+
+
 class FakeDevOpsAgent:
     """Records calls and answers like the AWS DevOps Agent API."""
 
@@ -152,6 +192,8 @@ class FakeDevOpsAgent:
         self.associations: list[dict[str, Any]] = []
         self.tokens: dict[Any, str] = {}
         self.assets: dict[str, dict[str, Any]] = {}
+        self.tool_servers: dict[str, dict[str, Any]] = {}  # service id -> what was registered
+        self.more_steps = False                  # a new tool server wants a sign-in window
         self.slack_registered = True
         self.slack_status = "valid"              # what AWS says about an agent's Slack link
         self.slack_channels: list[str] = []      # channels set up for owner messages
@@ -160,6 +202,8 @@ class FakeDevOpsAgent:
         self.alerts: list[tuple[str, bytes, dict[str, str]]] = []  # (url, body, headers) posted to webhooks
 
     def _call(self, name: str, kwargs: dict[str, Any]) -> None:
+        check_shape(name, kwargs, patterns=name in ("register_service", "deregister_service", "list_services")
+                    or "mcpserver" in (kwargs.get("configuration") or {}))
         self.calls.append((name, kwargs))
         if self.delay:
             time.sleep(self.delay)
@@ -192,6 +236,8 @@ class FakeDevOpsAgent:
                 a["serviceId"] == "event_channel" and a["agentSpaceId"] == kw["agentSpaceId"] for a in self.associations):
             raise ClientError({"Error": {"Code": "ConflictException", "Message": "event_channel already registered"}},
                               "AssociateService")
+        if kw["serviceId"] in self.tool_servers:  # "It overwrites the existing association of the same service."
+            self.associations = [a for a in self.associations if (a["agentSpaceId"], a["serviceId"]) != (kw["agentSpaceId"], kw["serviceId"])]
         self.associations.append(assoc)
         if kw["serviceId"] != "event_channel":
             return {"association": assoc}
@@ -202,10 +248,35 @@ class FakeDevOpsAgent:
 
     def list_services(self, **kw: Any) -> dict[str, Any]:
         self._call("list_services", kw)
-        if not self.slack_registered:
-            return {"services": []}
-        return {"services": [{"serviceId": "svc-slack", "serviceType": "slack",
-                              "additionalServiceDetails": {"slack": {"teamId": "T0DEVTEAM1", "teamName": "Acme"}}}]}
+        found = [{"serviceId": "svc-slack", "serviceType": "slack",
+                  "additionalServiceDetails": {"slack": {"teamId": "T0DEVTEAM1", "teamName": "Acme"}}}] if self.slack_registered else []
+        found += [{"serviceId": sid, "serviceType": "mcpserver", "additionalServiceDetails": {"mcpserver": {
+            "name": s["name"], "endpoint": s["endpoint"], "authorizationMethod": s["how"]}}} for sid, s in self.tool_servers.items()]
+        return {"services": [s for s in found if kw.get("filterServiceType") in (None, s["serviceType"])]}
+
+    def register_service(self, **kw: Any) -> dict[str, Any]:
+        self._call("register_service", kw)
+        about = kw["serviceDetails"][kw["service"]]
+        if self.more_steps:  # as documented: no service id until the sign-in is done
+            return {"additionalStep": {"oauth": {"authorizationUrl": "https://signin.example.com/authorize"}}}
+        sid = f"svc-tools-{next(self.ids)}"
+        self.add_tool_server(sid, about["name"], about["endpoint"], "bearer-token" if "bearerToken" in about["authorizationConfig"] else "api-key",
+                             kw.get("tags"))
+        return {"serviceId": sid, "tags": kw.get("tags", {})}
+
+    def add_tool_server(self, sid: str, name: str, endpoint: str, how: str = "bearer-token", tags: dict[str, str] | None = None) -> None:
+        """Without tags: as if somebody added it in the AWS console."""
+        self.tool_servers[sid] = {"name": name, "endpoint": endpoint, "how": how, "tags": tags or {}}
+
+    def deregister_service(self, **kw: Any) -> dict[str, Any]:
+        self._call("deregister_service", kw)
+        server = self.tool_servers.get(kw["serviceId"])
+        if not server:
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "no such service"}}, "DeregisterService")
+        if server["tags"].get("devops-agent-crew") != DEV_ENV["NAME_PREFIX"]:  # crew.tf allows only our own
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "not allowed (simulated)"}}, "DeregisterService")
+        del self.tool_servers[kw["serviceId"]]
+        return {}
 
     def list_associations(self, **kw: Any) -> dict[str, Any]:
         self._call("list_associations", kw)
@@ -456,16 +527,17 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     private_visible the code-fix secret holds a token, so private projects show."""
     os.environ.update(DEV_ENV)
     from crew_samples import decide_alarm, sample_alarms
-    from devops_agent_lambdas import cases
+    from devops_agent_lambdas import cases, mcp
     from devops_agent_lambdas.crew import app, desk_routes
     from devops_agent_lambdas.crew.agents import Crew
     from devops_agent_lambdas.crew.skills import available_skills
+    from fake_tools import ToolServers
     from memory_db import MemoryDb
 
     db = MemoryDb()
     cases.use(db)
     desk_routes.forget_numbers()
-    teams, servicenow = FakeTeams(), FakeServiceNowModule()
+    teams, servicenow, tool_servers = FakeTeams(), FakeServiceNowModule(), ToolServers()
     store = FakeStore(db)
     devops = FakeDevOpsAgent(delay=delay)
     secrets = FakeSecretsManager()
@@ -490,6 +562,8 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
         "alarms": sample_alarms,
         "read_alarms": lambda arns: [a for a in sample_alarms() if a["arn"] in arns],
         "decide_alarm": decide_alarm,
+        "tool_servers": tool_servers,
+        "look_at_tools": lambda url, headers: mcp.look(url, headers, request=tool_servers.request),
         "teams": lambda: teams,
         "servicenow": lambda: servicenow,
         "now_ms": lambda: int(time.time() * 1000),

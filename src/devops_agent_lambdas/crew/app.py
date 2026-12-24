@@ -26,6 +26,7 @@ API (every /api route except /api/config needs a Cognito access token):
     DELETE /api/agents/<id>/messages        start a new conversation
 
 Cases, alarms, who hears about them, pause, history, ServiceNow and setup: desk_routes.py.
+Other tools that agents may read: tools.py.
 
 GitHub itself calls POST /hooks/github (no sign-in; each delivery is signed with
 the secret above). A failed workflow run goes to the agent on its repository.
@@ -57,8 +58,8 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .. import alarms, cases, projects, slack
-from . import auth, desk_routes, github, relay, vault
+from .. import alarms, cases, mcp, projects, slack
+from . import auth, desk_routes, github, relay, tools, vault
 from ..chat import ChatFailed
 from .agents import CREW_TAG, GITHUB_NOT_CONNECTED, ApplyError, Crew, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
@@ -138,6 +139,7 @@ def deps() -> dict[str, Any]:
             "skills": available_skills,
             "alarms": alarms.every,
             "read_alarms": alarms.read,
+            "look_at_tools": mcp.look,
             "decide_alarm": lambda alarm: projects.decide_alarm(alarm),
             # Loaded when first used: most requests need neither.
             "teams": lambda: importlib.import_module("devops_agent_lambdas.teams"),
@@ -244,6 +246,7 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
         "orders": agent.get("orders", ""),
         "codeReview": bool(agent.get("codeReview", True)),
         "repos": agent.get("repos", []),
+        "tools": tools.of_agent(agent),
         "status": status,
         "error": error,
         # What went wrong in AWS's or Python's words, for the operator's Details and the admin.
@@ -384,7 +387,8 @@ def board() -> dict[str, Any]:
     known = skills()
     return {
         **desk_routes.board_fields(deps()),
-        "repos": [desk_routes.public_repo(r) for r in sorted(store.list("REPO"), key=lambda r: r.get("importedAt", 0))],
+        "tools": tools.on_board(store),
+        "repos": [desk_routes.public_repo(r, agents) for r in sorted(store.list("REPO"), key=lambda r: r.get("importedAt", 0))],
         "agents": [public_agent(a, known) for a in agents],
         "skills": [public_skill(s) for s in known.values()],
         "codeFixes": os.environ.get("CODE_FIXES") == "true",
@@ -440,6 +444,8 @@ def validate_loadout(data: dict[str, Any], repos: set[str], skills: set[str], pa
         out["orders"] = orders
     if "codeReview" in data:
         out["codeReview"] = bool(data["codeReview"])
+    if "tools" in data:
+        out["tools"] = tools.wanted(data["tools"], deps()["store"])
     return out
 
 
@@ -770,6 +776,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             if any(stored.get(key) != value for key, value in loadout.items()):
                 revision += 1
             store.set_fields("AGENT", agent["id"], {**loadout, "revision": revision, "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
+            tools.log_choice(user, stored, stored.get("tools", []), agent.get("tools", []), store)
             try:
                 agent = d["crew"].apply(agent, repo_items, known)
             except ApplyError as exc:

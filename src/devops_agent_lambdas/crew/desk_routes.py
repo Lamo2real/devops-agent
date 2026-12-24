@@ -40,7 +40,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import alarms, cases, notify, projects, slack
 from ..table import db
-from . import app, vault
+from . import app, tools, vault
 from .agents import CREW_TAG
 
 LOG = logging.getLogger(__name__)
@@ -447,8 +447,14 @@ def policy_ceiling() -> str:
     return cases.effective_policy(None, *_allowed(), "alarm")
 
 
-def public_repo(repo: dict[str, Any]) -> dict[str, Any]:
-    return {**{k: v for k, v in app._clean(repo).items() if k != "channelsSetAt"}, "policy": repo.get("policy", ""), "channels": channels_of(repo)}
+def public_repo(repo: dict[str, Any], agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """agents: all of them, when the caller has them. waitsForPerson: its fixes never merge by themselves now."""
+    if agents is None:
+        waits = projects.reads_outside(repo.get("agent") or "")
+    else:
+        waits = any(projects.uses_tools(a) for a in agents if a["id"] == repo.get("agent"))
+    return {**{k: v for k, v in app._clean(repo).items() if k != "channelsSetAt"}, "policy": repo.get("policy", ""), "channels": channels_of(repo),
+            "waitsForPerson": waits}
 
 
 def _repo(req: Request, name: str) -> dict[str, Any]:
@@ -960,6 +966,8 @@ def setup(req: Request) -> dict[str, Any]:
 
     _servicenow_steps(req, step)
     _code_fix_step(step)
+    others = tools.setup_step(req)
+    step("tools", others["title"], {"done": "ok", "problem": "warn"}.get(others["state"], "off"), others["help"])
 
     states = [((a.get("applied") or {}).get("slack") or {}).get("status", "") for a in agents if ((a.get("applied") or {}).get("slack"))]
     if not states:
@@ -1037,6 +1045,7 @@ ROUTES: list[tuple[str, dict[str, Callable[..., dict[str, Any]]]]] = [
     (r"/api/servicenow/choices", {"GET": servicenow_choices}),
     (r"/api/servicenow/check", {"POST": check_servicenow}),
     (r"/api/setup", {"GET": setup}),
+    *tools.ROUTES,
 ]
 
 

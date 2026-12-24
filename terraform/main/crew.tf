@@ -213,6 +213,29 @@ data "aws_iam_policy_document" "crew" {
     ]
     resources = ["*"]
   }
+  # Other tools (MCP servers) an operator connects in Setup. AWS keeps their keys. A new one must carry
+  # the crew tag, and only one with that tag can be removed: GitHub, Slack and what somebody added in
+  # the console stay. The app itself adds nothing but MCP servers (crew/tools.py).
+  statement {
+    sid       = "RegisterTools"
+    actions   = ["aidevops:RegisterService"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
+  statement {
+    sid       = "RemoveTools"
+    actions   = ["aidevops:DeregisterService"]
+    resources = ["arn:${local.partition}:aidevops:${var.aws_region}:${local.account_id}:service/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
   # The Terraform-managed Agent Space is never changed by the app.
   statement {
     sid    = "ProtectMainAgentSpace"

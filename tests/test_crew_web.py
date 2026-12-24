@@ -547,12 +547,14 @@ assert.equal(kept("paused").tone, "bad");
 def server_messages() -> list[str]:
     """Every error text the crew API can send, with placeholders filled in."""
     crew = WEB.parent
-    sources = [crew / "app.py", crew / "desk_routes.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew.parent / "slack.py"]
+    sources = [crew / "app.py", crew / "desk_routes.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew / "tools.py", crew.parent / "slack.py"]
     found = []
     for path in sources:
         for text in re.findall(r'(?:HttpError\(\d+,|refuse\(\d+,|Error\()\s*f?"([^"]+)"', path.read_text()):
             text = re.sub(r"\{MAX_\w+\}", "60", text)
             found.append(re.sub(r"\{[^}]*\}", "Ann", text))
+    for path in (crew.parent / "mcp.py", crew / "tools.py"):  # messages with a name of their own
+        found += re.findall(r'^[A-Z_]+ = "([^"]+ [^"]+)"', path.read_text(), re.M)
     return [m for m in found if m not in ("method not allowed", "not found")]
 
 

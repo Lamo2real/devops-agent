@@ -397,6 +397,24 @@ def repo_item(repo: str) -> dict[str, Any] | None:
     return cases.db().get("REPO", repo)
 
 
+def uses_tools(agent: dict[str, Any]) -> bool:
+    """Does this agent read other tools, or is one still linked to it?"""
+    return bool(agent.get("tools") or (agent.get("applied") or {}).get("tools"))
+
+
+def reads_outside(agent_id: str) -> bool:
+    """May what this agent finds come from outside this AWS account? Then its fixes wait for a person.
+    When we cannot tell, they wait too. The main agent has no id, no tools and no code to change."""
+    if not agent_id:
+        return False
+    try:
+        agent = cases.db().get("AGENT", agent_id)
+    except Exception:  # noqa: BLE001 - whatever it is, the careful answer is the same
+        LOG.warning("could not read what agent %s uses, so its fixes wait for a person", agent_id, exc_info=True)
+        return True
+    return not agent or uses_tools(agent)
+
+
 def agent_for(repo: str) -> dict[str, Any] | None:
     """The deployed crew agent on this repository, or None."""
     agent_id = (repo_item(repo) or {}).get("agent")

@@ -432,7 +432,7 @@ def _new_case(source: str, cid: str, title: str, now: int, **fields: Any) -> dic
         "associationId": "", "taskId": "", "executionId": "", "priority": "", "found": "", "did": "", "todo": [], "links": {},
         "outcome": "", "joinedTo": "", "followed": "", "newsRev": 1, "copyRev": 0, "delivery": "", "ticketDelivery": "",
         "firedCount": 0, "lastFiredAt": "", "againAt": 0, "flapping": False,
-        "okAt": 0, "mergedAt": 0, "holdUntil": 0, "counted": 0, "autoMerge": False, "asked": False, "settledFrom": "", "takenBy": "", "takenAt": 0, "closedBy": "",
+        "okAt": 0, "mergedAt": 0, "holdUntil": 0, "counted": 0, "autoMerge": False, "outside": False, "asked": False, "settledFrom": "", "takenBy": "", "takenAt": 0, "closedBy": "",
         "closedAt": 0, "endedAt": 0, "timeline": [], "createdAt": now, "updatedAt": now, "expires_at": now + KEEP, **fields,
     }
     _tidy(case)
@@ -1281,12 +1281,13 @@ def done(case_id: str, by: str, now: float | None = None) -> str:
     return _person(case_id, step, at)
 
 
-def effective_policy(repo_item: dict[str, Any] | None, fixes_on: bool, auto_on: bool, source: str) -> str:
+def effective_policy(repo_item: dict[str, Any] | None, fixes_on: bool, auto_on: bool, source: str, outside: bool = False) -> str:
     """What the agent may do here: 'look', 'suggest' or 'auto'. The project's own choice, never more than
-    project.env allows, and never 'auto' for a ticket. No choice = what project.env allows. (The disk
+    project.env allows, and never 'auto' for a ticket or when the agent read something from outside this
+    AWS account (outside): others decide what is written there. No choice = what project.env allows. (The disk
     fix is different: it stops only for a stored 'look'.)"""
     order = ["look", "suggest", "auto"]
-    ceiling = 0 if not fixes_on else 1 if not auto_on or source == "ticket" else 2
+    ceiling = 0 if not fixes_on else 1 if not auto_on or source == "ticket" or outside else 2
     chosen = str((repo_item or {}).get("policy") or "")
     return order[min(ceiling, order.index(chosen) if chosen in order else 0 if chosen else ceiling)]
 

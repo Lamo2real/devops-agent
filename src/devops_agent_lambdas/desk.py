@@ -270,6 +270,8 @@ def _start(job: dict[str, Any], case: dict[str, Any]) -> None:
         "agentId": agent["id"], "agentName": agent["name"], "agentSpaceId": agent["agentSpaceId"],
         "associationId": agent["associationId"], "todo": todo,
         "links": {"investigation": agent.get("appUrl") or ""},
+        # Not taken back in this attempt: the task may exist since an earlier run of this job.
+        "outside": projects.reads_outside(agent["id"]) or (job["attempts"] > 1 and bool(case.get("outside"))),
     }, attempt=attempt)
     try:
         task = alarm_trigger.client().create_backlog_task(**_task(case, ticket, decision, agent))["task"]

@@ -159,13 +159,39 @@ def test_destroy_stops_when_it_cannot_list_the_crew_secrets(destroy):
     assert not destroy.commands("terraform", "apply")
 
 
+def test_destroy_disconnects_the_crew_rooms_own_tool_servers_after_the_agents(destroy):
+    prefix = destroy.config("NAME_PREFIX")
+    destroy.respond([
+        ("list-agent-spaces", "s1\n", 0), ("agentspace/s1", f"{prefix}\n", 0),
+        ("list-services", "t1\tt2\tt3\tt4\n", 0), ("service/t1", f"{prefix}\n", 0), ("service/t2", "another-project\n", 0),
+        ("service/t3", "None\n", 0), ("service/t4", "", 254),
+    ])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    (listed,) = destroy.commands("list-services")
+    assert "--filter-service-type mcpserver" in listed  # never GitHub or Slack
+    assert destroy.commands("deregister-service") == ["aws devops-agent deregister-service --region eu-north-1 --service-id t1"]
+    order = [c["command"] for c in destroy.calls()]
+    apply = next(i for i, c in enumerate(order) if c.startswith("terraform") and " apply " in c)
+    assert order.index(destroy.commands("delete-agent-space")[0]) < order.index(destroy.commands("deregister-service")[0]) < apply
+    assert "1 tool server(s) are disconnected too, with their keys: t1" in run.stderr and "service/t4" in run.stderr
+
+
+def test_destroy_stops_when_it_cannot_list_the_tool_servers(destroy):
+    destroy.respond([("list-agent-spaces", "", 0), ("list-services", "", 254)])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "left behind with their keys" in run.stderr
+    assert not destroy.commands("terraform", "apply")
+
+
 def test_destroy_asks_first_and_deletes_nothing_without_yes(destroy):
     prefix = destroy.config("NAME_PREFIX")
-    destroy.respond([("list-agent-spaces", "s1\n", 0), ("agentspace/s1", f"{prefix}\n", 0)])
+    destroy.respond([("list-agent-spaces", "s1\n", 0), ("agentspace/s1", f"{prefix}\n", 0),
+                     ("list-services", "t1\n", 0), ("service/t1", f"{prefix}\n", 0)])
     run = destroy.run("destroy.sh", answer="no\n")
     assert run.returncode != 0 and "nothing deleted" in run.stderr
     assert not destroy.commands("delete-agent-space") and not destroy.commands("terraform", "apply")
-    assert not destroy.commands("delete-secret")
+    assert not destroy.commands("delete-secret") and not destroy.commands("deregister-service")
 
 
 # --- github_setup.sh -------------------------------------------------------------------
