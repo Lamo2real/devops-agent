@@ -908,13 +908,18 @@ def check_servicenow(req: Request) -> dict[str, Any]:
 # --- setup -----------------------------------------------------------------------------------
 
 def setup(req: Request) -> dict[str, Any]:
-    """One list of everything that has to be connected, most important first. help is the one next step."""
+    return app.respond(200, {"steps": setup_steps(req, [app.refresh_slack(a) for a in req.deps["store"].list("AGENT")])})
+
+
+def setup_steps(req: Request, agents: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """One list of everything that has to be connected, most important first. help is the one next step.
+    This only reads. The Setup screen first asks AWS about each agent's Slack link, which writes; Help does not."""
     steps: list[dict[str, str]] = []
 
     def step(name: str, title: str, state: str, help: str = "") -> None:
         steps.append({"id": name, "state": state, "title": title, "help": help})
 
-    board, notices = req.deps["store"], notify_view()
+    notices = notify_view()
     problem = next((c["problem"] for c in notices["channels"] if c["problem"]), "")
     if not notices["emailsSet"]:
         step("alert-email", "Alert e-mail", "todo", "An admin sets ALERT_EMAILS in project.env. It is the last way to reach you when a channel fails.")
@@ -940,7 +945,6 @@ def setup(req: Request) -> dict[str, Any]:
     else:
         step("github", "GitHub", "todo", "An admin connects GitHub to AWS Ops Agent. The guide has the steps.")
 
-    agents = [app.refresh_slack(a) for a in board.list("AGENT")]
     if any((a.get("applied") or {}).get("agentSpaceId") for a in agents):
         step("agent", "First agent", "ok")
     else:
@@ -970,7 +974,8 @@ def setup(req: Request) -> dict[str, Any]:
         step("slack-agent", "Agent in Slack", "warn", "AWS says the link to Slack does not work. Save the project's channel again.")
     else:
         step("slack-agent", "Agent in Slack", "ok")
-    return app.respond(200, {"steps": steps})
+    step("help", "Help", *app.assistant.setup_step())
+    return steps
 
 
 def _servicenow_steps(req: Request, step: Callable[..., None]) -> None:

@@ -1,0 +1,1252 @@
+{
+ "about": "The contract between the crew room's page and its backend for Help. The backend, the page and the simulated AWS in crew-dev all test against this file. Change it only together with all three.",
+ "version": 1,
+ "settings": [
+  {
+   "key": "ASSISTANT_ENABLED",
+   "default": "false",
+   "needs": "CREW_ENABLED"
+  },
+  {
+   "key": "ASSISTANT_MODEL",
+   "default": "sonnet",
+   "choices": [
+    "sonnet",
+    "opus",
+    "haiku"
+   ]
+  },
+  {
+   "key": "ASSISTANT_GLOBAL",
+   "default": "false"
+  },
+  {
+   "key": "ASSISTANT_DAILY_USD",
+   "default": "5",
+   "least": 1,
+   "most": 1000
+  },
+  {
+   "key": "ASSISTANT_VOICE_REGION",
+   "default": "",
+   "choices": [
+    "",
+    "eu-central-1",
+    "eu-west-1",
+    "eu-west-2"
+   ]
+  }
+ ],
+ "terraform": [
+  "assistant_enabled",
+  "assistant_model_id",
+  "assistant_clean_model_id",
+  "assistant_daily_usd",
+  "assistant_voice_region"
+ ],
+ "environment": [
+  "ASSISTANT_MODEL_ID",
+  "ASSISTANT_CLEAN_MODEL_ID",
+  "ASSISTANT_DAILY_USD",
+  "ASSISTANT_VOICE_REGION",
+  "ASSISTANT_BUCKET"
+ ],
+ "enums": {
+  "state": [
+   "on",
+   "off",
+   "switched-off",
+   "not-ready"
+  ],
+  "problem": [
+   "",
+   "model-access",
+   "starting",
+   "permission"
+  ],
+  "role": [
+   "person",
+   "help",
+   "system"
+  ],
+  "status": [
+   "thinking",
+   "looking",
+   "writing",
+   ""
+  ],
+  "systemCode": [
+   "busy",
+   "not-ready",
+   "starting",
+   "refused",
+   "budget",
+   "stopped",
+   "failed"
+  ],
+  "screen": [
+   "agents",
+   "cases",
+   "alarms",
+   "setup",
+   "history",
+   "start"
+  ],
+  "refusal": [
+   "answering",
+   "confirm",
+   "budget",
+   "queue"
+  ],
+  "fileKind": [
+   "picture",
+   "document",
+   "text"
+  ],
+  "fileProblem": [
+   "password",
+   "heic",
+   "folder",
+   "program",
+   "unreadable"
+  ],
+  "look": [
+   "setup",
+   "room",
+   "cases",
+   "case",
+   "alarms",
+   "channels",
+   "servicenow",
+   "history",
+   "settings"
+  ]
+ },
+ "limits": {
+  "pictures": 20,
+  "pictureBytes": 3750000,
+  "documents": 5,
+  "documentBytes": 4500000,
+  "totalBytes": 14000000,
+  "text": 8000,
+  "partBytes": 3000000
+ },
+ "rules": {
+  "nameField": "[A-Za-z0-9_. -]{0,100}",
+  "errorTextMost": 500,
+  "recentMost": 10,
+  "speechTextMost": 600,
+  "pdfPagesMost": 600,
+  "confirmOverUsd": 0.5,
+  "answersAtOnce": 3,
+  "historyQuestions": 10,
+  "filesWaitingMost": 60,
+  "partBodyMost": 3100000
+ },
+ "places": {
+  "agents.add": [
+   "Agents, Add agent",
+   "agents"
+  ],
+  "agents.project": [
+   "Agents, Add project",
+   "agents"
+  ],
+  "agents.start": [
+   "Agents, Start agent",
+   "agents"
+  ],
+  "agents.talk": [
+   "Agents, Talk",
+   "agents"
+  ],
+  "agents.playbooks": [
+   "Agents, Playbooks",
+   "agents"
+  ],
+  "agents.actions": [
+   "Agents, Actions",
+   "agents"
+  ],
+  "cases.list": [
+   "Cases",
+   "cases"
+  ],
+  "cases.investigate": [
+   "Cases, Investigate again",
+   "cases"
+  ],
+  "cases.take": [
+   "Cases, Take over",
+   "cases"
+  ],
+  "alarms.check": [
+   "Alarms, Check my alarms",
+   "alarms"
+  ],
+  "alarms.decide": [
+   "Alarms, choose a project",
+   "alarms"
+  ],
+  "setup.steps": [
+   "Setup",
+   "setup"
+  ],
+  "setup.channels": [
+   "Setup, channels",
+   "setup"
+  ],
+  "setup.email": [
+   "Setup, Alert e-mail",
+   "setup"
+  ],
+  "setup.servicenow": [
+   "Setup, ServiceNow",
+   "setup/servicenow"
+  ],
+  "setup.pause": [
+   "Setup, Pause the agent",
+   "setup"
+  ],
+  "setup.help": [
+   "Setup, Help for everybody",
+   "setup"
+  ],
+  "history.list": [
+   "History",
+   "history"
+  ]
+ },
+ "markers": {
+  "place": "[[go:<place id>]]",
+  "source": "[[guide:<guide id>]]"
+ },
+ "guideId": "The heading in small letters, without a number in front ('Part 6.', '12.1') and without '(10 minutes)' behind; every run of other signs is one '-'. part_id() in crew/guides.py.",
+ "signInHelp": "/sign-in-help.md",
+ "voices": [
+  {
+   "id": "sv",
+   "transcribe": "sv-SE",
+   "polly": "sv-SE",
+   "voice": "Elin"
+  },
+  {
+   "id": "en-US",
+   "transcribe": "en-US",
+   "polly": "en-US",
+   "voice": "Joanna"
+  },
+  {
+   "id": "en-GB",
+   "transcribe": "en-GB",
+   "polly": "en-GB",
+   "voice": "Amy"
+  },
+  {
+   "id": "de",
+   "transcribe": "de-DE",
+   "polly": "de-DE",
+   "voice": "Vicki"
+  },
+  {
+   "id": "fr",
+   "transcribe": "fr-FR",
+   "polly": "fr-FR",
+   "voice": "Lea"
+  },
+  {
+   "id": "es",
+   "transcribe": "es-ES",
+   "polly": "es-ES",
+   "voice": "Lucia"
+  },
+  {
+   "id": "it",
+   "transcribe": "it-IT",
+   "polly": "it-IT",
+   "voice": "Bianca"
+  },
+  {
+   "id": "nl",
+   "transcribe": "nl-NL",
+   "polly": "nl-NL",
+   "voice": "Laura"
+  },
+  {
+   "id": "da",
+   "transcribe": "da-DK",
+   "polly": "da-DK",
+   "voice": "Sofie"
+  },
+  {
+   "id": "nb",
+   "transcribe": "no-NO",
+   "polly": "nb-NO",
+   "voice": "Ida"
+  },
+  {
+   "id": "fi",
+   "transcribe": "fi-FI",
+   "polly": "fi-FI",
+   "voice": "Suvi"
+  },
+  {
+   "id": "pl",
+   "transcribe": "pl-PL",
+   "polly": "pl-PL",
+   "voice": "Ola"
+  }
+ ],
+ "browserLanguages": {
+  "sv": "sv",
+  "sv-FI": "sv",
+  "nb": "nb",
+  "no": "nb",
+  "nn": "nb",
+  "en": "en-US",
+  "en-US": "en-US",
+  "en-GB": "en-GB",
+  "en-AU": "en-GB",
+  "en-IE": "en-GB",
+  "en-NZ": "en-GB",
+  "pt-BR": "en-US"
+ },
+ "routes": [
+  {
+   "method": "GET",
+   "path": "/api/assistant",
+   "responses": [
+    {
+     "case": "on",
+     "status": 200,
+     "body": {
+      "state": "on",
+      "problem": "",
+      "model": "Claude Sonnet 5.5",
+      "messages": [
+       {
+        "key": "1766570400000-0",
+        "role": "person",
+        "text": "What is left to do for ServiceNow?",
+        "at": 1766570400000,
+        "done": true,
+        "status": "",
+        "looking": "",
+        "files": [
+         {
+          "id": "f1",
+          "name": "screen.png",
+          "kind": "picture",
+          "gone": false
+         }
+        ],
+        "about": "Setup, ServiceNow",
+        "spoken": false,
+        "places": [],
+        "sources": [],
+        "cut": false,
+        "code": ""
+       },
+       {
+        "key": "1766570400000-1",
+        "role": "help",
+        "text": "You can fix this here.\n\n1. Open ServiceNow. [[go:setup.servicenow]]\n2. Type the address, the client ID and the client secret.\n\n[[guide:servicenow-tickets-preview]]",
+        "at": 1766570400000,
+        "done": true,
+        "status": "",
+        "looking": "",
+        "files": [],
+        "about": "",
+        "spoken": false,
+        "places": [
+         {
+          "id": "setup.servicenow",
+          "label": "Setup, ServiceNow",
+          "hash": "setup/servicenow"
+         }
+        ],
+        "sources": [
+         {
+          "id": "servicenow-tickets-preview",
+          "title": "12.1 ServiceNow tickets (Preview)"
+         }
+        ],
+        "cut": false,
+        "code": ""
+       }
+      ],
+      "busy": false,
+      "budget": {
+       "limitUsd": 5,
+       "usedUsd": 1.24,
+       "resetsAt": 1766574000000
+      },
+      "limits": {
+       "pictures": 20,
+       "pictureBytes": 3750000,
+       "documents": 5,
+       "documentBytes": 4500000,
+       "totalBytes": 14000000,
+       "text": 8000,
+       "partBytes": 3000000
+      },
+      "voice": {
+       "region": "eu-central-1",
+       "place": "Frankfurt",
+       "languages": [
+        {
+         "id": "sv",
+         "label": "Swedish and English",
+         "spoken": true
+        },
+        {
+         "id": "en-US",
+         "label": "English (US)",
+         "spoken": true
+        },
+        {
+         "id": "en-GB",
+         "label": "English (UK)",
+         "spoken": true
+        },
+        {
+         "id": "de",
+         "label": "German and English",
+         "spoken": true
+        },
+        {
+         "id": "fr",
+         "label": "French and English",
+         "spoken": true
+        },
+        {
+         "id": "es",
+         "label": "Spanish and English",
+         "spoken": true
+        },
+        {
+         "id": "it",
+         "label": "Italian and English",
+         "spoken": true
+        },
+        {
+         "id": "nl",
+         "label": "Dutch and English",
+         "spoken": true
+        },
+        {
+         "id": "da",
+         "label": "Danish and English",
+         "spoken": true
+        },
+        {
+         "id": "nb",
+         "label": "Norwegian and English",
+         "spoken": true
+        },
+        {
+         "id": "fi",
+         "label": "Finnish and English",
+         "spoken": true
+        },
+        {
+         "id": "pl",
+         "label": "Polish and English",
+         "spoken": true
+        }
+       ]
+      },
+      "version": "v1.3.0"
+     }
+    },
+    {
+     "case": "off",
+     "status": 200,
+     "body": {
+      "state": "off",
+      "problem": "",
+      "model": "",
+      "messages": [],
+      "busy": false,
+      "budget": {
+       "limitUsd": 5,
+       "usedUsd": 0,
+       "resetsAt": 1766570400000
+      },
+      "limits": {
+       "pictures": 20,
+       "pictureBytes": 3750000,
+       "documents": 5,
+       "documentBytes": 4500000,
+       "totalBytes": 14000000,
+       "text": 8000,
+       "partBytes": 3000000
+      },
+      "voice": null,
+      "version": "development"
+     }
+    },
+    {
+     "case": "switched off",
+     "status": 200,
+     "body": {
+      "state": "switched-off",
+      "problem": "",
+      "model": "",
+      "messages": [],
+      "busy": false,
+      "budget": {
+       "limitUsd": 5,
+       "usedUsd": 0,
+       "resetsAt": 1766570400000
+      },
+      "limits": {
+       "pictures": 20,
+       "pictureBytes": 3750000,
+       "documents": 5,
+       "documentBytes": 4500000,
+       "totalBytes": 14000000,
+       "text": 8000,
+       "partBytes": 3000000
+      },
+      "voice": null,
+      "version": "development"
+     }
+    },
+    {
+     "case": "not enabled in AWS",
+     "status": 200,
+     "body": {
+      "state": "not-ready",
+      "problem": "model-access",
+      "model": "Claude Sonnet 5.5",
+      "messages": [],
+      "busy": false,
+      "budget": {
+       "limitUsd": 5,
+       "usedUsd": 1.24,
+       "resetsAt": 1766574000000
+      },
+      "limits": {
+       "pictures": 20,
+       "pictureBytes": 3750000,
+       "documents": 5,
+       "documentBytes": 4500000,
+       "totalBytes": 14000000,
+       "text": 8000,
+       "partBytes": 3000000
+      },
+      "voice": {
+       "region": "eu-central-1",
+       "place": "Frankfurt",
+       "languages": [
+        {
+         "id": "sv",
+         "label": "Swedish and English",
+         "spoken": true
+        },
+        {
+         "id": "en-US",
+         "label": "English (US)",
+         "spoken": true
+        },
+        {
+         "id": "en-GB",
+         "label": "English (UK)",
+         "spoken": true
+        },
+        {
+         "id": "de",
+         "label": "German and English",
+         "spoken": true
+        },
+        {
+         "id": "fr",
+         "label": "French and English",
+         "spoken": true
+        },
+        {
+         "id": "es",
+         "label": "Spanish and English",
+         "spoken": true
+        },
+        {
+         "id": "it",
+         "label": "Italian and English",
+         "spoken": true
+        },
+        {
+         "id": "nl",
+         "label": "Dutch and English",
+         "spoken": true
+        },
+        {
+         "id": "da",
+         "label": "Danish and English",
+         "spoken": true
+        },
+        {
+         "id": "nb",
+         "label": "Norwegian and English",
+         "spoken": true
+        },
+        {
+         "id": "fi",
+         "label": "Finnish and English",
+         "spoken": true
+        },
+        {
+         "id": "pl",
+         "label": "Polish and English",
+         "spoken": true
+        }
+       ]
+      },
+      "version": "v1.3.0"
+     }
+    },
+    {
+     "case": "answering",
+     "status": 200,
+     "body": {
+      "state": "on",
+      "problem": "",
+      "model": "Claude Sonnet 5.5",
+      "messages": [
+       {
+        "key": "1766570400000-0",
+        "role": "person",
+        "text": "What is left to do for ServiceNow?",
+        "at": 1766570400000,
+        "done": true,
+        "status": "",
+        "looking": "",
+        "files": [
+         {
+          "id": "f1",
+          "name": "screen.png",
+          "kind": "picture",
+          "gone": false
+         }
+        ],
+        "about": "Setup, ServiceNow",
+        "spoken": false,
+        "places": [],
+        "sources": [],
+        "cut": false,
+        "code": ""
+       },
+       {
+        "key": "1766570400000-1",
+        "role": "help",
+        "text": "",
+        "at": 1766570400000,
+        "done": false,
+        "status": "looking",
+        "looking": "Setup",
+        "files": [],
+        "about": "",
+        "spoken": false,
+        "places": [],
+        "sources": [],
+        "cut": false,
+        "code": ""
+       }
+      ],
+      "busy": true,
+      "budget": {
+       "limitUsd": 5,
+       "usedUsd": 1.24,
+       "resetsAt": 1766574000000
+      },
+      "limits": {
+       "pictures": 20,
+       "pictureBytes": 3750000,
+       "documents": 5,
+       "documentBytes": 4500000,
+       "totalBytes": 14000000,
+       "text": 8000,
+       "partBytes": 3000000
+      },
+      "voice": {
+       "region": "eu-central-1",
+       "place": "Frankfurt",
+       "languages": [
+        {
+         "id": "sv",
+         "label": "Swedish and English",
+         "spoken": true
+        },
+        {
+         "id": "en-US",
+         "label": "English (US)",
+         "spoken": true
+        },
+        {
+         "id": "en-GB",
+         "label": "English (UK)",
+         "spoken": true
+        },
+        {
+         "id": "de",
+         "label": "German and English",
+         "spoken": true
+        },
+        {
+         "id": "fr",
+         "label": "French and English",
+         "spoken": true
+        },
+        {
+         "id": "es",
+         "label": "Spanish and English",
+         "spoken": true
+        },
+        {
+         "id": "it",
+         "label": "Italian and English",
+         "spoken": true
+        },
+        {
+         "id": "nl",
+         "label": "Dutch and English",
+         "spoken": true
+        },
+        {
+         "id": "da",
+         "label": "Danish and English",
+         "spoken": true
+        },
+        {
+         "id": "nb",
+         "label": "Norwegian and English",
+         "spoken": true
+        },
+        {
+         "id": "fi",
+         "label": "Finnish and English",
+         "spoken": true
+        },
+        {
+         "id": "pl",
+         "label": "Polish and English",
+         "spoken": true
+        }
+       ]
+      },
+      "version": "v1.3.0"
+     }
+    },
+    {
+     "case": "daily limit",
+     "status": 200,
+     "body": {
+      "state": "on",
+      "problem": "",
+      "model": "Claude Sonnet 5.5",
+      "messages": [
+       {
+        "key": "1766570400000-0",
+        "role": "person",
+        "text": "What is left to do for ServiceNow?",
+        "at": 1766570400000,
+        "done": true,
+        "status": "",
+        "looking": "",
+        "files": [
+         {
+          "id": "f1",
+          "name": "screen.png",
+          "kind": "picture",
+          "gone": false
+         }
+        ],
+        "about": "Setup, ServiceNow",
+        "spoken": false,
+        "places": [],
+        "sources": [],
+        "cut": false,
+        "code": ""
+       },
+       {
+        "key": "1766570400000-1",
+        "role": "system",
+        "text": "",
+        "at": 1766570400000,
+        "done": true,
+        "status": "",
+        "looking": "",
+        "files": [],
+        "about": "",
+        "spoken": false,
+        "places": [],
+        "sources": [],
+        "cut": false,
+        "code": "budget"
+       }
+      ],
+      "busy": false,
+      "budget": {
+       "limitUsd": 5,
+       "usedUsd": 5,
+       "resetsAt": 1766574000000
+      },
+      "limits": {
+       "pictures": 20,
+       "pictureBytes": 3750000,
+       "documents": 5,
+       "documentBytes": 4500000,
+       "totalBytes": 14000000,
+       "text": 8000,
+       "partBytes": 3000000
+      },
+      "voice": {
+       "region": "eu-central-1",
+       "place": "Frankfurt",
+       "languages": [
+        {
+         "id": "sv",
+         "label": "Swedish and English",
+         "spoken": true
+        },
+        {
+         "id": "en-US",
+         "label": "English (US)",
+         "spoken": true
+        },
+        {
+         "id": "en-GB",
+         "label": "English (UK)",
+         "spoken": true
+        },
+        {
+         "id": "de",
+         "label": "German and English",
+         "spoken": true
+        },
+        {
+         "id": "fr",
+         "label": "French and English",
+         "spoken": true
+        },
+        {
+         "id": "es",
+         "label": "Spanish and English",
+         "spoken": true
+        },
+        {
+         "id": "it",
+         "label": "Italian and English",
+         "spoken": true
+        },
+        {
+         "id": "nl",
+         "label": "Dutch and English",
+         "spoken": true
+        },
+        {
+         "id": "da",
+         "label": "Danish and English",
+         "spoken": true
+        },
+        {
+         "id": "nb",
+         "label": "Norwegian and English",
+         "spoken": true
+        },
+        {
+         "id": "fi",
+         "label": "Finnish and English",
+         "spoken": true
+        },
+        {
+         "id": "pl",
+         "label": "Polish and English",
+         "spoken": true
+        }
+       ]
+      },
+      "version": "v1.3.0"
+     }
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/assistant/messages",
+   "request": {
+    "text": "What is left to do for ServiceNow?",
+    "files": [
+     "f1"
+    ],
+    "spoken": false,
+    "language": "sv",
+    "confirm": false,
+    "about": {
+     "screen": "setup",
+     "item": "",
+     "tab": "",
+     "dialog": "",
+     "place": "setup.servicenow",
+     "error": {
+      "shown": "Something went wrong on our side.",
+      "server": "internal error",
+      "method": "GET",
+      "path": "/api/setup",
+      "status": 502,
+      "ref": "r-1"
+     }
+    },
+    "recent": [
+     {
+      "shown": "Something went wrong on our side.",
+      "server": "internal error",
+      "method": "GET",
+      "path": "/api/setup",
+      "status": 502,
+      "ref": "r-1"
+     }
+    ]
+   },
+   "responses": [
+    {
+     "case": "sent",
+     "status": 202,
+     "body": {
+      "key": "1766570400000-0"
+     }
+    },
+    {
+     "case": "nothing to send, too long, unknown or expired file",
+     "status": 400,
+     "body": {
+      "error": "..."
+     }
+    },
+    {
+     "case": "still answering",
+     "status": 409,
+     "body": {
+      "error": "...",
+      "code": "answering"
+     }
+    },
+    {
+     "case": "costly files",
+     "status": 409,
+     "body": {
+      "error": "...",
+      "code": "confirm",
+      "usd": 0.8
+     }
+    },
+    {
+     "case": "over the file limits",
+     "status": 413,
+     "body": {
+      "error": "..."
+     }
+    },
+    {
+     "case": "daily limit",
+     "status": 429,
+     "body": {
+      "error": "...",
+      "code": "budget"
+     }
+    },
+    {
+     "case": "three answers at once",
+     "status": 429,
+     "body": {
+      "error": "...",
+      "code": "queue"
+     }
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/assistant/stop",
+   "request": {},
+   "responses": [
+    {
+     "case": "stopped",
+     "status": 200,
+     "body": {}
+    }
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/assistant/messages",
+   "responses": [
+    {
+     "case": "deleted",
+     "status": 200,
+     "body": {}
+    },
+    {
+     "case": "still answering",
+     "status": 409,
+     "body": {
+      "error": "...",
+      "code": "answering"
+     }
+    }
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/assistant/switch",
+   "request": {
+    "on": false
+   },
+   "responses": [
+    {
+     "case": "switched",
+     "status": 200,
+     "body": {
+      "on": false
+     }
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/assistant/guide",
+   "responses": [
+    {
+     "case": "the parts",
+     "status": 200,
+     "body": {
+      "parts": [
+       {
+        "id": "servicenow-tickets-preview",
+        "title": "12.1 ServiceNow tickets (Preview)"
+       }
+      ],
+      "errors": [
+       {
+        "see": "*The agent is paused*",
+        "means": "Somebody paused it. **History** shows who",
+        "do": "Press **Resume** when it is safe"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/assistant/guide/servicenow-tickets-preview",
+   "responses": [
+    {
+     "case": "one part",
+     "status": 200,
+     "body": {
+      "title": "12.1 ServiceNow tickets (Preview)",
+      "markdown": "..."
+     }
+    },
+    {
+     "case": "unknown part",
+     "status": 404,
+     "body": {
+      "error": "..."
+     }
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/assistant/files",
+   "request": {
+    "name": "screen.png",
+    "size": 120000,
+    "type": "image/png"
+   },
+   "responses": [
+    {
+     "case": "ready for the parts",
+     "status": 201,
+     "body": {
+      "id": "f1",
+      "parts": 1
+     }
+    },
+    {
+     "case": "kind not accepted",
+     "status": 400,
+     "body": {
+      "error": "..."
+     }
+    },
+    {
+     "case": "too big",
+     "status": 413,
+     "body": {
+      "error": "..."
+     }
+    },
+    {
+     "case": "too many waiting files",
+     "status": 429,
+     "body": {
+      "error": "..."
+     }
+    }
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/assistant/files/f1/0",
+   "responses": [
+    {
+     "case": "last part",
+     "status": 200,
+     "body": {
+      "done": true,
+      "kind": "picture",
+      "long": false
+     }
+    },
+    {
+     "case": "more parts to come",
+     "status": 200,
+     "body": {
+      "done": false,
+      "kind": "",
+      "long": false
+     }
+    },
+    {
+     "case": "wrong content",
+     "status": 415,
+     "body": {
+      "error": "...",
+      "code": "password"
+     }
+    }
+   ],
+   "contentType": "application/octet-stream"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/assistant/files/f1",
+   "responses": [
+    {
+     "case": "deleted",
+     "status": 200,
+     "body": {}
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/assistant/listen",
+   "request": {
+    "language": "sv"
+   },
+   "responses": [
+    {
+     "case": "an address",
+     "status": 200,
+     "body": {
+      "id": "l1",
+      "url": "wss://transcribestreaming.eu-central-1.amazonaws.com:8443/stream-transcription-websocket?...",
+      "sampleRate": 16000,
+      "expiresAt": 1766570430000,
+      "maxSeconds": 300
+     }
+    },
+    {
+     "case": "daily limit",
+     "status": 429,
+     "body": {
+      "error": "...",
+      "code": "budget"
+     }
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/assistant/listen/l1/end",
+   "request": {},
+   "responses": [
+    {
+     "case": "ended",
+     "status": 200,
+     "body": {}
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/assistant/clean",
+   "request": {
+    "text": "um I I want to to pause",
+    "language": "en-US"
+   },
+   "responses": [
+    {
+     "case": "cleaned",
+     "status": 200,
+     "body": {
+      "text": "I want to pause",
+      "changed": true
+     }
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/assistant/speech",
+   "request": {
+    "text": "You can fix this here.",
+    "language": "en-US"
+   },
+   "responses": [
+    {
+     "case": "sound",
+     "status": 200,
+     "body": "<base64>"
+    }
+   ],
+   "responseType": "audio/mpeg"
+  }
+ ],
+ "tasks": [
+  {
+   "crew_task": "assistant",
+   "sub": "sub-1",
+   "user": "ana@example.com",
+   "at": 1766570400000
+  },
+  {
+   "crew_task": "assistant-check",
+   "case": "text"
+  }
+ ],
+ "extras": {
+  "board": {
+   "help": true
+  },
+  "setupStep": {
+   "id": "help",
+   "states": [
+    "off",
+    "ok",
+    "warn"
+   ]
+  },
+  "serverError": {
+   "status": 500,
+   "body": {
+    "error": "...",
+    "ref": "r-1"
+   }
+  }
+ }
+}

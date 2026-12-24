@@ -237,7 +237,9 @@ def test_build_is_reproducible_and_complete(tmp_path):
     assert sorted(zipfile.ZipFile(io.BytesIO(lambda_zip)).namelist()) == [
         "boto3/__init__.py",
         "devops_agent_lambdas/app.py",
+        "devops_agent_lambdas/crew/guide/VERSION",  # what Help says it is
     ]
+    assert zipfile.ZipFile(io.BytesIO(lambda_zip)).read("devops_agent_lambdas/crew/guide/VERSION") == b"v1.2.3\n"
 
     starter = tmp_path / "a" / "devops-agent-starter-v1.2.3.tar.gz"
     with tarfile.open(starter) as tar:

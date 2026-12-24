@@ -406,6 +406,52 @@ variable "owner_contacts" {
   }
 }
 
+variable "assistant_enabled" {
+  type        = bool
+  default     = false
+  description = "Help in the crew room: Claude, through Amazon Bedrock, answers questions about the app. Needs the bootstrap run with ASSISTANT_ENABLED=true."
+  validation {
+    condition     = !var.assistant_enabled || (var.crew_enabled && var.assistant_model_id != "" && var.assistant_clean_model_id != "")
+    error_message = "assistant_enabled needs crew_enabled and both model ids."
+  }
+}
+
+variable "assistant_model_id" {
+  type        = string
+  default     = ""
+  description = "The model that answers: a model id (it runs in this Region) or the id of an inference profile."
+  validation {
+    condition     = var.assistant_model_id == "" || can(regex("^([a-z]+\\.)?anthropic\\.claude-[a-z0-9.:-]+$", var.assistant_model_id))
+    error_message = "assistant_model_id: like eu.anthropic.claude-sonnet-5-5."
+  }
+}
+
+variable "assistant_clean_model_id" {
+  type        = string
+  default     = ""
+  description = "The small model that takes filler words out of dictated text."
+  validation {
+    condition     = var.assistant_clean_model_id == "" || can(regex("^([a-z]+\\.)?anthropic\\.claude-[a-z0-9.:-]+$", var.assistant_clean_model_id))
+    error_message = "assistant_clean_model_id: like eu.anthropic.claude-haiku-5-5."
+  }
+}
+
+variable "assistant_daily_usd" {
+  type        = number
+  default     = 5
+  description = "About the most USD that Help may cost in a day (UTC), for the whole team."
+  validation {
+    condition     = var.assistant_daily_usd >= 1 && var.assistant_daily_usd <= 1000 && floor(var.assistant_daily_usd) == var.assistant_daily_usd
+    error_message = "assistant_daily_usd: a whole number between 1 and 1000."
+  }
+}
+
+variable "assistant_voice_region" {
+  type        = string
+  default     = ""
+  description = "Region of Amazon Transcribe and Amazon Polly for dictating and talking to Help. Empty: no voice."
+}
+
 variable "project_tag_key" {
   type        = string
   default     = "devops-agent-repo"

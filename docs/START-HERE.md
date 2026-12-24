@@ -1005,13 +1005,14 @@ Each extra is optional. Do them in any order, at any time later.
 | Extra | What it does | How |
 | --- | --- | --- |
 | **ServiceNow tickets** (Preview) | The agent looks into new tickets of the groups you choose | Part 12.1, below |
+| **Help** | People ask how this app works, or what an error means, and Claude answers from this guide | Part 12.2, below |
 | **Failed GitHub Actions runs** | A failed build or deploy goes to the project's agent, which finds out why | [GitHub Actions failures](ONBOARDING.md#github-actions-failures) |
 | **Code fixes** | The agent opens a pull request that fixes the cause, like a bigger disk, for a person to merge | [Code fixes](ONBOARDING.md#code-fixes) |
 | **Full-disk fix** | A full disk is made bigger on its own, after a snapshot | Set `DISK_REMEDIATION_ENABLED=true` and `FIRST_CONTACT_EMAILS` (see the lines in `project.env`). Tag each volume that may grow `devops-agent-disk-auto-grow=true`. The name of the disk's alarm must start with one of your `ALARM_NAME_PREFIXES` |
 
 **Before you merge an extra**, look it up in
-[this table](ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again). The full-disk fix
-always needs Part 6 run again first, on the branch with the change. The others need it only
+[this table](ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again). The full-disk fix and
+Help always need Part 6 run again first, on the branch with the change. The others need it only
 when Part 6 was last run with an older version than the table says.
 
 If a button or setting in this guide isn't in your crew room yet, your version is
@@ -1152,6 +1153,55 @@ few minutes.
 **To stop:** press **Disconnect** on the same page. Your groups and projects are kept. To turn
 it off for good, press **Disconnect** first, then set `SERVICENOW_MODE=off`.
 
+### 12.2 Turn on Help
+
+Help answers questions about this app: where a button is, what an error means, what is left to
+set up. It knows this guide and can look at what the crew room shows. It cannot change anything.
+Your agents know your projects; Help knows the app.
+
+**What you agree to.** Help uses Claude models from Anthropic, through Amazon Bedrock in your own
+AWS account. Turning it on **accepts Anthropic's terms** in AWS and **adds cost** to your AWS bill:
+at most about 5 USD a day for the whole team, unless you choose another limit. From an EU region,
+questions, pictures and files are processed in several EU regions of AWS, not only in yours
+([what is sent and kept](ONBOARDING.md#data-what-is-sent-where-and-how-long-it-is-kept)).
+
+**Do this**, in this order:
+
+1. On a new branch, set these lines in `project.env`, as shown at the top of Part 12. Open the
+   pull request, but **don't merge it yet**:
+
+   | Setting | What to write |
+   | --- | --- |
+   | `ASSISTANT_ENABLED` | `true` |
+   | `ASSISTANT_DAILY_USD` | About how many USD Help may cost in a day. `5` is a good start |
+   | `ASSISTANT_VOICE_REGION` | Leave it empty for no voice. To let people dictate and talk: `eu-central-1` (Frankfurt), `eu-west-1` (Ireland) or `eu-west-2` (London). AWS turns the speech into text there, and may use the sound to improve its services unless your organization opted out |
+
+2. The **AWS administrator** does Part 6 again, on that pull request's branch. After *Bootstrap
+   done* it asks **Turn the models on now? (y/N)**. Type `y` and press Enter. AWS can need up to
+   15 minutes; the command waits for it. You can leave it running.
+
+   **You should see**, at the end, a line for each model that ends with `on`, like
+   `eu.anthropic.claude-sonnet-5-5: on`.
+
+   **If not:**
+   - *AWS did not start the subscription*: the administrator's sign-in may not buy in AWS
+     Marketplace, or the account has no valid payment method. The message names the rights.
+   - *AWS is still turning it on after 15 minutes*: wait, then run
+     `AWS_PROFILE=customer-admin make bootstrap ONLY=help-models`. It does only this step.
+   - *AWS still refuses the call*: AWS gives some accounts access separately. Ask
+     [AWS Sales](https://aws.amazon.com/contact-us/sales-support/).
+   - You typed `n`: that means *not now*. It does not refuse the terms. Run the same command when
+     you are ready, or set `ASSISTANT_ENABLED=false`.
+
+3. Wait for the green tick on the pull request, and merge.
+
+**Another model later?** Change `ASSISTANT_MODEL` on a branch. Before you merge, the AWS
+administrator runs `AWS_PROFILE=customer-admin make bootstrap ONLY=help-models` on it. AWS turns
+each model on separately.
+
+**To turn Help off:** set `ASSISTANT_ENABLED=false` and merge. After the deploy, the AWS
+administrator runs Part 6 again on `main`. That deletes the files people sent.
+
 ---
 
 ## Part 13. Everyday life
@@ -1235,9 +1285,9 @@ The board, the chats, all cases and their history are deleted. Do it in this ord
      project that has a Teams channel.
    - Remove every agent. While agents are left, the deploy stops and says so: without the
      crew room, nobody could manage them, and they would keep costing money.
-2. In `project.env`, set `SERVICENOW_MODE=off`, `CODE_FIXES_ENABLED=false`,
+2. In `project.env`, set `SERVICENOW_MODE=off`, `CODE_FIXES_ENABLED=false`, `ASSISTANT_ENABLED=false`,
    `CREW_CDN_ENABLED=false` and `CREW_ENABLED=false` in the same change, and merge. The first
-   three need the crew room, so the plan stops when one of them is still on. The plan on the
+   four need the crew room, so the plan stops when one of them is still on. The plan on the
    pull request and the deploy both warn once more, in yellow `warning:` lines, about what is
    deleted and what can stay behind.
    **Is `GITHUB_REPOS=` empty, as in Part 5?** Then also set `GITHUB_MODE=off` in the same change, or
@@ -1278,7 +1328,9 @@ Type `yes`. Anything else stops it, and nothing is deleted.
 
 **You should see:** it ends without an `error:` line. The agents, the crew room and the
 alarms setup are gone. The permissions from Part 6 and the state bucket stay, so you
-can install again later. To do that, enable the **upgrade** workflow again,
+can install again later. With Help on, its bucket stays too; the files in it are deleted by
+themselves within about two days. To delete the bucket now, set `ASSISTANT_ENABLED=false` in
+`project.env` and run Part 6 again. To do that, enable the **upgrade** workflow again,
 then open **deploy** in **Actions** and press **Run workflow**.
 
 ---
@@ -1387,6 +1439,9 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | `make config` says a line is wrong | Fix that line in `project.env`. The message says what it expects |
 | `project.env not found. Run: cp project.env.example project.env` | Run `git fetch && git switch settings` (before Part 9) or `git switch main && git pull` (after). In a repository made from v1.0.0, run `gh variable get PROJECT_ENV > project.env` |
 | `SERVICENOW_MODE: read needs CREW_ENABLED=true` | Set `CREW_ENABLED=true`, or `SERVICENOW_MODE=off` |
+| `ASSISTANT_ENABLED: needs CREW_ENABLED=true` | Set `CREW_ENABLED=true`, or `ASSISTANT_ENABLED=false` |
+| `ASSISTANT_GLOBAL: in … the model … runs only through AWS's global routing` | In your region, Help works only when its questions and files may be processed in any AWS region of the world. Set `ASSISTANT_GLOBAL=true` if that is fine. If not, choose another `ASSISTANT_MODEL` when the message offers it, or leave Help off |
+| `Help cannot answer yet. The rest is done` after `make bootstrap` | The models of Help are not on yet. The lines above it say why; see *If not* in Part 12.2 |
 | `CREW_RESERVED_CONCURRENCY` is set, and the deploy fails with `ReservedConcurrentExecutions` | Your AWS account's limit is too low. Set it to `0` (Part 5, **One number to look up**) |
 | An e-mail about an alarm whose name ends in `-desk-errors` | A message about an alarm or ticket could not be sent, or ServiceNow could not be read for 15 minutes. Open **Cases** and look for *Nobody was reached*, then open **Setup** |
 | An e-mail about an alarm whose name ends in `-desk-silent` | The part that starts investigations and sends messages has not run for 30 minutes. Until it runs again, look at your alarms in AWS CloudWatch yourself. The AWS administrator reads the text in the e-mail: it says what to check |

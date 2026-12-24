@@ -28,6 +28,10 @@ fi
 cp -R "$ROOT/src/devops_agent_lambdas" "$OUT/"
 # The crew room reads the skills and standing instructions it equips agents with.
 cp -R "$ROOT/knowledge" "$OUT/devops_agent_lambdas/crew/knowledge"
+# Help answers from both guides; the sign-in screen shows its part of them without a sign-in.
+mkdir "$OUT/devops_agent_lambdas/crew/guide"
+cp "$ROOT/docs/START-HERE.md" "$ROOT/docs/ONBOARDING.md" "$OUT/devops_agent_lambdas/crew/guide/"
+"$PY" "$OUT/devops_agent_lambdas/crew/guides.py" > "$OUT/devops_agent_lambdas/crew/web/sign-in-help.md"
 # Smaller, reproducible package: no caches, fixed timestamps.
 find "$OUT" -name '__pycache__' -type d -prune -exec rm -rf {} +
 find "$OUT" -exec touch -t 202001010000 {} +
