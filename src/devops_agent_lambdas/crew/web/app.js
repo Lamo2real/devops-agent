@@ -1089,10 +1089,12 @@ function renderFoot(agent, c) {
   const parts = diffLine(c);
   const busy = isDeploying(agent);
   const label = busy ? "Starting…" : saveLabel(agent);
-  const idle = busy || !c.any; // aria-disabled, not disabled, so the keyboard stays on the button
+  const unlinked = c.any ? "" : agent.deployedRepos.map((name) => rules.slackLeft(state.board.repos.find((r) => r.name === name), agent)).find(Boolean);
+  const idle = busy || !(c.any || unlinked); // aria-disabled, not disabled, so the keyboard stays on the button
   return h("div", { class: "sheet-foot", id: "sheet-foot" },
     h("p", { class: "diff" }, busy ? "Starting up. This can take a minute or two."
       : parts.length ? [`${state.draft.name.trim() || agent.name} `, parts.map(([a, b], i) => [i ? " · " : "", a, h("b", null, b)])]
+      : unlinked ? unlinked
       : agent.status === "ready" ? "All saved. Nothing to do." : "Ready to start."),
     h("div", { class: "foot-row" },
       h("button", { class: `btn go ${busy ? "loading" : ""}`, "data-keep": "save", "aria-disabled": idle ? "true" : null, onclick: () => { if (!idle) deploy(agent.id); } }, label),

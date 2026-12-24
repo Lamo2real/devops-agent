@@ -287,7 +287,17 @@ class Crew:
                     wanted_repos: list[str], existing: Callable[..., str | None], save: Callable[..., None]) -> None:
         channel = next((str(repos[r].get("slackChannel") or "") for r in wanted_repos), "")
         slack = self._slack_service() if channel else None
+        off = bool(channel and not slack)  # an optional step the admin has not done: nothing to try again here
+        if off != bool(applied.get("slackOff")):
+            applied.update(slackOff=True) if off else applied.pop("slackOff")
+            save()
         have = applied.get("slack") or {}
+        broken = bool(slack and have.get("status") == "invalid")
+        if broken:  # AWS says it does not work: make a new one
+            self._disassociate(space, have["associationId"])
+            applied.pop("slack")
+            save()
+            have = {}
         if slack and have.get("channel") != channel:
             config = {"slack": {
                 "workspaceId": slack["teamId"], "workspaceName": slack["teamName"],
@@ -295,7 +305,7 @@ class Crew:
             }}
             # One Slack link per agent: change the one it has (or one an apply cut off
             # before saving it left behind), else make it.
-            association = have.get("associationId") or existing(slack["serviceId"], lambda c: "slack" in c)
+            association = have.get("associationId") or (not broken and existing(slack["serviceId"], lambda c: "slack" in c))
             if association:
                 try:
                     link = self.client.update_association(

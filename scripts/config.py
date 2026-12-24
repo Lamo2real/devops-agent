@@ -280,6 +280,9 @@ def load(env: dict[str, str]) -> Config:
         errors.append("ALARM_TRIGGER_RESERVED_CONCURRENCY: must be between 0 (no reservation) and 1000")
     if values["OPERATOR_AUTH"] == "idc" and not values["IDC_INSTANCE_ARN"]:
         errors.append("IDC_INSTANCE_ARN: required when OPERATOR_AUTH=idc")
+    elif values["OPERATOR_AUTH"] == "idc":
+        warnings.append("OPERATOR_AUTH=idc: the deploy role of this template has no rights for IAM Identity Center yet, so AWS "
+                        "will probably refuse the deploy. Use OPERATOR_AUTH=iam")
     if values["GITHUB_MODE"] != "off":
         if not values["GITHUB_OWNER"]:
             errors.append(f"GITHUB_OWNER: required when GITHUB_MODE={values['GITHUB_MODE']}")

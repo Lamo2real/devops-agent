@@ -589,10 +589,11 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | GitHub Actions failures | Crew room on (the webhook secrets the app keeps in Secrets Manager, `<prefix>-crew-*`) | v1.1.0 |
 | Tighter permissions | Everyone, once: CI and the agent roles can do less than before | v1.2.0 |
 | Switches the bootstrap knows | Changing `DISK_REMEDIATION_ENABLED` or `CREW_CDN_ENABLED`, before that change is merged | v1.2.0 |
+| GitHub token mode | Changing `GITHUB_MODE` to or from `token`. To `token`: run the bootstrap **before** that change is merged, so pull requests cannot read the token in the Terraform state. Away from `token`: merge and deploy first, **then** run the bootstrap, and revoke the old token on GitHub. Until then the plan on pull requests fails with AccessDenied | v1.0.0 |
 | Alarms on Auto Scaling groups | Reading the project tag of an Auto Scaling group. Until the bootstrap is run, such an alarm finds no project unless the alarm itself has the tag; the message says so | v1.2.0 |
 
 Cases, channels in Slack and Teams, ServiceNow, the daily limit and the pause need nothing new
-from the bootstrap. Upgrading to v1.2.0 needs it once, for the last three rows of the table.
+from the bootstrap. Upgrading to v1.2.0 needs it once, for the rows marked v1.2.0.
 
 A customer on a release can only turn on what that release has. Customers upgrading from
 v1.0.0 to v1.1.0 run the bootstrap again before merging the upgrade (it is labelled

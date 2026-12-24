@@ -267,13 +267,29 @@ export function ownerNews(repo, channel, agentSlack, agentName) {
   return [saved, agentNews[agentSlack]].filter(Boolean).join(" ");
 }
 
+// The started agent's own Slack link does not match its project's channel, or AWS says it does not
+// work: saving once more makes it follow.
+export function slackMoves(repo, agent) {
+  return Boolean(repo && agent?.agentSpaceId)
+    && ((agent.slackLinked || "") !== (repo.slackChannel || "") || agent.slackStatus === "invalid");
+}
+
+// What Save changes would still do about Slack, or "". Without Slack for agents it would do nothing.
+export function slackLeft(repo, agent) {
+  if (!slackMoves(repo, agent)) return "";
+  if (!repo.slackChannel) return "It is still linked to the Slack channel you removed.";
+  return agent.slackOff ? "" : "The Slack channel of its project isn't linked yet.";
+}
+
 // The started agent on a project that does not post in the project's channel yet.
 export function slackGap(repo, agent) {
-  if (!repo.slackChannel || !agent?.agentSpaceId || agent.slackChannel === repo.slackChannel) return "";
+  const moves = slackMoves(repo, agent);
+  if (!repo.slackChannel) return moves ? `${agent.name} is still linked to the channel you removed. Press Save to try again.` : "";
+  if (!agent?.agentSpaceId || agent.slackChannel === repo.slackChannel) return "";
   const start = `${agent.name} doesn't post in this channel yet. Messages from the Crew Room still arrive. `;
-  if (agent.slackStatus === "pending-confirmation") return `${start}Press Authorize on the message from AWS in that channel.`;
-  return start
-    + `Press Save changes on ${agent.name}; if it still doesn't post, ask your admin to finish setting up Slack for agents.`;
+  if (!moves) return `${start}Press Authorize on the message from AWS in that channel.`;
+  if (agent.slackOff) return `${start}Ask your admin to finish setting up Slack for agents, then press Save here.`;
+  return `${start}Press Save to try again; if it still doesn't post, ask your admin to finish setting up Slack for agents.`;
 }
 
 // The quiet line on a project card: where its failed GitHub Actions runs go, or "".

@@ -450,3 +450,9 @@ def test_the_example_says_what_the_limits_cost_and_protect():
     assert "about USD 2,400 a month" in comments["MAX_INVESTIGATIONS_PER_DAY"]
     assert "Failed GitHub Actions runs count too" in comments["MAX_INVESTIGATIONS_PER_DAY"]
     assert "public" in comments["CREW_RESERVED_CONCURRENCY"] and "ask AWS for a higher limit" in comments["CREW_RESERVED_CONCURRENCY"]
+
+
+def test_identity_center_sign_in_is_a_warning_because_the_deploy_role_has_no_rights_for_it():
+    idc = {"OPERATOR_AUTH": "idc", "IDC_INSTANCE_ARN": "arn:aws:sso:::instance/ssoins-1234567890abcdef"}
+    assert any("OPERATOR_AUTH=idc" in w for w in c.load(env(**idc)).warnings)
+    assert not any("OPERATOR_AUTH" in w for w in c.load(env()).warnings)

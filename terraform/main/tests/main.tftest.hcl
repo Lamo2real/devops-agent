@@ -583,7 +583,7 @@ run "disk_remediation" {
     error_message = "Only disk usage alarms start the remediation."
   }
   assert {
-    condition = alltrue([for line in ["part_bytes=", "part_end_bytes=", "last_partition=yes", "growpart=yes"] :
+    condition = alltrue([for line in ["part_bytes=", "part_end_bytes=", "last_partition=yes", "growpart=yes", "table=", "fs_bytes="] :
     strcontains(aws_ssm_document.disk_report[0].content, line)])
     error_message = "The report must say, before anything is resized, whether the server can use a bigger disk."
   }

@@ -557,3 +557,36 @@ def test_a_project_added_again_by_name_after_remove_stays(page):
     expect(button(page, "Undo")).to_have_count(0)
     page.clock.run_for(9000)
     assert [r["name"] for r in api(page, "GET", "/api/board")["repos"]] == [PROJECT]
+
+
+def test_a_slack_channel_the_agent_could_not_move_to_can_be_tried_again(page):
+    start_agent(page)
+    expect(page.locator("#sheet-foot")).to_contain_text("Nothing to do")
+    sent, answers = [], ["failed", "linked"]
+
+    def board(route):
+        body = route.fetch().json()
+        body["slack"] = {**(body.get("slack") or {}), "connected": True}
+        body["repos"][0].update(slackChannel="C0123ABCD", channels=[{"kind": "slack", "label": "C0123ABCD", "confirmedAt": 1766480000}])
+        body["agents"][0].update(slackLinked="C0123ABCD", slackStatus="invalid")
+        route.fulfill(json=body)
+
+    def owner(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={"slackChannel": "C0123ABCD", "slackMention": "", "agentSlack": answers.pop(0), "channels": [{"kind": "slack", "label": "C0123ABCD", "confirmedAt": 1766480000}]})
+    page.route("**/api/board", board)
+    page.route("**/api/repos/*/owner", owner)
+    page.reload()
+    button(page, "Scout, ", exact=False).first.click()
+    expect(page.locator("#sheet-foot")).to_contain_text("isn't linked yet")
+    assert button(page, "Save changes").get_attribute("aria-disabled") is None
+    button(page, f"Change who hears about {PROJECT}").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(dialog).to_contain_text("Press Save again to try once more.")
+    expect(dialog).to_contain_text("Press Save to try again")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(dialog).to_contain_text("Scout posts there too.")
+    assert sent == [{"slackChannel": "C0123ABCD"}] * 2
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(dialog).to_contain_text("Nothing was changed.")

@@ -66,6 +66,8 @@ MAX_GIB_BY_TYPE = {"standard": 1024}
 # Time the Lambda keeps for the final notification, and needs from the resize on.
 RESERVE_SECONDS = 45
 NEEDED_FOR_RESIZE_SECONDS = 600
+MBR_MAX_GIB = 2048  # an old (MBR) partition table cannot say more
+MBR_FULL = "the disk has an old partition table (MBR), which cannot use more than 2 TB"
 DEFAULT_MAX_GIB = 16384
 # A run lasts at most this long (the Lambda's timeout), so an older resize is nobody's work in progress.
 RUN_TIME = timedelta(minutes=15)
@@ -191,12 +193,18 @@ def check_partition(report: dict[str, str]) -> None:
                     "(Amazon Linux, Red Hat) or cloud-guest-utils (Ubuntu, Debian)."])
 
 
+def old_partition_table(report: dict[str, str]) -> bool:
+    """An MBR disk: nothing on it can use more than MBR_MAX_GIB."""
+    return report.get("layout") == "part" and report.get("table") == "dos"
+
+
 def has_unused_space(report: dict[str, str], size_gib: int) -> bool:
     """Is a disk of this size clearly bigger than what the file system uses of it? Every resize
-    adds at least 1 GiB, and a file system keeps up to about 5% of its partition for itself."""
+    adds at least 1 GiB, and a file system keeps up to about 5% of its partition for itself. ext4 made
+    for many small files keeps more, so its own size (fs_bytes) is used when the server gave it."""
     try:
-        partition = size_gib * GIB
-        filesystem = int(report["size_kb"]) * 1024
+        partition = (min(size_gib, MBR_MAX_GIB) if old_partition_table(report) else size_gib) * GIB
+        filesystem = int(report.get("fs_bytes") or 0) or int(report["size_kb"]) * 1024
         if report.get("layout") == "part":
             if partition - int(report["part_end_bytes"]) >= GIB:
                 return True
@@ -238,7 +246,7 @@ def in_progress(modifications: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def decide(volume: dict[str, Any], modifications: list[dict[str, Any]], cfg: dict[str, Any],
-           now: datetime, unused: bool = False) -> tuple[str, int | str]:
+           now: datetime, unused: bool = False, mbr: bool = False) -> tuple[str, int | str]:
     """("grow", new size in GiB), ("finish", its size) when the volume is big enough already and
     only the file system must follow (unused), ("wait", the size another run is making it), or
     ("notify", why not)."""
@@ -267,6 +275,8 @@ def decide(volume: dict[str, Any], modifications: list[dict[str, Any]], cfg: dic
             limit = min(limit, int(tags[TAG_MAX_GIB]))
         except ValueError:
             return "notify", f"the tag {TAG_MAX_GIB}={tags[TAG_MAX_GIB]!r} is not a whole number of GiB"
+    if mbr:
+        limit = min(limit, MBR_MAX_GIB)
     target = min(limit, max(size + 1, math.ceil(size * (100 + cfg["grow_percent"]) / 100)))
     if target <= size:
         return "notify", f"the volume is already at its allowed maximum of {limit} GiB"
@@ -406,7 +416,7 @@ def grow(alarm: dict[str, Any], volume: dict[str, Any], target: int, report: dic
 
     wait_until(resized, min(420, clock.left() - 120), f"{vid} to reach {target} GiB")
     after = grow_file_system(alarm, report, cfg, clock)
-    progress["fs_grown"] = True
+    progress["fs_grown"], progress["after"] = True, after
     snaps = ec2.describe_snapshots(SnapshotIds=[snapshot])["Snapshots"]
     progress["snapshot_state"] = snaps[0]["State"] if snaps else "unknown"
     return after
@@ -509,11 +519,14 @@ def open_case(event: dict[str, Any]) -> str:
         return ""
 
 
+STILL_FULL = "Free up space on the server (old logs, caches, temporary files): the disk is still above its alarm limit."
+
+
 def tell_case(alarm: dict[str, Any], result: str, headline: str, *, happened: str = "", did: str = "", why: str = "",
-              todo: list[str] | None = None, quiet: bool = False, size: int = 0) -> None:
+              todo: list[str] | None = None, quiet: bool = False, size: int = 0, person: bool = False) -> None:
     """Keep how it went ('grown' or 'not-grown') on the case, and say it there once, and again when a
     later run gave the disk another size, or could not grow it for a reason people have not heard.
-    quiet: another run says it. Never raises."""
+    quiet: another run says it. person: somebody must act, also when it was grown. Never raises."""
     if not alarm.get("caseId"):
         return
     disk = {"result": result, "text": notes.clip(" ".join(t for t in (did, why) if t), 1200), "size": int(size), "at": int(time.time())}
@@ -522,7 +535,7 @@ def tell_case(alarm: dict[str, Any], result: str, headline: str, *, happened: st
         # Of a bigger disk only the size is news: the same run tried again says the rest in other words.
         news = before and (before["result"] != result or (before["text"] != disk["text"] if result == "not-grown" else
                                                           before.get("size", 0) != disk["size"]))
-        note = notes.note(f"disk-{disk['at']}" if news else "disk", notes.NEEDS_YOU if result == "not-grown" and todo else notes.UPDATE,
+        note = notes.note(f"disk-{disk['at']}" if news else "disk", notes.NEEDS_YOU if person or result == "not-grown" and todo else notes.UPDATE,
                           headline, happened=happened, did=did, why=why, todo=todo or [])
         if quiet or not cases.say(alarm["caseId"], note, {"disk": disk}):  # said before: only the newest result counts
             cases.update(alarm["caseId"], {"disk": disk}, line=headline)
@@ -540,10 +553,12 @@ def grown_message(alarm: dict[str, Any], volume: dict[str, Any], value: int | st
     else:
         backup = f"A backup copy was started first ({progress.get('snapshot', '?')})."
     now = f" It is {after['used_pct']} full now." if after and after.get("used_pct") else ""
-    tell_case(alarm, "grown", f"The disk on server {alarm['instance']} was almost full, so we made it bigger.",
+    still = above_limit(alarm, after or {})
+    tell_case(alarm, "grown", f"We made the disk on server {alarm['instance']} bigger, but it is still almost full." if still
+              else f"The disk on server {alarm['instance']} was almost full, so we made it bigger.", person=still,
               happened=f"The disk at {alarm['path']} was almost full.",
               did=f"We made the disk bigger, from {volume['Size']} GB to {value} GB. Nothing was moved or deleted. {backup}{now}",
-              todo=[size_in_code(f"{value} GB")], size=int(value) if str(value).isdigit() else 0)
+              todo=[*([STILL_FULL] if still else []), size_in_code(f"{value} GB")], size=int(value) if str(value).isdigit() else 0)
 
 
 def alarm_repo(alarm: dict[str, Any]) -> str:
@@ -598,6 +613,11 @@ def notify(cfg: dict[str, Any], owner: str, subject: str, lines: list[str]) -> N
                           MessageAttributes=attributes)
 
 
+def grown_subject(where: str, still: bool) -> str:
+    # The end of a long subject is cut off, so what matters comes first.
+    return f"Disk still almost full after growing it, action needed: {where}" if still else f"Disk grown on {where}"
+
+
 def _gib(kb: str) -> str:
     try:
         return f"{int(kb) / 1048576:.1f} GiB"
@@ -650,18 +670,23 @@ def finish(alarm: dict[str, Any], owner: str, volume: dict[str, Any], report: di
                    f"that failed. {exc}",
                    ["Finish on the server: " + ", then ".join(f"`{c}`" for c in finish_commands(alarm, report))]) from exc
     now = f" It is {after['used_pct']} full now." if after.get("used_pct") else ""
-    tell_case(alarm, "grown", f"The disk on server {alarm['instance']} was almost full, and now has more space.",
+    uses = ("Now it uses 2 TB of it. The rest cannot be used, because of the disk's old partition table (MBR)."
+            if old_partition_table(report) and int(size) > MBR_MAX_GIB else "Now it uses all of it.")
+    still = above_limit(alarm, after)
+    tell_case(alarm, "grown", f"The disk on server {alarm['instance']} has more space now, but is still almost full." if still
+              else f"The disk on server {alarm['instance']} was almost full, and now has more space.", person=still,
               happened=f"The disk at {alarm['path']} was almost full.",
-              did=f"The disk was already {size} GB, but the server used only a part of it. Now it uses all of it. "
+              did=f"The disk was already {size} GB, but the server used only a part of it. {uses} "
                   f"Nothing was moved or deleted.{now}",
-              todo=[size_in_code(f"{size} GB")], size=size)
+              todo=[*([STILL_FULL] if still else []), size_in_code(f"{size} GB")], size=size)
     try:
-        notify(cfg, owner, f"Disk grown on {where}", [
+        notify(cfg, owner, grown_subject(where, still), [
             "The disk was running out of space. The volume was already bigger than its file system, so the agent only "
             "grew the file system; no data was moved or deleted.", "",
             *summary_lines(alarm, report, volume), "",
             f"Now:       {after.get('used_pct', '?')} used of {_gib(after.get('size_kb', ''))}", "",
             "What to do now:",
+            *([f"- {STILL_FULL}"] if still else []),
             f"- {size_in_code(f'{size} GiB')}",
             f"- Check why the disk filled up. {cause_line('it')}",
         ])
@@ -704,7 +729,11 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
         repo = tagged or tags_of(volume).get(project_tag, "").strip() or repo
         remember_size(alarm, int(volume["Size"]))
         unused = has_unused_space(report, int(volume["Size"]))
-        action, value = decide(volume, modifications_of(volume_id), cfg, now, unused)
+        mbr = old_partition_table(report)
+        if mbr and int(volume["Size"]) >= MBR_MAX_GIB and not unused:  # also untagged: nobody should make it bigger
+            raise Stop(MBR_FULL, ["Free up space on the server (old logs, caches, temporary files), or move the data to a new "
+                                  "disk with a GPT partition table."])
+        action, value = decide(volume, modifications_of(volume_id), cfg, now, unused, mbr)
         if action == "notify":
             raise Stop(str(value))
         if action != "wait":
@@ -731,13 +760,15 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
         if progress.get("snapshot_state") == "error":
             snapshot_note = " FAILED after the resize: there is no backup from before the change"
         progress["emailing"] = True
-        notify(cfg, owner, f"Disk grown on {where}", [
+        still = above_limit(alarm, after)
+        notify(cfg, owner, grown_subject(where, still), [
             "The disk was running out of space. The agent grew it; no data was moved or deleted.", "",
             *summary_lines(alarm, report, volume), "",
             f"Done:      volume {volume['Size']} -> {value} GiB, partition and file system grown",
             f"Snapshot:  {progress['snapshot']}{snapshot_note}",
             f"Now:       {after.get('used_pct', '?')} used of {_gib(after.get('size_kb', ''))}", "",
             "What to do now:",
+            *([f"- {STILL_FULL}"] if still else []),
             f"- {size_in_code(f'{value} GiB')}",
             f"- Check why the disk filled up. {cause_line('it')}",
             "- Delete the snapshot once you no longer need it (it is billed while it exists).",
@@ -757,15 +788,18 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
             # The fix worked; only something after it failed (snapshot check, or the e-mail
             # itself). Report it as grown and do not raise: a retry must not grow it again.
             if not progress.get("told_case"):
-                grown_message(alarm, volume or {"Size": "?"}, size, progress, None)
+                grown_message(alarm, volume or {"Size": "?"}, size, progress, progress.get("after"))
             if not progress.get("emailing"):
                 try:
-                    notify(cfg, owner, f"Disk grown on {where}", [
+                    still = above_limit(alarm, progress.get("after") or {})
+                    notify(cfg, owner, grown_subject(where, still), [
                         "The disk was running out of space. The agent grew it; no data was moved or deleted.", "",
                         *summary_lines(alarm, report, volume), "",
                         f"Done:      volume resized to {size} GiB, partition and file system grown",
                         f"Snapshot:  {progress.get('snapshot', '?')} (its state could not be read: {reason})", "",
-                        f"What to do now: {size_in_code(f'{size} GiB')}",
+                        "What to do now:",
+                        *([f"- {STILL_FULL}"] if still else []),
+                        f"- {size_in_code(f'{size} GiB')}",
                     ])
                 except (ClientError, BotoCoreError):
                     LOG.exception("could not e-mail the owner")
@@ -793,7 +827,7 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
             snap = f"A safety snapshot {progress['snapshot']} was taken; the volume itself was not changed." if progress.get("snapshot") else "Nothing was changed."
             todo = getattr(exc, "todo", [])
             advice = []
-            if volume is not None and TAG_AUTO_GROW not in tags_of(volume):
+            if volume is not None and TAG_AUTO_GROW not in tags_of(volume) and reason != MBR_FULL:
                 advice = [f"To let the agent grow this volume next time, tag it {TAG_AUTO_GROW}=true "
                           f"(optional cap: {TAG_MAX_GIB}=<GiB>)."]
             tell_case(alarm, "not-grown", f"The disk on server {alarm['instance'] or '?'} is almost full and we could not make it bigger.",
