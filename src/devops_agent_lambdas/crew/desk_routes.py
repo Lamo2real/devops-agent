@@ -974,6 +974,7 @@ def setup_steps(req: Request, agents: list[dict[str, Any]]) -> list[dict[str, st
         step("slack-agent", "Agent in Slack", "warn", "AWS says the link to Slack does not work. Save the project's channel again.")
     else:
         step("slack-agent", "Agent in Slack", "ok")
+    step("help", "Help", *app.assistant.setup_step())
     return steps
 
 

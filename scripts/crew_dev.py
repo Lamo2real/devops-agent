@@ -4,6 +4,7 @@
     make crew-dev                      # http://localhost:8787
     CREW_DEV_EMPTY=1 make crew-dev     # a new crew room: no projects, agents or cases (tests/browser)
     CREW_DEV_PRIVATE=0 make crew-dev   # GitHub shows public projects only
+    CREW_DEV_HELP=0 make crew-dev      # without Help
 
 Nothing here touches AWS or needs credentials: the real Lambda handler runs
 against in-memory fakes, and sign-in is skipped. Use it to demo the app, to
@@ -15,6 +16,8 @@ It starts with sample projects, and cases in every state (scripts/crew_samples.p
     POST /api/dev/ticket {"ends"?: "merged" | "hand-over" | "no-project"}
                                 a test alarm or ticket that goes through its life in seconds;
                                 without "ends", each press shows the next ending
+    POST /api/dev/help {"ends"}  how the next question to Help ends (scripts/crew_help.py): busy, broken,
+                                not-ready, starting, refused, cut, failed or limit; "" is well again
     GET  /api/dev/messages      what Slack, Teams, e-mail and the tickets got, newest first
 """
 
@@ -455,6 +458,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     """Point the real handler at the fakes. Returns the dependency dict. With
     private_visible the code-fix secret holds a token, so private projects show."""
     os.environ.update(DEV_ENV)
+    from crew_help import help_deps
     from crew_samples import decide_alarm, sample_alarms
     from devops_agent_lambdas import cases
     from devops_agent_lambdas.crew import app, desk_routes
@@ -493,6 +497,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
         "teams": lambda: teams,
         "servicenow": lambda: servicenow,
         "now_ms": lambda: int(time.time() * 1000),
+        **help_deps(delay / 8),
     })
     return app._DEPS
 
@@ -510,7 +515,7 @@ SAMPLE_PLAYBOOK = {
 def dev_token() -> str:
     claims = {
         "iss": f"https://cognito-idp.{DEV_ENV['AWS_REGION']}.amazonaws.com/{DEV_ENV['USER_POOL_ID']}",
-        "client_id": DEV_ENV["USER_POOL_CLIENT_ID"], "token_use": "access", "exp": time.time() + 86400,
+        "client_id": DEV_ENV["USER_POOL_CLIENT_ID"], "token_use": "access", "exp": time.time() + 86400, "sub": "dev-person",
     }
     body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
     return f"e30.{body}.dev"
@@ -546,12 +551,21 @@ def dev_route(desk: Any, method: str, path: str, body: str) -> tuple[int, Any]:
             return 202, {"id": desk.send_test(path.rsplit("/", 1)[-1], ends)}
         except (ValueError, AttributeError) as exc:
             return 400, {"error": str(exc)}
+    if (method, path) == ("POST", "/api/dev/help"):
+        from crew_help import dev_help
+        from devops_agent_lambdas.crew import app
+        try:
+            dev_help(app._DEPS, json.loads(body or "{}").get("ends", ""))
+        except (ValueError, AttributeError) as exc:
+            return 400, {"error": str(exc)}
+        return 200, {}
     return 404, {"error": "not found"}
 
 
 def main() -> None:
     port = int(os.environ.get("PORT", "8787"))
     wire(delay=0.25, private_visible=os.environ.get("CREW_DEV_PRIVATE", "1") != "0")
+    from crew_help import HELP_ENV
     from crew_samples import DevDesk, fill
     from devops_agent_lambdas.crew import app
     import threading
@@ -559,6 +573,8 @@ def main() -> None:
     # Background work runs in a thread, as the async Lambda invoke would.
     app._DEPS["invoke"] = lambda payload: threading.Thread(target=app.handler, args=(payload,), daemon=True).start()
     pretend_servicenow(app._DEPS)
+    if os.environ.get("CREW_DEV_HELP", "1") != "0":
+        os.environ.update(HELP_ENV)
     if os.environ.get("CREW_DEV_EMPTY") != "1":
         os.environ.update(CODE_FIXES="true", CODE_FIX_AUTO_MERGE="true")
         fill(app._DEPS)
@@ -573,12 +589,14 @@ def main() -> None:
         def _run(self) -> None:
             url = urlsplit(self.path)
             length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length).decode() if length else ""
+            raw = self.rfile.read(length) if length else b""
+            binary = self.headers.get("Content-Type", "").startswith("application/octet-stream")  # AWS sends those as base64
+            body = base64.b64encode(raw).decode() if binary else raw.decode()
             headers = {k: v for k, v in self.headers.items()}
             headers["Authorization"] = f"Bearer {token}"  # sign-in skipped locally
             query = {k: unquote_plus(v) for k, v in (p.split("=", 1) for p in url.query.split("&") if "=" in p)}
             event = {"rawPath": url.path, "requestContext": {"http": {"method": self.command}},
-                     "headers": headers, "body": body, "queryStringParameters": query or None}
+                     "headers": headers, "body": body, "isBase64Encoded": binary, "queryStringParameters": query or None}
             if url.path.startswith("/api/dev/"):
                 result = app.respond(*dev_route(desk, self.command, url.path, body))
             else:

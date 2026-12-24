@@ -987,7 +987,7 @@ def test_setup_of_a_new_crew_room_says_what_to_do_first(d, monkeypatch):
     assert found[0]["id"] == "alert-email" and found[0]["state"] == "todo" and "ALERT_EMAILS" in found[0]["help"]
     states = {s["id"]: s["state"] for s in found}
     assert states == {"alert-email": "todo", "default-channel": "todo", "github": "ok", "agent": "todo", "alarms": "todo",
-                      "servicenow": "todo", "code-fixes": "off", "slack-agent": "off"}
+                      "servicenow": "todo", "code-fixes": "off", "slack-agent": "off", "help": "off"}
     assert all(s["help"] for s in found if s["state"] != "ok")
 
 
