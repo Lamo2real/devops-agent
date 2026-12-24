@@ -397,7 +397,7 @@ p { margin: 0; }
 .mark.fixes { color: var(--go-ink); border-color: #a9dcb8; }
 .mark.team { color: var(--agent-text); border-color: #f6cdb4; }
 
-/* playbooks on the Setup tab */
+/* playbooks under What it does */
 .skill-tools { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
 .skill-tools .input { flex: 1 1 240px; min-width: 0; }
 .skill-notes { display: grid; gap: var(--sp-2); }

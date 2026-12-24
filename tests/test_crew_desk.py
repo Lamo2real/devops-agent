@@ -273,7 +273,7 @@ def test_the_board_counts_what_waits_and_shows_the_rest(full):
     assert board["paused"] == {"on": False, "by": "", "at": 0} and board["policyCeiling"] == "auto"
     repos = {r["name"]: r for r in board["repos"]}
     assert repos[PLATFORM]["policy"] == "look" and repos[GAME]["policy"] == ""
-    assert repos[SHOP]["channels"][0]["label"] == "C0SHOPOPS1" and repos[GAME]["channels"] == []
+    assert repos[SHOP]["channels"][0]["label"] == "#shop-oncall" and repos[GAME]["channels"] == []
 
 
 def test_the_numbers_of_30_days_are_not_counted_on_every_look(d, monkeypatch):

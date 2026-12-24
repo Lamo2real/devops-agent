@@ -838,3 +838,12 @@ const offline = await failure(() => auth.callApi("GET", "/api/board"));
 assert.match(offline.message, /couldn't reach your Crew Room/);
 assert.equal(offline.status, 0);
 """)
+
+
+def test_the_guide_names_every_main_button_of_setup():
+    guide = re.sub(r"\s+", " ", (Path(__file__).parent.parent / "docs" / "START-HERE.md").read_text())
+    for label in ("Open AWS to connect GitHub", "Look again", "Choose a project", "Choose its name", "Start agent", "Slack", "Microsoft Teams", "E-mail",
+                  "Open Amazon Q in AWS", "It is already connected", "Send a test message", "Yes, it arrived", "Check my alarms", "Start a test case",
+                  "Copy a message for them", "Skip for now", "Add another", "Add a project", "Fix this", "Go through the steps again"):
+        assert f"**{label}**" in guide, label
+        assert any(f'"{label}' in (WEB / name).read_text() for name in ("path.js", "guide.js", "connected.js", "setup.js", "app.js")), label

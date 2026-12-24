@@ -366,6 +366,8 @@ your organization's name.
   owner to do step 6.
 - It shows the wrong organization, or says it failed: remove GitHub under **Capability
   providers** and start again at step 4.
+- Not sure if it worked? After Part 10, **Setup** in the crew room looks at the connection
+  itself, names what is wrong, and has a message you can send to the GitHub owner.
 
 ---
 
@@ -727,44 +729,68 @@ a **Copy** button.
 
 ## Part 11. Put your first agent to work (10 minutes)
 
-Who: anyone who can sign in to the crew room.
+Who: anyone who can sign in to the crew room. **Setup** says at each step when somebody else
+has to help, and has a message to copy for them.
 
-**Do this:**
+In the menu, open **Setup**. It is one path of seven steps. The step to do now is open, with
+one orange button. Steps that are done have a green tick and what proves it. You can stop at
+any time: the next time, also for a colleague, it goes on where you left.
 
-1. **Add a project.** A project is one of your GitHub repositories. Press **Add a
-   project** at the top. Next to your project, press **Add**. Not in the list? Type its
-   name under **Not in the list?** and press **Add**. Then press **Done**.
-2. **Make an agent.** Under **Your agents**, press **Add an agent**, give it a name,
-   and press **Add**.
-3. **Put the agent on the project.** Drag the agent onto the project card. (On a phone
-   or tablet, or without a mouse: tap or click the agent, then press **Send <agent>
-   here** on the project.) A new agent says **Not started yet** until step 5.
-4. **Choose what it can do.** The **Setup** tab lists playbooks, the jobs the agent
-   knows. Press **Use recommended** to start with a good set. Each playbook says what it
-   lets the agent do: **Looks only**, **Suggests changes** (for a person to approve), or
-   **Fixes automatically** (an automatic fix runs on its own).
-5. Press **Start agent**. It takes a minute or two.
-6. **Talk to it.** Open the **Chat** tab and ask something, like
-   *"What happened in the last 24 hours?"*.
+| Step | What you press | It is done when |
+| --- | --- | --- |
+| 1. **Your AWS account** | Nothing | You are signed in |
+| 2. **GitHub** | **Open AWS to connect GitHub**, when Part 4 isn't done yet. Then **Look again** | It says *Connected to* and your organization |
+| 3. **Your first project** | **Choose a project**, then **Add** next to it. A project is one of your GitHub repositories. Private projects may not be listed: type the name | The project's name is there |
+| 4. **Your first agent** | **Choose its name**. Everything is filled in. Change the name if you like, and press **Start agent**. It takes a minute or two | The agent works on the project |
+| 5. **Where your team hears it** | **Slack**, **Microsoft Teams** or **E-mail** ([Part 11.2](#112-choose-where-your-team-hears-about-alarms-10-minutes)) | Somebody pressed **Yes, it arrived** |
+| 6. **Your alarms** | **Check my alarms** ([Part 11.3](#113-give-every-alarm-a-project-15-minutes)) | The check has finished |
+| 7. **Try it** | **Start a test case** | The agent looked, and your team got a message marked *Test* |
 
-**You should see:** the agent on the project card, with the words **Ready to help**,
-and answers in the chat.
+The test case is a made-up alarm. It counts as one investigation of the day, and nobody has
+to act on it. It shows that the way from a case to your team works. That AWS sends us your
+real alarms is a different thing: the finished step says when the last real one was seen.
 
-**If not:** the agent shows **Needs a hand**, or a message says *… couldn't get
-started*: see [In the crew room](#in-the-crew-room).
+Under the path is **Optional, whenever you like**: ServiceNow tickets and fixes as pull
+requests. Press **Show** to see them. **Skip for now** puts one away until you press **Set up**.
+
+**You should see:** *You are ready. The rest is optional.* From then on, **Setup** shows cards
+with **What is connected**. A card with an orange edge needs a look. It comes first, says
+what is wrong, and has one button. To add something, press the button on its card, like
+**Add a project** or **Add another**. Press a channel or an agent to open it. **Go through the
+steps again** shows the path once more.
+
+**If not:**
+- **GitHub is connected, but to another account**, or **with a token**: the step says so. Press
+  **Copy a message for them** and send it to your admin.
+- *AWS cannot see … on GitHub*: the GitHub owner adds the project to the AWS app. The step has
+  the message for them. Then press **Try again**.
+- The agent says *… couldn't get started*, or shows **Needs a hand**: see
+  [In the crew room](#in-the-crew-room).
+- *We could not reach your team* at the last step: send a test message under **Where your team
+  hears it**, then start the test case again.
+
+**Talk to your agent.** On the page **Agents**, press the agent and open **Chat**. Ask
+something, like *"What happened in the last 24 hours?"*.
+
+**More agents and projects.** On the page **Agents**, press **Add a project** and **Add an
+agent**. Drag the agent onto the project card. (On a phone or tablet, or without a mouse: tap
+or click the agent, then press **Send <agent> here** on the project.) Under **What it does**
+are the playbooks, the jobs the agent knows. Press **Use recommended** to start with a good set.
+Each playbook says what it lets the agent do: **Looks only**, **Suggests changes** (for a
+person to approve), or **Fixes automatically** (an automatic fix runs on its own). Then press
+**Start agent**.
 
 **Changes you haven't saved** stay with the agent while you look at something else, and
 its card says **Unsaved**. Press **Save changes** to keep them, or **Discard** to drop
 them. Reloading the page or signing out drops them too.
 
-**Your own playbooks:** on the **Setup** tab, press **Add your own playbook**. Write
+**Your own playbooks:** under **What it does**, press **Add your own playbook**. Write
 when to use it, what to check, and who to tell. **What the agent reads** shows the
 exact text the agent gets.
 
 The rest of this part makes sure that every alarm reaches the right agent, and that a
 person hears about it. The menu at the top of the crew room has five pages: **Agents**,
-**Cases**, **Alarms**, **Setup** and **History**. (The **Setup** page in this menu is
-about the whole crew room. The **Setup** tab of an agent is about that agent only.)
+**Cases**, **Alarms**, **Setup** and **History**.
 
 ### 11.1 Test the alert e-mail (2 minutes)
 
@@ -774,17 +800,15 @@ The alert e-mail is what still reaches you when a Slack or Teams channel stops w
 
 **Do this:**
 
-1. In the menu, open **Setup**. It is a list of everything that has to be in place. The
-   first line is **Alert e-mail**.
-2. Press **Send a test** on that line. A window opens. Press **Send a test** in its
-   **E-mail** part.
-3. Look in the mailbox. It can take a minute. Then answer the question **Did it arrive?**
-   with **Yes, it arrived** or **No, nothing came**.
+1. In the menu, open **Setup**. During the first steps, press **E-mail** at **Where your team
+   hears it**. Later, press **E-mail** on the card **Channels**.
+2. Press **Send a test**.
+3. Look in the mailbox. It can take a minute. Then answer the question **Did it arrive?**.
 
-**You should see:** a tick on the line **Alert e-mail**.
+**You should see:** *Works, confirmed* next to **E-mail**.
 
 **If not:**
-- **There is no button:** `ALERT_EMAILS` is empty. Fill it in (Part 12 shows how to change
+- **No address for alerts yet:** `ALERT_EMAILS` is empty. Fill it in (Part 12 shows how to change
   a setting), then do Part 9.2.
 - **Nothing came:** the crew room lists the usual causes. Most often nobody confirmed the
   subscription yet (Part 9.2), or the message is in the spam folder.
@@ -799,34 +823,37 @@ Two kinds of channels exist. You can use Slack, Microsoft Teams, or both.
   project, projects without a channel, and messages a project's channel refused.
 - **A project's channel** gets the messages about that project.
 
-Set the default channel first. Without any channel, everything goes to the alert e-mail.
+Set the default channel first: it is step 5 of **Setup**, **Where your team hears it**. Without
+any channel, everything goes to the alert e-mail.
 
-#### Slack: connect it once
+#### Slack
 
-Who: the **AWS administrator** and the **Slack administrator** together.
+Press **Slack** in **Setup**. It takes you through four small steps:
 
-1. In the AWS console, search for **Amazon Q Developer in chat applications** and open it.
-2. Under **Configure a chat client**, choose **Slack**, then **Configure**. Slack opens:
-   check that it shows your workspace, and press **Allow**.
-3. Back in AWS, copy the **workspace ID**. It starts with `T`.
-4. Put it in `project.env` as `SLACK_TEAM_ID=` and merge the change (Part 12 shows how to
-   change a setting).
+1. **Connect Slack to AWS, once.** Who: the **AWS administrator** and the **Slack
+   administrator** together. Press **Open Amazon Q in AWS**. Under **Configure a chat client**,
+   choose **Slack**, then **Configure**. Slack opens: check that it shows your workspace, and
+   press **Allow**. AWS then shows a **workspace ID** that starts with `T`. Copy it. Is this
+   somebody else's work? Press **Copy a message for them**. Was it done before? Press **It is
+   already connected**.
+2. **Invite Amazon Q to the channel.** In Slack, open the channel and type
+   `/invite @Amazon Q`.
+3. **Paste the channel's link.** In Slack, right-click the channel, then **Copy**, then **Copy
+   link**. Every link that Slack gives works, and so does the channel ID. Type what your team
+   calls the channel, like `#shop-oncall`. When the link doesn't name the workspace, the page
+   asks once for the workspace ID of step 1. Press **Send a test message**.
+4. **Did it arrive?** Answer **Yes, it arrived** or **No**. After **No** the page lists what
+   usually stops it.
 
-No Slack password or key is stored anywhere: AWS posts the messages. The agent can also
-post its own findings in Slack. That is optional, and
-[the reference](ONBOARDING.md#slack) has the steps.
+Then the page asks who Slack should tag when a person is needed. Without a name, no phone
+rings. In Slack, open the person's profile, press **⋮**, then **Copy member ID**.
 
-#### Slack: choose a channel
+Nothing has to be set in `project.env`, and no Slack password or key is stored anywhere: AWS
+posts the messages. One crew room works with one Slack workspace. A direct message can't be the
+channel, and answers typed in Slack are not read.
 
-1. In Slack, open the channel and type `/invite @Amazon Q`.
-2. Click the channel's name and scroll down in **About**. Copy the **Channel ID**, like
-   `C0123ABCD`.
-3. In the crew room, open **Setup** and press **Choose channels** on the line **Default
-   channel**. Paste the channel ID under **Slack**.
-4. **Who to tag when a person is needed** is optional, but fill it in: without a person
-   there, Slack alerts nobody when someone has to act. In Slack, open the person's
-   profile, click **⋮**, then **Copy member ID**.
-5. Press **Save**. A test message is sent at once. Answer **Did it arrive?**.
+**The agent's own findings** can also come in the channel. That is a second app from AWS, so it
+is optional. The channel's window has the steps under **Let the agent post its findings here**.
 
 #### Microsoft Teams: choose a channel (Preview)
 
@@ -836,10 +863,9 @@ Teams. Keep the alert e-mail on.* Teams needs no setting in `project.env`.
 1. In Teams, open the channel's **…** menu and choose **Workflows**.
 2. Pick **Send webhook alerts to a channel** and press **Save**.
 3. Copy the link it shows.
-4. In the crew room, open **Setup** and press **Choose channels** on the line **Default
-   channel**. Paste the link in **Link from Teams**, and type the **Name of the channel**
-   so that your team recognises it.
-5. Press **Save**. A test message is sent at once. Answer **Did it arrive?**.
+4. In the crew room, open **Setup** and press **Microsoft Teams**. The same steps are there, one
+   at a time. Paste the link, and type what your team calls the channel.
+5. Press **Send a test message**. Answer **Did it arrive?**.
 6. In Teams, add a colleague as **co-owner** of the workflow. Otherwise it stops when the
    person who made it leaves the company.
 
@@ -851,13 +877,17 @@ The crew room stores it in AWS and never shows it again.
 On the **Agents** page, find the project's card. It says **No channel chosen**. Press
 **Choose** and fill in the same things as above. To change it later, press **Change**.
 
-**You should see:** a tick on the line **Default channel** on the **Setup** page, and the
-channel on the project's card.
+**You should see:** the channel on the card **Channels** on the **Setup** page, and on the
+project's card.
+
+**To change, rename or stop a channel**, press it on the card **Channels**. **Stop using … here**
+asks first.
 
 **If not:**
-- **The Slack boxes are grey:** `SLACK_TEAM_ID` isn't set yet. Do *Slack: connect it once*.
-- **Nothing came in Slack:** `@Amazon Q` isn't in the channel, or the channel ID is of
-  another channel.
+- *This is not a Slack channel*: copy the link of the channel, not of the workspace or a file.
+- *This channel is in another Slack workspace*: one crew room works with one workspace.
+- **Nothing came in Slack:** `@Amazon Q` isn't in the channel, the link is of another channel,
+  or Slack isn't connected to AWS yet.
 - *This is an old Teams link*: the link comes from an older kind of Teams connection. Make
   a new one with the steps above.
 - **Nothing came in Teams:** open **Workflows** in Teams and check that the workflow is
@@ -869,8 +899,8 @@ e-mail what needs a person**. When a project's channel fails three times, the me
 goes to the default channel.
 
 **A default channel or the alert e-mail stops working?** When a message there could not be
-sent, its line on the **Setup** page shows why. Send a new test message, and answer that it
-arrived. The line has its tick again.
+sent, the card **Channels** on the **Setup** page comes first and shows why. Press **Fix this**, send
+a new test message, and answer that it arrived.
 
 ### 11.3 Give every alarm a project (15 minutes)
 
@@ -1057,7 +1087,7 @@ Set `SERVICENOW_MODE` and merge the change, as described above:
 
 **Start with `read`.** Change it to `notes` when you trust the answers.
 
-**You should see:** in the crew room, **Setup** shows the line **ServiceNow sign-in**.
+**You should see:** in the crew room, **Setup** has **ServiceNow**, with a button to connect it.
 
 #### Step 2. Make a sign-in for the agent
 
@@ -1093,7 +1123,8 @@ no fixed address, so that rule has to let this sign-in through.
 
 Who: anyone who can sign in to the crew room.
 
-1. Open **Setup** and press **Open ServiceNow**.
+1. Open **Setup** and press **Set up** on the card **ServiceNow**. (Still on the seven steps?
+   Press **Show** at **Optional, whenever you like**, then **ServiceNow tickets** and **Connect ServiceNow**.)
 2. **Sign in:** fill in **Address**, **Client ID** and **Client secret**, and press **Save**.
 3. **Whose tickets?** Type a part of a group's name and choose the group. Only tickets made
    **after** you chose the group are taken. Older ones are left alone. Under **Which
@@ -1155,7 +1186,7 @@ For planned work, or when something looks wrong. In the crew room, open **Setup*
 **You should see:** *The agent is paused.* at the top of every page, with a button
 **Resume**.
 
-- **What stops:** new investigations, new fixes, fixes that would merge by themselves, disks
+- **What stops:** new investigations (one that already runs is finished), new fixes, fixes that would merge by themselves, disks
   made bigger, and notes on tickets.
 - **What goes on:** your team still hears about every alarm and ticket, in the same channels
   as always, and gets it to look at. Alarms marked **Not ours** stay silent.
@@ -1218,7 +1249,7 @@ then on, upgrades keep these files current.
 The board, the chats, all cases and their history are deleted. Do it in this order:
 
 1. In the crew room, while everything is still on:
-   - **ServiceNow in use?** Open **Setup**, **Open ServiceNow**, and press **Disconnect**.
+   - **ServiceNow in use?** Open **Setup**, press the button on the card **ServiceNow**, and press **Disconnect**.
    - **Teams in use?** Press **Stop using Teams here** for the default channel and for each
      project that has a Teams channel.
    - Remove every agent. While agents are left, the deploy stops and says so: without the
@@ -1280,28 +1311,30 @@ Find the message you see, then do what the right column says.
 | You see | What it means | Do this |
 | --- | --- | --- |
 | *Your admin needs to finish connecting GitHub before you can add projects* | `GITHUB_OWNER` is empty | Set `GITHUB_OWNER` in `project.env` and merge (Part 12) |
-| *GitHub isn't connected yet* or *Once your admin connects GitHub* | GitHub isn't registered in AWS for this setup | Check `GITHUB_MODE=app` in `project.env`. Do Part 4, in the region of `AWS_REGION`. Then merge any change (Part 12) |
-| *… wasn't found on GitHub. If it's private, add it with its number* | The name is wrong, or the project is private and the crew room can't see it | Check the spelling. For a private project: open **How do I find the number?** under the box, run the command it shows in the Terminal (someone with access to the project), and type the number it prints |
+| *GitHub is not connected yet* or *Once your admin connects GitHub* | GitHub isn't registered in AWS for this setup | Open **Setup**, **GitHub**. Do Part 4, in the region of `AWS_REGION`, then press **Look again** |
+| *GitHub is connected, but to …* | AWS has another GitHub account than `GITHUB_OWNER` | Connect the right account (Part 4), or correct `GITHUB_OWNER` in `project.env` and merge (Part 12) |
+| *GitHub is connected with a token* | Agents need the GitHub app | Set `GITHUB_MODE=app` in `project.env`, do Part 4, and merge (Part 12) |
+| *… wasn't found on GitHub. If it's private, add it with its number* | The name is wrong, or the project is private and the crew room can't see it | Check the spelling. For a private project: open **How do I find it?** under the box, run the command it shows in the Terminal (someone with access to the project), and type the number it prints |
 | *… wasn't found on GitHub. Check the name; if it's private, ask your admin to let the GitHub key for code fixes see it* | The project is private, and the code-fixes GitHub app isn't installed on it | Check the spelling. The GitHub owner adds the project to the code-fixes GitHub app ([Code fixes](ONBOARDING.md#code-fixes), step 2) |
 | *GitHub is busy right now* | GitHub limits how often it can be asked | Wait a few minutes, then try again |
 | *That project already has an agent* | Each project has one agent | Use the agent that is already there, or take it off first |
 | *Your team is full (12 agents)* | The most agents you can have | Remove an agent you don't use |
-| *… couldn't get started*, or the agent shows **Needs a hand** | AWS refused to start the agent | Click **Details** in the message. It shows what AWS said. `not accessible to this GitHub App` or *AWS can't see this project on GitHub yet*: the GitHub owner adds the project to the **AWS DevOps Agent** app (on GitHub: the organization's **Settings**, **Installed GitHub Apps**, **Configure**, **Repository access**), then press **Try again**. `AccessDenied`: run Part 6 again. `ServiceQuotaExceeded` or `LimitExceeded`: your AWS account has a limit; ask AWS Support to raise it. Anything else: press **Try again** after a minute |
+| *… couldn't get started*, or the agent shows **Needs a hand** | AWS refused to start the agent | Click **Details** in the message. It shows what AWS said. *AWS cannot see … on GitHub*: the GitHub owner adds the project to the **AWS DevOps Agent** app (on GitHub: the organization's **Settings**, **Installed GitHub Apps**, **Configure**, **Repository access**), then press **Try again**. `AccessDenied`: run Part 6 again. `ServiceQuotaExceeded` or `LimitExceeded`: your AWS account has a limit; ask AWS Support to raise it. Anything else: press **Try again** after a minute |
 | *This needs a quick change by your admin* | A setting in `project.env` is missing | Open **Details** if there is one, fix the setting, merge (Part 12) |
-| *Slack can't be set up from here yet* | The setup may not make Slack channels yet | The AWS administrator runs Part 6 again, then re-runs the last deploy |
-| *Slack isn't connected yet* | `SLACK_TEAM_ID` is empty | Do *Slack: connect it once* in Part 11.2 |
+| *This crew room is not allowed to set up Slack yet* | The setup may not make Slack channels yet | The AWS administrator runs Part 6 again, then re-runs the last deploy |
+| *We also need the workspace ID of your Slack* | The link doesn't name the workspace, and nobody typed it before | Copy the ID that starts with `T` from the page where Slack was connected to AWS ([Part 11.2](#slack)) |
 | *This is an old Teams link* or *… is not one of Microsoft Teams* | The link isn't from a Teams workflow | Make a new link (Part 11.2) |
 | *Nobody was reached* on a case | The message could not be sent anywhere | Read the case and act on it. Then open **Setup** and send a test to each channel. Fill in `ALERT_EMAILS` if it is empty |
 | *Your admin has not turned this on* | A setting in `project.env` limits what the agent may do | Turn on [code fixes](ONBOARDING.md#code-fixes), if you want them |
 | *The agent is paused* | Somebody paused it. **History** shows who | Press **Resume** when it is safe |
 | *The limit of investigations for today is reached* | `MAX_INVESTIGATIONS_PER_DAY` | Look at the alarm yourself, or press **Investigate again** tomorrow (a day ends at midnight UTC). If it happens often, first fix the alarm that goes off all the time, then raise the number |
 | *We could not start an investigation* | AWS refused it or did not answer | Open the case: it shows the reason when AWS gave one. Press **Investigate again**. Still the same: open the project's agent and see if it says **Needs a hand** |
-| *The note on the ServiceNow ticket could not be sent* | ServiceNow refused the note | Open **Setup**, **Open ServiceNow**, and press **Check connection** with that ticket's number (Part 12.1) |
+| *The note on the ServiceNow ticket could not be sent* | ServiceNow refused the note | Open **Setup**, press the button on the card **ServiceNow**, and press **Check connection** with that ticket's number (Part 12.1) |
 | *No tickets were read in the last 15 minutes* | ServiceNow doesn't answer, or the sign-in changed | The same: **Check connection** says which step fails |
 | *Others are changing this right now* | Two people or programs changed the same thing | Try again in a moment |
 | *Check that @Amazon Q is in the channel* | The Slack channel can't receive messages | In that channel, type `/invite @Amazon Q` |
 | *Code fixes are off* | The agent suggests changes, but doesn't open pull requests | Do the code fixes extra (Part 12), or make the changes by hand |
-| *… was changed while you were editing* | Someone else saved this agent. What you typed is still there | Read the note at the top of **Setup**, press **See their version** if you both changed the same thing, then save again |
+| *… was changed while you were editing* | Someone else saved this agent. What you typed is still there | Read the note at the top of **What it does**, press **See their version** if you both changed the same thing, then save again |
 | *We couldn't check your sign-in just now* | A short network or AWS problem. You stay signed in | Wait a moment and try again |
 | *This project is already here as …* | The project was renamed on GitHub | Take the agent off the old name and save, remove the old name, then add the new one and choose its Slack channel again |
 | *… is still linked to the old …* | The project was deleted and made again on GitHub (or its number was corrected) while an agent works on it | Take the agent off the project and save, add the project again, then put the agent back |
