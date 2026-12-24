@@ -16,6 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from http.client import HTTPException
 from typing import Any, Callable, Iterator
 
 from .. import github_app
@@ -52,7 +53,7 @@ def http(method: str, url: str, token: str = "", body: Any = None) -> Any:
         if exc.code == 429 or exc.headers.get("X-RateLimit-Remaining") == "0" or exc.headers.get("Retry-After"):
             raise GitHubError("GitHub rate limit reached, try again in a few minutes", exc.code) from exc
         raise GitHubError(f"GitHub answered {exc.code}", exc.code) from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except (OSError, HTTPException) as exc:  # URLError, time-outs, dropped connections
         raise GitHubError("GitHub could not be reached") from exc
 
 

@@ -1802,3 +1802,184 @@ def test_a_joined_case_asks_nobody_to_act(by_ticket, when):
     for note in [j["note"] for j in world["db"].jobs("say")]:
         assert not notify.asks(note) and not note["todo"] and "has to decide" not in note["why"]
     assert keys(world) == ["findings-exec-1", "findings-exec-2"]
+
+
+# --- auto-merge that GitHub turned on although we never heard so --------------------------------
+
+class AutoMerge:
+    """GitHub's side of auto-merge for pull request 7. lost: which answers never arrive."""
+
+    def __init__(self, world, monkeypatch, lost=()):
+        self.github, self.lost, self.on, self.asked = world["github"], set(lost), False, []
+        monkeypatch.setenv("AUTO_MERGE", "true")
+        monkeypatch.setattr(fixer.github_app, "http", self)
+
+    def __call__(self, method, url, token, body=None):
+        if url.endswith("/graphql"):
+            what = "enable" if "enablePull" in body["query"] else "disable"
+            self.asked.append(what)
+            if "refused" in self.lost:
+                return {"errors": [{"message": "no"}]}
+            self.on = what == "enable"
+            if what in self.lost:
+                raise fixer.github_app.GitHubError("GitHub could not be reached: timed out")
+            return {}
+        if method == "GET" and url.endswith("/pulls/7"):
+            if "pull" in self.lost:
+                raise fixer.github_app.GitHubError("GitHub answered 502", 502)
+            return self.shown(self.github.pulls[0])
+        out = self.github(method, url, token, body)
+        return [self.shown(p) for p in out] if method == "GET" and "/pulls?" in url else out
+
+    def shown(self, pull):
+        return {**pull, "state": "open", "merged": False, "auto_merge": {"merge_method": "squash"} if self.on else None}
+
+
+def test_a_lost_answer_about_auto_merge_is_looked_up(world, monkeypatch):
+    AutoMerge(world, monkeypatch, lost=["enable"])
+    ending(world)
+    assert world["store"].case()["autoMerge"] and keys(world) == ["pr-auto"]
+
+
+@pytest.mark.parametrize("why", ["paused", "look", "suggest"])
+def test_auto_merge_nobody_knew_of_is_stopped(world, monkeypatch, why):
+    github = AutoMerge(world, monkeypatch, lost=["enable", "pull"])
+    ending(world)
+    assert github.on and not world["store"].case()["autoMerge"] and keys(world) == ["pr"]
+    github.lost.clear()
+    fixer.sweep()
+    assert github.on  # this project still allows it
+    if why == "paused":
+        cases.set_pause(True, "a person")
+    else:
+        world["db"].items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": why}
+    github.lost.add("refused")
+    assert fixer.sweep()["failed"] == 1 and github.on  # the next sweep tries again
+    github.lost.clear()
+    assert fixer.sweep()["failed"] == 0 and not github.on
+    assert keys(world) == ["pr"]  # people were told already that it waits for them
+    github.on = True  # a person turned it on, on GitHub: theirs to decide
+    fixer.sweep()
+    assert github.on
+
+
+def test_auto_merge_that_took_too_long_can_still_be_paused(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    ending(world)
+    fixer.sweep(now=time.time() + fixer.AUTO_MERGE_SECONDS + 60)
+    assert keys(world) == ["pr-auto", "not-live"] and github.on
+    cases.set_pause(True, "a person")
+    fixer.sweep()
+    assert not github.on and keys(world) == ["pr-auto", "not-live"]
+
+
+def test_auto_merge_github_refuses_is_not_ours_later(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch, lost=["refused"])
+    ending(world)
+    assert keys(world) == ["pr"]
+    github.lost.clear()
+    github.on = True  # a person did
+    cases.set_pause(True, "a person")
+    fixer.sweep()
+    assert github.on
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_run_cut_off_after_auto_merge_leaves_nothing_on(world, monkeypatch, seen):
+    github = AutoMerge(world, monkeypatch)
+    row = world["db"].items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": "auto"}
+    ask = fixer.github_app.Repo.auto_merge
+
+    def cut_off(self, pull):
+        ask(self, pull)
+        raise Crash
+    with monkeypatch.context() as patch:
+        patch.setattr(fixer.github_app.Repo, "auto_merge", cut_off)
+        with pytest.raises(Crash):
+            ending(world)
+    row["policy"] = "suggest"
+    if not seen:
+        github.lost.add("disable")  # it was done, but the answer is lost
+    fixer.sweep(now=time.time() + 1900)
+    assert not github.on and world["store"].case()["state"] == "PR_OPEN" and not world["store"].case()["autoMerge"]
+    assert keys(world) == ["pr"]
+
+
+def test_a_fix_finished_by_a_later_run_counts_for_the_weekly_limit(world, monkeypatch):
+    propose = fixer.github_app.Repo.propose
+
+    def cut_off(self, *args, **kwargs):
+        propose(self, *args, **kwargs)
+        raise Crash
+    monkeypatch.setattr(fixer.github_app.Repo, "propose", cut_off)
+    earlier = int(time.time()) - 3600
+    world["store"].set_alarm_state(ARN, {"fixTimes": [earlier]})
+    with pytest.raises(Crash):
+        ending(world)
+    later = int(time.time()) + 1900
+    fixer.sweep(now=later)
+    assert incidents.alarm_state(ARN)["fixTimes"] == [earlier, later] and keys(world) == ["pr"]
+
+
+def github_answers_403(world, monkeypatch, headers, message):
+    import io
+    import urllib.error
+    from email.message import Message
+    sent = Message()
+    for name, value in headers.items():
+        sent[name] = value
+
+    def urlopen(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 403, "", sent, io.BytesIO(json.dumps({"message": message}).encode()))
+    monkeypatch.setattr(fixer.github_app, "http", REAL_HTTP)
+    monkeypatch.setattr(fixer.github_app.urllib.request, "urlopen", urlopen)
+
+
+@pytest.mark.parametrize("headers,message", [
+    ({"retry-after": "60"}, "Slow down"), ({"x-ratelimit-remaining": "0"}, ""), ({}, "You have exceeded a secondary rate limit.")])
+def test_a_rate_limit_is_not_a_missing_permission(world, monkeypatch, headers, message):
+    github_answers_403(world, monkeypatch, headers, message)
+    with pytest.raises(fixer.github_app.GitHubError):  # the sweep tries again
+        ending(world)
+    assert keys(world) == [] and world["store"].case()["state"] == "INVESTIGATING"
+
+
+def test_a_real_403_is_a_missing_permission(world, monkeypatch):
+    github_answers_403(world, monkeypatch, {"x-ratelimit-remaining": "4999"}, "Resource not accessible by integration")
+    assert ending(world)["status"] == "github-error" and world["store"].case()["reason"] == "no-github-access"
+
+
+def test_a_dropped_connection_to_github_is_tried_again(world, monkeypatch):
+    import http.client
+
+    def urlopen(request, timeout):
+        raise http.client.IncompleteRead(b"{")
+    monkeypatch.setattr(fixer.github_app, "http", REAL_HTTP)
+    monkeypatch.setattr(fixer.github_app.urllib.request, "urlopen", urlopen)
+    with pytest.raises(fixer.github_app.GitHubError):
+        ending(world)
+    assert keys(world) == [] and world["store"].get(TASK)["noAnswer"]
+
+
+def test_a_link_to_another_file_is_never_replaced(world, monkeypatch):
+    real = world["github"]
+
+    def linked_file(method, url, token, body=None):
+        out = real(method, url, token, body)
+        if method == "GET" and "/git/trees/" in url:
+            out["tree"][1]["mode"] = "120000"
+        return out
+    monkeypatch.setattr(fixer.github_app, "http", linked_file)
+    ending(world)
+    assert not real.pulls and "is a link to another file" in world["told"][0]["headline"]
+
+
+@pytest.mark.parametrize("new,fine", [("r6g.xlarge.search", True), ("r6g.xlarge", False), ("r6g.8xlarge.search", False), ("m6g.xlarge.search", False)])
+def test_opensearch_sizes_keep_their_ending(new, fine):
+    old = 'resource "aws_opensearch_domain" "logs" {\n  cluster_config {\n    instance_type = "r6g.large.search"\n  }\n}\n'
+    changed = old.replace("r6g.large.search", new)
+    if fine:
+        assert fixer.check_change("logs.tf", old, changed) == 2
+    else:
+        with pytest.raises(fixer.NoFix):
+            fixer.check_change("logs.tf", old, changed)
