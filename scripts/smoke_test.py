@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 
 ROOT = Path(__file__).resolve().parent.parent
 # The product repository has the Lambda source; a release bundle ships it
@@ -43,9 +44,17 @@ def tf_outputs() -> dict:
         backend = ROOT / "build" / "backend.hcl"
         backend.parent.mkdir(exist_ok=True)
         subprocess.run([sys.executable, str(ROOT / "scripts" / "config.py"), "backend", "--out", str(backend)], check=True)
-        subprocess.run([*tf, "init", "-input=false", f"-backend-config={backend}"], check=True, stdout=subprocess.DEVNULL)
-    out = subprocess.run([*tf, "output", "-json"], capture_output=True, text=True, check=True)
-    return {k: v["value"] for k, v in json.loads(out.stdout).items()}
+        init = subprocess.run([*tf, "init", "-input=false", f"-backend-config={backend}"], capture_output=True, text=True)
+        if init.returncode:
+            raise SystemExit(f"error: cannot open the Terraform state of this setup. Was `make bootstrap` run, and may "
+                             f"this AWS sign-in read the state bucket?\n{init.stderr.strip()}")
+    out = subprocess.run([*tf, "output", "-json"], capture_output=True, text=True)
+    if out.returncode:
+        raise SystemExit(f"error: cannot read the Terraform state of this setup:\n{out.stderr.strip()}")
+    outputs = {k: v["value"] for k, v in json.loads(out.stdout).items()}
+    if not outputs.get("agent_space_id"):
+        raise SystemExit("error: nothing is deployed yet for this project.env. Let the deploy finish first, then run this again")
+    return outputs
 
 
 def check(label: str, ok: bool, detail: str = "") -> bool:
@@ -170,4 +179,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (BotoCoreError, ClientError) as exc:
+        sys.exit(f"error: AWS did not do what the test asked: {exc}")
