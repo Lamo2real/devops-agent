@@ -750,8 +750,8 @@ run "code_fixes" {
     error_message = "The fixer may only talk to the crew's own agents."
   }
   assert {
-    condition     = length(aws_cloudwatch_event_target.fixer) == 3 && aws_lambda_function_event_invoke_config.fixer[0].maximum_retry_attempts == 0
-    error_message = "Finished investigations, alarms back to OK and the sweep reach the fixer, once each."
+    condition     = length(aws_cloudwatch_event_target.fixer) == 4 && aws_lambda_function_event_invoke_config.fixer[0].maximum_retry_attempts == 0
+    error_message = "Finished investigations, alarms back to OK, the sweep and the check every minute reach the fixer, once each."
   }
   assert {
     condition     = aws_lambda_function.alarm_trigger.environment[0].variables.CODE_FIXES_ENABLED == "true" && aws_lambda_function.desk[0].environment[0].variables.CODE_FIXES_ENABLED == "true" && aws_lambda_function.fixer[0].environment[0].variables.GITHUB_SECRET_ARN == aws_secretsmanager_secret.github_fixer[0].arn
