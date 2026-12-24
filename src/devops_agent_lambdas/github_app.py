@@ -134,6 +134,7 @@ def http(method: str, url: str, token: str, body: Any = None, auth: str = "Beare
         "User-Agent": "devops-agent-fixer",
         **({"Content-Type": "application/json"} if data else {}),
     })
+    unsendable = False
     try:
         with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310 - fixed https host
             raw = response.read()
@@ -142,7 +143,7 @@ def http(method: str, url: str, token: str, body: Any = None, auth: str = "Beare
         detail = ""
         try:
             detail = json.loads(exc.read() or b"{}").get("message", "")
-        except ValueError:
+        except (ValueError, OSError, HTTPException):  # not JSON, or cut off: the status says enough
             pass
         # GitHub says "slow down" with 403 as well as 429; only a real 403 is about permissions.
         headers = exc.headers or {}
@@ -152,6 +153,12 @@ def http(method: str, url: str, token: str, body: Any = None, auth: str = "Beare
                           429 if slow_down else exc.code) from None
     except (OSError, HTTPException) as exc:  # URLError, time-outs, dropped connections
         raise GitHubError(f"GitHub could not be reached: {exc}") from None
+    except json.JSONDecodeError:
+        raise GitHubError("GitHub's answer could not be read", 502) from None
+    except ValueError:  # Python refused the header, and its message shows the token
+        unsendable = True
+    if unsendable:  # raised here, so that no log can print that message with this one
+        raise GitHubError("the GitHub key in the secret has a line break or another character that cannot be sent")
 
 
 # --- the repository ------------------------------------------------------------------------
@@ -171,7 +178,7 @@ class Repo:
     def connect(cls, full_name: str, secret: dict[str, Any], call: Any = None) -> "Repo":
         call = call or http
         if secret.get("token"):
-            return cls(full_name, str(secret["token"]), call)
+            return cls(full_name, str(secret["token"]).strip(), call)
         if not (secret.get("app_id") and secret.get("private_key")):
             raise GitHubError("the GitHub secret has neither app_id and private_key nor token")
         jwt = app_jwt(str(secret["app_id"]), str(secret["private_key"]))
@@ -270,19 +277,26 @@ class Repo:
         query = "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }"
         return bool(self._mutate(query, pull, "turned off"))
 
-    def auto_merge(self, pull: dict[str, Any]) -> bool | None:
+    @staticmethod
+    def merges_by_us(pull: dict[str, Any]) -> bool:
+        """Is auto-merge on because this credential turned it on? It also opened the pull request. When
+        GitHub does not say who did, it counts as ours; what a person turned on stays theirs."""
+        on = pull.get("auto_merge")
+        who = ((on or {}).get("enabled_by") or {}).get("login")
+        return bool(on) and (not who or who == (pull.get("user") or {}).get("login"))
+
+    def auto_merge(self, pull: dict[str, Any]) -> bool:
         """Ask GitHub to merge the pull request once the required checks pass. False when
-        the repository does not allow it (no branch protection, or auto-merge off). None when
-        GitHub did not answer: it may be on all the same."""
+        the repository does not allow it (no branch protection, or auto-merge off)."""
         query = ("mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) "
                  "{ clientMutationId } }")
         on = self._mutate(query, pull, "turned on")
         if on is None:
             try:
-                on = bool(self.pull(pull["number"]).get("auto_merge")) or None
+                on = bool(self.pull(pull["number"]).get("auto_merge"))
             except GitHubError:
                 LOG.warning("could not see if %s merges by itself", pull.get("html_url"), exc_info=True)
-        return on
+        return bool(on)
 
     def _mutate(self, query: str, pull: dict[str, Any], what: str) -> bool | None:
         """True: done. False: GitHub refused. None: no answer, so it may be done or not."""

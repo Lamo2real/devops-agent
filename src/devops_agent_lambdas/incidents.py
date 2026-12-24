@@ -84,6 +84,11 @@ def with_more() -> list[dict[str, Any]]:
     return cases.db().query("INCIDENT", where=[("moreFrom", ">", "")])
 
 
+def with_left_fix() -> list[dict[str, Any]]:
+    """Records that ended while a fix of theirs may still merge by itself (leftFix, its branch)."""
+    return cases.db().query("INCIDENT", where=[("leftFix", ">", "")])
+
+
 def alarm_state(fix_key: str) -> dict[str, Any]:
     return cases.db().get("ALARM", fix_key) or {}
 

@@ -573,7 +573,13 @@ def test_a_fix_that_would_go_live_by_itself_waits_for_a_person_while_paused(worl
     monkeypatch.setenv("AUTO_MERGE", "true")
     monkeypatch.setattr(fixer.github_app.Repo, "auto_merge", lambda self, pull: True)
     answers, asked = [False, True], []
-    monkeypatch.setattr(fixer.github_app.Repo, "stop_auto_merge", lambda self, pull: asked.append(pull["node_id"]) or answers.pop(0))
+
+    def stop(self, pull):
+        asked.append(pull["node_id"])
+        if answers[0]:
+            github_says(monkeypatch, auto_merge=None)
+        return answers.pop(0)
+    monkeypatch.setattr(fixer.github_app.Repo, "stop_auto_merge", stop)
     open_fix(world, monkeypatch, merged=False, state="open", auto_merge={"merge_method": "squash"}, node_id="PR_1")
     fixer.sweep()
     assert asked == [] and world["told"] == []
@@ -1677,7 +1683,8 @@ def test_a_policy_changed_after_the_fix_stops_the_merge(world, monkeypatch, poli
     monkeypatch.setenv("AUTO_MERGE", "true")
     monkeypatch.setattr(fixer.github_app.Repo, "auto_merge", lambda self, pull: True)
     stopped = []
-    monkeypatch.setattr(fixer.github_app.Repo, "stop_auto_merge", lambda self, pull: stopped.append(1) or True)
+    monkeypatch.setattr(fixer.github_app.Repo, "stop_auto_merge",
+                        lambda self, pull: stopped.append(1) or github_says(monkeypatch, auto_merge=None) or True)
     open_fix(world, monkeypatch, merged=False, state="open", auto_merge={"merge_method": "squash"}, node_id="PR_1")
     fixer.sweep()
     assert not stopped
@@ -1807,7 +1814,8 @@ def test_a_joined_case_asks_nobody_to_act(by_ticket, when):
 # --- auto-merge that GitHub turned on although we never heard so --------------------------------
 
 class AutoMerge:
-    """GitHub's side of auto-merge for pull request 7. lost: which answers never arrive."""
+    """GitHub's side of auto-merge for pull request 7. on: True, or the name of the person who turned it on.
+    lost: which answers never arrive."""
 
     def __init__(self, world, monkeypatch, lost=()):
         self.github, self.lost, self.on, self.asked = world["github"], set(lost), False, []
@@ -1832,7 +1840,9 @@ class AutoMerge:
         return [self.shown(p) for p in out] if method == "GET" and "/pulls?" in url else out
 
     def shown(self, pull):
-        return {**pull, "state": "open", "merged": False, "auto_merge": {"merge_method": "squash"} if self.on else None}
+        who = {"login": self.on if isinstance(self.on, str) else "our-app[bot]"}
+        return {"state": "open", "merged": False, **pull, "user": {"login": "our-app[bot]"},
+                "auto_merge": {"enabled_by": who, "merge_method": "squash"} if self.on else None}
 
 
 def test_a_lost_answer_about_auto_merge_is_looked_up(world, monkeypatch):
@@ -1858,7 +1868,7 @@ def test_auto_merge_nobody_knew_of_is_stopped(world, monkeypatch, why):
     github.lost.clear()
     assert fixer.sweep()["failed"] == 0 and not github.on
     assert keys(world) == ["pr"]  # people were told already that it waits for them
-    github.on = True  # a person turned it on, on GitHub: theirs to decide
+    github.on = "a-person"  # theirs to decide
     fixer.sweep()
     assert github.on
 
@@ -1873,30 +1883,96 @@ def test_auto_merge_that_took_too_long_can_still_be_paused(world, monkeypatch):
     assert not github.on and keys(world) == ["pr-auto", "not-live"]
 
 
-def test_auto_merge_github_refuses_is_not_ours_later(world, monkeypatch):
+def test_auto_merge_a_person_turned_on_is_left_alone(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    ending(world)
+    github.on = "a-person"
+    cases.set_pause(True, "a person")
+    fixer.sweep()
+    fixer.sweep(now=time.time() + fixer.AUTO_MERGE_SECONDS + 60)
+    assert github.on == "a-person" and "disable" not in github.asked
+
+
+def test_another_investigation_does_not_take_over_what_a_person_turned_on(world, monkeypatch):
     github = AutoMerge(world, monkeypatch, lost=["refused"])
     ending(world)
-    assert keys(world) == ["pr"]
     github.lost.clear()
-    github.on = True  # a person did
+    github.on = "a-person"
+    again(world, "fix-waiting")
+    assert ending(world, task="task-2", execution="exec-2")["status"] == "pr"
+    assert not world["store"].get("task-2")["autoMerge"]
     cases.set_pause(True, "a person")
     fixer.sweep()
     assert github.on
+
+
+def again(world, code, **task):
+    """A person presses Investigate again, and the desk starts task-2."""
+    cid = world["store"].case()["sk"]
+    cases.hand_over(cid, code)
+    assert cases.restart(cid, "a person") == "restarted"
+    world["store"].start(cases.get(cid), "task-2", PROJECT, "exec-2")
+    world["agent"].answers = [proposal()]
+    other = {"status": "IN_PROGRESS", **task}
+    world["agent"].get_backlog_task = lambda **kw: {"task": other if kw["taskId"] == "task-2" else {"status": "COMPLETED" if not task else "IN_PROGRESS"}}
+    return cid
+
+
+def cut_off_after(world, monkeypatch, name):
+    real = getattr(fixer.github_app.Repo, name)
+
+    def dies(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        raise Crash
+    with monkeypatch.context() as patch:
+        patch.setattr(fixer.github_app.Repo, name, dies)
+        with pytest.raises(Crash):
+            ending(world)
+
+
+def test_a_fix_left_by_an_investigation_aws_resumed_does_not_go_live(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    ending(world)
+    again(world, "fix-waiting", status="LINKED", primaryTaskId=TASK)
+    github.lost.add("refused")
+    fixer.sweep()
+    assert fixer.sweep()["failed"] == 1 and github.on
+    github.lost.clear()
+    assert fixer.sweep()["failed"] == 0 and not github.on
+    assert "left-fix" not in keys(world) and not incidents.with_left_fix()  # people knew of it
+
+
+def test_a_fix_left_by_an_outdated_run_does_not_go_live_and_is_told(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    cut_off_after(world, monkeypatch, "auto_merge")
+    again(world, "investigation-timed-out")
+    for i in range(1, 4):
+        fixer.sweep(now=time.time() + 1900 * i)
+    assert not github.on and keys(world).count("left-fix") == 1 and not incidents.with_left_fix()
+    told = next(m for m in world["told"] if m["key"] == "left-fix")
+    assert "/pull/7" in told["headline"] and told["did"]
+
+
+def test_a_fix_found_after_github_was_away_does_not_go_live(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    cut_off_after(world, monkeypatch, "auto_merge")
+
+    def away(self, branch):
+        raise fixer.github_app.GitHubError("GitHub answered 502", 502)
+    with monkeypatch.context() as patch:
+        patch.setattr(fixer.github_app.Repo, "find_pull", away)
+        for i in range(1, 5):
+            fixer.sweep(now=time.time() + 1900 * i)
+    assert world["store"].get(TASK)["state"] == "NEEDS_YOU" and github.on
+    fixer.sweep(now=time.time() + 9500)
+    assert not github.on and keys(world).count("left-fix") == 1
 
 
 @pytest.mark.parametrize("seen", [True, False])
 def test_a_run_cut_off_after_auto_merge_leaves_nothing_on(world, monkeypatch, seen):
     github = AutoMerge(world, monkeypatch)
     row = world["db"].items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": "auto"}
-    ask = fixer.github_app.Repo.auto_merge
-
-    def cut_off(self, pull):
-        ask(self, pull)
-        raise Crash
-    with monkeypatch.context() as patch:
-        patch.setattr(fixer.github_app.Repo, "auto_merge", cut_off)
-        with pytest.raises(Crash):
-            ending(world)
+    cut_off_after(world, monkeypatch, "auto_merge")
     row["policy"] = "suggest"
     if not seen:
         github.lost.add("disable")  # it was done, but the answer is lost
@@ -1906,16 +1982,9 @@ def test_a_run_cut_off_after_auto_merge_leaves_nothing_on(world, monkeypatch, se
 
 
 def test_a_fix_finished_by_a_later_run_counts_for_the_weekly_limit(world, monkeypatch):
-    propose = fixer.github_app.Repo.propose
-
-    def cut_off(self, *args, **kwargs):
-        propose(self, *args, **kwargs)
-        raise Crash
-    monkeypatch.setattr(fixer.github_app.Repo, "propose", cut_off)
     earlier = int(time.time()) - 3600
     world["store"].set_alarm_state(ARN, {"fixTimes": [earlier]})
-    with pytest.raises(Crash):
-        ending(world)
+    cut_off_after(world, monkeypatch, "propose")
     later = int(time.time()) + 1900
     fixer.sweep(now=later)
     assert incidents.alarm_state(ARN)["fixTimes"] == [earlier, later] and keys(world) == ["pr"]
@@ -1983,3 +2052,49 @@ def test_opensearch_sizes_keep_their_ending(new, fine):
     else:
         with pytest.raises(fixer.NoFix):
             fixer.check_change("logs.tf", old, changed)
+
+
+@pytest.mark.parametrize("error", [ConnectionResetError("reset"), TimeoutError("timed out")])
+def test_an_error_answer_that_is_cut_off_keeps_its_status(monkeypatch, error):
+    import urllib.error
+
+    class Broken:
+        def read(self, *a):
+            raise error
+
+        def close(self):
+            pass
+
+    def urlopen(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 502, "", {}, Broken())
+    monkeypatch.setattr(fixer.github_app.urllib.request, "urlopen", urlopen)
+    with pytest.raises(fixer.github_app.GitHubError) as caught:
+        REAL_HTTP("GET", "https://api.github.com/x", "t")
+    assert caught.value.status == 502 and fixer.temporary(caught.value)
+
+
+def test_an_answer_that_is_not_json_is_tried_again(monkeypatch):
+    import io
+    monkeypatch.setattr(fixer.github_app.urllib.request, "urlopen", lambda request, timeout: io.BytesIO(b'{"default_br'))
+    with pytest.raises(fixer.github_app.GitHubError) as caught:
+        REAL_HTTP("GET", "https://api.github.com/x", "t")
+    assert fixer.temporary(caught.value)
+
+
+@pytest.mark.parametrize("token", ["github_pat_FAKE\nX: y", "github_pat_FAKE\u00e5\u969c"])
+@pytest.mark.parametrize("which", ["fixer", "crew"])
+def test_a_key_that_cannot_be_sent_is_never_logged(token, which):
+    import traceback
+
+    from devops_agent_lambdas.crew import github
+    call, kind = (REAL_HTTP, fixer.github_app.GitHubError) if which == "fixer" else (github.http, github.GitHubError)
+    with pytest.raises(kind) as caught:
+        call("GET", "https://localhost:1/x", token)  # refused before anything is sent
+    text = "".join(traceback.format_exception(caught.value))
+    assert "FAKE" not in text
+
+
+def test_a_line_break_after_the_key_does_no_harm():
+    from devops_agent_lambdas.crew import github
+    assert fixer.github_app.Repo.connect("acme-ab/orders", {"token": "github_pat_x\n"}).token == "github_pat_x"
+    assert github.credential(json.dumps({"token": "github_pat_x\n"})) == {"token": "github_pat_x"}
