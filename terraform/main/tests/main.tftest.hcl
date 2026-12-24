@@ -468,7 +468,7 @@ run "fixer_without_code_fixes" {
   assert {
     # The addresses (fixer[0]) are those of a deployment with code fixes on, so turning them
     # on or off, or upgrading, updates the fixer in place.
-    condition     = length(aws_lambda_function.fixer) == 1 && aws_iam_role.fixer[0].name == "acme-orders-pilot-fn-fixer" && toset(keys(aws_cloudwatch_event_target.fixer)) == toset(["investigations", "alarm_ok", "sweep"]) && length(aws_cloudwatch_metric_alarm.fixer_errors) == 1
+    condition     = length(aws_lambda_function.fixer) == 1 && aws_iam_role.fixer[0].name == "acme-orders-pilot-fn-fixer" && toset(keys(aws_cloudwatch_event_target.fixer)) == toset(["investigations", "alarm_ok", "sweep", "switches"]) && length(aws_cloudwatch_metric_alarm.fixer_errors) == 1
     error_message = "With the crew room on the fixer is there, with all its events."
   }
   assert {
@@ -486,6 +486,10 @@ run "fixer_without_code_fixes" {
   assert {
     condition     = aws_cloudwatch_event_rule.fixer_sweep[0].schedule_expression == "rate(15 minutes)"
     error_message = "The time limits of cases are checked every 15 minutes."
+  }
+  assert {
+    condition     = aws_cloudwatch_event_rule.fixer_switches[0].schedule_expression == "rate(1 minute)" && jsondecode(aws_cloudwatch_event_target.fixer["switches"].input).check == "switches"
+    error_message = "A pause stops fixes that go live by themselves within a minute."
   }
   assert {
     condition     = one(one([for st in data.aws_iam_policy_document.desk[0].statement : st if st.sid == "ReadTeamsAndServiceNowSecrets"]).resources) == "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-teams-*"
@@ -530,7 +534,7 @@ run "crew_room_off_by_default" {
       aws_cloudwatch_event_rule.desk, aws_cloudwatch_event_target.desk, aws_lambda_permission.desk, time_sleep.desk_first_runs,
       aws_cloudwatch_metric_alarm.desk_errors, aws_cloudwatch_metric_alarm.desk_silent, aws_cloudwatch_metric_alarm.alerts_not_sent,
       aws_lambda_function.fixer, aws_iam_role.fixer, aws_iam_role_policy.fixer, aws_cloudwatch_log_group.fixer, aws_cloudwatch_event_rule.fixer_investigations,
-      aws_cloudwatch_event_rule.fixer_alarm_ok, aws_cloudwatch_event_rule.fixer_sweep, aws_cloudwatch_event_target.fixer, aws_lambda_permission.fixer,
+      aws_cloudwatch_event_rule.fixer_alarm_ok, aws_cloudwatch_event_rule.fixer_sweep, aws_cloudwatch_event_rule.fixer_switches, aws_cloudwatch_event_target.fixer, aws_lambda_permission.fixer,
       aws_lambda_function_event_invoke_config.fixer, aws_cloudwatch_metric_alarm.fixer_errors, aws_secretsmanager_secret.github_fixer,
     ] : length(made) == 0])
     error_message = "No desk and no fixer without the crew room."

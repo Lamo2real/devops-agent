@@ -436,12 +436,12 @@ def test_the_case_is_the_one_of_the_alarm_router(case, monkeypatch):
     monkeypatch.setattr(dr, "remediate", lambda alarm, cfg, now, clock: seen.append(alarm["caseId"]) or {})
     made, answer = cases.open_alarm(dr.alarm_trigger.parse_alarm_event(with_arn()), 60)
     case.id = "unused"
-    monkeypatch.setattr(dr, "parse_alarm", lambda evt, prefixes: {"name": "symptom-orders-disk"})
+    monkeypatch.setattr(dr, "parse_alarm", lambda evt, prefixes: {"name": "symptom-orders-disk", "arn": ARN})
     dr.handler(with_arn())
     assert seen == [made["sk"]] and answer == "new" and len(case.db.all("CASE")) == 1
     cases.decide(ARN, "a person", ignore=True)
-    dr.handler(with_arn())
-    assert seen[1] == ""  # ignored: only the disk is fixed
+    assert dr.handler(with_arn()) == {"action": "ignored"}
+    assert len(seen) == 1 and dr.open_case(with_arn()) == ""  # ignored: the disk is left alone too, as the screen says
 
 
 def test_a_second_run_on_the_same_case_that_makes_the_disk_bigger_after_all_is_told(aws, sent, case):
@@ -1017,3 +1017,32 @@ def test_rounding_or_an_unknown_limit_does_not_stop_the_disk_fix(used, target, t
             dr.check_full(alarm, {"used_pct": used})
     else:
         dr.check_full(alarm, {"used_pct": used})
+
+
+@pytest.mark.parametrize("how", ["not ours", "tag"])
+def test_the_disk_of_an_ignored_alarm_is_left_alone(aws, sent, crew, monkeypatch, how):
+    alarm_event = at(FIRST)
+    arn = dr.parse_alarm(alarm_event, ["symptom-"])["arn"]
+    if how == "tag":
+        monkeypatch.setattr(dr.alarms, "tags", lambda alarm, keys: {"devops-agent-ignore": "True "})
+    else:
+        cases.decide(arn, "a person", ignore=True)
+    assert dr.handler(alarm_event) == {"action": "ignored"} and sent == []  # the stubs fail the test on any call to EC2
+
+
+def test_a_project_a_person_chose_wins_over_the_ignore_tag(crew, monkeypatch):
+    alarm = dr.parse_alarm(at(FIRST), ["symptom-"])
+    monkeypatch.setattr(dr.alarms, "tags", lambda alarm, keys: {"devops-agent-ignore": "true"})
+    assert dr.ignored(alarm)
+    cases.decide(alarm["arn"], "a person", repo="orders-service")
+    assert not dr.ignored(alarm)
+
+
+def test_the_disk_is_not_forgotten_when_nobody_can_say_if_the_alarm_is_ignored(crew, monkeypatch):
+    monkeypatch.setattr(cases, "route_of", lambda arn: 1 / 0)
+    assert not dr.ignored(dr.parse_alarm(at(FIRST), ["symptom-"]))
+
+
+def test_the_case_says_in_plain_words_that_aws_refused_a_step():
+    exc = dr.ClientError({"Error": {"Code": "UnauthorizedOperation", "Message": "You are not authorized: arn:aws:sts::1"}}, "ModifyVolume")
+    assert dr.plain(exc) == "AWS refused a step (UnauthorizedOperation). The log of the disk fix says which one."
