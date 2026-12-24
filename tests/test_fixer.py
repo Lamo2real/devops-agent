@@ -1994,6 +1994,89 @@ def test_a_fix_from_before_the_upgrade_can_still_be_paused_with_a_persons_token(
     assert not github.on and "not-live" in keys(world)
 
 
+def refused(self, *args):
+    raise fixer.github_app.GitHubError("GitHub answered 401", 401)
+
+
+@pytest.mark.parametrize("off", ["lost answer", "by GitHub"])
+def test_a_person_turns_auto_merge_on_again_after_it_went_off(world, monkeypatch, off):
+    github = AutoMerge(world, monkeypatch)
+    github.login = "a-person"
+    ending(world)
+    world["db"].items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": "suggest"}
+    if off == "lost answer":
+        github.lost.add("disable")
+        assert fixer.sweep()["failed"] == 1
+        github.lost.clear()
+    github.on = False
+    fixer.sweep()
+    github.on = "a-person"
+    fixer.sweep()
+    assert github.on
+
+
+def test_a_left_fix_is_looked_for_again_after_github_refused_once(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    ending(world)
+    again(world, "fix-waiting", status="LINKED", primaryTaskId=TASK)
+    with monkeypatch.context() as patch:
+        patch.setattr(fixer.github_app.Repo, "find_pull", refused)
+        fixer.sweep()
+        assert incidents.left_fixes() and fixer.sweep()["failed"] == 1
+    fixer.sweep()
+    assert not github.on and not incidents.left_fixes()
+
+
+def test_a_left_fix_github_no_longer_shows_goes_to_a_person_after_a_day(world, monkeypatch):
+    AutoMerge(world, monkeypatch)
+    ending(world)
+    again(world, "fix-waiting", status="LINKED", primaryTaskId=TASK)
+    monkeypatch.setattr(fixer.github_app.Repo, "find_pull", refused)
+    fixer.sweep()
+    left = incidents.left_fixes()[0]
+    fixer.take_back(left, left["leftAt"] + 25 * 3600)
+    told = next(m for m in world["told"] if m["key"] == "left-fix-on")
+    assert "may still go live" in told["headline"] and left["sk"] in told["todo"][0] and not incidents.left_fixes()
+
+
+def test_a_second_run_that_github_refuses_does_not_say_there_is_no_fix(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    cut_off_after(world, monkeypatch, "auto_merge")
+    with monkeypatch.context() as patch:
+        patch.setattr(fixer.github_app.Repo, "find_pull", refused)
+        fixer.sweep(now=time.time() + 1900)
+    assert "we do not know if a fix was made" in world["told"][0]["headline"] and github.on
+    fixer.sweep(now=time.time() + 3800)
+    assert not github.on and keys(world).count("left-fix") == 1
+
+
+def test_a_left_fix_that_was_merged_is_told(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    cut_off_after(world, monkeypatch, "auto_merge")
+    github.github.pulls[0].update(state="closed", merged_at="2026-12-11T12:00:00Z")
+    fixer.left_behind(world["store"].get(TASK))
+    fixer.take_back(incidents.left_fixes()[0], int(time.time()))
+    assert "it was merged" in world["told"][-1]["headline"]
+
+
+def test_a_later_run_that_finds_its_fix_merged_says_so(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    cut_off_after(world, monkeypatch, "auto_merge")
+    github.github.pulls[0].update(state="closed", merged_at="2026-12-11T12:00:00Z")
+    fixer.sweep(now=time.time() + 1900)
+    assert keys(world) == ["pr-merged"] and github.asked == ["enable"]
+
+
+def test_a_left_fix_a_person_lets_merge_by_itself_is_told_like_that(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    world["db"].items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": "suggest"}
+    cut_off_after(world, monkeypatch, "propose")
+    github.on = "a-person"
+    fixer.left_behind(world["store"].get(TASK))
+    fixer.take_back(incidents.left_fixes()[0], int(time.time()))
+    assert github.on and "Somebody turned on auto-merge" in world["told"][-1]["waiting"]
+
+
 def test_a_fix_left_twice_by_one_record_is_not_forgotten(world, monkeypatch):
     github = AutoMerge(world, monkeypatch)
     ending(world)
