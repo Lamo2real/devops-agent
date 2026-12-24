@@ -184,7 +184,7 @@ def build(
     tracked: list[str],
     lambda_dir: Path,
     out: Path,
-    previous_bootstrap_digest: str | None = None,
+    bootstrap_changed: bool = False,
 ) -> dict:
     """Write the release files to out and return the manifest."""
     check_version(version)
@@ -195,7 +195,6 @@ def build(
     files = {p: (root / p).read_bytes() for p in paths}
     executable = {p for p in paths if (root / p).stat().st_mode & 0o111}
     digest = bootstrap_digest(files)
-    bootstrap_changed = previous_bootstrap_digest is not None and previous_bootstrap_digest != digest
     manifest = {
         "version": version,
         "bootstrap_digest": digest,
@@ -264,19 +263,23 @@ def git(*args: str) -> str:
     return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True, text=True).stdout
 
 
-def previous_digest(version: str) -> str | None:
-    """Bootstrap digest of the newest release tag before version, if any."""
+def changed_since_last(version: str) -> bool:
+    """Does the bootstrap differ from the newest release tag before version? Both sides as committed:
+    `terraform init` in `make test` adds this computer's provider hash to the lock file in the folder."""
     tags = [t for t in git("tag", "--list", "v*").split() if VERSION_RE.match(t)]
     older = sorted((t for t in tags if parse(t) < parse(version)), key=parse)
     if not older:
-        return None
-    prev = older[-1]
-    tracked = git("ls-tree", "-r", "--name-only", prev).split("\n")
+        return False
+    return digest_at(older[-1]) != digest_at("HEAD")
+
+
+def digest_at(ref: str) -> str:
+    tracked = git("ls-tree", "-r", "--name-only", ref).split("\n")
     files = {}
     for p in tracked:
         if is_bootstrap_file(p) or p in BOOTSTRAP_INPUT_SOURCES:
             files[p] = subprocess.run(
-                ["git", "-C", str(ROOT), "show", f"{prev}:{p}"], check=True, capture_output=True
+                ["git", "-C", str(ROOT), "show", f"{ref}:{p}"], check=True, capture_output=True
             ).stdout
     return bootstrap_digest(files)
 
@@ -310,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
             tracked,
             Path(args.lambda_dir),
             Path(args.out),
-            previous_bootstrap_digest=previous_digest(args.version),
+            bootstrap_changed=changed_since_last(args.version),
         )
         print(json.dumps(manifest))
         return 0
