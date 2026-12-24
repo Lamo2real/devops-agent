@@ -48,12 +48,17 @@ def latest(repository: str, read: Callable[[str], Any], now: float) -> dict[str,
         return NONE
     if _CACHE.get("repository") == repository and _CACHE["until"] > now:
         return _CACHE["value"]
+    kept = _CACHE["value"] if _CACHE.get("repository") == repository else NONE
     try:
         value = pick(read(repository))
         ttl = TTL if value["files"] else RETRY
+    except github.GitHubError as exc:
+        LOG.warning("no newest release of the app: %s", exc)
+        # 404: there is no release (any more), so an old link would be dead. Otherwise the last good
+        # answer still holds: releases stay where they are.
+        value, ttl = NONE if exc.status == 404 else kept, RETRY
     except Exception:  # GitHub's trouble, or an answer of another shape: never the page's problem
         LOG.warning("no answer about the newest release of the app", exc_info=True)
-        # The last good answer still holds: releases stay where they are.
-        value, ttl = _CACHE["value"] if _CACHE.get("repository") == repository else NONE, RETRY
+        value, ttl = kept, RETRY
     _CACHE.update(repository=repository, value=value, until=now + ttl)
     return value

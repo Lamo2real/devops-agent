@@ -700,17 +700,21 @@ and a picture that a phone's camera opens.
 
 | Device | The shortest way |
 | --- | --- |
-| **iPhone or iPad** | In Safari: the three dots, **Share**, **Add to Home Screen**. Leave **Open as Web App** on, tap **Add**. Open it from the Home Screen and sign in there once |
+| **iPhone** | In Safari: the page menu (three lines, at the bottom of the page), **Share**, **Add to Home Screen**. Leave **Open as Web App** on, tap **Add**. Three dots instead of three lines? Tap those. **Share** already there? Tap it |
+| **iPad** | In Safari: **Share**, **View More** (three dots on an older iPad), **Add to Home Screen**. Leave **Open as Web App** on, tap **Add** |
 | **Android** | Press **Install**. No such button? In Chrome: the three dots, **Install and create shortcut**, **Install** |
 | **Mac, Windows, Linux** | Download the app and open the file. Or install it from your browser: nothing to download, and no extra questions |
+
+An app from the home screen or from your browser forgets your sign-in when you close it. You sign
+in again the next time.
 
 **If you download it:** the app has no paid certificate from Apple or Microsoft yet, so your
 computer asks you to confirm it, once:
 
 - **Mac:** drag Crew Room into Applications and open it. In the message press **Done**, not
   *Move to Trash*. Then open **System Settings**, **Privacy & Security**, scroll down to
-  Security and press **Open Anyway**. The button is there for about an hour after you tried to
-  open the app.
+  Security, press **Open Anyway**, confirm, and type the password of your Mac. The button is
+  there for about an hour after you tried to open the app.
 - **Windows:** if Edge holds the file back, choose **Keep**, **Show more**, **Keep anyway**.
   If you see *Windows protected your PC*, press **More info**, then **Run anyway**.
 - **Linux:** open the `.deb` file and press **Install** (Ubuntu, Debian). For another Linux,
@@ -1317,7 +1321,7 @@ Find the message you see, then do what the right column says.
 | *Smart App Control blocked an app* (Windows) | Windows allows no exceptions here. Leave that protection on, and install it from your browser |
 | *Windows protected your PC* without **Run anyway** | Your company decides which apps may open. Install it from your browser |
 | The `.AppImage` does nothing (Linux) | Your Linux misses a part that such files need. Install it from your browser |
-| No **Add to Home Screen** (iPhone, iPad) | Scroll to the end of the list, tap **Edit Actions** and add it |
+| No **Add to Home Screen** (iPhone, iPad) | On an iPad, tap **View More** first. Then scroll to the end of the list, tap **Edit Actions** and add it |
 | The app asks for an address | Open the crew room in your browser, press **Get the app** and copy the address there |
 | **Get the app** is gone from the browser | You installed it from this browser. It comes back when you remove the app |
 

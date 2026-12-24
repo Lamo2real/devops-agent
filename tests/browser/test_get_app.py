@@ -83,7 +83,7 @@ def without_installers(page):
 
 
 @pytest.mark.parametrize("device, download, words", [
-    ("mac", "Crew-Room.dmg", ["drag Crew Room into Applications", "Privacy & Security", "Open Anyway", "no paid Apple certificate", "Add to Dock"]),
+    ("mac", "Crew-Room.dmg", ["drag Crew Room into Applications", "Privacy & Security", "Open Anyway", "type the password of your Mac", "no paid Apple certificate", "Add to Dock"]),
     ("windows", "Crew-Room-Setup.exe", ["Keep anyway", "More info", "Run anyway", "no paid Windows certificate", "Leave that protection on", "Install this site as an app"]),
     ("linux", "Crew-Room.deb", ["press Install", "Install page as app"]),
 ])
@@ -133,9 +133,9 @@ def test_without_a_download_the_browser_comes_first_and_no_link_is_dead(visit, d
 
 
 @pytest.mark.parametrize("device, words", [
-    ("iphone", ["next to the address", "Add to Home Screen", "Open as Web App"]),
+    ("iphone", ["tap the page menu", "three dots", "Add to Home Screen", "Open as Web App"]),
     ("iphone-chrome", ["to the right of the address", "Add to Home Screen"]),
-    ("ipad", ["at the top right", "Add to Home Screen", "Open as Web App"]),
+    ("ipad", ["at the top right", "View More", "Add to Home Screen", "Open as Web App"]),
     ("android", ["Install and create shortcut"]),
 ])
 def test_a_phone_or_tablet_gets_the_steps_for_its_home_screen(visit, device, words):
@@ -143,6 +143,7 @@ def test_a_phone_or_tablet_gets_the_steps_for_its_home_screen(visit, device, wor
     box = open_it(page)
     for text in words:
         expect(box).to_contain_text(text)
+    expect(box).to_contain_text("You sign in again the next time.")
     expect(box.locator(".qr")).to_have_count(0)  # it is already on the phone
     expect(box).not_to_contain_text("Download")
     assert fits(page)
@@ -183,6 +184,56 @@ def test_an_offer_that_comes_while_the_dialog_is_open_shows_at_once(visit):
     expect(box.get_by_role("button", name="Install", exact=True)).to_be_visible()
 
 
+# The long waits of the page, made short.
+HURRY = "const wait = window.setTimeout; window.setTimeout = (run, ms, ...more) => wait(run, [30000, 6000].includes(ms) ? 700 : ms, ...more);"
+
+
+def test_after_yes_the_browser_gets_the_time_to_install(visit):
+    page = visit("android")
+    page.evaluate(OFFER, "accepted")
+    box = open_it(page)
+    box.get_by_role("button", name="Install", exact=True).click()
+    expect(box).to_contain_text("Your browser is installing it.")
+    expect(box.get_by_role("button", name="Installing…")).to_be_focused()
+    page.wait_for_timeout(1000)
+    expect(box.locator(".app-steps")).to_have_count(0)  # nothing to do by hand
+    page.evaluate("window.dispatchEvent(new Event('appinstalled'))")
+    expect(box).to_have_count(0)
+    expect(entry(page)).to_have_count(0)
+
+
+def test_an_install_that_never_finishes_ends_in_the_steps(visit):
+    page = visit("android", script=HURRY)
+    page.evaluate(OFFER, "accepted")
+    box = open_it(page)
+    box.get_by_role("button", name="Install", exact=True).click()
+    expect(box).to_contain_text("If it is not there, do this:")
+    expect(box.locator(".app-steps")).to_contain_text("three dots")
+    expect(box.get_by_role("button", name="Close")).to_be_focused()
+
+
+@pytest.mark.parametrize("script", ["", HURRY], ids=["waiting", "too-late"])
+def test_a_slow_answer_never_hides_the_way_through_the_browser(visit, script):
+    page = visit("windows", script=script)
+    page.route("**/api/app", lambda route: None)  # no answer
+    box = open_it(page)
+    expect(box).to_contain_text("Install this site as an app")
+    if script:
+        expect(box.locator(".app-part h3")).to_have_text(["Put it on your computer"])
+        expect(page.get_by_role("status").filter(has_text="There is no download right now.")).to_have_count(1)
+    else:
+        expect(box.locator(".app-part h3")).to_have_text(["Download the app", "Or install it from your browser"])
+        expect(box).to_contain_text("Looking for the newest version")
+
+
+def test_a_screen_reader_hears_that_the_download_is_there(visit):
+    page = visit("mac")
+    page.evaluate("window.region = [...document.querySelectorAll('p[role=status]')].at(-1)")
+    open_it(page)
+    expect(page.get_by_role("status").filter(has_text="The download is ready.")).to_have_count(1)
+    assert page.evaluate("region.isConnected && region.textContent") == "The download is ready."  # the same element all along
+
+
 def test_installed_from_this_browser_the_button_goes_and_comes_back_when_the_app_is_removed(visit):
     page = visit("android")
     page.evaluate(OFFER, "accepted")
@@ -212,26 +263,53 @@ def test_in_the_app_there_is_nothing_to_get(visit, device, agent, script):
 
 
 # Playwright cannot say that a page runs in an app window, so the question is answered here.
+# The mode is kept for the next load, as the window would keep it.
 MOVABLE = """
 const real = window.matchMedia.bind(window), windows = [];
+let mode = window.name || "browser";
 window.matchMedia = (query) => {
-  if (query !== "(display-mode: standalone)") return real(query);
-  const list = Object.assign(new EventTarget(), { matches: false, media: query });
-  windows.push(list);
+  const asked = /^\\(display-mode: (.+)\\)$/.exec(query)?.[1];
+  if (!asked) return real(query);
+  const list = Object.defineProperty(new EventTarget(), "matches", { get: () => mode === asked });
+  windows.push([asked, list]);
   return list;
 };
-window.moveTo = (app) => windows.forEach((w) => { w.matches = app; w.dispatchEvent(new Event("change")); });
+window.showAs = (next) => {
+  const old = mode;
+  window.name = mode = next;
+  for (const [asked, list] of windows) if (asked === old || asked === next) list.dispatchEvent(new Event("change"));
+};
 """
 
 
 def test_the_button_goes_when_the_page_moves_into_a_window_of_its_own(visit):
     page = visit("windows", script=MOVABLE)
     open_it(page)
-    page.evaluate("moveTo(true)")
+    page.evaluate("showAs('standalone')")
     expect(entry(page)).to_have_count(0)
     expect(dialog(page)).to_have_count(0)
-    page.evaluate("moveTo(false)")
+    page.evaluate("showAs('browser')")
     expect(entry(page)).to_be_visible()  # opened in a tab again
+
+
+def test_full_screen_does_not_bring_the_button_back_in_the_app(visit):
+    page = visit("windows", script=MOVABLE)
+    page.evaluate("showAs('standalone')")
+    page.evaluate("showAs('fullscreen')")
+    expect(entry(page)).to_have_count(0)
+    page.reload()
+    expect(page.get_by_role("navigation", name="Screens")).to_be_visible(timeout=15000)
+    expect(entry(page)).to_have_count(0)
+
+
+def test_a_browser_in_full_screen_keeps_the_button(visit):
+    page = visit("windows", script=MOVABLE)
+    page.evaluate("showAs('fullscreen')")
+    expect(entry(page)).to_be_visible()
+    page.evaluate("showAs('standalone')")
+    page.evaluate("showAs('browser')")  # moved back to a tab
+    page.evaluate("showAs('fullscreen')")
+    expect(entry(page)).to_be_visible()
 
 
 @pytest.mark.parametrize("device", ["android", "mac"])
@@ -242,6 +320,22 @@ def test_the_button_is_on_every_screen(visit, device):
         expect(page.get_by_role("link", name=screen)).to_have_attribute("aria-current", "page")
         expect(entry(page)).to_be_in_viewport(ratio=1)
         assert fits(page)
+
+
+@pytest.mark.parametrize("unfolded", [False, True], ids=["folded", "unfolded"])
+def test_the_focus_stays_in_the_dialog(visit, unfolded):
+    page = visit("mac")
+    box = open_it(page)
+    expect(box.get_by_role("link", name="Download for Mac")).to_be_visible()
+    first, last = box.get_by_role("button", name="Close"), box.get_by_text("Other devices")
+    if unfolded:
+        last.click()
+        last = box.get_by_role("button", name="Chromebook")
+    first.focus()
+    page.keyboard.press("Shift+Tab")
+    expect(last).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(first).to_be_focused()
 
 
 def test_the_keyboard_is_enough(visit):
