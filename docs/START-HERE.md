@@ -190,7 +190,7 @@ are too old and break the setup later.
 | Type this | You should see something like | It must be at least |
 | --- | --- | --- |
 | `git --version` | `git version 2.45.0` | any |
-| `gh --version` | `gh version 2.60.0` | 2.31 |
+| `gh --version` | `gh version 2.60.0` | 2.50 |
 | `aws --version` | `aws-cli/2.30.0` | 2, and new enough for the next line |
 | `aws devops-agent help` | a help page about DevOps Agent (press **q** to leave it) | no `Invalid choice` |
 | `terraform version` | `Terraform v1.10.0` | 1.10 |
@@ -962,7 +962,7 @@ Each extra is optional. Do them in any order, at any time later.
 | **ServiceNow tickets** (Preview) | The agent looks into new tickets of the groups you choose | Part 12.1, below |
 | **Failed GitHub Actions runs** | A failed build or deploy goes to the project's agent, which finds out why | [GitHub Actions failures](ONBOARDING.md#github-actions-failures) |
 | **Code fixes** | The agent opens a pull request that fixes the cause, like a bigger disk, for a person to merge | [Code fixes](ONBOARDING.md#code-fixes) |
-| **Full-disk fix** | A full disk is made bigger on its own, after a snapshot | Set `DISK_REMEDIATION_ENABLED=true` and `FIRST_CONTACT_EMAILS` (see the lines in `project.env`) |
+| **Full-disk fix** | A full disk is made bigger on its own, after a snapshot | Set `DISK_REMEDIATION_ENABLED=true` and `FIRST_CONTACT_EMAILS` (see the lines in `project.env`). Tag each volume that may grow `devops-agent-disk-auto-grow=true`. The name of the disk's alarm must start with one of your `ALARM_NAME_PREFIXES` |
 
 **Before you merge an extra**, look it up in
 [this table](ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again). The full-disk fix
@@ -1181,16 +1181,20 @@ The board, the chats, all cases and their history are deleted. Do it in this ord
      project that has a Teams channel.
    - Remove every agent. While agents are left, the deploy stops and says so: without the
      crew room, nobody could manage them, and they would keep costing money.
-2. In `project.env`, set `SERVICENOW_MODE=off` and `CREW_ENABLED=false` in the same change,
-   and merge. The plan on the pull request and the deploy both warn once more, in yellow
-   `warning:` lines, about what is deleted and what can stay behind.
+2. In `project.env`, set `SERVICENOW_MODE=off`, `CODE_FIXES_ENABLED=false`,
+   `CREW_CDN_ENABLED=false` and `CREW_ENABLED=false` in the same change, and merge. The first
+   three need the crew room, so the plan stops when one of them is still on. The plan on the
+   pull request and the deploy both warn once more, in yellow `warning:` lines, about what is
+   deleted and what can stay behind.
 
 From then on only alarms whose name starts with `symptom-` are looked into, by the main
 agent.
 
 **Already turned it off?** An AWS administrator can delete what is left: in the AWS console,
 **Secrets Manager**, the secrets whose names start with your `PROJECT_NAME`-`ENVIRONMENT` and
-then `-crew-`, like `acme-ops-prod-crew-servicenow`.
+then `-crew-`, like `acme-ops-prod-crew-servicenow`. Was Slack in use? Then also delete, in
+**Amazon Q Developer in chat applications**, the channel configurations, and in **Amazon SNS** the
+topics, whose names start with the same two words and then `-slack-`.
 
 ### Add or remove a crew room user
 

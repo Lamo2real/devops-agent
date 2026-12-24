@@ -214,7 +214,7 @@ alarms of this setup (those go straight to `ALERT_EMAILS`).
 
 | Part | May | May not |
 | --- | --- | --- |
-| Agents (AWS Ops Agent) | Read the AWS account and the one repository they work on; comment on pull requests when reviews are on | Change AWS resources (unless `DIRECTED_ACTIONS_ENABLED` is on for the main agent, and then each change needs a person's approval), run commands on servers, read secrets or stored data such as S3 objects and table rows |
+| Agents (AWS Ops Agent) | Read the AWS account and the one repository they work on; comment on pull requests when reviews are on | Change AWS resources (also with `DIRECTED_ACTIONS_ENABLED` on: this template gives the agent no role that may), run commands on servers, read secrets or stored data such as S3 objects and table rows |
 | Fixer | Open a pull request that raises [a setting on the list](#code-fixes), on a branch `devops-agent/fix-…` | Write to the default branch, or change anything else |
 | Disk fix | Take a snapshot of and enlarge disks with the tag | Touch any other disk, or delete or shrink anything |
 | Desk (the part that sends messages) | Start investigations, send messages, read tickets, and with `notes` add work notes | Close or change tickets, or write comments. Limit it on the ServiceNow side as well: the rights of its user decide |

@@ -49,6 +49,7 @@ export function toast(text, kind = "", action = null, time = 0) {
     el.addEventListener("animationend", () => el.remove(), { once: true });
     setTimeout(() => el.remove(), 600);
   }, time || (kind === "bad" ? 9000 : 4500));
+  return el;
 }
 
 // Tells the person what went wrong with something they did, unless signing in again already does.
@@ -96,9 +97,12 @@ export function busyButton({ busy = false, label, busyLabel = label, kind = "", 
 export const focusOn = (selector, options) => document.querySelector(selector)?.focus(options);
 
 // When what had the focus is gone: the first of these places that is there and can be used.
-export function keepFocus(...places) {
-  if (document.activeElement === document.body) places.map((at) => document.querySelector(at)).find((el) => el && !el.disabled)?.focus();
+function focusFirst(places, options) {
+  if (document.activeElement === document.body) places.map((at) => document.querySelector(at)).find((el) => el && !el.disabled)?.focus(options);
 }
+export const keepFocus = (...places) => focusFirst(places);
+// The same, and the page stays where it is.
+export const keepFocusHere = (...places) => focusFirst(places, { preventScroll: true });
 
 // ------------------------------------------------------------------- times
 

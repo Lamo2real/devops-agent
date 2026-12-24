@@ -152,7 +152,7 @@ The most important settings:
 | --- | --- | --- |
 | `AWS_REGION` | `eu-north-1` | Stockholm. Also in Europe: Frankfurt, Ireland, London and Paris ([all Regions](https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent-supported-regions.html)). Only alarms of this Region are read. EU Agent Spaces keep inference in EU regions. |
 | `OPERATOR_AUTH` | `iam` | `idc` for IAM Identity Center (Entra ID or Okta with MFA), recommended for production. |
-| `DIRECTED_ACTIONS_ENABLED` | `false` | Keep off in the pilot. When on, each change still needs operator approval. |
+| `DIRECTED_ACTIONS_ENABLED` | `false` | Keep off. On, an operator can approve changes the agent asks for, but the agent can still change nothing: this template gives it no role that may. |
 | `AGENT_LOCALE` | service default | Language of answers, e.g. `sv-SE`. |
 | `GITHUB_MODE` | `off` | `app` or `token`, see the next section. |
 | `GITHUB_CODE_REVIEW` | `true` | App mode: the agent reviews every pull request of the connected repositories. |

@@ -1062,3 +1062,18 @@ def test_text_from_right_to_left_keeps_its_order(page, desk):
         expect(page.locator(part).first).to_have_css("direction", "rtl")
     expect(page.locator(".case-head h2")).to_have_text(f"INC0010423: {arabic}")
     assert fits(page)
+
+
+def test_an_open_list_of_projects_is_not_closed_by_a_refresh(page, desk):
+    visit(page, "alarms")
+    choice = page.get_by_role("combobox").first
+    expect(choice).to_be_visible()
+    choice.evaluate("el => { el.dataset.same = 'yes'; }")
+    choice.click()
+    if not page.evaluate("Boolean(document.querySelector('select:open'))"):
+        pytest.skip("this browser does not open the list in a test")
+    page.evaluate("async () => (await import('/ui.js')).shell.render()")
+    page.wait_for_timeout(400)
+    assert page.evaluate("Boolean(document.querySelector('select:open')?.dataset.same)")
+    page.keyboard.press("Escape")
+    expect(page.locator("[data-same]")).to_have_count(0)  # what waited is drawn now

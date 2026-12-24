@@ -131,7 +131,7 @@ export class ApiError extends Error {
 }
 
 // Calls the Crew Room API. A 401 refreshes the tokens and tries once more.
-export async function callApi(method, path, body) {
+export async function callApi(method, path, body, more = {}) {
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
@@ -139,6 +139,7 @@ export async function callApi(method, path, body) {
         method,
         headers: { Authorization: `Bearer ${session.access}`, ...(body ? { "Content-Type": "application/json" } : {}) },
         body: body ? JSON.stringify(body) : undefined,
+        ...more,
       });
     } catch {
       throw new ApiError("We couldn't reach your Crew Room. Check your connection and try again.");

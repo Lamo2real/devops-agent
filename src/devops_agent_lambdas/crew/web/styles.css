@@ -301,7 +301,7 @@ p { margin: 0; }
   border-bottom: 10px solid #eadfcb; border-radius: 0 0 6px 6px;
 }
 .platform-empty { color: var(--cloud); font-size: var(--t-sm); align-self: center; margin: 0 auto 18px; text-align: center; }
-.island-foot { padding: 14px var(--s3) var(--s3); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.island-foot { padding: 14px var(--s3) var(--s3); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .island.drop-ready { border-color: var(--stone-hi); }
 /* one agent per repo: a taken repo says no while an agent is dragged */
 .island.drop-blocked { border-color: var(--bad-lo); }
@@ -517,6 +517,8 @@ p { margin: 0; }
 .drawer { width: min(640px, 100%); max-height: min(720px, 90vh); display: grid; grid-template-rows: auto 1fr auto; }
 .drawer > header, .drawer > footer { padding: var(--s2); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .drawer > header { border-bottom: 1px solid var(--stone); }
+.drawer > header h2, .confirm-dialog h2 { min-width: 0; overflow-wrap: anywhere; }
+.drawer > header .btn { flex: none; }
 .drawer > footer { border-top: 1px solid var(--stone); }
 .drawer-body { overflow: auto; padding: 16px var(--s2); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; }
 .repo-row { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; padding: 12px; border: 1px solid var(--stone); background: var(--night); }
@@ -836,7 +838,8 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 .count { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: var(--r-pill); background: var(--agent); color: var(--ink); font: 700 var(--t-xs)/1 var(--body); }
 
 .page { width: 100%; max-width: 1120px; margin: 0 auto; padding: var(--sp-6) var(--s1) var(--sp-7); display: grid; gap: var(--sp-5); align-content: start; grid-template-columns: minmax(0, 1fr); }
-.stage > .paused { grid-column: 1 / -1; }
+.stage > .paused, .stage > .stale { grid-column: 1 / -1; }
+.stale[hidden] { display: none; }
 .stage:focus, .page:focus, .page h2:focus { outline: none; }  /* focus is moved there for screen readers */
 .page-head { display: flex; align-items: end; justify-content: space-between; gap: var(--sp-4); flex-wrap: wrap; }
 .page-head p { color: var(--dim); max-width: 68ch; margin-top: var(--sp-2); }
@@ -945,6 +948,7 @@ li[dir]:dir(rtl) { margin-right: 22px; } /* the number or dot of a right-to-left
 .card-head { display: flex; justify-content: space-between; align-items: start; gap: var(--sp-4); }
 h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere; }
 .card-head p { color: var(--dim); margin-top: 2px; }
+.card-head p, .case-part > p, .start-card p { overflow-wrap: anywhere; }
 .card-head .card-when { flex: none; margin-top: 2px; }
 .card.settled { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .card-head .notice { color: var(--go-ink); }
@@ -1008,8 +1012,8 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
 .signed-in { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--sp-3); }
 .signed-in b { overflow-wrap: anywhere; }
 .sn-block .chips { list-style: none; margin: 0; padding: 0; }
-.sn-block .chip { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
-.sn-block .chip button { flex: none; }
+.sn-block .chip, .sheet .chip { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.sn-block .chip button, .sheet .chip button { flex: none; }
 .choice-row { display: flex; gap: var(--sp-2); align-items: center; }
 .choice-row .input { flex: 1; min-width: 0; }
 .choice-row .btn { flex: none; }

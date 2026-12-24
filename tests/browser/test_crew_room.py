@@ -415,3 +415,145 @@ def test_chat_draws_headings_lists_and_safe_links(page):
 def test_an_agent_that_was_never_started_says_so(page):
     add_agent(page)
     expect(card(page)).to_contain_text("Not started yet")
+
+
+# --- small things that were wrong ------------------------------------------------------------
+
+LONG = "a" * 90
+
+
+def focused(page) -> str:
+    return page.evaluate("document.activeElement === document.body ? '' : document.activeElement.textContent || document.activeElement.id")
+
+
+def test_going_back_to_the_agents_shows_the_top_of_the_page(page):
+    page.evaluate("location.hash = 'cases'")
+    expect(page.get_by_role("link", name="Cases")).to_have_attribute("aria-current", "page")
+    page.evaluate("location.hash = 'agents'")
+    expect(page.get_by_role("heading", name="Your agents")).to_be_attached()
+    assert page.evaluate("[scrollY, document.activeElement.id]") == [0, "content"]
+
+
+@pytest.mark.parametrize("leave", ["sign out", "close"])
+def test_a_removal_is_not_lost_by_leaving_while_undo_is_shown(page, leave):
+    add_project(page)
+    button(page, f"Remove {PROJECT}").click()
+    expect(button(page, "Undo")).to_be_visible()
+    if leave == "sign out":
+        button(page, "Sign out").click()
+        expect(button(page, "Undo")).to_have_count(0)
+    else:
+        page.reload()
+    page.wait_for_timeout(300)
+    assert PROJECT not in [r["name"] for r in page.request.get(page.url.split("#")[0] + "api/board").json()["repos"]]
+
+
+def test_the_name_of_the_last_agent_is_not_filled_in_again(page):
+    page.route("**/api/agents", lambda route: route.abort())
+    page.expected.append("Failed to load resource")
+    button(page, "Add an agent").first.click()
+    page.keyboard.type("Scout")
+    page.keyboard.press("Enter")
+    field = page.locator("#recruit-name")
+    expect(field).to_have_value("Scout")  # it did not work, so the name is kept
+    page.unroute("**/api/agents")
+    field.press("Enter")
+    expect(card(page)).to_be_visible()
+    expect(field).to_have_count(0)
+    button(page, "Add an agent").first.click()
+    expect(field).to_have_value("")
+
+
+def test_the_keyboard_keeps_its_place_after_cancel_hide_and_remove(page):
+    button(page, "Add an agent").first.click()
+    button(page, "Cancel").click()
+    assert "Add an agent" in focused(page)
+    button(page, "Hide").click()
+    assert focused(page)
+    add_project(page)
+    button(page, f"Remove {PROJECT}").click()
+    assert "Add a project" in focused(page)
+
+
+def test_the_agents_screen_says_when_it_is_out_of_date(page):
+    poll_quickly(page)
+    add_agent(page)
+    page.expected.append("Failed to load resource")
+    page.route("**/api/board", lambda route: route.fulfill(status=500, json={"error": "Something broke on our side."}))
+    note = page.get_by_text("This may be out of date.", exact=False)
+    expect(note).to_be_visible()
+    expect(card(page)).to_be_visible()
+    assert fits(page)
+    page.unroute("**/api/board")
+    expect(note).to_have_count(0)
+
+
+def test_long_names_and_texts_fit_in_the_dialogs(page):
+    add_agent(page, "W" * 24)
+    page.locator(".agent-card").first.click()
+    page.locator(".sheet .btn.danger").click()
+    dialog = page.locator(".confirm-dialog")
+    expect(dialog).to_be_visible()
+    assert dialog.evaluate("el => [el, ...el.querySelectorAll('h2, p')].every((x) => x.scrollWidth <= x.clientWidth + 1)")
+    page.keyboard.press("Escape")
+    add_project(page)
+
+    def renamed(route):
+        board = route.fetch().json()
+        board["repos"][0]["name"] = LONG
+        route.fulfill(json=board)
+    page.route("**/api/board", renamed)
+    page.reload()
+    page.get_by_role("button", name=f"Change what the agent may do on {LONG}").click()
+    head = page.locator(".policy-dialog > header")
+    close = head.get_by_role("button", name="Close")
+    expect(close).to_be_in_viewport(ratio=1)
+    assert head.evaluate("el => el.scrollWidth <= el.clientWidth") and fits(page)
+
+
+def test_a_failing_refresh_leaves_what_is_typed_alone(page):
+    poll_quickly(page)
+    page.expected.append("Failed to load resource")
+    page.route("**/api/agents", lambda route: route.abort())
+    button(page, "Add an agent").first.click()
+    page.keyboard.type("Scout")
+    page.keyboard.press("Enter")
+    field = page.locator("#recruit-name")
+    expect(field).to_have_value("Scout")
+    field.fill("Ranger")
+    field.evaluate("el => { el.dataset.same = 'yes'; }")
+    page.route("**/api/board", lambda route: route.fulfill(status=500, json={"error": "Broke."}))
+    expect(page.locator(".stale")).to_be_visible()
+    assert page.locator("[data-same]").input_value() == "Ranger"  # nothing was drawn again
+    page.unroute("**/api/board")
+    expect(page.locator(".stale")).to_be_hidden()
+    page.evaluate("async () => (await import('/ui.js')).shell.render()")
+    expect(field).to_have_value("Ranger")
+
+
+def test_removing_a_project_does_not_move_the_page(page):
+    for name in ("orders-service", "web-storefront", "platform-infra"):
+        page.request.post(page.url.split("#")[0] + "api/repos", data={"name": name})
+    page.reload()
+    last = page.locator(".island").last
+    last.get_by_role("button", name="Remove", exact=False).scroll_into_view_if_needed()
+    page.evaluate("document.documentElement.style.minHeight = '5000px'")  # the page keeps its height
+    page.wait_for_timeout(100)
+    before = page.evaluate("scrollY")
+    last.get_by_role("button", name="Remove", exact=False).click()
+    expect(page.locator(".island")).to_have_count(2)
+    assert before > 0 and abs(page.evaluate("scrollY") - before) < 5
+
+
+def test_a_project_added_again_by_name_after_remove_stays(page):
+    page.clock.install()
+    add_project(page)
+    button(page, f"Remove {PROJECT}").click()
+    button(page, "Add a project").first.click()
+    form = page.locator(".import-foot")
+    form.get_by_role("textbox").first.fill(PROJECT)
+    form.get_by_role("textbox").first.press("Enter")
+    expect(page.get_by_role("article", name=f"Project {PROJECT}")).to_be_attached()
+    expect(button(page, "Undo")).to_have_count(0)
+    page.clock.run_for(9000)
+    assert [r["name"] for r in api(page, "GET", "/api/board")["repos"]] == [PROJECT]

@@ -2,7 +2,7 @@
 
 import { h } from "./dom.js";
 import * as rules from "./rules.js";
-import { api, banner, busyButton, drawerBack, focusOn, shell, toast } from "./ui.js";
+import { api, banner, busyButton, drawerBack, focusOn, keepFocus, shell, toast } from "./ui.js";
 
 const s = { repo: "", picked: "", busy: false, error: "" };
 
@@ -24,6 +24,7 @@ export function close() {
   s.repo = "";
   shell.render();
   focusOn(`[data-keep="policy-${CSS.escape(name)}"]`);
+  keepFocus("#content h2[tabindex]", "#content"); // the project may be gone
 }
 
 // The line on a project's card.

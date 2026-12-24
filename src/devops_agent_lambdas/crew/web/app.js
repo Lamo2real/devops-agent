@@ -11,8 +11,8 @@ import { agentSprite } from "./sprite.js";
 import { ACTS, actsLabel, plain } from "./copy.js";
 import * as rules from "./rules.js";
 import { renderMarkdownLite } from "./markdown.js";
-import { config, session, borrowSession, cognito, joinTabs, sendResetCode, resetPassword, tellSignedOut } from "./auth.js";
-import { api, copyRow, drawerBack, keepFocus, refreshTimes, report, shell, stateCard, toast, touchScreen } from "./ui.js";
+import { callApi, config, session, borrowSession, cognito, joinTabs, sendResetCode, resetPassword, tellSignedOut } from "./auth.js";
+import { api, copyRow, drawerBack, keepFocus, keepFocusHere, refreshTimes, report, shell, stateCard, toast, touchScreen } from "./ui.js";
 import * as cases from "./cases.js";
 import * as alarms from "./alarms.js";
 import * as setup from "./setup.js";
@@ -279,11 +279,12 @@ async function onMfa(form) {
 }
 
 function leaveRoom() {
+  finishRemovals();
   session.clear();
   composing = false;
   stopPolling();
   cancelDrag();
-  Object.assign(state, { board: null, selected: null, draft: null, drafts: {}, deploying: new Set(), recruiting: false, importOpen: false,
+  Object.assign(state, { board: null, selected: null, draft: null, drafts: {}, deploying: new Set(), recruiting: false, recruitName: "", stale: "", importOpen: false,
     chat: {}, confirm: null, removing: false, skillFilter: "", playbook: null });
   for (const part of [...Object.values(SCREENS), channels, policy]) part.reset();
 }
@@ -318,6 +319,7 @@ const state = {
   confirm: null,    // agent id waiting for "Remove" to be confirmed
   removing: false,  // that removal is on its way
   skillFilter: "",  // what is typed in "Find a playbook"
+  stale: "",        // why the last refresh of the board failed
   playbook: null,   // the team playbook being written or changed (see openPlaybook)
 };
 
@@ -404,7 +406,7 @@ window.addEventListener("hashchange", () => {
   scrollTo(0, 0);
   if (document.querySelector(".drawer")) return; // the question about an unsaved playbook has the focus
   const back = from && !arg && document.querySelector(`[data-keep="case-${CSS.escape(from)}"]`);
-  (back || document.querySelector("#content h2[tabindex]") || document.getElementById("content"))?.focus();
+  (back || document.querySelector("#content h2[tabindex]") || document.getElementById("content"))?.focus({ preventScroll: !back });
 });
 
 // The link at the top of the page moves the focus; it is not an address of a screen.
@@ -471,10 +473,23 @@ document.addEventListener("compositionend", () => {
   if (renderLater && !drag?.moved) { renderLater = false; renderRoom(); }
 });
 
+// An open list of choices would close under the pointer. Older browsers do not say that one is open.
+const CHOOSING = CSS.supports("selector(select:open)") ? "select:open" : null;
+const choosing = () => Boolean(CHOOSING && document.querySelector(CHOOSING));
+let waitingForChoice = 0;
+function renderAfterChoice() {
+  clearTimeout(waitingForChoice);
+  waitingForChoice = setTimeout(() => {
+    if (choosing()) renderAfterChoice();
+    else if (renderLater && !drag?.moved && !composing) { renderLater = false; renderRoom(); }
+  }, 150);
+}
+
 function renderRoom() {
   if (!state.board || !session.access) return;
   // A render mid-drag would replace the islands and their TAKEN stamps under the pointer.
   if (drag?.moved || composing) { renderLater = true; return; }
+  if (choosing()) { renderLater = true; renderAfterChoice(); return; }
   const typed = {};
   for (const el of $app.querySelectorAll("[data-keep]")) if (FREE_TEXT.includes(el.dataset.keep) && el.value) typed[el.dataset.keep] = el.value;
   const focused = document.activeElement;
@@ -498,6 +513,7 @@ function renderRoom() {
     renderHud(),
     screen ? h("main", { id: "content", tabindex: "-1", class: "page" }, setup.pauseBanner(), screen.render()) : h("main", { id: "content", tabindex: "-1", class: `stage ${state.selected ? "with-sheet" : ""}` },
       setup.pauseBanner(),
+      h("p", { class: "error-text stale", role: "status", hidden: !state.stale }, staleWords()),
       renderBarracks(),
       renderMap(),
       state.selected ? renderSheet() : null,
@@ -527,6 +543,14 @@ function renderRoom() {
       if (selection && "setSelectionRange" in again) { try { again.setSelectionRange(...selection); } catch { /* not a text field */ } }
     }
   }
+}
+
+const staleWords = () => (state.stale ? `This may be out of date. ${state.stale}` : "");
+// Written into the page as it is: whoever drags, types or reads is left alone.
+function setStale(why) {
+  state.stale = why;
+  const note = $app.querySelector(".stage > .stale");
+  if (note) { note.hidden = !why; note.textContent = staleWords(); }
 }
 
 function renderHud() {
@@ -580,10 +604,11 @@ function renderBarracks() {
     ? h("form", { class: "recruit-form agent-card", onsubmit: onRecruit },
         agentSprite({ size: 56, ghost: true }),
         h("label", { class: "sr", for: "recruit-name" }, "Agent name"),
-        h("input", { id: "recruit-name", class: "input", name: "name", placeholder: "Give your agent a name", maxlength: 24, required: true, autofocus: true, value: state.recruitName, "data-keep": "recruit" }),
+        h("input", { id: "recruit-name", class: "input", name: "name", placeholder: "Give your agent a name", maxlength: 24, required: true, autofocus: true, value: state.recruitName, "data-keep": "recruit",
+          oninput: (e) => { state.recruitName = e.target.value; } }),
         h("div", { class: "foot-row" },
           h("button", { class: "btn go small", type: "submit" }, "Add"),
-          h("button", { class: "btn ghost small", type: "button", onclick: () => { state.recruiting = false; renderRoom(); } }, "Cancel")))
+          h("button", { class: "btn ghost small", type: "button", onclick: () => { Object.assign(state, { recruiting: false, recruitName: "" }); renderRoom(); keepFocusHere(".recruit-slot", "#content"); } }, "Cancel")))
     : agents.length < 12 && h("button", { class: "recruit-slot", onclick: () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); } },
         agentSprite({ size: 56, ghost: true }), "Add an agent");
 
@@ -616,7 +641,7 @@ function renderWelcome() {
   return h("section", { class: "welcome", "aria-label": "Getting started" },
     h("div", { class: "welcome-head" },
       h("div", null, h("h3", null, "Let's get you started"), h("p", null, "It only takes three small steps.")),
-      h("button", { class: "btn ghost small", type: "button", onclick: () => { localStorage.setItem("crew.welcome", "hidden"); renderRoom(); } }, "Hide")),
+      h("button", { class: "btn ghost small", type: "button", onclick: () => { localStorage.setItem("crew.welcome", "hidden"); renderRoom(); keepFocusHere("#content"); } }, "Hide")),
     h("ol", { class: "steps" }, steps.map(([done, title, text, act, label], i) =>
       h("li", { class: `step ${done ? "done" : ""} ${i === current ? "now" : ""}`, "aria-current": i === current ? "step" : null },
         h("span", { class: "step-dot", "aria-hidden": "true" }, done ? svg(ICON.check) : String(i + 1)),
@@ -1321,6 +1346,7 @@ async function onRecruit(event) {
   fx.sound("recruit");
   try {
     const agent = await api("POST", "/api/agents", { name });
+    state.recruitName = "";
     const i = state.board.agents.findIndex((a) => a.id === temp.id);
     if (i >= 0) state.board.agents[i] = agent; else state.board.agents.push(agent);
     select(agent.id, "loadout");
@@ -1440,29 +1466,45 @@ async function dismiss(agentId) {
     state.confirm = null;
     report(e);
     renderRoom();
+    keepFocusHere(".sheet .btn.danger", "#content");
   }
 }
 
 // Removing is instant and can be undone for a few seconds; only then is it made final.
-const hiddenRepos = new Map(); // name -> timer of the removal still waiting
+const hiddenRepos = new Map(); // name -> the removal still waiting: its timer and its message with "Undo"
 function removeRepo(name) {
   const timer = setTimeout(async () => {
     try {
       await api("DELETE", `/api/repos/${encodeURIComponent(name)}`);
-      state.board.repos = state.board.repos.filter((r) => r.name !== name);
+      if (state.board) state.board.repos = state.board.repos.filter((r) => r.name !== name);
       const row = importState.repos?.find((r) => r.name === name);
       if (row) row.imported = false;
-    } catch (e) { report(e); }
+    } catch (e) { if (state.board) report(e); }
     hiddenRepos.delete(name);
     renderRoom();
-  }, 6000);
-  hiddenRepos.set(name, timer);
+  }, 7000); // after the message has gone, so an Undo in its last moment still counts
+  const removal = { timer };
+  hiddenRepos.set(name, removal);
   renderRoom();
-  toast(`${name} removed.`, "", { label: "Undo", run: () => keepRepo(name) }, 6000);
+  keepFocusHere(".drawer button", '.map-head [data-opens="import"]', "#content");
+  removal.message = toast(`${name} removed.`, "", { label: "Undo", run: () => keepRepo(name) }, 6000);
 }
 
+// Whoever leaves while "Undo" is still shown has removed it all the same.
+function finishRemovals() {
+  for (const [name, { timer, message }] of hiddenRepos) {
+    clearTimeout(timer);
+    message?.remove();
+    callApi("DELETE", `/api/repos/${encodeURIComponent(name)}`, undefined, { keepalive: true }).catch(() => {});
+    if (state.board) state.board.repos = state.board.repos.filter((r) => r.name !== name);
+  }
+  hiddenRepos.clear();
+}
+window.addEventListener("pagehide", finishRemovals);
+
 function keepRepo(name) {
-  clearTimeout(hiddenRepos.get(name));
+  clearTimeout(hiddenRepos.get(name)?.timer);
+  hiddenRepos.get(name)?.message?.remove();
   hiddenRepos.delete(name);
   renderRoom();
 }
@@ -1710,6 +1752,12 @@ async function importRepo(body, button, settle = () => {}) {
   button.classList.add("loading");
   button.setAttribute("aria-disabled", "true");
   button.textContent = "Adding…";
+  const removed = [...hiddenRepos.keys()].find((name) => name.toLowerCase() === body.name.toLowerCase());
+  if (removed) { // added again while its removal waits: it stays
+    clearTimeout(hiddenRepos.get(removed).timer);
+    hiddenRepos.get(removed).message?.remove();
+    hiddenRepos.delete(removed);
+  }
   try {
     const repo = await api("POST", "/api/repos", body);
     const known = state.board.repos.findIndex((r) => r.name === repo.name);
@@ -1910,10 +1958,13 @@ async function refreshBoard({ tell = true } = {}) {
     state.board = board;
     if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
     const moved = syncDrafts(tell);
+    setStale("");
     // Nothing new to show: leave the page, and what is selected or open in it, alone.
     if (!drag && (moved || (!typing && JSON.stringify(board) !== shownBoard))) renderRoom();
     if (state.selected && state.tab === "talk") loadChat(state.selected); // someone else may be chatting too
-  } catch { /* the next tick tries again */ }
+  } catch (e) { // the next tick tries again
+    if (!e.signedOut && state.board) setStale(e.message);
+  }
 }
 
 // A slow answer is waited for, not asked again.
