@@ -218,10 +218,11 @@ repositories without a token, write entries as `name:id`
 | `DevOpsAgentRole-AgentSpace-<prefix>` | `aidevops.amazonaws.com`, only this account's Agent Spaces | `AIDevOpsAgentAccessPolicy` (read only) + create the Resource Explorer service-linked role | main |
 | `DevOpsAgentRole-WebappAdmin-<prefix>` | `aidevops.amazonaws.com` (AssumeRole, TagSession) | `AIDevOpsOperatorAppAccessPolicy` | main |
 | `DevOpsAgentRole-SecondaryAccount-<suffix>` | Exactly this Agent Space ARN | `AIDevOpsAgentAccessPolicy` | module, per extra account |
+| `DevOpsAgentRole-CrewAccount-<prefix>` | `aidevops.amazonaws.com`, only Agent Spaces of the main account | `AIDevOpsAgentAccessPolicy` + create the Resource Explorer service-linked role; explicit deny on secrets and stored data | the CloudFormation stack `<prefix>-crew-account` in each account connected in the crew room |
 | `<prefix>-fn-alarm-trigger` | Lambda | Create, list and read investigations in the main Agent Space; with the crew room on, the crew table and calling the desk; its dead-letter queue | main |
 | `<prefix>-fn-desk` | Lambda | Create and list investigations in the main Agent Space and in those tagged `devops-agent-crew=<prefix>`; read alarms and tags; the crew table; publish to the alert e-mail and Slack topics; read the Teams links and, unless `SERVICENOW_MODE=off`, the ServiceNow sign-in in Secrets Manager | main, `CREW_ENABLED` |
 | `<prefix>-fn-usage-guard` | Lambda | `aidevops:GetAccountUsage`, `cloudwatch:PutMetricData` in its namespace | main |
-| `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; its DynamoDB table; read alarms and tags; Slack topics and channel configurations; the secrets it makes itself (`<prefix>-crew-*`); call the desk; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
+| `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; its DynamoDB table; read alarms and tags; Slack topics and channel configurations; the secrets it makes itself (`<prefix>-crew-*`); call the desk; hand alarms of connected accounts to the alarm trigger and the fixer; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
 | `<prefix>-fn-slack` | Amazon Q Developer in chat | None: it only posts notifications | main, `SLACK_TEAM_ID` |
 | `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic; with the crew room on, read the tags of alarms and of what they watch, the crew table and calling the desk | main, `DISK_REMEDIATION_ENABLED` |
 | `<prefix>-fn-fixer` | Lambda | Read findings of and chat with crew agents, read findings in the main Agent Space; the crew table; call the desk; describe alarms; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
@@ -307,7 +308,9 @@ subjects:
 with that account's credentials, passing the main stack's output `agent_space_arn`. It
 creates a read-only role that trusts only this Agent Space. Add its output `role_arn` to
 `SOURCE_ACCOUNT_ROLE_ARNS` in `project.env` and deploy; the Agent Space is then associated
-with that account.
+with that account. This is for the main agent. The agents of the crew room, and the alarms of
+other accounts, are connected in the app without Terraform
+([More AWS accounts](docs/ONBOARDING.md#more-aws-accounts)).
 
 ## Releases and the customer starter
 
@@ -422,7 +425,8 @@ address. Its design is described in [docs/design](docs/design/README.md).
 
 ### Whose alarm is it?
 
-With the crew room on, every CloudWatch alarm of this account and Region that goes off is
+With the crew room on, every CloudWatch alarm of this account and Region (and of the accounts connected
+in the crew room, over the public `POST /hooks/alarms`) that goes off is
 checked, whatever its name. The first of these that gives an answer decides:
 
 1. What a person chose on the **Alarms** page.
@@ -555,8 +559,9 @@ docs/                      START-HERE.md, ONBOARDING.md; design/ (the crew room'
 
 ## Limits and open points
 
-- One AWS account and one Region. `SOURCE_ACCOUNT_ROLE_ARNS` lets the main agent read other
-  accounts, but alarms from there are not picked up.
+- One Region. Alarms of other AWS accounts are picked up when those accounts are connected in the
+  crew room; `SOURCE_ACCOUNT_ROLE_ARNS` alone only lets the main agent read them. Tags are not looked up in other
+  accounts, and the full-disk fix works in the main account only.
 - ServiceNow and Microsoft Teams are in Preview.
 - The daily limit counts investigations, not minutes or money. Set an AWS Budgets alert too.
 - GitHub App registration (`GITHUB_MODE=app`) is a one-time browser step per AWS account;

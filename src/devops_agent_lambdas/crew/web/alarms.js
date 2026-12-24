@@ -80,7 +80,7 @@ export function render() {
   return [
     h("header", { class: "page-head" }, h("div", null,
       h("h2", { tabindex: "-1" }, "Alarms"),
-      h("p", null, "An alarm goes to the agent of the project it belongs to. We read the alarms in this AWS account and Region only.")),
+      h("p", null, "An alarm goes to the agent of the project it belongs to. We read the alarms in your main AWS account and Region. Other accounts you connect send us theirs when they go off.")),
       h("div", { class: "page-actions" }, busyButton({ busy: running, label: "Check my alarms", busyLabel: "Checking…", "data-keep": "check-alarms", onclick: check }))),
     show(alarms, open, draw),
   ];
@@ -125,7 +125,9 @@ function nothingToPlace(check) {
 const undoButton = (a) => busyButton({ busy: Boolean(s.busy[a.arn]), label: "Undo", busyLabel: "Undoing…", kind: "ghost small", "aria-label": `Undo for ${a.name}`,
   "data-keep": `undo-${a.arn}`, onclick: () => decide(a, { undo: true }) });
 
-const line = (a, text, undo) => h("li", null, h("div", null, h("strong", null, a.name), h("span", { class: "hint" }, text)), undo ? undoButton(a) : null);
+const from = (a) => (a.account ? ` (in ${a.account.name})` : ""); // an alarm of another AWS account
+
+const line = (a, text, undo) => h("li", null, h("div", null, h("strong", null, a.name, from(a)), h("span", { class: "hint" }, text)), undo ? undoButton(a) : null);
 
 function decidedNow({ alarm, repo }) {
   const paused = shell.state.board.paused?.on;
@@ -146,7 +148,7 @@ function needCard(a) {
   const busy = Boolean(s.busy[a.arn]);
   const save = () => (picked ? decide(a, { repo: picked }) : focusOn(keep(`pick-${a.arn}`)));
   return h("li", { class: "card frame" },
-    h("div", { class: "card-head" }, h("div", null, h("h4", null, a.name), h("p", null, a.why)),
+    h("div", { class: "card-head" }, h("div", null, h("h4", null, a.name, from(a)), h("p", null, a.why)),
       a.lastFiredAt ? h("p", { class: "hint card-when" }, a.firedCount > 1 ? `Went off ${a.firedCount} times, last ` : "Went off ", when(a.lastFiredAt)) : h("p", { class: "hint card-when" }, "Has not gone off yet")),
     repos.length
       ? h("div", { class: "place" },

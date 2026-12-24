@@ -91,10 +91,10 @@ def console_url(region: str, alarm_name: str) -> str:
     return f"https://{region}.console.aws.amazon.com/cloudwatch/home?region={region}#alarmsV2:alarm/{quoted}"
 
 
-STATE_CHANGE = "CloudWatch Alarm State Change"
+STATE_CHANGE = alarms.STATE_CHANGE
 # An alarm over many series (GROUP BY, or a log alarm split by a field) changes its own state only for
 # the first one that fails. Each later one sends just this event, and only this event names the series.
-CONTRIBUTOR_CHANGE = "CloudWatch Alarm Contributor State Change"
+CONTRIBUTOR_CHANGE = alarms.CONTRIBUTOR_CHANGE
 
 
 def parse_alarm_event(event: dict[str, Any]) -> dict[str, Any] | None:

@@ -28,10 +28,11 @@ Have these ready before the first call.
 
 **Accounts and choices**
 
-- [ ] One AWS account and one Region. The Region has
+- [ ] One main AWS account and one Region. The Region has
       [AWS Ops Agent](https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent-supported-regions.html)
       (in Europe: `eu-north-1`, `eu-central-1`, `eu-west-1`, `eu-west-2`, `eu-west-3`), and the
-      alarms are in it. Alarms of other accounts and Regions are not picked up
+      alarms are in it. Alarms of other Regions are not picked up. Other accounts can be
+      connected later ([More AWS accounts](#more-aws-accounts))
 - [ ] A GitHub organization on the Team or Enterprise plan
 - [ ] At least one e-mail address for alerts, best a shared mailbox that somebody reads
 - [ ] A Slack or Teams channel for messages about alarms
@@ -161,7 +162,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `CREW_ENABLED` | `false` | Off: only alarms with a name from `ALARM_NAME_PREFIXES` start an investigation, in the main Agent Space, and there are no cases. On: every alarm that goes off in this account and Region becomes a case |
+| `CREW_ENABLED` | `false` | Off: only alarms with a name from `ALARM_NAME_PREFIXES` start an investigation, in the main Agent Space, and there are no cases. On: every alarm that goes off in this account and Region becomes a case, and so do those of the [accounts you connect](#more-aws-accounts) |
 | `ALERT_EMAILS` | empty | Gets everything a person has to act on, and trouble in the setup itself. With no working channel it is the only way to reach people. Each address has to confirm a subscription e-mail |
 | `SLACK_TEAM_ID` | empty | The Slack workspace. Empty: no Slack. Teams needs no setting |
 | `MAX_INVESTIGATIONS_PER_DAY` | `20` | 1 to 500. See [Limits](#limits) |
@@ -233,6 +234,7 @@ from the vendor is the release, from GitHub.
 | **Microsoft Teams** | The same | With a Teams link |
 | **E-mail**, through Amazon SNS | The same | When a person has to act, and when no channel is set |
 | **ServiceNow** | The same as a work note on the ticket | Only with `SERVICENOW_MODE=notes` |
+| **Your main account**, from each account you connect | The CloudWatch event of an alarm that changes: its name, state, reason and what it watches. It goes over HTTPS to the address of the crew room, with a key of that account | With more AWS accounts |
 | **GitHub** | A pull request with the changed setting and why. For a ticket only the change, the ticket number and its link: no text from the ticket and nothing the agent wrote about it | With code fixes on |
 
 Slack, Microsoft, ServiceNow and GitHub keep what they get by their own rules.
@@ -244,6 +246,8 @@ Slack, Microsoft, ServiceNow and GitHub keep what they get by their own rules.
 | Chat lines of the crew room | 30 days |
 | Logs of the Lambda functions | 90 days |
 | Projects, channels, what the agent may do, whose alarm it is | Until someone removes them, or the crew room is turned off |
+| Connected AWS accounts: number, name, project, and the SHA-256 of the key (never the key) | Until someone removes them |
+| Events a connected account could not send | 14 days, in a queue in that account |
 | Teams links, ServiceNow sign-in, webhook secrets | In AWS Secrets Manager, until someone removes them in the crew room or runs `make destroy` |
 | Investigations and their findings | In the Agent Space, by AWS's rules, at most until that agent is removed |
 | Snapshots of disks that were made bigger | Until someone deletes them |
@@ -401,6 +405,45 @@ names an alarm of the last 24 hours (its full name or ARN) is handled together w
 alarm. A closed ticket ends its case, and one that is opened again goes to a person.
 
 While the agent is [paused](START-HERE.md#pause-the-agent), notes wait and are written after it.
+
+## More AWS accounts
+
+The steps are in [START-HERE.md, Part 12.2](START-HERE.md#122-more-aws-accounts). This is what they do.
+
+**In the other account**, an admin runs one text in CloudShell. It checks that it is in the right account
+and deploys the CloudFormation stack `<prefix>-crew-account`:
+
+| Resource | What it may do |
+| --- | --- |
+| Role `DevOpsAgentRole-CrewAccount-<prefix>` | Read with the AWS policy `AIDevOpsAgentAccessPolicy`, and never secrets or stored data such as S3 objects and table rows (explicit deny). Only AWS Ops Agent can use it, and only for Agent Spaces of the main account in the same Region |
+| EventBridge rules `<prefix>-crew-alarms` and `<prefix>-crew-check` | Send changes of CloudWatch alarms, and the test signal of the text, to the crew room. An event is tried again for an hour, then kept in a queue for 14 days |
+| EventBridge connection and API destination | Hold the key and the address of the crew room |
+| A role for the two rules | Call that one address, nothing else |
+
+**In the main account**, the AWS administrator runs a second text. For each ticked agent it adds the role above
+to that agent's Agent Space (`aws devops-agent associate-service`). The crew room cannot do this itself, and
+that is on purpose: AWS asks for the right to pass *any* role of the main account for this call, and the
+crew room should not have that right. So every new link of an agent and an account needs the paste
+once more. The text never touches the main Agent Space, and links that exist are skipped.
+
+**The address** `POST /hooks/alarms` of the crew room is public, like `/hooks/github`. It takes an event only
+with the key of the account the event is from, only for our Region, and only for an alarm of that
+account. Everything else gets an empty 401 and leaves one line in the log without any values. Each
+account has its own key. The crew room shows it once, inside the text, and stores only its hash.
+After **New key** the old key stops within a minute of the first use of the new one.
+
+**What an alarm from there becomes:** a case with the same daily limit, pause and messages. Whose alarm it is, in
+this order: what a person chose for that alarm, the tags of the alarm when AWS puts them in the event, the
+project of the account, else a person is asked. Tags are never looked up in the other account. The main agent, the full-disk fix and **Check my alarms** stay in the main account.
+A code fix for such an alarm always waits for a person, also with `CODE_FIX_AUTO_MERGE=true`: people outside
+your main account can decide what is in the text of the alarm. The same holds for an agent that uses other tools.
+
+**To remove an account**, press **Remove** in the crew room. It first takes the link from every agent, then drops the
+key, then shows a text that deletes the stack in that account. `make destroy` lists the accounts that
+are still connected, and does not delete anything in them.
+
+`SOURCE_ACCOUNT_ROLE_ARNS` is something else: it lets the **main** agent read another account through
+a role you make with Terraform. Both can be used for the same account.
 
 ## GitHub Actions failures
 
@@ -601,7 +644,7 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | Alarms on Auto Scaling groups | Reading the project tag of an Auto Scaling group. Until the bootstrap is run, such an alarm finds no project unless the alarm itself has the tag; the message says so | v1.2.0 |
 
 Cases, channels in Slack and Teams, ServiceNow, the daily limit and the pause need nothing new
-from the bootstrap. Upgrading to v1.2.0 needs it once, for the rows marked v1.2.0.
+from the bootstrap. More AWS accounts need nothing new either. Upgrading to v1.2.0 needs it once, for the rows marked v1.2.0.
 
 A customer on a release can only turn on what that release has. Customers upgrading from
 v1.0.0 to v1.1.0 run the bootstrap again before merging the upgrade (it is labelled

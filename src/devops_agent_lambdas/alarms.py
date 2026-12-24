@@ -31,6 +31,8 @@ LOG = logging.getLogger(__name__)
 TYPES = ["CompositeAlarm", "MetricAlarm", "LogAlarm"]
 LISTS = ("MetricAlarms", "CompositeAlarms", "LogAlarms")
 OK, ALARM, INSUFFICIENT_DATA, MISSING, UNKNOWN = "OK", "ALARM", "INSUFFICIENT_DATA", "MISSING", "UNKNOWN"
+# The two kinds of event about an alarm: of the whole alarm, and of one of the things it watches.
+STATE_CHANGE, CONTRIBUTOR_CHANGE = "CloudWatch Alarm State Change", "CloudWatch Alarm Contributor State Change"
 AFTER_MUTE = 3 * 60      # seconds after a mute window before we look
 SUPPRESSED = 5 * 60      # seconds before we look at an alarm another alarm suppresses
 

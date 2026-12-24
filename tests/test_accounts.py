@@ -290,6 +290,11 @@ def test_our_own_names_mean_nothing_in_another_account(connected, monkeypatch, n
     assert out["status"] == ("main" if name.startswith("symptom") else "ignored")
 
 
+def test_a_tag_in_the_event_is_used(connected):
+    tagged = fired(alarmTags={projects.PROJECT_TAG: APP})
+    assert projects.decide_alarm(alarm_trigger.parse_alarm_event(tagged)).repo == APP
+
+
 def alarm(**more):
     return {**alarm_trigger.parse_alarm_event(fired()), **more}
 
@@ -554,6 +559,24 @@ def test_an_agent_that_cannot_be_unlinked_keeps_the_account_in_the_list(connecte
     assert call("DELETE", f"/api/accounts/{OTHER}")[0] == 404
 
 
+def test_a_removal_waits_a_moment_for_an_agent_that_is_being_looked_at(connected, monkeypatch):
+    d, agent, _ = connected  # noqa: F811
+    link(d, agent)
+    look()
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        d["store"].release("AGENT", agent["id"], "applying")
+    monkeypatch.setattr(account_routes.time, "sleep", sleep)
+    assert d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), 60_000)
+    assert call("DELETE", f"/api/accounts/{OTHER}")[0] == 200 and slept
+    connect(agents=[agent["id"]])
+    monkeypatch.setattr(account_routes, "BUSY_WAIT", 0)
+    assert d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), 60_000)
+    assert call("DELETE", f"/api/accounts/{OTHER}")[0] == 502
+
+
 # --- the step in Setup -----------------------------------------------------------------------
 
 def test_the_step_is_done_when_a_signal_arrived_and_an_agent_is_linked(d):  # noqa: F811
@@ -732,3 +755,14 @@ def test_the_template_gives_no_more_than_it_should():
         target, = parts[rule]["Properties"]["Targets"]
         assert target["RetryPolicy"]["MaximumEventAgeInSeconds"] == 3600 and target["DeadLetterConfig"]
     assert parts["Missed"]["Properties"]["MessageRetentionPeriod"] == 14 * 86400
+
+
+def test_the_guide_has_every_button_and_the_words_of_the_page():
+    page = (ROOT / "src/devops_agent_lambdas/crew/web/accounts.js").read_text()
+    guide = (ROOT / "docs/START-HERE.md").read_text().split("### 12.2 More AWS accounts")[1].split("## Part 13")[0]
+    for name in ("Connect an account", "Add another", "Next", "Copy", "Ask me each time", "Look again", "Copy the text for them", "Show the text again",
+                 "Check", "Change", "New key", "Remove", "Remove the account", "Try again", "Done", "Finish later", "Alarms reach us"):
+        assert f'"{name}"' in page, name
+        assert name == "Try again" or f"**{name}**" in " ".join(guide.split()), name
+    assert "One more paste, in your main account." in page and "One more paste, in your main account." in guide
+    assert not re.search(r"[0-9]{12}", guide)

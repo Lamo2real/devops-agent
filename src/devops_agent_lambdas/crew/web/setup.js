@@ -2,6 +2,7 @@
 
 import { h, svg, ICON } from "./dom.js";
 import { session } from "./auth.js";
+import * as accounts from "./accounts.js";
 import * as channels from "./channels.js";
 import * as servicenow from "./servicenow.js";
 import { api, box, busyButton, clear, drawerBack, focusOn, go, load, report, shell, show, toast, when } from "./ui.js";
@@ -11,19 +12,24 @@ const s = { sub: "", asking: false, busy: false };
 
 const get = () => api("GET", "/api/setup");
 
+const SUBS = { servicenow, accounts }; // screens of their own under Setup
+
 export function open(sub) {
-  s.sub = sub === "servicenow" ? sub : "";
-  if (s.sub) servicenow.open();
+  if (s.sub !== sub) SUBS[s.sub]?.leave?.();
+  s.sub = SUBS[sub] ? sub : "";
+  if (s.sub) SUBS[s.sub].open();
   else load(steps, get, { quiet: Boolean(steps.data) });
 }
-export const refresh = () => (s.sub ? servicenow.refresh() : load(steps, get, { quiet: true }));
-export const title = () => (s.sub ? "ServiceNow" : "Setup");
-export function reset() { Object.assign(s, { sub: "", asking: false, busy: false }); clear(steps); servicenow.reset(); }
+export const refresh = () => (s.sub ? SUBS[s.sub].refresh() : load(steps, get, { quiet: true }));
+export const title = () => (s.sub === "servicenow" ? "ServiceNow" : SUBS[s.sub]?.title() || "Setup");
+export const leave = () => SUBS[s.sub]?.leave?.();
+export function reset() { Object.assign(s, { sub: "", asking: false, busy: false }); clear(steps); servicenow.reset(); accounts.reset(); }
 
 // Where a line is put right. Lines without a place here are for the admin, and their text says so.
 // `again`: worth opening when it is done, too.
 const PLACES = [
   { is: /servicenow/, label: "Open ServiceNow", open: () => go("setup/servicenow"), again: true },
+  { is: /^accounts$/, label: "Open accounts", off: "Set up", open: () => go("setup/accounts"), again: true },
   { is: /alarms/, label: "Open Alarms", open: () => go("alarms") },
   { is: /agent|project/, label: "Open Agents", open: () => go("agents") },
   { is: /e-?mail/, label: "Send a test", open: (step) => channels.open("", `step-${step.id}`, '[data-keep="test-email"]') },
@@ -31,8 +37,8 @@ const PLACES = [
 ];
 const ADMIN_ONLY = { "alert-email": "todo" }; // the address is set in project.env, not here
 function placeOf(step) {
-  if (step.state === "off" || ADMIN_ONLY[step.id] === step.state) return null;
   const place = PLACES.find((p) => p.is.test(step.id));
+  if (step.state === "off" && !place?.off || ADMIN_ONLY[step.id] === step.state) return null;
   return step.state === "ok" && !place?.again ? null : place;
 }
 
@@ -40,12 +46,12 @@ const MARK = { ok: ["Done", null], todo: ["To do", null], warn: ["Needs a look",
 
 function renderStep(step, i, current) {
   const [word, sign] = MARK[step.state] || MARK.todo;
-  const place = placeOf(step);
-  return h("li", { class: `step setup-step ${step.state} ${i === current ? "now" : ""}`, "aria-current": i === current ? "step" : null },
+  const place = placeOf(step), label = step.state === "off" ? place?.off : place?.label;
+  return h("li", { id: `setup-${step.id}`, "data-place": `setup.${step.id}`, class: `step setup-step ${step.state} ${i === current ? "now" : ""}`, "aria-current": i === current ? "step" : null },
     h("span", { class: "step-dot", "aria-hidden": "true" }, step.state === "ok" ? svg(ICON.check) : sign || String(i + 1)),
     h("div", null, h("strong", null, step.title, h("span", { class: "sr" }, ` (${word})`)), step.help ? h("p", null, step.help) : null),
     place ? h("button", { class: `btn small ${i === current ? "go" : "ghost"}`, type: "button", onclick: () => place.open(step),
-      "data-keep": `step-${step.id}`, "aria-label": `${place.label}: ${step.title}` }, step.state === "ok" ? "Change" : place.label) : null);
+      "data-keep": `step-${step.id}`, "aria-label": `${label}: ${step.title}` }, step.state === "ok" ? "Change" : label) : null);
 }
 
 function draw({ steps: all }) {
@@ -58,7 +64,7 @@ function draw({ steps: all }) {
 }
 
 export function render() {
-  if (s.sub) return servicenow.render();
+  if (s.sub) return SUBS[s.sub].render();
   return [
     h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, "Setup"),
       h("p", null, "What has to be in place so that a person hears about every alarm and ticket."))),

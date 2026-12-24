@@ -20,12 +20,12 @@ import logging
 import os
 import re
 import secrets
+import time
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import accounts, alarms, cases
-from ..alarm_trigger import CONTRIBUTOR_CHANGE, STATE_CHANGE
 from ..table import db
 from . import account_texts, app, desk_routes
 
@@ -38,6 +38,7 @@ KEY = re.compile(account_texts.SHAPES["key"], re.ASCII)
 CHECK = "crew-room.check"
 ROW_TTL = 60                         # seconds an account's row is kept: anyone can call the address
 LOOK_WAITING, LOOK_LINKED = 4_000, 60_000  # milliseconds between two looks at the links of one agent
+BUSY_WAIT = 6                        # seconds a removal waits for agents somebody else is changing
 NO_LOOK = "We could not look just now. Try again."
 _ROWS: dict[str, tuple[int, dict[str, Any] | None]] = {}
 _LOOKED: dict[str, int] = {}
@@ -263,13 +264,16 @@ def remove(req: Any, account: str) -> dict[str, Any]:
     if row["state"] != accounts.REMOVING:
         db().transact([{"update": ("ACCOUNT", account), "set": {"state": accounts.REMOVING}, "if": [("pk", "exists")]}])
     _ROWS.pop(account, None)
-    left = []
+    left, until = [], time.monotonic() + BUSY_WAIT
     for agent in _agents(d):
         _tick(req.user, agent["id"], account, False)
         # Also one that only waited, or was not chosen any more: the admin may have linked it since we looked.
         if not ("accounts" in agent or accounts.links(agent)) or not _started(agent):
             continue
-        if not d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), app.APPLY_STALE_MS):
+        # A page that looks at the links holds the agent for a moment.
+        while not (held := d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), app.APPLY_STALE_MS)) and time.monotonic() < until:
+            time.sleep(0.2)
+        if not held:
             left.append(agent["name"])
             continue
         try:
@@ -384,8 +388,8 @@ def alarm_hook(event: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
     detail = found.get("detail") if isinstance(found.get("detail"), dict) else {}
     state = detail["state"].get("value") if isinstance(detail.get("state"), dict) else ""
     kind = found.get("detail-type")
-    to = {(STATE_CHANGE, "ALARM"): "TRIGGER_FUNCTION_NAME", (CONTRIBUTOR_CHANGE, "ALARM"): "TRIGGER_FUNCTION_NAME",
-          (STATE_CHANGE, "OK"): "FIXER_FUNCTION_NAME"}.get((str(kind), str(state)))
+    to = {(alarms.STATE_CHANGE, "ALARM"): "TRIGGER_FUNCTION_NAME", (alarms.CONTRIBUTOR_CHANGE, "ALARM"): "TRIGGER_FUNCTION_NAME",
+          (alarms.STATE_CHANGE, "OK"): "FIXER_FUNCTION_NAME"}.get((str(kind), str(state)))
     if to:
         try:
             d["hand_on"](to, {**{k: v for k, v in found.items() if k != "crewAccount"}, "crewAccount": found["account"]})

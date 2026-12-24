@@ -1005,6 +1005,32 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
 .island .owner-line + .owner-line { margin-top: var(--sp-1); }
 .island .owner-line .btn { min-width: 76px; }
 
+/* more AWS accounts */
+.acc-page, .acc-list, .acc-links, .acc-form { display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); }
+.acc-list, .acc-links, .acc-how { list-style: none; margin: 0; padding: 0; }
+.acc-links { gap: var(--sp-2); }
+.acc-guide, .acc-row, .acc-first { padding: var(--sp-5); display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); }
+.acc-guide { max-width: 760px; }
+.acc-guide h3:focus { outline: none; }
+.acc-first { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+.acc-first p { margin-top: var(--sp-1); }
+.acc-row.warn { border-color: var(--warn); }
+.acc-row > header { display: flex; justify-content: space-between; align-items: start; gap: var(--sp-3); flex-wrap: wrap; }
+.acc-row h3, .acc-links p { overflow-wrap: anywhere; }
+.acc-form { max-width: 560px; }
+.acc-agents { border: 0; margin: 0; padding: 0; min-width: 0; }
+.acc-agents legend { font-weight: 600; padding: 0; margin-bottom: var(--sp-2); }
+.acc-tiles { display: grid; gap: var(--sp-2); grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.acc-tile { display: flex; align-items: center; gap: var(--sp-3); min-height: 56px; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--stone); border-radius: var(--r-md); }
+.acc-tile.on { background: var(--agent-wash); border-color: var(--agent); }
+.acc-tile input { accent-color: var(--agent); width: 18px; height: 18px; margin: 0; flex: none; }
+.acc-tile > span { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.acc-how { display: grid; gap: var(--sp-4); grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.acc-how li { display: grid; gap: var(--sp-2); align-content: start; font-size: var(--t-sm); }
+.acc-text { margin: 0; max-height: 140px; overflow: auto; white-space: pre; }
+.acc-live { display: grid; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); background: var(--night-3); border-radius: var(--r-md); }
+.checks .waits .step-dot { background: var(--stone); color: var(--ink); }
+
 /* ServiceNow */
 .sn-block { padding: var(--sp-5); display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); }
 .sn-form { display: grid; gap: var(--sp-4); max-width: 520px; }
@@ -1062,7 +1088,9 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
   .case-head { gap: var(--sp-3); padding: var(--sp-4); align-items: start; }
   .case-head .agent-sprite { width: 48px; height: auto; }
   .case-body { grid-template-columns: minmax(0, 1fr); }
-  .case-main, .case-side, .sn-block { padding: var(--sp-4); }
+  .case-main, .case-side, .sn-block, .acc-guide, .acc-row, .acc-first { padding: var(--sp-4); }
+  .acc-how { grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+  .acc-how li { grid-template-columns: 60px minmax(0, 1fr); align-items: center; }
   .story li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .card { padding: var(--sp-4); }
   .card-head { display: grid; gap: var(--sp-1); }

@@ -896,13 +896,14 @@ Should the agent never look at an alarm? Press **Not ours**, or give the alarm t
   Put the tag on the alarm itself, or choose the project here.
 - *Your team gave it to …, which is not in the crew room any more*: the project was removed.
   Choose another project, or add that one again.
-- **An alarm is not in the list:** only alarms in this AWS account and this region are read.
+- **An alarm is not in the list:** the check reads the alarms in your main AWS account and this
+  region only. An alarm of another account you connected (Part 12.2) comes in when it goes off.
 
 **What happens to an alarm without a project?** It is not lost. Your team gets a message
 that says so, at most once a day for the same alarm. After ten such alarms in a day, one
 message says that there are more, and the crew room shows them all. When the alarm's name
 starts with `symptom-`, the main agent looks into it anyway. The main agent works for the
-whole setup, not for one project.
+whole setup, not for one project. It never looks into an alarm of another account.
 
 ### 11.4 Decide what the agent may do (2 minutes for each project)
 
@@ -969,6 +970,7 @@ Each extra is optional. Do them in any order, at any time later.
 | Extra | What it does | How |
 | --- | --- | --- |
 | **ServiceNow tickets** (Preview) | The agent looks into new tickets of the groups you choose | Part 12.1, below |
+| **More AWS accounts** | Alarms of your other AWS accounts become cases too, and the agents you choose can look there | Part 12.2, below |
 | **Failed GitHub Actions runs** | A failed build or deploy goes to the project's agent, which finds out why | [GitHub Actions failures](ONBOARDING.md#github-actions-failures) |
 | **Code fixes** | The agent opens a pull request that fixes the cause, like a bigger disk, for a person to merge | [Code fixes](ONBOARDING.md#code-fixes) |
 | **Full-disk fix** | A full disk is made bigger on its own, after a snapshot | Set `DISK_REMEDIATION_ENABLED=true` and `FIRST_CONTACT_EMAILS` (see the lines in `project.env`). Tag each volume that may grow `devops-agent-disk-auto-grow=true`. The name of the disk's alarm must start with one of your `ALARM_NAME_PREFIXES` |
@@ -1116,6 +1118,63 @@ it off for good, press **Disconnect** first, then set `SERVICENOW_MODE=off`.
 
 ---
 
+### 12.2 More AWS accounts
+
+Who: you, in the crew room. An **admin of the other account** pastes one text there. Your **AWS
+administrator** pastes one text in your main account.
+
+Your main AWS account is the one from Part 5. Do your systems also run in other accounts, like one for
+production and one for tests? Connect them. Their alarms become cases, and the agents you choose can
+look there. They can only look: nothing in that account is changed.
+
+**Do this:**
+
+1. In the crew room, open **Setup**. Next to **More AWS accounts**, press **Set up**, then **Connect an
+   account**. Later this button is called **Add another**.
+2. Type the account number and a name, like *Production*. Choose which project the alarms from there
+   belong to, or leave it at **Ask me each time**. Tick the agents that may read the account. Press
+   **Next**.
+3. *Run this in that account.* Press **Copy**. An admin of that account signs in to it in AWS, presses the
+   CloudShell icon at the top of the page (`>_`), pastes the text and presses Enter. It takes about
+   two minutes. The text holds a key, so give it only to that admin, in a private message.
+   When **Alarms reach us** has a green tick, press **Next**.
+4. *One more paste, in your main account.* Press **Copy**. Your AWS administrator pastes this text the
+   same way, but in the **main** account. It links all agents that wait. (No agent ticked? Then this
+   step is not shown.)
+5. Wait for the green ticks and press **Done**. You don't have to wait there: press **Finish later**
+   and come back.
+
+**You should see:** *… is linked to …* for each agent.
+
+**Is your AWS administrator somebody else?** Open **More AWS accounts** later and press **Copy the text
+for them** under *Waiting for your AWS admin*. When they are done, press **Look again**.
+
+**Good to know:**
+
+- Only alarms in the same region as your crew room are sent.
+- A fix for an alarm of another account always waits for a person, whatever you chose in Part 11.4.
+- We cannot look up tags in that account. A tag `devops-agent-repo` counts only when AWS sends it along
+  with the alarm. So choose the project for the account, or for one alarm under **Alarms**.
+- **Check** looks again. **Change** is for the name, the project and the agents. Ticked one more
+  agent? Your AWS administrator pastes the text for the main account again.
+- **New key** makes a new text for that account, for when the old one got into the wrong hands. The old key
+  works until the new text has been run.
+- You can connect up to 20 accounts, and one agent can read up to 10.
+
+**To take an account away:** press **Remove**, then **Remove the account**. Your agents lose their access at
+once. Then an admin of that account pastes the last text there, so that nothing is left. Cases that
+are open stay.
+
+**If not:**
+
+- *Nothing was changed. This is account …*: the text was pasted in the wrong account. Open the right
+  one and paste it again.
+- **The window was closed before you copied the text:** press **Show the text again**.
+- **The green tick doesn't come:** read what the CloudShell window says. An error with
+  `AccessDenied` means the person is not an admin there. The text can be pasted again safely.
+
+---
+
 ## Part 13. Everyday life
 
 ### Pause the agent
@@ -1235,6 +1294,9 @@ It first lists, in yellow `warning:` lines, what it will delete: the agents, the
 crew room made (webhooks, Teams links and the ServiceNow sign-in) and the Slack setup. Then it asks **Destroy all of this? (yes/no)**.
 Type `yes`. Anything else stops it, and nothing is deleted.
 
+Did you connect more AWS accounts (Part 12.2)? Remove them in the crew room first. Otherwise the last
+warning names the accounts where an admin still has to delete one CloudFormation stack.
+
 **You should see:** it ends without an `error:` line. The agents, the crew room and the
 alarms setup are gone. The permissions from Part 6 and the state bucket stay, so you
 can install again later. To do that, enable the **upgrade** workflow again,
@@ -1269,6 +1331,10 @@ Find the message you see, then do what the right column says.
 | *We could not start an investigation* | AWS refused it or did not answer | Open the case: it shows the reason when AWS gave one. Press **Investigate again**. Still the same: open the project's agent and see if it says **Needs a hand** |
 | *The note on the ServiceNow ticket could not be sent* | ServiceNow refused the note | Open **Setup**, **Open ServiceNow**, and press **Check connection** with that ticket's number (Part 12.1) |
 | *No tickets were read in the last 15 minutes* | ServiceNow doesn't answer, or the sign-in changed | The same: **Check connection** says which step fails |
+| *Waiting for your AWS admin* under **More AWS accounts** | An agent may not read that account yet | Press **Copy the text for them**. Your AWS administrator pastes it in CloudShell, in the main account (Part 12.2) |
+| *The agent cannot read … yet* on a case | The alarm is from another AWS account, and the agent has no access there. It said what it could without looking | Finish the link (Part 12.2), then press **Investigate again** |
+| *This alarm is in …. Which project is it?* | The alarm is from another AWS account that has no project | Open **Alarms** and choose the project. To choose one for the whole account: **Setup**, **More AWS accounts**, **Change** |
+| *Not fully removed* | AWS did not take the access of an agent away | Press **Try again** next to that account |
 | *Others are changing this right now* | Two people or programs changed the same thing | Try again in a moment |
 | *Check that @Amazon Q is in the channel* | The Slack channel can't receive messages | In that channel, type `/invite @Amazon Q` |
 | *Code fixes are off* | The agent suggests changes, but doesn't open pull requests | Do the code fixes extra (Part 12), or make the changes by hand |
