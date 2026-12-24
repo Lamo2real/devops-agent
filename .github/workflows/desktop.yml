@@ -94,7 +94,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2 xvfb openbox xdotool xclip imagemagick
+          sudo apt-get install -yq libwebkit2gtk-4.1-dev librsvg2-dev patchelf xvfb openbox xdotool xclip imagemagick
       - name: Both kinds of Mac
         if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin

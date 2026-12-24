@@ -5,6 +5,12 @@ cd "$(dirname "$0")/.."
 (cd out && sha256sum -c ./*.sha256)
 sudo apt-get install -yq ./out/Crew-Room.deb
 chmod +x out/Crew-Room.AppImage
+
+# The licence page of the app says that the licences of the libraries inside are there.
+image=$PWD/out/Crew-Room.AppImage
+(cd "$(mktemp -d)" && "$image" --appimage-extract 'usr/share/doc/*' >/dev/null && ls squashfs-root/usr/share/doc | wc -l \
+  && ls squashfs-root/usr/share/doc/libwebkit2gtk-4.1-0/copyright squashfs-root/usr/share/doc/libgtk-3-0/copyright)
+
 for app in /usr/bin/crew-room "$PWD/out/Crew-Room.AppImage"; do
   echo "== $app"
   # shellcheck disable=SC2016 # $@ is for the inner shell

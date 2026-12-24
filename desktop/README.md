@@ -42,7 +42,7 @@ it on and install the Crew Room from the browser.
 **Ubuntu and Debian**: open `Crew-Room.deb` with the software app and press Install.
 
 **Other Linux**: in the file's properties allow it to run as a program, then open it. If nothing
-happens, the system lacks FUSE 2 (`libfuse2`).
+happens, the system lacks FUSE, which such files need.
 
 ## What the app does and does not do
 
