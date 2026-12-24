@@ -826,7 +826,7 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 .count { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: var(--r-pill); background: var(--agent); color: var(--ink); font: 700 var(--t-xs)/1 var(--body); }
 
 .page { width: 100%; max-width: 1120px; margin: 0 auto; padding: var(--sp-6) var(--s1) var(--sp-7); display: grid; gap: var(--sp-5); align-content: start; grid-template-columns: minmax(0, 1fr); }
-.stage > .paused, .stage > .stale { grid-column: 1 / -1; }
+.stage > .paused, .stage > .unfinished, .stage > .stale { grid-column: 1 / -1; }
 .stale[hidden] { display: none; }
 .stage:focus, .page:focus, .page h2:focus { outline: none; }  /* focus is moved there for screen readers */
 .page-head { display: flex; align-items: end; justify-content: space-between; gap: var(--sp-4); flex-wrap: wrap; }
@@ -1162,6 +1162,9 @@ button.thing:hover { text-decoration-color: var(--agent); }
   .path-step.open { grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); padding: var(--sp-4); }
   .step-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); }
   .guide { padding: var(--sp-3); }
+  .pictures li { padding-inline: 4px; font-size: var(--t-xs); }
+  .pictures.many li { font-size: var(--t-sm); }
+  .pictures.many { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .picks { grid-template-columns: minmax(0, 1fr); }
   .pick { min-height: 72px; grid-template-columns: 48px minmax(0, 1fr); justify-items: start; align-items: center; text-align: left; padding: var(--sp-3); column-gap: var(--sp-3); }
   .pick .picture { width: 48px; height: 48px; grid-row: span 2; }

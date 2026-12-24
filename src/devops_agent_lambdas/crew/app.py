@@ -408,6 +408,7 @@ def board(fresh: bool = False) -> dict[str, Any]:
         "github": {"owner": os.environ.get("GITHUB_OWNER", ""), **github_look(fresh),
                    "actionsHook": bool((store.get("HOOK", "github") or {}).get("secretSetAt"))},
         "slack": {"connected": bool(desk_routes.slack_team())},
+        "setupReadyAt": cases.setting("setup").get("readyAt") or 0,
         "usage": usage(),
     }
 
@@ -585,13 +586,22 @@ def refresh_slack(agent: dict[str, Any], again: bool = False) -> dict[str, Any]:
     link = (agent.get("applied") or {}).get("slack") or {}
     if not link or (link.get("status") == "valid" and not again):
         return agent
-    if not d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
-        return agent
     try:
-        return d["crew"].refresh_slack(_clean(d["store"].get("AGENT", agent["id"])))
+        status = d["crew"].slack_status(agent)
     except (ClientError, BotoCoreError):
         LOG.warning("no answer about the Slack link of %s", agent.get("name"), exc_info=True)
         return agent
+    # Asked without the lock: whoever presses Save at that moment must not be refused because somebody looks.
+    if status == link.get("status", "") or not d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
+        return agent
+    try:
+        now = d["store"].get("AGENT", agent["id"]) or agent
+        applied = now.get("applied") or {}
+        if (applied.get("slack") or {}).get("associationId") != link["associationId"]:
+            return now  # it was linked anew meanwhile
+        applied = {**applied, "slack": {**applied["slack"], "status": status}}
+        d["store"].set_fields("AGENT", agent["id"], {"applied": applied})
+        return {**now, "applied": applied}
     finally:
         d["store"].release("AGENT", agent["id"], "applying")
 

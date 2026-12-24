@@ -54,8 +54,10 @@ GITHUB_NOT_CONNECTED = "Projects can't be linked until your admin connects GitHu
 GITHUB_BY_TOKEN = "GitHub is connected with a token. Agents need the GitHub app. Ask your admin to set GITHUB_MODE=app."
 GITHUB_UNKNOWN = "We could not look at your GitHub connection just now. Try again."
 GITHUB_KEPT = 60  # seconds an answer of ListServices about GitHub is used again
-# What AWS says when it cannot see the repository. Busy, not allowed or full mean something else.
+# What AWS says when it cannot see the repository. Busy, not allowed or full mean something else, and so does
+# an answer that names another part of the link: an Agent Space or a connection that was deleted in AWS.
 NOT_VISIBLE = {"ValidationException", "InvalidParameterException", "ResourceNotFoundException"}
+OTHER_PART = re.compile(r"agent[\s_-]?space|service[\s_-]?id|\bservice\b[^.]*\bnot (?:found|exist)|association", re.IGNORECASE)
 NO_ANSWER = "No answer this time. Try asking another way."
 
 
@@ -203,7 +205,7 @@ class Crew:
                         try:
                             association = self._associate(space, github_service, config, capabilities)
                         except ClientError as exc:
-                            if exc.response["Error"]["Code"] not in NOT_VISIBLE:
+                            if exc.response["Error"]["Code"] not in NOT_VISIBLE or OTHER_PART.search(exc.response["Error"].get("Message") or ""):
                                 raise
                             LOG.warning("AWS did not link %s: %s", name, _error(exc))
                             save(errorDetail=_error(exc))
@@ -266,18 +268,11 @@ class Crew:
         link = applied.get("slack") or {}
         return link.get("channel", ""), link.get("status", "")
 
-    def refresh_slack(self, agent: dict[str, Any]) -> dict[str, Any]:
-        """The agent, with the status AWS gives its Slack link now stored on it."""
-        applied = dict(agent.get("applied") or {})
-        link = applied.get("slack")
-        if not link:
-            return agent
-        found = self.client.get_association(agentSpaceId=applied["agentSpaceId"], associationId=link["associationId"])
-        status = found["association"].get("status", "")
-        if status != link.get("status", ""):
-            applied["slack"] = {**link, "status": status}
-            self.store.set_fields("AGENT", agent["id"], {"applied": applied})
-        return {**agent, "applied": applied}
+    def slack_status(self, agent: dict[str, Any]) -> str:
+        """What AWS says now about the agent's Slack link."""
+        applied = agent["applied"]
+        found = self.client.get_association(agentSpaceId=applied["agentSpaceId"], associationId=applied["slack"]["associationId"])
+        return found["association"].get("status", "")
 
     def _finder(self, space: str, found: dict[str, list[dict[str, Any]]]) -> Callable[..., str | None]:
         """Looks up an association of the space, listing them once (into found["all"])."""

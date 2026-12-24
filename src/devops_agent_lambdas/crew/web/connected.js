@@ -41,7 +41,7 @@ const CARDS = {
   alarms: (step) => {
     const { total, unplaced } = step.data;
     const missing = step.state === "done" && unplaced ? `${count(unplaced, "alarm has", "alarms have")} no project.` : "";
-    return { things: [{ text: step.proof || (total ? count(total, "alarm") : "Not checked yet") }], problem: missing,
+    return { note: step.state === "done" ? step.help : "", things: [{ text: step.proof || (total ? count(total, "alarm") : "Not checked yet") }], problem: missing,
       button: button(missing ? `Choose for ${count(unplaced, "alarm")}` : "Open Alarms", () => go("alarms")) };
   },
   servicenow: (step) => ({ things: [{ text: step.proof || step.help }], off: step.state !== "done" && !step.details.length, button: button(step.state === "done" ? "Change" : "Set up", toStep("servicenow")) }),

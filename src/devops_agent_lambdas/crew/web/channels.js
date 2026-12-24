@@ -3,7 +3,7 @@
 
 import { h, svg, ICON } from "./dom.js";
 import * as rules from "./rules.js";
-import { api, banner, busyButton, drawerBack, exactly, focusOn, keepFocus, shell } from "./ui.js";
+import { api, banner, busyButton, drawerBack, exactly, focusOn, keepFocus, shell, slackLinkHint } from "./ui.js";
 
 const NOTHING = { slackChannel: "", slackLabel: "", slackTeamId: "", slackMention: "", teamsUrl: "", teamsLabel: "" };
 const s = { on: false, repo: "", loading: false, loadError: "", saved: null, typed: { ...NOTHING }, busy: "", error: "", note: "", tests: {}, replacing: false, needTeam: false, stopping: "", visit: 0, from: "" };
@@ -142,6 +142,7 @@ async function confirm(kind, arrived) {
       const channel = rules.channelOf(s.saved, kind);
       if (channel) channel.confirmedAt = 0;
       if (kind === "email") s.saved.emailConfirmedAt = 0;
+      if (kind === "slack") s.needTeam = true; // the workspace may be the wrong one
       if (!s.repo) { // without a channel that works, e-mail is turned on again
         const now = await api("GET", "/api/settings/notify").catch(() => null);
         if (now) s.saved.alwaysEmail = now.alwaysEmail;
@@ -201,7 +202,7 @@ function slackPart() {
     connected ? null : banner("", h("p", null, "Slack has to be connected to AWS once. ", h("a", { href: "#setup/messages" }, "Setup shows how"), ".")),
     connected && gap ? banner("", h("p", null, gap)) : null,
     h("label", { class: "field" }, h("strong", null, "Link to the channel"),
-      h("span", { class: "hint" }, "In Slack, right-click the channel, then Copy, then Copy link. Type /invite @Amazon Q in that channel, too."),
+      h("span", { class: "hint" }, `${slackLinkHint()} Type /invite @Amazon Q in that channel, too.`),
       input("slackChannel", { name: "channel", placeholder: "https://…", maxlength: 500 })),
     s.needTeam ? h("label", { class: "field" }, h("strong", null, "Workspace ID"),
       h("span", { class: "hint" }, "It starts with T. AWS shows it on the page where you connected Slack."),

@@ -65,7 +65,7 @@ def test_a_new_user_walks_the_whole_path_with_the_keyboard(room):
     expect(github).to_contain_text("Not connected yet.")
     expect(github.locator(".btn.main")).to_have_attribute("target", "_blank")
     expect(github.locator(".btn.main")).to_be_in_viewport()
-    expect(page.locator(".pictures")).to_contain_text("Pick acme-ab")
+    expect(page.locator(".pictures li")).to_contain_text(["Capability providers", "press Register", "App registration and Organization", "Read and write", "Press Submit", "Pick acme-ab and press Install"])
     page.request.post(page.url.split("#")[0] + "api/dev/github", data={})  # the owner presses Install
     button(page, "Look again").focus()
     page.keyboard.press("Enter")
@@ -117,11 +117,21 @@ def test_a_new_user_walks_the_whole_path_with_the_keyboard(room):
     expect(page.get_by_text("You are ready. The rest is optional.").first).to_be_visible(timeout=60000)
     expect(page.locator("#content h2").first).to_be_focused()
     expect(page.locator(".conn")).to_have_count(7)
+    expect(page.locator(".ready")).to_contain_text(re.compile(r"alarms of your projects.*\d+ of \d+ alarms have no project yet"))
     assert fits(page)
     page.reload()  # the server remembers, so a colleague sees the cards too
     expect(page.locator("#setup-messages")).to_contain_text("#shop-oncall")
     button(page, "Go through the steps again").click()
     expect(page.locator(".path-step.done")).to_have_count(7)
+    page.locator("#setup-try button").click()
+    button(page, "Start another test case").click()  # too soon: it says so
+    expect(page.locator(".toast")).to_contain_text(re.compile("You can start another one in (9|10) minutes"))
+    # A step that is put away closes here too, where the address does not change.
+    button(page, "Show the optional steps").click()
+    page.locator("#setup-code-fixes button").click()
+    button(page, "Skip for now").click()
+    expect(page.locator("[data-keep=setup-line-code-fixes]")).to_be_focused()
+    expect(page.locator("[aria-current=step]")).to_have_count(0)
     button(page, "Back to what is connected").click()
     expect(page.locator(".conn")).to_have_count(7)
 
@@ -180,6 +190,102 @@ def test_what_is_typed_stays_while_the_page_looks_again(room, desk):
     expect(page.locator(".causes li")).to_have_count(2)
     button(page, "Send again").click()
     expect(button(page, "Yes, it arrived")).to_be_visible()
+
+
+def test_the_workspace_id_is_kept_where_aws_shows_it_and_can_be_corrected(room, desk):
+    page = room
+    desk.new_room("github", "project", "agent")
+    desk.need_team = True
+    visit(page, "setup")
+    button(page, "Slack").click()
+    team = page.locator("[name=team]")
+    team.fill("acme")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("alert").filter(has_text="starts with T")).to_be_visible()
+    team.fill("T0123ABCD9")
+    button(page, "Next").click()
+    button(page, "I have done that").click()
+    expect(team).to_have_count(0)
+    page.locator("[name=link]").fill("https://acme.slack.com/archives/C0456EFGH1")
+    page.locator("[name=name]").fill("#ops")
+    button(page, "Send a test message").click()
+    button(page, "No").click()
+    assert desk.sent[0][2] == {"slackChannel": "https://acme.slack.com/archives/C0456EFGH1", "slackLabel": "#ops", "slackTeamId": "T0123ABCD9"}
+    button(page, "Paste another link").click()
+    expect(team).to_have_value("T0123ABCD9")
+    expect(page.locator("[name=name]")).to_have_value("#ops")
+    team.fill("T0456EFGH1")
+    page.locator("[name=link]").fill("C0456EFGH1")
+    button(page, "Send a test message").click()
+    button(page, "Yes, it arrived").wait_for()
+    assert [body["slackTeamId"] for method, _, body in desk.sent if method == "PUT"] == ["T0123ABCD9", "T0456EFGH1"]
+
+
+def test_a_channel_that_does_not_work_is_put_away_for_e_mail(room, desk):
+    page = room
+    desk.new_room("github", "project", "agent")
+    visit(page, "setup")
+
+    def slack_fails():
+        button(page, "Slack").click()
+        button(page, "It is already connected").click()
+        button(page, "I have done that").click()
+        page.locator("[name=link]").fill("C0456EFGH1")
+        page.locator("[name=name]").fill("#ops")
+        button(page, "Send a test message").click()
+        button(page, "No").click()
+    slack_fails()
+    button(page, "Do not use this channel").click()
+    expect(page.locator(".picks")).to_be_visible()
+    assert desk.notify["channels"] == []
+
+    slack_fails()
+    button(page, "Back").click()
+    while not page.locator(".picks").count():
+        button(page, "Back").click()
+    button(page, "E-mail").click()
+    button(page, "Send a test").click()
+    button(page, "Yes, it arrived").click()
+    expect(page.locator("#guide-title")).to_have_text("Stop using #ops?")
+    expect(page.locator("#guide-title")).to_be_focused()
+    assert page.locator(".btn.go").count() == 1 and fits(page)
+    desk.step("messages", state="done", proof="E-mail")
+    button(page, "Stop using #ops").click()
+    next_is(page, "alarms", "Your alarms")
+    assert desk.notify["channels"] == []
+
+
+def test_a_test_nobody_heard_shows_the_way_to_the_repair(room, desk):
+    page = room
+    desk.new_room("github", "project", "agent", "messages", "alarms")
+    desk.step("try", state="problem", help="We could not reach your team.", data={**desk.step("try")["data"], "caseId": desk.cases[1]["id"], "seen": True, "looked": True, "lost": "messages"})
+    visit(page, "setup")
+    opened(page, "try")
+    button(page, "Send a test message").click()
+    opened(page, "messages")
+    page.locator("#setup-messages .path-line, #setup-try .path-line").last.click()
+    opened(page, "try")
+    button(page, "Try again").click()  # the answer names a new case, and the page follows it
+    expect(page.locator("#setup-try .working")).to_contain_text("The test is running.")
+    expect(page.locator(".toast")).to_have_count(0)
+
+
+def test_agents_says_that_setup_is_not_finished(room, desk):
+    page = room
+    page.request.post(page.url.split("#")[0] + "api/repos", data={"name": "orders-service"})
+    desk.new_room("github", "project")
+    page.reload()
+    note = page.get_by_role("note").filter(has_text="Setup is not finished yet.")
+    expect(note).to_be_visible()
+    assert fits(page)
+    desk.ready_at = 1766480000
+    page.reload()
+    expect(page.get_by_role("heading", name="Your projects")).to_be_visible()
+    expect(note).to_have_count(0)
+    desk.ready_at = 0
+    page.reload()
+    note.get_by_role("link", name="Go on with Setup").click()
+    opened(page, "agent")
 
 
 def test_teams_is_connected_with_a_link_that_is_not_shown_again(room, desk):

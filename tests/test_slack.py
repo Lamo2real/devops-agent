@@ -157,6 +157,28 @@ def test_existing_channel_configuration_is_reused(setup_clients):
     assert slack.ensure_channel("C0123ABCD9", "T0DEVTEAM1", ENV) == TOPIC  # no update: already subscribed
 
 
+def test_a_configuration_of_a_wrong_workspace_is_not_reused(setup_clients):
+    cfg = {"SlackTeamName": "Other", "SlackTeamId": "T0WRONGONE", "SlackChannelId": "C0123ABCD9", "SlackChannelName": "ops",
+           "ChatConfigurationArn": "arn:aws:chatbot::123456789012:chat-configuration/slack-channel/acme-pilot-C0123ABCD9",
+           "IamRoleArn": ENV["SLACK_ROLE_ARN"], "SnsTopicArns": [TOPIC], "ConfigurationName": "acme-pilot-C0123ABCD9"}
+    setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": [cfg]}, {})
+    setup_clients.add_response("create_slack_channel_configuration", {}, {
+        "SlackTeamId": "T0NEWTEAM1", "SlackChannelId": "C0123ABCD9", "ConfigurationName": "acme-pilot-C0123ABCD9-T0NEWTEAM1",
+        "IamRoleArn": ENV["SLACK_ROLE_ARN"], "SnsTopicArns": [TOPIC], "LoggingLevel": "ERROR",
+        "Tags": [{"TagKey": "devops-agent-crew", "TagValue": "acme-pilot"}]})
+    assert slack.ensure_channel("C0123ABCD9", "T0NEWTEAM1", ENV) == TOPIC
+
+
+def test_the_configuration_of_the_right_workspace_is_found_behind_a_wrong_one(setup_clients):
+    wrong, right = ({"SlackTeamName": "x", "SlackTeamId": team, "SlackChannelId": "C0123ABCD9", "SlackChannelName": "ops",
+                     "ChatConfigurationArn": f"arn:aws:chatbot::123456789012:chat-configuration/slack-channel/{name}",
+                     "IamRoleArn": ENV["SLACK_ROLE_ARN"], "SnsTopicArns": [TOPIC], "ConfigurationName": name}
+                    for team, name in (("T0WRONGONE", "acme-pilot-C0123ABCD9"), ("T0NEWTEAM1", "acme-pilot-C0123ABCD9-T0NEWTEAM1")))
+    setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": [wrong], "NextToken": "2"}, {})
+    setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": [right]}, {"NextToken": "2"})
+    assert slack.ensure_channel("C0123ABCD9", "T0NEWTEAM1", ENV) == TOPIC
+
+
 def test_setup_failure_explains_what_to_check(setup_clients):
     setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": []}, {})
     setup_clients.add_client_error("create_slack_channel_configuration", "InvalidRequestException", "workspace not authorized")

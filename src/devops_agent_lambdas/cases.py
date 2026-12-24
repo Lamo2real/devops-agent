@@ -1087,13 +1087,16 @@ def hand_over(case_id: str, code: str, *, headline: str = "", happened: str = ""
     return _change(case_id, step, at)
 
 
+TEST_START, TEST_END = "working", "test-end"  # the two messages of a test case
+
+
 def _end_test(case: dict[str, Any], code: str, found: str, detail: str, now: int) -> list[Op]:
     """However a test case of Setup ends, no person has to act: it is closed, with one message."""
     case["found"] = found or case["found"]
     _enter(case, SETTLED, now, code, detail)
     good = code == "test-done"
-    return _queue(case, notify.note("test-end", notify.TEST, "The agent is done. Nothing is wrong." if good else "It stopped before the end. Nothing is wrong with your project.",
-                                    found=case["found"], why="" if good else case["reasonText"]), now)
+    return [*_queue(case, notify.note(TEST_END, notify.TEST, "The agent is done. Nothing is wrong." if good else "It stopped before the end. Nothing is wrong with your project.",
+                                      found=case["found"], why="" if good else case["reasonText"]), now), *_followers(case, now)]
 
 
 def unplaced(case_id: str, code: str, *, headline: str = "", happened: str = "", todo: Iterable[str] = (), detail: str = "",
@@ -1148,6 +1151,8 @@ def join(child_id: str, parent_id: str, why: str = "joined", now: float | None =
         child, parent = get(child_id), get(parent_id)
         parent = root(parent) if parent else None
         if not child or not parent or parent["sk"] == child_id:
+            return False
+        if child.get("test") or parent.get("test"):  # it ends as "nothing is wrong", and the real one would with it
             return False
         if child["state"] == JOINED:
             return root(child)["sk"] == parent["sk"]
@@ -1547,6 +1552,9 @@ def sent(job: dict[str, Any], now: float | None = None) -> bool:
         else:
             case["reached"] = set(case.get("reached") or set()) | {f"{job['attempt']}:{job['key']}"}
             case["delivery"] = "ok"
+            if case.get("test"):  # Setup asks if a person ever confirmed that messages arrive there
+                before = case.get("sentTo") or {}
+                case["sentTo"] = {**before, job["key"]: sorted({*(before.get(job["key"]) or ()), job["target"]})}
         _line(case, f"Sent to {_place(job)}: {notify.heading(job['note'])}.", at)
         return "sent"
     failed = job["target"] in SHARED and job["target"] in setting("channel-failures")

@@ -989,8 +989,10 @@ def linked(incident: dict[str, Any], task: dict[str, Any], now: float | None = N
         return "joined"
     joined = bool(primary) and cases.join(incident["caseId"], primary["caseId"], now=now)
     if not joined:
+        test = bool(primary) and _is_test(primary)  # that one was told not to look for a cause, so a person has to hear about this one
         cases.hand_over(incident["caseId"], "joined-elsewhere", attempt=incident["attempt"], now=now,
-                        from_states=(cases.NEW, cases.INVESTIGATING), todo=[OPEN_IT])
+                        from_states=(cases.NEW, cases.INVESTIGATING), todo=["Look at the alarm or ticket.", AGAIN] if test else [OPEN_IT],
+                        detail="It was the test of Setup, so nobody looked at this yet." if test else "")
     incidents.update(incident["sk"], {"state": incidents.PARKED, "reason": "joined to another investigation"})
     return "joined" if joined else "handed-over"
 

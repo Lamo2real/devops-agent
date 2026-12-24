@@ -106,6 +106,15 @@ const room = {
     focusOn(openId() ? `#setup-${openId()} h3` : "#content h2", { preventScroll: true });
     path.showStep(openId());
   },
+  // A step was put away. In "Go through the steps again" the address is #setup already, so nothing else closes it.
+  close: (id) => {
+    if (look.data.readyAt && location.hash !== "#setup") { go("setup"); return; }
+    Object.assign(s, { opened: "", was: null });
+    shell.render(); settle();
+    const next = openId();
+    focusOn(next ? `#setup-${next} h3` : `[data-keep="setup-line-${id}"]`, { preventScroll: true });
+    path.showStep(next || id);
+  },
   // A guide has come to its end.
   finish: async () => {
     s.opened = look.data.readyAt ? s.opened : "";
@@ -128,7 +137,7 @@ export function render() {
 function draw(data) {
   if (showsCards()) {
     return [
-      s.ready ? path.readyCard() : null,
+      s.ready ? path.readyCard(step("alarms")?.data) : null,
       connected.render(data, room),
       h("div", null, h("button", { class: "link-btn", type: "button", "data-keep": "setup-again", onclick: () => { s.again = true; shell.render(); focusOn("#content h2"); scrollTo(0, 0); } }, "Go through the steps again")),
     ];
@@ -161,6 +170,13 @@ export function pauseBanner() {
     h("p", null, h("strong", null, "The agent is paused. "), "Alarms and tickets still reach your team, but nothing is investigated or changed. ",
       by ? h("span", null, by === session.email ? "You paused it " : `${by} paused it `, when(at), ".") : null),
     busyButton({ busy: s.busy, label: "Resume", busyLabel: "Resuming…", kind: "small", "data-keep": "resume", onclick: () => setPause(false) }));
+}
+
+// On Agents, while nobody has come to the end of Setup: a colleague may be the one who goes on.
+export function unfinished() {
+  const { repos, setupReadyAt } = shell.state.board;
+  if (setupReadyAt !== 0 || !repos.length) return null; // without a project a card leads to Setup
+  return h("div", { class: "banner unfinished", role: "note" }, h("p", null, "Setup is not finished yet. ", h("a", { href: "#setup", "data-keep": "to-setup" }, "Go on with Setup"), "."));
 }
 
 function ask() {

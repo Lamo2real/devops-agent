@@ -515,7 +515,7 @@ function renderRoom() {
   $app.replaceChildren(h("div", { class: `room at-${state.view} ${state.entering ? "enter" : ""}` },
     renderHud(),
     screen ? h("main", { id: "content", tabindex: "-1", class: "page" }, setup.pauseBanner(), screen.render()) : h("main", { id: "content", tabindex: "-1", class: `stage ${state.selected ? "with-sheet" : ""}` },
-      setup.pauseBanner(),
+      setup.pauseBanner(), setup.unfinished(),
       h("p", { class: "error-text stale", role: "status", hidden: !state.stale }, staleWords()),
       renderBarracks(),
       renderMap(),

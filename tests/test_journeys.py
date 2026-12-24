@@ -878,6 +878,7 @@ def setup(world, monkeypatch):
         real = getattr(alarms, name)
         monkeypatch.setattr(alarms, name, lambda *a, real=real: (asked.append(a), real(*a))[1])
     monkeypatch.setenv("ALERT_EMAILS_SET", "true")
+    world.db.items[("SETTING", "notify")]["channelsConfirmedAt"] = {"slack": NOW - HOUR}
     yield SimpleNamespace(start=lambda: ask(setup_path.try_it, {"repo": REPO})["caseId"], asked=asked,
                           step=lambda: setup_path._try(SimpleNamespace(now=world.now), cases.setting("setup")))
     assert not world.github.pulls and not any("ServiceNow" in str(m) for m in world.published)
@@ -886,10 +887,11 @@ def setup(world, monkeypatch):
 
 def test_a_test_goes_all_the_way_without_asking_anybody_to_act(world, setup):
     case_id = setup.start()
-    assert setup.step()["data"] == {"caseId": case_id, "seen": True, "looked": False, "told": False, "lastRealAlarmAt": 0}
+    assert setup.step()["data"] == {"caseId": case_id, "seen": True, "looked": False, "told": False, "lost": "", "lastRealAlarmAt": 0}
     world.minutes(2)
     case = cases.get(case_id)
-    assert case["state"] == "INVESTIGATING" and setup.step()["state"] == "done"
+    assert case["state"] == "INVESTIGATING" and setup.step()["state"] == "waiting"  # its answer may still fail to come
+    assert setup.step()["data"] == {"caseId": case_id, "seen": True, "looked": True, "told": True, "lost": "", "lastRealAlarmAt": 0}
     (task,) = world.tasks
     assert task["agentSpaceId"] == "space-pixel" and task["title"].startswith("Test: ") and "do not open issues or pull requests" in task["description"]
     assert world.db.items[("COUNT", f"{time.strftime('%Y-%m-%d', time.gmtime(world.now))}#investigations")]["n"] == 1
@@ -898,6 +900,7 @@ def test_a_test_goes_all_the_way_without_asking_anybody_to_act(world, setup):
     world.minutes(2)
     case = cases.get(case_id)
     assert (case["state"], case["reason"]) == ("SETTLED", "test-done") and case["found"]
+    assert (setup.step()["state"], setup.step()["proof"]) == ("done", "The test went all the way to your team")
     assert world.heard("email") == [] and world.heard() == [":bell: Test message"] * 2
     assert all("Test: " in message for _, _, message in world.published)
     before = len(world.published)
@@ -914,6 +917,9 @@ def test_a_test_that_fails_ends_quietly(world, setup, status):
     world.ends(status=status)
     world.minutes(2)
     assert cases.get(case_id)["state"] == "SETTLED" and world.heard("email") == []
+    assert setup.step()["state"] == "problem" and "The test stopped." in setup.step()["help"]  # its first message alone proves nothing
+    world.now += 1
+    assert setup.start() != case_id  # so it can be tried again at once
 
 
 def test_a_test_nobody_answers_ends_after_two_hours(world, setup):
@@ -945,6 +951,26 @@ def test_a_test_aws_joins_or_skips_ends_too(world, setup, status):
     world.sweep()
     world.minutes(1)
     assert cases.get(case_id)["state"] == "SETTLED" and world.heard("email") == []
+
+
+def test_a_real_alarm_aws_links_to_the_test_goes_to_a_person(world, setup):
+    test_id = setup.start()
+    world.minutes(2)
+    world.fire()
+    world.minutes(2)
+    real = world.case()
+    link = next(t for t in world.tasks if t["taskId"] == real["taskId"])
+    link.update(status="LINKED", updatedAt=datetime.fromtimestamp(world.now, timezone.utc), primaryTaskId=cases.get(test_id)["taskId"])
+    world.now += 10 * MINUTE
+    world.sweep()
+    world.minutes(2)
+    real = cases.get(real["sk"])
+    assert (real["state"], real["reason"], real["joinedTo"]) == ("HANDED_OVER", "joined-elsewhere", "") and "nobody looked" in real["reasonText"]
+    assert any("Press Investigate again" in step for step in real["todo"]) and world.heard("email") != []
+    assert not cases.join(real["sk"], test_id) and not cases.join(test_id, real["sk"])
+    cases.hand_over(test_id, "test-done")
+    world.minutes(2)
+    assert cases.get(real["sk"])["state"] == "HANDED_OVER"
 
 
 def test_a_test_is_kept_apart_from_a_storm_and_from_real_alarms(world, setup):

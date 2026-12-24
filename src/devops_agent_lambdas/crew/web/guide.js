@@ -4,11 +4,11 @@
 
 import * as rules from "./rules.js";
 import { h } from "./dom.js";
-import { api, banner, busyButton, copyRow, focusOn, say, shell, toast } from "./ui.js";
+import { api, banner, busyButton, copyRow, focusOn, say, shell, slackLinkHint, toast } from "./ui.js";
 import { forThem, mainButton, pictures, quietButton, showStep } from "./path.js";
 import { picture } from "./icons.js";
 
-const NEW = { kind: "", at: "", busy: "", error: "", failed: "", sent: false, setAt: 0, causes: null, needTeam: false, link: "", name: "", team: "", person: "", label: "" };
+const NEW = { kind: "", at: "", busy: "", error: "", failed: "", sent: false, setAt: 0, causes: null, needTeam: false, link: "", name: "", team: "", person: "", label: "", left: [] };
 const g = { ...NEW };
 let visit = 0; // an answer that comes after the guide was left belongs to nobody
 
@@ -61,10 +61,20 @@ async function save(event, body, room) {
   await send(room);
 }
 
+const TEAM_ERROR = "The workspace ID starts with T, like T0123ABCD.";
+
+// The ID that AWS showed in the first small step is kept here until the channel is saved.
+function keepTeam(event) {
+  event.preventDefault();
+  if (g.team.trim() && !rules.slackTeam(g.team)) { g.error = TEAM_ERROR; shell.render(); focusOn("[name=team]"); return; }
+  to("invite");
+}
+
 function saveSlack(event, room) {
   const { error } = rules.slackAddress(g.link);
   if (error) { event.preventDefault(); g.error = error; shell.render(); focusOn("[name=link]"); return; }
   const team = g.team.trim();
+  if (team && !rules.slackTeam(team)) { event.preventDefault(); Object.assign(g, { needTeam: true, error: TEAM_ERROR }); shell.render(); focusOn("[name=team]"); return; }
   save(event, { slackChannel: g.link.trim(), slackLabel: g.name.trim(), ...(team ? { slackTeamId: team } : {}) }, room);
 }
 
@@ -87,16 +97,31 @@ async function send(room) {
 
 async function answer(arrived, room) {
   const kind = g.kind;
-  let causes = null;
-  const ok = await run(arrived ? "yes" : "no", async () => { causes = (await api("POST", "/api/settings/notify/confirm", { kind, arrived, setAt: g.setAt })).causes || []; }, (e) => { g.failed = e.message; g.sent = false; });
+  let causes = null, channels = [];
+  const ok = await run(arrived ? "yes" : "no", async () => { ({ causes = [], channels = [] } = await api("POST", "/api/settings/notify/confirm", { kind, arrived, setAt: g.setAt })); }, (e) => { g.failed = e.message; g.sent = false; });
   if (!ok) return;
   shell.changes++;
   if (!arrived) { Object.assign(g, { causes, sent: false }); shell.render(); focusOn("#guide-title"); room.look(); return; }
-  if (kind === "email") { toast("E-mail works. Everyone hears about everything there until you choose otherwise.", "good"); end(room); return; }
+  // E-mail is only used without a channel, so one that nobody confirmed would still get everything.
+  g.left = kind === "email" && !channels.some((c) => c.confirmedAt) ? channels : [];
+  if (kind === "email" && !g.left.length) { toast("E-mail works. Everyone hears about everything there until you choose otherwise.", "good"); end(room); return; }
   g.at = "after"; shell.render(); focusOn("#guide-title");
 }
 
 const end = (room) => { reset(); room.finish(); };
+
+// Nothing goes to these channels any more.
+const NOT_USED = { slack: { slackChannel: "", slackMention: "" }, teams: { teamsUrl: "", teamsLabel: "" } };
+async function stopUsing(channels, room) {
+  const names = channels.map((c) => c.label).join(" and ");
+  const ok = await run("stop", () => api("PUT", "/api/settings/notify", Object.assign({}, ...channels.map((c) => NOT_USED[c.kind]))), (e) => { g.failed = e.message; });
+  if (!ok) return;
+  shell.changes++;
+  toast(`${names} is not used any more.`, "good");
+  const more = g.kind !== "email"; // back to the choice of a way, or on when e-mail works
+  end(room);
+  if (more) { shell.render(); focusOn("#setup-messages h3"); }
+}
 
 async function saveMention(event, room) {
   event.preventDefault();
@@ -126,14 +151,18 @@ function cards(step, data) {
   return h("ul", { class: "picks", "aria-label": "Ways to reach your team" }, cards);
 }
 
+const teamField = () => field("team", "Workspace ID", "It starts with T. AWS shows it on the page where you connected Slack.", { maxlength: 20, placeholder: "T0123ABCD", class: "input mono" });
+
 const SLACK = {
   connect: (step, data, room) => ["Connect Slack to AWS, once",
     h("p", { class: "step-who" }, "This needs an AWS admin and a Slack admin."),
-    h("p", null, "AWS then shows a workspace ID that starts with T. Copy it."),
+    h("p", null, step.data.slackTeamId ? "AWS then shows that your workspace is connected." : "AWS then shows a workspace ID that starts with T. Copy it and paste it here."),
     h("div", { class: "step-actions" },
       h("a", { class: "btn go main", href: CONSOLE, target: "_blank", rel: "noopener noreferrer", "data-keep": "setup-main" }, "Open Amazon Q in AWS", h("span", { class: "sr" }, " (opens a new tab)")),
       quietButton("It is already connected", () => to("invite"), "guide-next")),
     pictures([["bubble", "Choose Slack"], ["button", "Press Configure, then Allow"], ["ticket", "Copy the workspace ID"]]),
+    step.data.slackTeamId ? null : h("form", { class: "guide-form", novalidate: true, onsubmit: keepTeam }, teamField(), errorLine(),
+      h("div", { class: "step-actions" }, h("button", { class: "btn", type: "submit", "data-keep": "guide-team-next" }, "Next"))),
     forThem(step.adminText.filter((t) => t.who === "slack-admin"))],
   invite: () => ["Invite Amazon Q to the channel",
     h("p", null, "In Slack, open the channel where your team should hear it. Type this there and send it:"),
@@ -142,9 +171,9 @@ const SLACK = {
   paste: (step, data, room) => ["Paste the channel's link",
     replaces(data, "slack"),
     h("form", { class: "guide-form", novalidate: true, onsubmit: (e) => saveSlack(e, room) },
-      field("link", "Link to the channel", "In Slack, right-click the channel, then Copy, then Copy link.", { maxlength: 500, placeholder: "https://…", inputmode: "url" }),
+      field("link", "Link to the channel", slackLinkHint(), { maxlength: 500, placeholder: "https://…", inputmode: "url" }),
       field("name", "What do you call it?", "", { maxlength: 60, placeholder: "#shop-oncall" }),
-      g.needTeam ? field("team", "Workspace ID", "It starts with T. AWS shows it on the page where you connected Slack.", { maxlength: 20, placeholder: "T0123ABCD", class: "input mono" }) : null,
+      g.needTeam ? teamField() : null,
       errorLine(),
       h("div", { class: "step-actions" }, mainButton("Send a test message", null, { type: "submit", busy: g.busy === "save", busyLabel: "Saving…" })))],
 };
@@ -180,7 +209,13 @@ const sendButton = (label, room) => h("div", { class: "step-actions" }, mainButt
 
 function arrived(step, data, room) {
   const mail = g.kind === "email";
-  const again = () => to(mail ? "send" : "paste", mail ? "" : "[name=link]");
+  const now = channel(data, g.kind);
+  const again = () => {
+    // Until a channel works, the workspace may be the wrong one, so it can be corrected here.
+    if (g.kind === "slack" && !slackWorks(data)) Object.assign(g, { needTeam: true, team: g.team || step.data.slackTeamId || "" });
+    if (!g.name && now && now.label !== data.notify.slackChannel) g.name = now.label;
+    to("paste", "[name=link]");
+  };
   if (g.sent) {
     return ["Did it arrive?",
       h("p", null, `We sent a test ${mail ? "e-mail" : `message to ${g.label || NAMES[g.kind]}`}. It can take a minute.`),
@@ -194,11 +229,20 @@ function arrived(step, data, room) {
     g.failed ? h("p", { class: "error-text", role: "alert" }, g.failed) : null,
     !g.causes && !g.failed && !sending ? h("p", null, `Then we know that ${g.label || NAMES[g.kind]} works.`) : null,
     h("div", { class: "step-actions" }, mainButton(g.causes || g.failed ? "Send again" : "Send a test message", () => send(room), { busy: sending, busyLabel: "Sending…" }),
-      mail ? null : quietButton("Paste another link", again, "guide-other"))];
+      mail ? null : quietButton("Paste another link", again, "guide-other"),
+      g.causes && now && !now.confirmedAt ? busyButton({ busy: g.busy === "stop", label: "Do not use this channel", busyLabel: "One moment…", kind: "ghost", "data-keep": "guide-stop", onclick: () => stopUsing([now], room) }) : null)];
 }
 
 function after(room) {
   const works = h("p", { class: "notice" }, "It works. Everyone hears about everything here until you choose otherwise.");
+  if (g.kind === "email") {
+    const names = g.left.map((c) => c.label).join(" and ");
+    return [`Stop using ${names}?`, h("p", { class: "notice" }, "E-mail works."),
+      h("p", null, `But everything still goes to ${names}, where nobody has said that a test arrived. E-mail is used only without a channel.`),
+      g.failed ? h("p", { class: "error-text", role: "alert" }, g.failed) : null,
+      h("div", { class: "step-actions" }, mainButton(`Stop using ${names}`, () => stopUsing(g.left, room), { busy: g.busy === "stop", busyLabel: "One moment…" }),
+        quietButton("Keep it and test it again", () => { const [{ kind, label }] = g.left; reset(); Object.assign(g, { kind, label }); to("arrived"); room.look(); }, "guide-keep"))];
+  }
   if (g.kind === "teams") {
     return ["Teams is connected", works, h("p", null, "Add a colleague as co-owner in Teams, so it keeps working when you leave."),
       h("div", { class: "step-actions" }, mainButton("Continue", () => end(room)))];

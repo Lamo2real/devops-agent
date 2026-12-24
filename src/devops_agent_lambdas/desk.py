@@ -359,7 +359,7 @@ def _under_way(cid: str, attempt: int, task: dict[str, Any]) -> None:
     if not case:
         return
     if case.get("test"):
-        note = notify.note("working", notify.TEST, "Test: this is how a message looks. Nothing is wrong.",
+        note = notify.note(cases.TEST_START, notify.TEST, "Test: this is how a message looks. Nothing is wrong.",
                            did=f"{case['agentName']} looks at a made-up alarm of {case['repo']}.", waiting="You get one more message when it is done.")
         cases.move(cid, (cases.NEW,), cases.INVESTIGATING, {"taskId": task["taskId"], "executionId": task.get("executionId") or "",
                                                           "priority": task.get("priority") or ""}, note, attempt=attempt, also=[cases.incident_op(case, task)])

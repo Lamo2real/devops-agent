@@ -7,7 +7,7 @@ import * as fx from "./fx.js";
 import * as rules from "./rules.js";
 import * as guide from "./guide.js";
 import { picture } from "./icons.js";
-import { api, banner, busyButton, copy, focusOn, go, report, shell, when } from "./ui.js";
+import { api, banner, busyButton, copy, focusOn, go, report, say, shell, toast, when } from "./ui.js";
 
 const s = { busy: "", showDone: false, showOptional: false, away: "" };
 
@@ -96,7 +96,7 @@ export function forThem(texts, { main = false, room = null, key = "setup" } = {}
   ];
 }
 
-export const pictures = (list) => h("ol", { class: "pictures" }, list.map(([pic, text]) => h("li", null, h("span", { class: "shot" }, picture(pic, 48)), h("span", null, text))));
+export const pictures = (list) => h("ol", { class: `pictures ${list.length > 3 ? "many" : ""}` }, list.map(([pic, text]) => h("li", null, h("span", { class: "shot" }, picture(pic, 48)), h("span", null, text))));
 
 function lookAgain(step, room) {
   return busyButton({ busy: s.busy === "look", label: "Look again", busyLabel: "Looking…", kind: "ghost", "data-keep": "setup-look",
@@ -116,7 +116,9 @@ const BODY = {
       onclick: () => { s.away = "github"; room.keepLooking(); } }, "Open AWS to connect GitHub", h("span", { class: "sr" }, " (opens a new tab)"));
     return [
       actions(open),
-      pictures([["list", "Choose GitHub"], ["person", `Pick ${step.data.owner}`], ["button", "Press Install"]]),
+      h("p", null, "In AWS and then on GitHub, one after the other:"),
+      pictures([["cloud", "Open Capability providers"], ["list", "Choose GitHub, then press Register"], ["ticket", `Choose App registration and ${step.data.kind || "Organization"}`],
+        ["person", `Type ${step.data.owner} and choose Read and write`], ["button", "Press Submit. GitHub opens"], ["branch", `Pick ${step.data.owner} and press Install`]]),
       actions(lookAgain(step, room), forThem(step.adminText)),
     ];
   },
@@ -150,18 +152,25 @@ const BODY = {
   },
 
   try: (step, data, room) => {
-    const { caseId, seen, looked, told } = step.data;
+    const { caseId, seen, looked, told, lost } = step.data;
     const repo = stepOf(data, "agent").data.repo;
-    const start = () => run("try", async () => { await api("POST", "/api/setup/try", { repo }); await room.look(); room.keepLooking(); focusOn('[data-keep="setup-case"]'); });
+    const start = () => run("try", async () => {
+      const answer = await api("POST", "/api/setup/try", { repo });
+      if (answer.caseId === caseId) toast(rules.sameTest(answer.againIn)); // no new one was started
+      else if (step.state === "done") say("The test case has started.");
+      await room.look(); room.keepLooking(); focusOn('[data-keep="setup-case"]');
+    });
     const openCase = caseId ? quietButton("Open the case", () => go(`cases/${encodeURIComponent(caseId)}`), "setup-case") : null;
     const lines = caseId ? h("ol", { class: "live", "aria-label": "How far the test is" },
       [[seen, "We saw it"], [looked, `${agentName(data)} is looking`], [told, "Your team was told"]].map(([ok, text], i, all) =>
         h("li", { class: ok ? "ok" : i === all.findIndex(([x]) => !x) && step.state === "waiting" ? "next" : "" },
           h("span", { class: "step-dot", "aria-hidden": "true" }, ok ? svg(ICON.check) : null), text, h("span", { class: "sr" }, ok ? " (done)" : " (not yet)")))) : null;
-    if (step.state === "waiting") return [lines, actions(openCase)];
+    if (step.state === "waiting") return [lines, working(help(step)), actions(openCase)];
+    // The message was lost, so the way to the team comes first.
+    const repair = !lost ? null : lost === "agents" ? quietButton("Open Agents", () => go("agents"), "setup-repair") : quietButton("Send a test message", () => room.open("messages"), "setup-repair");
     if (step.state === "done") return [lines, realAlarms(step), actions(openCase, busyButton({ busy: s.busy === "try", label: "Start another test case", busyLabel: "Starting…", kind: "ghost", "data-keep": "setup-more", onclick: start }))];
     return [lines, actions(repo ? mainButton(step.state === "problem" ? "Try again" : "Start a test case", start, { busy: s.busy === "try", busyLabel: "Starting…" })
-      : mainButton("Pick a project first", () => room.open("project")), openCase)];
+      : mainButton("Pick a project first", () => room.open("project")), repair, openCase)];
   },
 
   servicenow: (step, data, room) => {
@@ -216,7 +225,7 @@ function openedStep(looked, data, room, number) {
 const skip = (step, on, room) => run("skip", async () => {
   const answer = await api("PUT", "/api/setup/skip", { step: step.id, skip: on });
   room.take(answer);
-  if (on) { if (answer.readyAt) go("setup"); else room.open(step.id); }
+  if (on) room.close(step.id);
 });
 
 // ------------------------------------------------------------------ the list
@@ -269,12 +278,13 @@ export function single(data, id, room) {
     h("ul", { class: "path-steps frame" }, openedStep(stepOf(data, id), data, room, 0)));
 }
 
-export const readyCard = () => h("div", { class: "ready frame" }, agentSprite({ size: 64, eyes: "happy", motion: fx.still() ? "" : "cheer", seed: "setup" }),
-  h("div", null, h("h3", null, "You are ready. The rest is optional."), h("p", { class: "hint" }, "Your agents look at every alarm from now on, and your team hears about it.")));
+export const readyCard = ({ total, unplaced } = {}) => h("div", { class: "ready frame" }, agentSprite({ size: 64, eyes: "happy", motion: fx.still() ? "" : "cheer", seed: "setup" }),
+  h("div", null, h("h3", null, "You are ready. The rest is optional."), h("p", { class: "hint" }, rules.readyText(total, unplaced))));
 
 // Below a phone's header the open step may be out of sight.
 export function showStep(id) {
   const el = document.getElementById(`setup-${id}`);
   if (!id) scrollTo(0, 0);
-  else if (el) el.scrollIntoView({ block: "nearest", behavior: fx.still() ? "auto" : "smooth" });
+  // The nearest edge of a step that fills the screen can be its end, so its title is shown then.
+  else if (el) el.scrollIntoView({ block: el.offsetHeight > innerHeight * 0.7 ? "start" : "nearest", behavior: fx.still() ? "auto" : "smooth" });
 }

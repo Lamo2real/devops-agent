@@ -773,7 +773,8 @@ has to help, and has a message to copy for them.
 
 In the menu, open **Setup**. It is one path of seven steps. The step to do now is open, with
 one orange button. Steps that are done have a green tick and what proves it. You can stop at
-any time: the next time, also for a colleague, it goes on where you left.
+any time: the next time, also for a colleague, it goes on where you left. Until the path is done,
+the page **Agents** says *Setup is not finished yet* and leads there.
 
 | Step | What you press | It is done when |
 | --- | --- | --- |
@@ -783,11 +784,12 @@ any time: the next time, also for a colleague, it goes on where you left.
 | 4. **Your first agent** | **Choose its name**. Everything is filled in. Change the name if you like, and press **Start agent**. It takes a minute or two | The agent works on the project |
 | 5. **Where your team hears it** | **Slack**, **Microsoft Teams** or **E-mail** ([Part 11.2](#112-choose-where-your-team-hears-about-alarms-10-minutes)) | Somebody pressed **Yes, it arrived** |
 | 6. **Your alarms** | **Check my alarms** ([Part 11.3](#113-give-every-alarm-a-project-15-minutes)) | The check has finished |
-| 7. **Try it** | **Start a test case** | The agent looked, and your team got a message marked *Test* |
+| 7. **Try it** | **Start a test case** | The agent has answered, and its message, marked *Test*, went where somebody confirmed that a test arrived |
 
 The test case is a made-up alarm. It counts as one investigation of the day, and nobody has
 to act on it. It shows that the way from a case to your team works. That AWS sends us your
-real alarms is a different thing: the finished step says when the last real one was seen.
+real alarms is a different thing: the finished step says when the last real one was seen. After a
+test that worked, you can start another one 10 minutes later. One that failed can be tried again at once.
 
 Under the path is **Optional, whenever you like**: ServiceNow tickets and fixes as pull
 requests. Press **Show** to see them. **Skip for now** puts one away until you press **Set up**.
@@ -806,7 +808,9 @@ steps again** shows the path once more.
 - The agent says *… couldn't get started*, or shows **Needs a hand**: see
   [In the crew room](#in-the-crew-room).
 - *We could not reach your team* at the last step: send a test message under **Where your team
-  hears it**, then start the test case again.
+  hears it**, then press **Try again**.
+- *Nobody has said that messages arrive where it went* at the last step: send a test message where
+  the step says, and answer **Yes, it arrived**. The step is then done by itself.
 
 **Talk to your agent.** On the page **Agents**, press the agent and open **Chat**. Ask
 something, like *"What happened in the last 24 hours?"*. Everyone shares one chat with each agent,
@@ -881,17 +885,18 @@ Press **Slack** in **Setup**. It takes you through four small steps:
 1. **Connect Slack to AWS, once.** Who: the **AWS administrator** and the **Slack
    administrator** together. Press **Open Amazon Q in AWS**. Under **Configure a chat client**,
    choose **Slack**, then **Configure**. Slack opens: check that it shows your workspace, and
-   press **Allow**. AWS then shows a **workspace ID** that starts with `T`. Copy it. Is this
-   somebody else's work? Press **Copy a message for them**. Was it done before? Press **It is
+   press **Allow**. AWS then shows a **workspace ID** that starts with `T`. Copy it, paste it at
+   **Workspace ID** and press **Next**. Is this somebody else's work? Press **Copy a message for them**. Was it done before? Press **It is
    already connected**.
 2. **Invite Amazon Q to the channel.** In Slack, open the channel and type
    `/invite @Amazon Q`.
 3. **Paste the channel's link.** In Slack, right-click the channel, then **Copy**, then **Copy
    link**. Every link that Slack gives works, and so does the channel ID. Type what your team
-   calls the channel, like `#shop-oncall`. When the link doesn't name the workspace, the page
-   asks once for the workspace ID of step 1. Press **Send a test message**.
+   calls the channel, like `#shop-oncall`. Did you leave the workspace ID empty in step 1, and the
+   link doesn't name the workspace? Then the page asks for it here. Press **Send a test message**.
 4. **Did it arrive?** Answer **Yes, it arrived** or **No**. After **No** the page lists what
-   usually stops it.
+   usually stops it. **Paste another link** also lets you correct the workspace ID. **Do not use
+   this channel** takes it away again, for example to use e-mail instead.
 
 Then the page asks who Slack should tag when a person is needed. Without a name, no phone
 rings. In Slack, open the person's profile, press **⋮**, then **Copy member ID**.
@@ -899,6 +904,10 @@ rings. In Slack, open the person's profile, press **⋮**, then **Copy member ID
 Nothing has to be set in `project.env`, and no Slack password or key is stored anywhere: AWS
 posts the messages. One crew room works with one Slack workspace. A direct message can't be the
 channel, and answers typed in Slack are not read.
+
+**E-mail instead of a channel?** While a default channel is saved, messages go there and not by e-mail,
+also when nobody can read them there. So when you confirm the e-mail and the channel was never
+confirmed, the page asks if you want to stop using that channel.
 
 **The agent's own findings** can also come in the channel. That is a second app from AWS, so it
 is optional. The channel's window has the steps under **Let the agent post its findings here**.

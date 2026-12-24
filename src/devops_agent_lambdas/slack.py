@@ -177,16 +177,23 @@ def ensure_channel(channel: str, team_id: str, env: dict[str, str] | None = None
         raise SlackSetupError("We need the workspace ID of your Slack. It starts with T.")
     prefix = env["NAME_PREFIX"]
     name = f"{prefix}-{channel}"[:128]
+    # AWS cannot move a configuration to another workspace, so the right one gets a name of its own when the
+    # first name is taken by a wrong workspace.
+    other_name = f"{prefix}-{channel}-{team_id}"[:128]
     try:
         arn = client("sns").create_topic(
             Name=topic_name(prefix, channel), Tags=[{"Key": "devops-agent-crew", "Value": prefix}])["TopicArn"]
         chatbot = client("chatbot")
-        existing = None
+        existing, taken = None, False
         kwargs: dict[str, Any] = {}
         while True:
             page = chatbot.describe_slack_channel_configurations(**kwargs)
-            existing = next((c for c in page.get("SlackChannelConfigurations", [])
-                             if c.get("ConfigurationName") == name), None)
+            for c in page.get("SlackChannelConfigurations", []):
+                if c.get("ConfigurationName") in (name, other_name):
+                    if c.get("SlackTeamId") == team_id:
+                        existing = existing or c
+                    else:
+                        taken = True
             if existing or not page.get("NextToken"):
                 break
             kwargs["NextToken"] = page["NextToken"]
@@ -197,7 +204,7 @@ def ensure_channel(channel: str, team_id: str, env: dict[str, str] | None = None
                     SnsTopicArns=sorted(set(existing.get("SnsTopicArns", [])) | {arn}))
         else:
             chatbot.create_slack_channel_configuration(
-                SlackTeamId=team_id, SlackChannelId=channel, ConfigurationName=name, IamRoleArn=env["SLACK_ROLE_ARN"],
+                SlackTeamId=team_id, SlackChannelId=channel, ConfigurationName=other_name if taken else name, IamRoleArn=env["SLACK_ROLE_ARN"],
                 SnsTopicArns=[arn], LoggingLevel="ERROR", Tags=[{"TagKey": "devops-agent-crew", "TagValue": prefix}])
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code", ""))

@@ -358,7 +358,10 @@ your team hears it*, or *Add another* on the card *Channels*), and a project's o
 name the workspace, the crew room asks for the ID of step 1 and keeps it. One crew room works
 with one workspace. A `SLACK_TEAM_ID` in `project.env` from before keeps working.
 [START-HERE, Part 11.2](START-HERE.md#112-choose-where-your-team-hears-about-alarms-10-minutes)
-has every click. Saving sends a test message and asks whether it arrived.
+has every click. Saving sends a test message and asks whether it arrived. A wrong workspace ID can be
+corrected there until a channel works. AWS cannot move a channel configuration to another workspace, so
+the crew room makes a new one, whose name ends in the workspace ID. The old one, with the same name without
+that ending, can be deleted in *Amazon Q Developer in chat applications*.
 
 If step 2 was done, AWS also posts an **AWS Ops Agent authorization request** in the channel.
 Check that it shows your AWS account number and press **Authorize**. Until someone does, the

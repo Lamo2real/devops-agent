@@ -176,10 +176,10 @@ def test_the_message_for_the_github_owner_has_what_they_need(new):
 def test_a_project_aws_cannot_see_is_said_with_who_can_help(d, monkeypatch):
     real = d["devops"].associate_service
 
-    def refuse(code):
+    def refuse(code, message="not accessible"):
         def answer(**kw):
             if "github" in kw["configuration"]:
-                raise crew_dev.ClientError({"Error": {"Code": code, "Message": "not accessible"}}, "AssociateService")
+                raise crew_dev.ClientError({"Error": {"Code": code, "Message": message}}, "AssociateService")
             return real(**kw)
         return answer
     agent = recruit()
@@ -190,6 +190,11 @@ def test_a_project_aws_cannot_see_is_said_with_who_can_help(d, monkeypatch):
     step = steps()["agent"]
     assert (step["state"], step["help"], step["who"]) == ("problem", words, ["github-owner"]) and GAME in step["adminText"][0]["text"]
     assert get("/api/board")["agents"][0]["errorDetail"].startswith("ValidationException")
+    # An Agent Space or a connection that somebody deleted in AWS is not the GitHub owner's to repair.
+    for message in ("Agent space sp-1 not found", "AgentSpace does not exist", "Service svc-1 was not found", "Invalid serviceId"):
+        monkeypatch.setattr(d["devops"], "associate_service", refuse("ResourceNotFoundException", message))
+        assert "cannot see" not in call("PUT", f"/api/agents/{agent['id']}", {"repos": [GAME]})[1]["error"], message
+        assert steps()["agent"]["who"] == ["you"]
     monkeypatch.setattr(d["devops"], "associate_service", refuse("ThrottlingException"))  # busy is something else
     assert "cannot see" not in call("PUT", f"/api/agents/{agent['id']}", {"repos": [GAME]})[1]["error"]
     monkeypatch.setattr(d["devops"], "associate_service", real)
@@ -206,6 +211,7 @@ def test_the_workspace_is_asked_for_only_when_nothing_says_it(new):
     assert call("PUT", NOTIFY, {"slackChannel": link, "slackTeamId": "t0newteam1"})[0] == 200
     assert (new["devops"].slack_channels, new["devops"].slack_teams) == (["C0123ABCD9"], ["T0NEWTEAM1"])
     assert cases.setting("slack") == {"pk": "SETTING", "sk": "slack", "teamId": "T0NEWTEAM1"} and get("/api/board")["slack"]["connected"]
+    assert get("/api/board")["setupReadyAt"] == 0
     recruit()
     assert call("PUT", OWNER, {"slackChannel": "C0456EFGH1"})[0] == 200  # known from now on
     assert new["devops"].slack_teams == ["T0NEWTEAM1"] * 2
@@ -220,6 +226,15 @@ def test_a_wrong_first_workspace_can_be_corrected_until_a_channel_works(new):
     status, body, _ = call("PUT", OWNER, {"slackChannel": "https://app.slack.com/client/T0OTHERONE/C0456EFGH1"})
     assert status == 409 and body["error"] == "This channel is in another Slack workspace. One crew room works with one workspace."
     assert call("PUT", OWNER, {"slackChannel": "https://app.slack.com/client/E0ENTERPRIS/C0456EFGH1"})[0] == 200  # an organization is no workspace
+
+
+def test_another_workspace_for_the_same_channel_needs_a_new_answer(new):
+    call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackTeamId": "T0WRONGONE"})
+    old = call("POST", f"{NOTIFY}/test", {"kind": "slack"})[1]["setAt"]["slack"]
+    assert "workspace ID" in " ".join(call("POST", f"{NOTIFY}/confirm", {"kind": "slack", "arrived": False, "setAt": old})[1]["causes"])
+    assert call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackTeamId": "T0NEWTEAM1"})[0] == 200
+    assert new["devops"].slack_teams == ["T0WRONGONE", "T0NEWTEAM1"]
+    assert call("POST", f"{NOTIFY}/confirm", {"kind": "slack", "arrived": True, "setAt": old})[0] == 409
 
 
 def test_the_workspace_of_the_settings_still_counts(d):
@@ -259,6 +274,39 @@ def test_an_agent_posts_in_slack_only_after_somebody_authorized_it(d):
     d["devops"].slack_status = "invalid"
     assert agent_in_slack(fresh="1")[:2] == ("invalid", False)  # but it is when a person looks again
     assert steps()["messages"]["state"] == "problem" and d["store"].get("AGENT", agent)["applying"] == 0
+
+
+def test_looking_at_setup_never_holds_up_a_save(d, monkeypatch):
+    agent = start_agent()
+    call("PUT", OWNER, {"slackChannel": "C0123ABCD9"})
+    real, seen = d["devops"].get_association, []
+
+    def meanwhile(**kw):
+        d["devops"].get_association = real
+        seen.append(call("PUT", f"/api/agents/{agent}", {"orders": "Be brief."})[0])
+        return real(**kw)
+    monkeypatch.setattr(d["devops"], "get_association", meanwhile)
+    get("/api/setup", fresh="1")
+    assert seen == [200]
+
+    d["devops"].slack_status = "invalid"
+    d["store"].set_fields("AGENT", agent, {"applying": d["now_ms"]()})  # somebody saves right now: the next look stores it
+    assert agent_in_slack(fresh="1")[0] == "ok"
+    d["store"].release("AGENT", agent, "applying")
+    assert agent_in_slack(fresh="1")[0] == "invalid" and d["store"].get("AGENT", agent)["orders"] == "Be brief."
+
+
+def test_a_link_made_anew_while_we_ask_keeps_its_own_status(d, monkeypatch):
+    agent = start_agent()
+    call("PUT", OWNER, {"slackChannel": "C0123ABCD9"})
+
+    def meanwhile(**kw):
+        applied = d["store"].get("AGENT", agent)["applied"]
+        d["store"].set_fields("AGENT", agent, {"applied": {**applied, "slack": {**applied["slack"], "associationId": "assoc-new"}}})
+        return {"association": {"associationId": kw["associationId"], "status": "invalid"}}
+    monkeypatch.setattr(d["devops"], "get_association", meanwhile)
+    assert agent_in_slack(fresh="1")[0] == "ok"
+    assert d["store"].get("AGENT", agent)["applied"]["slack"]["status"] == "valid"
 
 
 def test_setup_works_when_aws_does_not_answer_about_slack(d):
@@ -314,6 +362,21 @@ def test_setup_shows_a_key_or_secret_it_cannot_read(d, monkeypatch):
     assert steps()["code-fixes"]["state"] == steps()["servicenow"]["state"] == "problem"
 
 
+def test_one_finished_check_of_the_alarms_is_enough(d, monkeypatch):
+    call("POST", "/api/alarms/check")
+    proof = steps()["alarms"]["proof"]
+    assert steps()["alarms"]["state"] == "done" and steps()["alarms"]["help"] == ""
+    monkeypatch.setitem(d, "invoke", lambda payload: None)
+    call("POST", "/api/alarms/check")
+    step = steps()["alarms"]
+    assert (step["state"], step["proof"]) == ("done", proof) and "again" in step["help"]
+    cases.db().transact([{"update": ("SETTING", "alarm-check"), "set": {"state": "failed"}}])
+    step = steps()["alarms"]
+    assert (step["state"], step["proof"]) == ("done", proof) and "did not finish" in step["help"]
+    call("POST", "/api/alarms/check")  # after one that failed, too
+    assert steps()["alarms"]["state"] == "done"
+
+
 def test_an_alarm_check_that_runs_or_failed_is_not_done(d, monkeypatch):
     monkeypatch.setitem(d, "invoke", lambda payload: None)
     call("POST", "/api/alarms/check")
@@ -349,7 +412,7 @@ def test_one_test_at_a_time_and_a_new_one_after_ten_minutes(d, monkeypatch):
     monkeypatch.setitem(d, "now_ms", lambda: clock["ms"])
     cases.update(first, {"taskId": "task-1"})
     cases.hand_over(first, "test-done")
-    assert start_test()[1]["caseId"] == first
+    assert start_test()[1] == {"caseId": first, "againIn": 10}  # so that the page can say when
     clock["ms"] += 11 * 60_000
     assert start_test()[1]["caseId"] != first
 
@@ -387,6 +450,108 @@ def test_a_message_that_reached_nobody_is_said(d):
     case_id = start_test()[1]["caseId"]
     cases.update(case_id, {"taskId": "task-1", "delivery": "failed"})
     assert steps()["try"]["state"] == "problem" and "could not reach your team" in steps()["try"]["help"]
+
+
+def test_after_a_repair_a_test_nobody_heard_can_be_started_again_at_once(d, monkeypatch):
+    clock = {"ms": d["now_ms"]()}
+    monkeypatch.setitem(d, "now_ms", lambda: clock["ms"])
+    start_agent()
+    first = start_test()[1]["caseId"]
+    cases.move(first, (cases.NEW,), cases.INVESTIGATING, {"taskId": "task-1", "delivery": "failed"})
+    assert steps()["try"]["state"] == "problem" and steps()["try"]["data"]["lost"] == "messages"
+    clock["ms"] += 1000
+    status, body, _ = start_test()
+    assert status == 202 and body["caseId"] != first and steps()["try"]["state"] == "waiting"
+    cases.hand_over(body["caseId"], "test-done")
+    cases.update(body["caseId"], {"delivery": "failed"})
+    clock["ms"] += 1000
+    assert start_test()[0] == 202
+
+
+def run_desk(d, desk=None):
+    """The desk works for a minute. Which places got a message about a case since it began?"""
+    desk = desk or crew_samples.DevDesk(d)
+    desk.messages = []
+    for second in range(0, 60, 5):
+        desk.tick(now() + second)
+    return {m["to"] for m in desk.messages if m["about"]}
+
+
+def test_a_message_to_a_channel_that_nobody_reads_is_no_proof(d):
+    start_agent()
+    call("POST", "/api/alarms/check")
+    call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackLabel": "#oncall"})
+    arrived(NOTIFY, "slack", yes=False)
+    arrived(NOTIFY, "email")
+    step = steps()["messages"]  # AWS takes what we send to #oncall, so e-mail never gets it
+    assert step["state"] == "todo" and "Messages go to #oncall and not by e-mail." in step["help"]
+    case_id, desk = start_test()[1]["caseId"], crew_samples.DevDesk(d)
+    assert run_desk(d, desk) == {"slack-default"}
+    step = steps()["try"]
+    assert (step["state"], step["data"]["told"], step["data"]["lost"]) == ("problem", False, "messages") and "nobody has said" in step["help"]
+    assert get("/api/setup")["readyAt"] == 0 and "sentTo" not in get(f"/api/cases/{case_id}")
+
+    call("PUT", NOTIFY, {"slackChannel": "", "slackMention": ""})  # "Do not use this channel"
+    assert (steps()["messages"]["state"], steps()["messages"]["proof"]) == ("done", "E-mail") and steps()["try"]["state"] == "problem"
+    d["now_ms"] = lambda real=d["now_ms"]: real() + 2000
+    assert start_test()[0] == 202
+    assert run_desk(d, desk) == {"email"}
+    assert steps()["try"]["state"] == "done" and get("/api/setup")["readyAt"] > 0
+
+
+def test_a_channel_that_is_confirmed_after_the_test_makes_it_count(d):
+    start_agent()
+    call("PUT", OWNER, {"slackChannel": "C0456EFGH1"})
+    arrived(NOTIFY, "email")
+    start_test()
+    run_desk(d)
+    assert steps()["try"]["data"]["lost"] == "agents" and f"on the card of {GAME}" in steps()["try"]["help"]
+    arrived(OWNER, "slack")
+    assert steps()["try"]["state"] == "done"
+
+
+def test_a_test_is_done_only_when_its_answer_was_heard(d):
+    start_agent()
+    arrived(NOTIFY, "email")
+    start_test()
+    desk = crew_samples.DevDesk(d)
+    desk.tick(now())
+    desk.tick(now() + 1)
+    step = steps()["try"]
+    assert (step["state"], step["data"]["told"]) == ("waiting", True) and "is looking" in step["help"]
+    cases.hand_over(step["data"]["caseId"], "could-not-start")  # e.g. AWS stopped it
+    assert steps()["try"]["state"] == "problem" and steps()["try"]["help"].startswith("The test stopped.") and not cases.setting("setup").get("triedAt")
+
+
+def test_two_presses_at_once_start_one_test(d, monkeypatch):
+    start_agent()
+    clock = {"ms": d["now_ms"]()}
+    monkeypatch.setitem(d, "now_ms", lambda: clock["ms"])
+    real, second = cases.open_alarm, []
+
+    def slowly(*args):
+        if not second:
+            second.append(None)
+            clock["ms"] += 1000
+            second.append(start_test())
+        return real(*args)
+    monkeypatch.setattr(cases, "open_alarm", slowly)
+    status, body, _ = start_test()
+    assert status == 202 and second[1][0] == 409 and "just now" in second[1][1]["error"]
+    assert [c["sk"] for c in cases.db().query("CASE")] == [body["caseId"]]
+    assert start_test()[1] == {"caseId": body["caseId"], "againIn": 0}  # it runs
+
+
+def test_a_test_that_could_not_be_made_holds_up_nobody_for_long(d, monkeypatch):
+    start_agent()
+    clock = {"ms": d["now_ms"]()}
+    monkeypatch.setitem(d, "now_ms", lambda: clock["ms"])
+    with monkeypatch.context() as m:
+        m.setattr(cases, "open_alarm", lambda *a: (_ for _ in ()).throw(cases.Busy("x")))
+        assert start_test()[0] == 503
+    assert start_test()[0] == 409 and steps()["try"]["state"] == "todo"
+    clock["ms"] += 61_000
+    assert start_test()[0] == 202
 
 
 def test_no_link_or_secret_reaches_the_history(new):

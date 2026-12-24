@@ -456,6 +456,7 @@ assert.deepEqual(channelEdits({ ...saved, teamsLabel: "Ops" }, { ...typed, teams
 assert.deepEqual(channelEdits(saved, { ...typed, teamsUrl: " https://t " }), { teamsUrl: "https://t" });  // the server keeps the name it has
 assert.deepEqual(channelEdits(saved, { ...typed, slackLabel: "#ops" }), { slackChannel: "C1", slackLabel: "#ops" });
 assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "C2", slackTeamId: " T1 " }), { slackChannel: "C2", slackTeamId: "T1" });
+assert.deepEqual(channelEdits(saved, { ...typed, slackTeamId: "T1" }), { slackChannel: "C1", slackTeamId: "T1" });  // only the workspace was wrong
 assert.deepEqual(channelLine({ channels: [] }), { missing: true, text: "No channel chosen" });
 assert.equal(channelLine({ channels: [{ kind: "slack", confirmedAt: 5 }, { kind: "teams", confirmedAt: 0 }] }).text, "Slack and Teams, not confirmed");
 assert.equal(channelLine({ slackChannel: "C1" }).text, "Slack, not confirmed");  // stored before channels were
@@ -511,6 +512,21 @@ def test_every_step_of_setup_has_its_words_and_its_place():
         assert places and all(a == b for a, b in places), file
 
 
+@needs_node
+def test_setup_says_only_what_is_true(tmp_path):
+    run_js(tmp_path, """
+import { readyText, sameTest, slackTeam } from "./rules.mjs";
+assert.equal(readyText(13, 12), "Your agents look at the alarms of your projects from now on. 12 of 13 alarms have no project yet: your team hears about them, but no agent of yours looks.");
+assert.match(readyText(2, 1), /1 of 2 alarms has no project yet/);
+assert.equal(readyText(5, 0), "Your agents look at the alarms of your projects from now on. Your team hears about them.");
+assert.equal(readyText(), readyText(0, 0));
+assert.match(sameTest(6), /another one in 6 minutes/);
+assert.match(sameTest(1), /in 1 minute\\./);
+assert.match(sameTest(0), /still running/);
+assert.ok(slackTeam(" t0123abcd ") && !slackTeam("C0123ABCD") && !slackTeam(""));
+""")
+
+
 def test_a_pasted_link_never_goes_to_the_address_or_the_browser():
     for file in ("guide.js", "channels.js", "path.js", "setup.js", "connected.js"):
         assert not re.search(r"localStorage|sessionStorage|history\.(push|replace)State", (WEB / file).read_text()), file
@@ -528,7 +544,7 @@ assert.deepEqual(said({ policy: "" }, { policy: "look" }), [["What the agent may
 assert.deepEqual(said({ channelsConfirmedAt: {} }, { channelsConfirmedAt: { slack: 5, teams: 0 } }), [["Messages arrive", "nothing", "Slack"]]);
 assert.deepEqual(said({ on: false, by: "a", at: 1 }, { on: true, by: "b", at: 2 }), []);
 assert.deepEqual(said("", ""), []);
-assert.deepEqual(said({ state: "done", at: 1 }, { state: "running", at: 2 }), []);  // Check my alarms: the title says it
+assert.deepEqual(said({ state: "done", at: 1, doneAt: null }, { state: "running", at: 2, doneAt: 1 }), []);  // Check my alarms: the title says it
 assert.deepEqual(said({ groups: [], enabledAt: null }, { groups: [{ name: "Web" }], enabledAt: 5 }), [["Ticket groups", "nothing", "Web"]]);
 assert.deepEqual(said("not json", "{broken"), [["", "not json", "{broken"]]);  // cut-off text is shown as it is
 """)

@@ -647,6 +647,10 @@ def test_a_default_channel_that_fails_is_not_shown_as_working(d, monkeypatch):
     assert steps()["messages"]["state"] == "done"
     words = "The last message could not be sent: the channel does not exist any more. Send a test message."
     failing(notify.TEAMS_DEFAULT, now() + 5)
+    step = steps()["messages"]
+    assert (step["state"], step["proof"]) == ("done", "C0123ABCD9 and 1 more")  # on the way one that works is enough
+    assert any(x["ok"] is False and x["plain"] == words for x in step["details"])
+    cases.db().transact([{"update": ("SETTING", "setup"), "set": {"readyAt": now()}}])
     assert (steps()["messages"]["state"], steps()["messages"]["help"]) == ("problem", words)
     assert {x["id"]: x["ok"] for x in steps()["messages"]["details"]} == {"slack": True, "teams": False, "email": True, "slack-agent": None}
     assert [c["problem"] for c in get(NOTIFY)["channels"]] == ["", words] and get(NOTIFY)["emailProblem"] == ""

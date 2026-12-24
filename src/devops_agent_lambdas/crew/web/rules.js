@@ -511,7 +511,7 @@ export function channelEdits(saved, typed) {
   if (channel && label !== (saved.slackLabel || "")) Object.assign(out, { slackChannel: channel, slackLabel: label });
   if (!channel && saved.slackMention) out.slackMention = "";
   else if (channel && mention !== saved.slackMention) out.slackMention = mention;
-  if (out.slackChannel && typed.slackTeamId?.trim()) out.slackTeamId = typed.slackTeamId.trim();
+  if (channel && typed.slackTeamId?.trim()) Object.assign(out, { slackChannel: channel, slackTeamId: typed.slackTeamId.trim() }); // also to correct only the workspace
   const teams = (typed.teamsLabel || "").trim();
   if (typed.teamsUrl.trim()) Object.assign(out, { teamsUrl: typed.teamsUrl.trim(), ...(teams ? { teamsLabel: teams } : {}) });
   else if (teams && teams !== (saved.teamsLabel || "")) out.teamsLabel = teams;
@@ -520,6 +520,8 @@ export function channelEdits(saved, typed) {
 
 // What a person pasted as "the channel": every link Slack gives, or the bare ID. The server reads it the
 // same way (slack.py parse_address), and the tests give both the same texts.
+export const slackTeam = (text) => /^T[A-Z0-9]{8,12}$/i.test(String(text || "").trim());
+
 export function slackAddress(text) {
   const given = String(text || "").trim();
   const link = given.match(/^https:\/\/app\.slack\.com\/client\/([TE][A-Z0-9]{8,12})\/([CGD][A-Z0-9]{8,12})(?:[/?#]\S*)?$/);
@@ -545,6 +547,18 @@ export function progress(steps) {
   return { done, total: path.length, text: `${done} of ${path.length} done` };
 }
 
+// What to say when "Start a test case" gave the test that is there already. minutes: until a new one can start.
+export const sameTest = (minutes) => (minutes
+  ? `A test ran a few minutes ago. You can start another one in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`
+  : "The test before this one is still running.");
+
+// What is true once Setup is done: an alarm without a project has no agent.
+export function readyText(total, unplaced) {
+  const start = "Your agents look at the alarms of your projects from now on.";
+  if (!unplaced) return `${start} Your team hears about them.`;
+  return `${start} ${unplaced} of ${total} alarms ${unplaced === 1 ? "has" : "have"} no project yet: your team hears about ${unplaced === 1 ? "it" : "them"}, but no agent of yours looks.`;
+}
+
 // ------------------------------------------------------------------ ServiceNow
 
 export const PRIORITIES = [[1, "Critical only"], [2, "Critical and high"], [3, "Critical, high and moderate"], [4, "All but planning"], [5, "All tickets"]];
@@ -561,7 +575,7 @@ export const routeFor = (routes, kind, sysId) => routes.find((r) => r.kind === k
 const FIELDS = { slackChannel: "Slack channel", slackMention: "Person to tag", teamsLabel: "Teams channel", policy: "What the agent may do",
   alwaysEmail: "Always e-mail", repo: "Project", minPriority: "Lowest priority", groups: "Ticket groups", routes: "Which project",
   instanceUrl: "Address", channelsConfirmedAt: "Messages arrive", emailConfirmedAt: "E-mail arrives", ignore: "Not ours" };
-const HIDDEN = ["by", "at", "on", "state", "enabledAt"]; // said by the line itself, or only for our code
+const HIDDEN = ["by", "at", "on", "state", "enabledAt", "doneAt"]; // said by the line itself, or only for our code
 
 function sayValue(field, v) {
   if (v === null || v === undefined || v === "" || v === 0) return "nothing";

@@ -65,7 +65,7 @@ def setup_steps() -> list[dict]:
         return {"id": name, "optional": False, "state": "done", "who": who, "proof": proof, "help": "", "details": [], "adminText": [], "data": data or {}, **more}
     return [
         step("aws", ["you"], "Account 1234 5678 9012, Stockholm (eu-north-1). You are signed in.", {"accountId": "123456789012", "region": "eu-north-1"}),
-        step("github", ["github-owner", "aws-admin"], "Connected to acme-ab", {"owner": "acme-ab", "mode": "app", "consoleUrl": "https://eu-north-1.console.aws.amazon.com/aidevops/home"},
+        step("github", ["github-owner", "aws-admin"], "Connected to acme-ab", {"owner": "acme-ab", "kind": "Organization", "mode": "app", "consoleUrl": "https://eu-north-1.console.aws.amazon.com/aidevops/home"},
              adminText=[{"who": "github-owner", "text": "Hi. Please connect the GitHub account acme-ab to AWS Ops Agent."}]),
         step("project", ["you"], "orders-service", {"name": "orders-service", "privateVisible": True}),
         step("agent", ["you"], "Scout works on orders-service", {"id": "a1", "name": "Scout", "repo": "orders-service"}),
@@ -73,7 +73,7 @@ def setup_steps() -> list[dict]:
              details=[{"id": "slack", "ok": True, "plain": ""}, {"id": "email", "ok": None, "plain": "Send a test e-mail and say if it arrived."},
                       {"id": "slack-agent", "ok": None, "plain": "Not set up", "state": "off"}]),
         step("alarms", ["you"], "41 of 41 have a project", {"total": 41, "placed": 41, "unplaced": 0}),
-        step("try", ["you"], "The test went all the way to your team", {"caseId": "", "seen": False, "looked": False, "told": False, "lastRealAlarmAt": NOW - 3 * HOUR}),
+        step("try", ["you"], "The test went all the way to your team", {"caseId": "", "seen": False, "looked": False, "told": False, "lost": "", "lastRealAlarmAt": NOW - 3 * HOUR}),
         step("servicenow", ["servicenow-admin", "you"], "Tickets of 2 groups", optional=True,
              details=[{"id": name, "ok": True, "plain": ""} for name in ("sign-in", "groups", "projects", "read")]),
         step("code-fixes", ["admin"], "", optional=True, state="todo", help="Your admin has to turn this on first.",
@@ -162,7 +162,7 @@ class FakeDesk:
 
     def board(self, board: dict) -> dict:
         repos = [self.repo(r["name"], r) for r in board["repos"]]
-        return {**board, "repos": repos, "paused": self.pause, "policyCeiling": self.ceiling, "waiting": sum(c["shown"] == "Waiting for you" for c in self.cases)}
+        return {**board, "repos": repos, "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "waiting": sum(c["shown"] == "Waiting for you" for c in self.cases)}
 
     def repo(self, name: str, base: dict | None = None) -> dict:
         own = self.owner.get(name, {})

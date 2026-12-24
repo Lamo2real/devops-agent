@@ -69,6 +69,10 @@ export function stateCard({ title, text, action, eyes = "hollow", wide = false, 
 }
 
 export const touchScreen = () => matchMedia("(pointer: coarse)").matches;
+// Where a channel's link is in Slack. A phone has no right click.
+export const slackLinkHint = () => (touchScreen()
+  ? "This is easiest on a computer: in Slack, right-click the channel, then Copy, then Copy link. You can open the crew room there and go on."
+  : "In Slack, right-click the channel, then Copy, then Copy link.");
 
 export const banner = (tone, ...children) => h("div", { class: `banner ${tone}`, role: tone === "bad" ? "alert" : "note" }, children);
 

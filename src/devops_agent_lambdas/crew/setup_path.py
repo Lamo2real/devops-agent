@@ -15,18 +15,22 @@ all of 2 to 7 are done is stored (SETTING/setup readyAt) and never cleared: late
 a card, and nobody is sent back to the start.
 
   SETTING/setup  {skipped: {step: at}, tryCase, tryAt, triedAt, readyAt}
+
+A message counts as heard only where a person confirmed that a test arrived: AWS takes a message for a
+Slack channel also when nobody can read it there.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .. import cases, projects
+from .. import cases, notify, projects
 from ..table import db
 from . import app, desk_routes
 
@@ -36,6 +40,7 @@ Step = dict[str, Any]
 PATH = ("aws", "github", "project", "agent", "messages", "alarms", "try")
 OPTIONAL = ("servicenow", "code-fixes")
 TRY_AGAIN = 10 * 60          # a second press this soon opens the same test case
+JUST_NOW = 60                # so long a started test may take to have its case
 REAL_CASES = 30 * cases.DAY  # how far back a real case is looked for as proof
 FIRST_READ = 15 * 60         # ServiceNow is read every minute; this long the first read may take
 NO_LOOK = "We could not look just now. Try again."
@@ -78,7 +83,7 @@ def _github(req: Any, row: Step) -> Step:
     look = req.deps["crew"].github_service(desk_routes.wants_fresh(req.event))
     owner, region, state = os.environ.get("GITHUB_OWNER", ""), os.environ.get("AWS_REGION", ""), look["state"]
     kind = "Organization" if os.environ.get("GITHUB_OWNER_TYPE") == "organization" else "User"
-    data = {"owner": owner, "mode": os.environ.get("GITHUB_MODE", ""), "consoleUrl": f"https://{region}.console.aws.amazon.com/aidevops/home?region={region}"}
+    data = {"owner": owner, "kind": kind, "mode": os.environ.get("GITHUB_MODE", ""), "consoleUrl": f"https://{region}.console.aws.amazon.com/aidevops/home?region={region}"}
     who = ["github-owner", "aws-admin"]
     if state == "connected":
         return _step("done", who, f"Connected to {owner}", data=data)
@@ -160,24 +165,27 @@ AGENT_IN_SLACK = {
 
 def _messages(req: Any, row: Step) -> Step:
     notices, fresh = desk_routes.notify_view(), desk_routes.wants_fresh(req.event)
-    details, names = [], []
+    details = []
     for c in notices["channels"]:
         plain = c["problem"] or ("" if c["confirmedAt"] else "Send a test message and say if it arrived.")
         details.append(_detail(c["kind"], False if c["problem"] else bool(c["confirmedAt"]) or None, plain))
-        if c["confirmedAt"]:
-            names.append(c["label"])
-    for repo in req.deps["store"].list("REPO"):
-        names += [f"{c['label']} for {repo['name']}" for c in desk_routes.channels_of(repo) if c["confirmedAt"]]
+    names = [c["label"] for c in notices["channels"] if c["confirmedAt"] and not c["problem"]]
+    mail = notices["emailsSet"] and bool(notices["emailConfirmedAt"]) and not notices["emailProblem"]
+    # Messages go to the default channels that are saved, and by e-mail only without one (notify.targets).
+    if names or not notices["channels"]:
+        for repo in req.deps["store"].list("REPO"):
+            names += [f"{c['label']} for {repo['name']}" for c in desk_routes.channels_of(repo) if c["confirmedAt"]]
+        names += ["E-mail"] if mail else []
     if not notices["emailsSet"]:
         details.append(_detail("email", None, "Your admin has not set an address for alerts."))
     elif notices["emailProblem"]:
         details.append(_detail("email", False, notices["emailProblem"]))
     else:
         details.append(_detail("email", bool(notices["emailConfirmedAt"]) or None, "" if notices["emailConfirmedAt"] else "Send a test e-mail and say if it arrived."))
-    if notices["emailsSet"] and notices["emailConfirmedAt"]:
-        names.append("E-mail")
 
-    links = [(app.refresh_slack(a, again=fresh).get("applied") or {}).get("slack") for a in req.deps["store"].list("AGENT")]
+    with ThreadPoolExecutor(10) as pool:
+        agents = list(pool.map(lambda a: app.refresh_slack(a, again=fresh), req.deps["store"].list("AGENT")))
+    links = [(a.get("applied") or {}).get("slack") for a in agents]
     states = [link.get("status", "") for link in links if link]
     mine = "off" if not states else next((s for s in ("pending-confirmation", "invalid") if s in states), "ok")
     details.append(_detail("slack-agent", *AGENT_IN_SLACK[mine], state=mine))
@@ -186,11 +194,14 @@ def _messages(req: Any, row: Step) -> Step:
     if not notices["emailsSet"]:
         more["adminText"] += _setting_text("ALERT_EMAILS=team@your-company.example", "The crew room has no address for alert e-mails yet.")
     problem = next((d["plain"] for d in details if d["ok"] is False), "")
-    if problem:
+    if problem and (row.get("readyAt") or not names):  # on the way one that works is enough
         return _step("problem", ["you"], help=problem, **more)
     if names:
         return _step("done", ["you"], names[0] if len(names) == 1 else f"{names[0]} and {len(names) - 1} more", **more)
     waiting = next((d["plain"] for d in details if d["id"] in ("slack", "teams") and d["ok"] is None), "")
+    if waiting and mail:
+        label = next(c["label"] for c in notices["channels"] if not c["confirmedAt"])
+        waiting = f"Messages go to {label} and not by e-mail. Send a test message there and say if it arrived, or stop using it."
     return _step("todo", ["you", "slack-admin"], help=waiting, **more)
 
 
@@ -200,37 +211,77 @@ def _alarms(req: Any, row: Step) -> Step:
         return _step("todo", ["you"], data={"total": 0, "placed": 0, "unplaced": 0})
     total, placed = check["total"], check["placed"]
     data = {"total": total, "placed": placed, "unplaced": max(0, total - placed)}
+    proof = f"{placed} of {total} have a project" if total else "No alarms here yet. New ones are found on their own."
+    if check["state"] != "done" and cases.setting("alarm-check").get("doneAt"):  # one check has finished: that stays
+        return _step("done", ["you"], proof, data=data, help="We are looking at your alarms again. This can take a few minutes." if check["state"] == "running"
+                     else "The last check did not finish. These numbers are from the one before.")
     if check["state"] == "running":
         return _step("waiting", ["you"], help="We are looking at your alarms. This can take a few minutes.", data=data)
     if check["state"] == "failed":
         return _step("problem", ["you"], help="The last check did not finish. Press Check my alarms again.", data=data)
-    return _step("done", ["you"], f"{placed} of {total} have a project" if total else "No alarms here yet. New ones are found on their own.", data=data)
+    return _step("done", ["you"], proof, data=data)
+
+
+def _proven(repo: str, at: int) -> set[str]:
+    """Where a message about this project is heard: the targets (see notify.targets) of which a person said
+    that a test arrived, and that have not become another channel since `at`."""
+    own, default = (db().get("REPO", repo) or {}) if repo else {}, cases.setting("notify")
+
+    def heard(row: dict[str, Any], kind: str) -> bool:
+        return bool((row.get("channelsConfirmedAt") or {}).get(kind)) and (row.get("channelsSetAt") or {}).get(kind, 0) // 1000 <= at
+    found = {(row_kind, kind): heard(row, kind) for row_kind, row in (("own", own), ("default", default)) for kind in ("slack", "teams")}
+    names = {("own", "slack"): notify.SLACK, ("own", "teams"): notify.TEAMS, ("default", "slack"): notify.SLACK_DEFAULT, ("default", "teams"): notify.TEAMS_DEFAULT}
+    return {names[key] for key, ok in found.items() if ok} | ({notify.EMAIL} if desk_routes.emails_set() and default.get("emailConfirmedAt") else set())
+
+
+def _progress(case: dict[str, Any] | None) -> dict[str, Any]:
+    """How far a test case is: over (it ended well), told, went (all the way), and lost: where its messages went
+    when nobody hears them there, "messages" (the default channels) or "agents" (a channel of the project)."""
+    if not case:
+        return {"going": False, "over": False, "told": False, "went": False, "lost": ""}
+    sent = case.get("sentTo") or {}
+    proven = _proven(case["repo"], case["stateAt"]) if sent else set()
+    last = set(sent.get(cases.TEST_END) or ())
+    over = case["reason"] == "test-done"
+    went = over and bool(last & proven)
+    own = last & {notify.SLACK, notify.TEAMS}
+    lost = "messages" if case.get("delivery") == "failed" else ("agents" if own else "messages") if over and last and not went else ""
+    return {"going": case["state"] in (cases.NEW, cases.INVESTIGATING), "over": over, "went": went, "lost": lost,
+            "told": went or bool(set(sent.get(cases.TEST_START) or ()) & proven)}
 
 
 def _try(req: Any, row: Step) -> Step:
     case = cases.get(row["tryCase"]) if row.get("tryCase") else None
+    far = _progress(case)
     last = max((r.get("seenAt") or 0 for r in cases.routes()), default=0)
     data = {"caseId": case["sk"] if case else "", "seen": bool(case), "looked": bool(case and case.get("taskId")),
-            "told": bool(case and case.get("delivery") == "ok"), "lastRealAlarmAt": last}
-    went = data["looked"] and data["told"]
-    if not row.get("triedAt") and (went or _real_case(req.now)):
+            "told": far["told"], "lost": far["lost"], "lastRealAlarmAt": last}
+    if not row.get("triedAt") and (far["went"] or _real_case(req.now)):
         db().transact([{"update": ("SETTING", "setup"), "set": {"triedAt": req.now}, "if": [("triedAt", "missing")]}])
         row = {**row, "triedAt": req.now}
     if row.get("triedAt"):
-        return _step("done", ["you"], "The test went all the way to your team" if went else "A case went all the way to your team", data=data)
+        return _step("done", ["you"], "The test went all the way to your team" if far["went"] else "A case went all the way to your team", data=data)
     if not case:
         return _step("todo", ["you"], data=data)
     if case.get("delivery") == "failed":
-        return _step("problem", ["you"], help="We could not reach your team. Send a test message under Where your team hears it.", data=data)
-    if case["state"] not in (cases.NEW, cases.INVESTIGATING) and not data["looked"]:
+        return _step("problem", ["you"], help="We could not reach your team. Send a test message under Where your team hears it. Then try again.", data=data)
+    if far["lost"]:
+        where = f"on the card of {case['repo']} under Agents" if far["lost"] == "agents" else "under Where your team hears it"
+        return _step("problem", ["you"], help=f"The test is over, but nobody has said that messages arrive where it went. Send a test message {where}, and say if it arrived.", data=data)
+    if not far["going"] and not far["over"]:
         return _step("problem", ["you"], help=f"The test stopped. {case.get('reasonText') or ''}".strip(), data=data)
-    return _step("waiting", ["you"], help="The test is running. The first message comes within a few minutes.", data=data)
+    return _step("waiting", ["you"], data=data, help="The agent is done. The last message is on its way." if far["over"] else
+                 "The agent is looking. The test is over when its answer has reached your team." if data["looked"] else
+                 "The test is running. The first message comes within a few minutes.")
 
 
 def _real_case(now: int) -> bool:
-    """Has a real case gone all the way: seen, looked at, and told to people?"""
+    """Has a real case gone all the way: seen, looked at, and told where people hear it?"""
     since = datetime.fromtimestamp(now - REAL_CASES, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    return bool(db().query("CASE", start=since, limit=1, where=[("taskId", ">", ""), ("delivery", "=", "ok"), ("test", "missing")]))
+    done = [cases.HANDED_OVER, cases.PR_OPEN, cases.MERGED, cases.FIXED, cases.SETTLED]
+    found = db().query("CASE", start=since, limit=20, where=[("taskId", ">", ""), ("delivery", "=", "ok"), ("test", "missing"), ("state", "in", done)])
+    news = notify.note("news", notify.UPDATE, "")
+    return any(set(notify.targets(case, news)) & _proven(case["repo"], case["stateAt"]) for case in found)
 
 
 # --- whenever they like --------------------------------------------------------------------------
@@ -342,30 +393,34 @@ def try_it(req: Any) -> dict[str, Any]:
     refuse, repo = desk_routes.refuse, desk_routes._text(req.body(), "repo", 100)
     desk_routes._repo(req, repo)
     row = cases.setting("setup")
-    last = cases.get(row["tryCase"]) if row.get("tryCase") else None
-    if last:
-        going = last["state"] in (cases.NEW, cases.INVESTIGATING)
-        # One that stopped before the agent looked may be tried again at once, after the cause is fixed.
-        if going or (last.get("taskId") and (row.get("tryAt") or 0) > req.now - TRY_AGAIN):
-            return app.respond(200, {"caseId": last["sk"]})
+    last, started = cases.get(row["tryCase"]) if row.get("tryCase") else None, row.get("tryAt") or 0
+    far = _progress(last)
+    # One that failed, or that nobody heard, may be tried again at once, after the cause is fixed.
+    if last and not far["lost"] and (far["going"] or (far["over"] and started > req.now - TRY_AGAIN)):
+        left = 0 if far["going"] else max(1, (started + TRY_AGAIN - req.now + 59) // 60)
+        return app.respond(200, {"caseId": last["sk"], "againIn": left})  # minutes until the next one; 0: this one still runs
+    just_now = refuse(409, "Somebody started a test just now. Look again in a moment.")
+    if row.get("tryCase") and not last and started > req.now - JUST_NOW:
+        raise just_now
     if cases.paused():
         raise refuse(409, "The agent is paused. Resume it first.")
     if cases.investigations_today(req.now) >= int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20):
         raise refuse(409, "The limit of investigations for today is reached. Try again tomorrow.")
     if not projects.agent_for(repo):
         raise refuse(409, "This project has no agent at work yet. Start one first.")
-    before = row.get("tryAt")
-    if not db().transact([{"update": ("SETTING", "setup"), "set": {"tryAt": req.now},
-                           "if": [("tryAt", "=", before) if before else ("tryAt", "missing")]}]):
-        raise refuse(409, "Somebody started a test just now. Look again in a moment.")
     region, account = os.environ.get("AWS_REGION", ""), os.environ.get("ACCOUNT_ID", "")
     name = f"{os.environ['NAME_PREFIX']}-setup-test-{req.now}"
+    arn = f"arn:aws:cloudwatch:{region}:{account}:alarm:{name}"
+    timestamp = datetime.fromtimestamp(req.now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+    # The case is named before it is made, so of two presses at once only one starts a test.
+    if not db().transact([{"update": ("SETTING", "setup"), "set": {"tryAt": req.now, "tryCase": cases.case_id("alarm", arn, timestamp)},
+                           "if": [("tryAt", "=", started) if started else ("tryAt", "missing")]}]):
+        raise just_now
     case, _ = cases.open_alarm({
-        "name": name, "arn": f"arn:aws:cloudwatch:{region}:{account}:alarm:{name}", "region": region, "account": account,
-        "timestamp": datetime.fromtimestamp(req.now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000+0000"), "previous": "OK",
+        "name": name, "arn": arn, "region": region, "account": account, "timestamp": timestamp, "previous": "OK",
         "reason": "This is a test. No alarm went off.", "reason_data": "", "description": "", "metrics": [], "tags": {},
         "test": True, "repo": repo}, 0, req.now)
-    db().transact([{"update": ("SETTING", "setup"), "set": {"tryCase": case["sk"]}}, cases.log_op(req.user, f"started a test case for {repo}", "", "")])
+    db().transact([cases.log_op(req.user, f"started a test case for {repo}", "", "")])
     return app.respond(202, {"caseId": case["sk"]})
 
 

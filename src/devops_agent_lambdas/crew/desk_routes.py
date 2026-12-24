@@ -49,7 +49,7 @@ from .agents import CREW_TAG
 LOG = logging.getLogger(__name__)
 
 NOT_SHOWN = {"pk", "sk", "rev", "said", "followed", "newsRev", "copyRev", "noteUnsure", "counted", "countedOn", "reached", "asked", "associationId",
-             "followers", "earlier"}
+             "followers", "earlier", "sentTo"}
 NEEDS_PROJECT = cases.UNPLACED | {"conflict"}
 POLICIES = ("", "look", "suggest", "auto")
 CHECK_SECONDS = 15 * 60       # as long as this Lambda may run
@@ -62,6 +62,7 @@ INSTANCE = re.compile(r"(?:https://)?([a-z0-9][a-z0-9-]{0,62})\.service-now\.com
 CAUSES = {
     "slack": ["@Amazon Q is not in the channel. Type /invite @Amazon Q there.",
               "It is the wrong channel. Copy the channel's link again.",
+              "The workspace ID is of another Slack workspace. Copy it again in AWS, from the page where Slack was connected.",
               "Slack is not connected to AWS yet. An AWS admin and a Slack admin do that once."],
     "teams": ["The workflow in Teams is turned off or was deleted.",
               "The link belongs to another channel. Copy it again from the workflow.",
@@ -407,7 +408,9 @@ def _unplace_again(req: Request, arn: str, before: dict[str, Any]) -> None:
 def check_alarms(req: Request) -> dict[str, Any]:
     row = cases.setting("alarm-check")
     if row.get("state") != "running" or row.get("at", 0) <= req.now - CHECK_SECONDS:
-        cases.save("SETTING", "alarm-check", {"state": "running", "at": req.now}, req.user, "check all alarms")
+        # doneAt: Setup stays done while another check runs, or when it fails
+        done = {"doneAt": row["at"]} if row.get("state") == "done" else {}
+        cases.save("SETTING", "alarm-check", {"state": "running", "at": req.now, **done}, req.user, "check all alarms")
         try:
             req.deps["invoke"]({"crew_task": "alarm-check"})
         except Exception:
@@ -591,18 +594,19 @@ def _save_channels(req: Request, place: Place, data: dict[str, Any], also: dict[
     else:
         label = label or row.get("teamsLabel", "")
 
+    moved = bool(team) and team != slack_team()
     if team:
         try:
             req.deps["slack_setup"](channel, team)
         except slack.SlackSetupError as exc:
             raise refuse(409, str(exc)) from exc
-        if team != slack_team():
+        if moved:
             cases.save("SETTING", "slack", {"teamId": team}, req.user, "the Slack workspace")
     if url:
         _saved_secret(req, place.secret, url)
 
     confirmed, set_at = dict(row.get("channelsConfirmedAt") or {}), dict(row.get("channelsSetAt") or {})
-    for kind, other in (("slack", channel != row.get("slackChannel", "")), ("teams", url or (row.get("teamsLabel") and not label))):
+    for kind, other in (("slack", moved or channel != row.get("slackChannel", "")), ("teams", url or (row.get("teamsLabel") and not label))):
         if other:
             confirmed[kind] = 0
             set_at[kind] = max(req.deps["now_ms"](), set_at.get(kind, 0) + 1)  # an answer to an older test does not count
