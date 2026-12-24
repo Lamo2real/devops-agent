@@ -450,12 +450,70 @@ const typed = { ...saved, teamsUrl: "", teamsLabel: "" };
 assert.deepEqual(channelEdits(saved, typed), {});
 assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "" }), { slackChannel: "", slackMention: "" });
 assert.deepEqual(channelEdits(saved, { ...typed, slackMention: " U2 " }), { slackMention: "U2" });
-assert.deepEqual(channelEdits(saved, { ...typed, teamsLabel: "Ops" }), {});  // a name without a link is no channel
-assert.deepEqual(channelEdits(saved, { ...typed, teamsUrl: " https://t " }), { teamsUrl: "https://t", teamsLabel: "Teams channel" });
+assert.deepEqual(channelEdits(saved, { ...typed, teamsLabel: "Ops" }), { teamsLabel: "Ops" });  // the page asks for the link
+assert.deepEqual(channelEdits({ ...saved, teamsLabel: "Ops" }, { ...typed, teamsLabel: "Ops" }), {});
+assert.deepEqual(channelEdits({ ...saved, teamsLabel: "Ops" }, { ...typed, teamsLabel: "Orders" }), { teamsLabel: "Orders" });  // a new name needs no new link
+assert.deepEqual(channelEdits(saved, { ...typed, teamsUrl: " https://t " }), { teamsUrl: "https://t" });  // the server keeps the name it has
+assert.deepEqual(channelEdits(saved, { ...typed, slackLabel: "#ops" }), { slackChannel: "C1", slackLabel: "#ops" });
+assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "C2", slackTeamId: " T1 " }), { slackChannel: "C2", slackTeamId: "T1" });
 assert.deepEqual(channelLine({ channels: [] }), { missing: true, text: "No channel chosen" });
 assert.equal(channelLine({ channels: [{ kind: "slack", confirmedAt: 5 }, { kind: "teams", confirmedAt: 0 }] }).text, "Slack and Teams, not confirmed");
 assert.equal(channelLine({ slackChannel: "C1" }).text, "Slack, not confirmed");  // stored before channels were
 """)
+
+
+@needs_node
+def test_every_link_slack_gives_is_read_like_the_server_reads_it(tmp_path):
+    from test_slack import ADDRESSES, REFUSED
+    run_js(tmp_path, f"""
+import {{ slackAddress }} from "./rules.mjs";
+for (const [text, [channel, team]] of {json.dumps(ADDRESSES)}) assert.deepEqual(slackAddress(text), {{ channel, team, error: "" }}, text);
+for (const [text, why] of {json.dumps(REFUSED)}) {{
+  const said = slackAddress(text);
+  assert.equal(said.channel, "", text);
+  assert.ok(said.error.includes(why), text);
+}}
+""")
+
+
+@needs_node
+def test_the_open_step_is_the_first_that_is_left(tmp_path):
+    run_js(tmp_path, """
+import { openStep, progress } from "./rules.mjs";
+const step = (id, state, optional = false) => ({ id, state, optional });
+const path = [step("aws", "done"), step("github", "problem"), step("project", "todo"), step("servicenow", "todo", true)];
+assert.equal(openStep(path), "github");
+assert.deepEqual(progress(path), { done: 1, total: 3, text: "1 of 3 done" });
+assert.equal(openStep([step("aws", "done"), step("servicenow", "todo", true)]), "");  // what is optional never opens by itself
+assert.equal(openStep([step("aws", "waiting")]), "aws");
+""")
+
+
+@needs_node
+def test_why_github_does_not_work_is_said_as_it_is(tmp_path):
+    run_js(tmp_path, """
+import { plain } from "./copy.mjs";
+const same = (m) => assert.equal(plain(m), m);
+same("GitHub is connected with a token. Agents need the GitHub app. Ask your admin to set GITHUB_MODE=app.");
+same("AWS cannot see infra-terraform on GitHub. Ask your GitHub owner to add it to the AWS app.");
+assert.equal(plain("Pixel could not be deployed: AWS cannot see shop on GitHub. Ask your GitHub owner to add it to the AWS app."),
+  "AWS cannot see shop on GitHub. Ask your GitHub owner to add it to the AWS app.");
+""")
+
+
+def test_every_step_of_setup_has_its_words_and_its_place():
+    from devops_agent_lambdas.crew import setup_path
+    js = (WEB / "path.js").read_text()
+    for name in (*setup_path.PATH, *setup_path.OPTIONAL):
+        assert len(re.findall(rf'^  "?{name}"?: ', js, re.M)) == 2, name  # what it says, and what can be pressed
+    for file in ("path.js", "connected.js"):  # Help points at these places
+        places = re.findall(r'id: `setup-\$\{(\w+)\.id\}`, "data-place": `setup\.\$\{(\w+)\.id\}`', (WEB / file).read_text())
+        assert places and all(a == b for a, b in places), file
+
+
+def test_a_pasted_link_never_goes_to_the_address_or_the_browser():
+    for file in ("guide.js", "channels.js", "path.js", "setup.js", "connected.js"):
+        assert not re.search(r"localStorage|sessionStorage|history\.(push|replace)State", (WEB / file).read_text()), file
 
 
 @needs_node
@@ -509,7 +567,7 @@ assert.equal(numberCommand("acme-ab", " billing "), "gh api repos/acme-ab/billin
 assert.equal(numberCommand("acme-ab", ""), "gh api repos/acme-ab/PROJECT-NAME --jq .id");
 assert.match(addByNameHint(true), /^Private projects are listed too/);
 assert.doesNotMatch(addByNameHint(null), /private/i);  // the list is still coming
-assert.match(addByNameHint(false), /you'll be asked for its number/);
+assert.equal(addByNameHint(false), "Private projects are not listed. Type the name.");
 assert.match(noProjectsText(false), /public projects/);
 assert.doesNotMatch(noProjectsText(true), /public/);
 """)

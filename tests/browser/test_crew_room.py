@@ -165,11 +165,11 @@ def test_a_change_on_both_sides_is_said_before_saving(page):
     add_agent(page)
     instructions(page).fill("Mine")
     api(page, "PUT", f"/api/agents/{agent_id(page)}", {"orders": "Theirs"})
-    expect(page.get_by_text("See the note at the top of Setup", exact=False)).to_have_count(1)
+    expect(page.get_by_text("See the note at the top of What it does", exact=False)).to_have_count(1)
     expect(page.locator("#edit-news")).to_contain_text("both changed: special instructions")
     expect(instructions(page)).to_have_value("Mine")
     wait_for_polls(page)
-    expect(page.get_by_text("See the note at the top of Setup", exact=False)).to_have_count(1)  # said once
+    expect(page.get_by_text("See the note at the top of What it does", exact=False)).to_have_count(1)  # said once
 
 
 def test_typed_instructions_wait_until_they_are_saved_or_discarded(page):
@@ -195,7 +195,7 @@ def test_a_half_written_message_stays_with_its_agent(page):
     start_agent(page)
     page.get_by_role("tab", name="Chat").click()
     page.locator("#talk").fill("What about")
-    page.get_by_role("tab", name="Setup").click()
+    page.get_by_role("tab", name="What it does").click()
     page.get_by_role("tab", name="Chat").click()
     expect(page.locator("#talk")).to_have_value("What about")
     button(page, "Send to Scout").click()

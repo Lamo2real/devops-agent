@@ -20,6 +20,7 @@ function channelThings(notify) {
   const thing = (c, repo) => ({ text: `${c.kind === "teams" ? "Teams: " : ""}${c.label}${repo ? `, for ${repo}` : ""}${c.confirmedAt ? "" : ", not confirmed"}`, wrong: Boolean(c.problem),
     open: (from) => channels.open(repo, from) });
   return [
+    ...(notify ? [] : [{ text: "We could not look up the channels", wrong: true, open: (from) => channels.open("", from) }]),
     ...(notify?.channels || []).map((c) => thing(c, "")),
     ...(notify?.emailsSet ? [{ text: notify.emailConfirmedAt ? "E-mail" : "E-mail, not confirmed", wrong: Boolean(notify.emailProblem), open: (from) => channels.open("", from) }] : []),
     ...board.repos.flatMap((r) => rules.channelsOf(r).map((c) => thing(c, r.name))),
@@ -40,7 +41,7 @@ const CARDS = {
   alarms: (step) => {
     const { total, unplaced } = step.data;
     const missing = step.state === "done" && unplaced ? `${count(unplaced, "alarm has", "alarms have")} no project.` : "";
-    return { things: [{ text: step.proof || count(total || 0, "alarm") }], problem: missing,
+    return { things: [{ text: step.proof || (total ? count(total, "alarm") : "Not checked yet") }], problem: missing,
       button: button(missing ? `Choose for ${count(unplaced, "alarm")}` : "Open Alarms", () => go("alarms")) };
   },
   servicenow: (step) => ({ things: [{ text: step.proof || step.help }], off: step.state !== "done" && !step.details.length, button: button(step.state === "done" ? "Change" : "Set up", toStep("servicenow")) }),

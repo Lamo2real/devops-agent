@@ -317,7 +317,12 @@ def test_the_browser_tests_answer_as_the_real_backend_does(full):
     same("/api/pause")
     same("/api/history")
     same("/api/history", lambda x: x["lines"][0])
-    same("/api/setup", lambda x: x["steps"][0])
+    same("/api/setup")
+    ours, theirs = get("/api/setup"), fake.answer("GET", "/api/setup", {}, {})[1]
+    assert [s["id"] for s in ours["steps"]] == [s["id"] for s in theirs["steps"]]
+    for mine, fakes in zip(ours["steps"], theirs["steps"]):
+        assert set(mine) == set(fakes) and set(fakes["data"]) == set(mine["data"]), mine["id"]
+    assert set(fake.answer("PUT", "/api/setup/skip", {}, {"step": "code-fixes", "skip": True})[1]) == set(ours)
     ours, theirs = (x["steps"] for x in same("/api/setup"))
     assert {s["id"] for s in theirs} <= {s["id"] for s in ours}
     same("/api/servicenow")
@@ -694,7 +699,7 @@ def test_a_message_that_did_not_arrive_shows_the_causes(d):
 
 def test_the_default_channel_works_like_a_projects_own(d):
     status, body, _ = call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7"})
-    assert status == 200 and body == {"slackMention": "U0456EFGH7", "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True, "emailProblem": "",
+    assert status == 200 and body == {"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7", "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True, "emailProblem": "",
                                       "channels": [{"kind": "slack", "label": "C0123ABCD9", "confirmedAt": 0, "problem": ""}]}
     assert notify.default_targets() == [notify.SLACK_DEFAULT]
     assert call("POST", f"{NOTIFY}/test", {"kind": "slack"})[0] == 200

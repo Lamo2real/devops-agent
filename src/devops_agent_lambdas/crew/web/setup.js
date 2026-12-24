@@ -26,9 +26,11 @@ const get = (fresh) => async () => {
 };
 
 const step = (id) => look.data?.steps.find((x) => x.id === id);
-const showsCards = () => Boolean(look.data?.readyAt) && !s.again && !s.opened;
-// The one open step. A guide that still asks something keeps its step open, though the step is done.
-const openId = () => (guide.asking() ? "messages" : s.opened || (look.data?.readyAt ? "" : rules.openStep(look.data?.steps || [])));
+// A guide that was begun keeps its step open, also when the step is done meanwhile.
+const inGuide = () => guide.started() && (!s.opened || s.opened === "messages");
+// The one open step.
+const openId = () => (inGuide() ? "messages" : s.opened || (look.data?.readyAt ? "" : rules.openStep(look.data?.steps || [])));
+const showsCards = () => Boolean(look.data?.readyAt) && !s.again && !openId();
 
 export function open(sub) {
   s.sub = sub === "servicenow" ? sub : "";
@@ -56,8 +58,8 @@ async function check({ fresh = false, quiet = true } = {}) {
 // After a look: the step on screen may be done now. Then the next one opens, and people are told.
 function settle() {
   const { was } = s;
-  if (!guide.asking() && s.opened && was?.id === s.opened && was.state !== "done" && step(s.opened)?.state === "done") s.opened = "";
-  const id = openId(), now = { id, state: step(id)?.state, readyAt: look.data.readyAt };
+  if (!inGuide() && s.opened && was?.id === s.opened && was.state !== "done" && step(s.opened)?.state === "done") s.opened = "";
+  const id = openId(), now = { id, state: step(id)?.state, readyAt: was?.id === id ? was.readyAt : look.data.readyAt };
   s.was = now;
   if (was && was.id !== id && step(was.id)?.state === "done" && was.state !== undefined) {
     const finished = !was.readyAt && now.readyAt;
@@ -133,7 +135,7 @@ function draw(data) {
   }
   const id = openId();
   // Opened from a card: only that step, and the way back.
-  if (data.readyAt && !s.again) return path.single(data, id, room);
+  if (data.readyAt && s.opened && !s.again) return path.single(data, id, room);
   return path.render(data, id, room, s.again ? () => { Object.assign(s, { again: false, opened: "" }); shell.render(); focusOn("#content h2"); scrollTo(0, 0); } : null);
 }
 

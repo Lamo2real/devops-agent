@@ -18,8 +18,6 @@ const RULES = [
   [/^[A-Za-z0-9_.-]+ wasn't found on GitHub\. /, (m) => m],
   [/AWS cannot see [A-Za-z0-9_.-]+ on GitHub\. .*$/, (m) => m.match(/AWS cannot see .*$/)[0]],
   [/^GitHub is connected with a token\. |^GitHub is connected, but to /, (m) => m],
-  [/An admin can set [A-Z_]+/, (m) => m], // names the setting, so the admin can be told
-  [/^([A-Z_]+) is not set in project\.env/, (m) => `Your admin has to set ${m.split(" ")[0]} in project.env first.`],
   [/rate limit/i, "GitHub is busy right now. Please try again in a few minutes."],
   [/^not found on GitHub/i, "GitHub couldn't find your account. Please ask your admin to check its name."],
   [/belongs to another owner/i, "That project belongs to another GitHub account, so it can't be added here."],

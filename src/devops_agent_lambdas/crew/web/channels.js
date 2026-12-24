@@ -109,7 +109,7 @@ async function save(event) {
 
 async function send(body, tryIt = true) {
   let news = "Saved.";
-  const other = "slackChannel" in body && body.slackChannel !== s.saved.slackChannel; // a new name is not a new channel
+  const other = "slackChannel" in body && (body.slackChannel !== s.saved.slackChannel || !tryIt); // a new name is not a new channel
   const ok = await run("save", async () => {
     const agentSlack = keep(await api("PUT", path(), body), body);
     Object.assign(s, { replacing: false, needTeam: false, stopping: "" });

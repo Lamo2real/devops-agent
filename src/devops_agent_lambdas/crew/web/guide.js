@@ -13,8 +13,6 @@ const g = { ...NEW };
 let visit = 0; // an answer that comes after the guide was left belongs to nobody
 
 export const reset = () => { visit++; Object.assign(g, NEW); };
-// The guide still wants something, so its step stays open.
-export const asking = () => g.at === "after";
 export const started = () => Boolean(g.kind);
 
 const CONSOLE = "https://console.aws.amazon.com/chatbot/"; // Amazon Q Developer in chat applications

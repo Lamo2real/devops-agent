@@ -292,9 +292,10 @@ def fill(deps: dict[str, Any]) -> None:
 
     now = int(time.time())
     long_ago = now - 20 * DAY
-    cases.save("REPO", SHOP, {"slackChannel": "C0SHOPOPS1", "channelsConfirmedAt": {"slack": long_ago}}, OPERATOR, f"who hears about {SHOP}", now=long_ago)
-    cases.save("SETTING", "notify", {"slackChannel": "C0OPSTEAM1", "channelsConfirmedAt": {"slack": long_ago}, "emailConfirmedAt": long_ago},
+    cases.save("REPO", SHOP, {"slackChannel": "C0SHOPOPS1", "slackLabel": "#shop-oncall", "channelsConfirmedAt": {"slack": long_ago}}, OPERATOR, f"who hears about {SHOP}", now=long_ago)
+    cases.save("SETTING", "notify", {"slackChannel": "C0OPSTEAM1", "slackLabel": "#platform-oncall", "channelsConfirmedAt": {"slack": long_ago}, "emailConfirmedAt": long_ago},
                OPERATOR, "who hears about projects without a channel", now=long_ago + 60)
+    cases.save("SETTING", "setup", {"triedAt": long_ago, "readyAt": long_ago}, OPERATOR, "finished Setup", now=long_ago + 120)
     cases.save("REPO", PLATFORM, {"policy": "look"}, COLLEAGUE, f"what the agent may do in {PLATFORM}", now=now - 9 * DAY)
     Samples(deps, now).all()
 
