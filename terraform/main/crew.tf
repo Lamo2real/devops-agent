@@ -410,6 +410,7 @@ resource "aws_lambda_function" "crew" {
       GITHUB_OWNER_TYPE = var.github_owner_type
       GITHUB_SECRET_ARN = local.fixes_count == 1 ? aws_secretsmanager_secret.github_fixer[0].arn : ""
       AGENT_LOCALE      = var.agent_locale
+      APP_REPOSITORY    = var.crew_app_repository # "Get the app" looks there for the desktop app
       SLACK_TEAM_ID     = var.slack_team_id
       SLACK_ROLE_ARN    = aws_iam_role.slack[0].arn
       # What the Setup tab may promise: suggested changes become pull requests, disks grow.

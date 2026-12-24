@@ -5,6 +5,7 @@ API (every /api route except /api/config needs a Cognito access token):
 
     GET    /api/config                      sign-in settings for the browser
     GET    /api/board                       repos, agents, skills, usage
+    GET    /api/app                         the desktop app's version and installers (none: files is empty)
     GET    /api/skills                      every playbook: built in and the team's own
     POST   /api/skills  {title, when, steps, tell, acts}
                                             write a team playbook (acts: looks or suggests)
@@ -58,7 +59,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import alarms, cases, projects, slack
-from . import auth, desk_routes, github, relay, vault
+from . import auth, desk_routes, github, installers, relay, vault
 from ..chat import ChatFailed
 from .agents import CREW_TAG, ApplyError, Crew, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
@@ -132,6 +133,7 @@ def deps() -> dict[str, Any]:
                 FunctionName=os.environ["AWS_LAMBDA_FUNCTION_NAME"], InvocationType="Event",
                 Payload=json.dumps(payload).encode()),
             "github_call": github.http,
+            "latest_release": installers.read_latest,
             "slack_setup": slack.ensure_channel,
             "slack_publish": lambda channel, body: slack.client("sns").publish(
                 TopicArn=slack.topic_arn(channel), Message=json.dumps(body)),
@@ -606,6 +608,9 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
 
     if path == "/api/board" and method == "GET":
         return respond(200, board(desk_routes.wants_fresh(event)))
+
+    if path == "/api/app" and method == "GET":
+        return respond(200, installers.latest(os.environ.get("APP_REPOSITORY", ""), d["latest_release"], d["now_ms"]() / 1000))
 
     if path == "/api/github/repos" and method == "GET":
         owner = github_owner()

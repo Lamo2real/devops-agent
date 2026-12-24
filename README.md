@@ -23,6 +23,9 @@ what you should see and what to do if you don't. Settings, limits, rights and da
 4. The team hears what happened in Slack, Microsoft Teams (Preview) or by e-mail: fixed, a fix
    to check, or what a person has to do.
 
+The crew room runs in the browser, and as an app on phones, Mac, Windows and Linux
+([Get the app](docs/START-HERE.md#get-the-app-optional)).
+
 **What gets fixed automatically**
 
 | Problem | What happens | Turned on with |
@@ -417,6 +420,9 @@ address. Its design is described in [docs/design](docs/design/README.md).
   authenticator app. The address is public, but every API call needs a valid token.
 - **Storage:** one DynamoDB table, with point-in-time recovery
   ([what is kept, and how long](docs/ONBOARDING.md#data-what-is-sent-where-and-how-long-it-is-kept)).
+- **As an app:** *Get the app* offers the desktop app and installing from the browser. The app
+  only shows your crew room, so a new version of the product needs no new app. Where the
+  downloads come from: [docs/ONBOARDING.md](docs/ONBOARDING.md#get-the-app).
 - **Try it without AWS:** `make crew-dev` runs the app on http://localhost:8787 against a
   simulated AWS, Slack, Teams and ServiceNow.
 

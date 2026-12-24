@@ -826,7 +826,8 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 
 /* --- screens: cases, alarms, setup, history --------------------------------------------------- */
 
-.nav { grid-column: 1 / -1; display: flex; gap: var(--sp-1); margin: 0 calc(-1 * var(--sp-3)); }
+.bar { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--sp-5); min-width: 0; }
+.nav { display: flex; gap: var(--sp-1); margin: 0 calc(-1 * var(--sp-3)); }
 .nav a {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); min-height: var(--control-h); padding: 0 var(--sp-3);
   font: 600 var(--t-md)/1 var(--body); color: var(--dim); text-decoration: none; white-space: nowrap;
@@ -1043,9 +1044,33 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
 .checks .ok .step-dot svg { filter: invert(1); }
 .checks strong { font-weight: 600; }
 
+/* get the app: one way per part, the best one first */
+.get-app { color: var(--agent-text); }
+.get-app svg { width: 14px; height: 14px; }
+.app-dialog .drawer-body { gap: var(--sp-4); }
+.app-dialog a.btn { text-decoration: none; color: var(--text); }
+.app-device:focus { outline: none; }  /* focus is moved there for screen readers */
+.app-part { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); padding: var(--sp-4); border: 1px solid var(--stone); border-radius: var(--r-md); }
+.app-steps { list-style: none; counter-reset: step; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+.app-steps > li { counter-increment: step; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: var(--sp-3); }
+.app-steps > li::before { content: counter(step); width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font: 700 var(--t-sm)/1 var(--body); background: var(--agent-wash); color: var(--agent-text); }
+.app-steps > li > div { padding-top: 3px; min-width: 0; }
+.app-steps strong { font-weight: 600; }
+.app-steps :is(p, .copy-row):not(:first-child) { margin-top: var(--sp-2); }
+.sign { width: 22px; height: 22px; padding: 2px; vertical-align: -5px; border-radius: 6px; background: var(--night-3); fill: none; stroke: var(--bone); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.sign .dot { stroke-width: 3.6; }
+.app-scan { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: var(--sp-4); align-items: center; }
+.app-scan > div:last-child { display: grid; gap: var(--sp-2); min-width: 0; }
+.app-more summary { font: 600 var(--t-sm)/1.4 var(--body); color: var(--agent-text); padding: var(--sp-2) 0; }
+.app-more summary:hover { color: var(--bone); }
+.app-more > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); padding-top: var(--sp-2); }
+.app-more > .app-devices { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+
 @media (max-width: 860px) {
   .page { padding: var(--sp-5) var(--sp-4) var(--sp-7); gap: var(--sp-4); }
+  .bar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
   .nav { margin: 0 calc(-1 * var(--sp-4)); padding: 0 var(--sp-2); gap: 0; }
+  .get-app { margin: var(--sp-2) 0 var(--sp-3); min-height: var(--control-h); }
   .nav a { flex: 1 1 auto; padding: 0 var(--sp-2); font-size: var(--t-sm); gap: 5px; }
   .summary { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); padding: var(--sp-4); }
   .summary-total { display: flex; align-items: baseline; gap: var(--sp-2); }
@@ -1078,10 +1103,11 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
   .banner.paused { display: grid; justify-items: start; }
   .routes li { grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); }
   .channel { padding: var(--sp-3); }
+  .app-scan { grid-template-columns: minmax(0, 1fr); justify-items: center; }
 }
 @media (pointer: coarse) {
-  .link-btn, .back, .fold summary, .tick, .more summary { min-height: var(--control-h); }
-  .more summary, .fold summary { padding-block: 10px; }
+  .link-btn, .back, .fold summary, .tick, .more summary, .app-more summary { min-height: var(--control-h); }
+  .more summary, .app-more summary, .fold summary { padding-block: 10px; }
   .filter { min-height: var(--control-h); }
 }
 @media (max-width: 359px) {  /* small phones, and a page zoomed in a lot */
