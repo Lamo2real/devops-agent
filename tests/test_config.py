@@ -254,6 +254,26 @@ def test_crew_needs_operators_and_renders():
     assert any("GITHUB_MODE=app" in w for w in off.warnings)
 
 
+def test_the_desktop_app_comes_from_where_the_product_came_from(tmp_path):
+    assert c.product_repository(tmp_path) == ""
+    (tmp_path / "starter").mkdir()
+    (tmp_path / "starter" / "VERSION").write_text("# pinned\nrepository=vendor/product\nversion=v1.0.0\nsha256=\n")
+    assert c.product_repository(tmp_path) == "vendor/product"  # a fork
+    marker = tmp_path / ".release-version"
+    marker.write_text(f"acme-ab/mirror.of_it v1.2.0 {'a' * 64}\n")
+    assert c.product_repository(tmp_path) == "acme-ab/mirror.of_it"  # a customer whose VERSION names a mirror
+    marker.write_text("something else\n")
+    assert c.product_repository(tmp_path) == ""
+
+
+def test_another_repository_for_the_desktop_app_can_be_named_without_the_bootstrap():
+    named = c.load(env(CREW_APP_REPOSITORY="acme-ab/apps"))
+    assert c.render_tfvars(named, resolve_github=False)["crew_app_repository"] == "acme-ab/apps"
+    assert c.render_tfvars(c.load(env()), resolve_github=False)["crew_app_repository"] == c.product_repository() != ""
+    assert "crew_app_repository" not in c.render_bootstrap_tfvars(named)
+    assert "CREW_APP_REPOSITORY" in errors_of(env(CREW_APP_REPOSITORY="https://github.com/acme-ab/apps"))
+
+
 def test_disk_remediation_needs_a_contact_and_renders():
     assert "FIRST_CONTACT_EMAILS" in errors_of(env(DISK_REMEDIATION_ENABLED="true"))
     assert "OWNER_CONTACTS" in errors_of(env(DISK_REMEDIATION_ENABLED="true", OWNER_CONTACTS="payments"))

@@ -175,6 +175,7 @@ SCHEMA: list[Var] = [
     Var("CREW_CDN_ENABLED", kind="bool", default="false"),
     Var("CREW_RESERVED_CONCURRENCY", kind="int", default="0"),
     Var("CREW_ADMIN_EMAILS", kind="list", default="", pattern=r"[^@\s,]+@[^@\s,]+\.[^@\s,]+", help="e-mail addresses, comma separated"),
+    Var("CREW_APP_REPOSITORY", default="", pattern=r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", help="owner/repo"),
     Var("SLACK_TEAM_ID", default="", pattern=r"T[A-Z0-9]{8,12}", help="the workspace ID: T and 8 to 12 capital letters and digits"),
     Var("MAX_INVESTIGATIONS_PER_DAY", kind="int", default="20"),
     Var("SERVICENOW_MODE", default="off", choices=("off", "read", "notes")),
@@ -506,6 +507,18 @@ def render_bootstrap_tfvars(cfg: Config) -> dict[str, Any]:
     }
 
 
+def product_repository(root: Path = ROOT) -> str:
+    """Where this copy of the product came from: the release that starter/scripts/release.py
+    unpacked here (its VERSION may name a mirror), else what the starter in a fork names."""
+    marker, version = root / ".release-version", root / "starter" / "VERSION"
+    if marker.is_file():
+        found = marker.read_text().split(" ")[0]
+    else:
+        line = re.search(r"(?m)^repository=(.*)$", version.read_text()) if version.is_file() else None
+        found = line[1].strip() if line else ""
+    return found if re.fullmatch(SCHEMA_BY_KEY["CREW_APP_REPOSITORY"].pattern or "", found) else ""
+
+
 def render_tfvars(
     cfg: Config,
     *,
@@ -561,6 +574,7 @@ def render_tfvars(
         "crew_cdn_enabled": cfg["CREW_CDN_ENABLED"],
         "crew_reserved_concurrency": cfg["CREW_RESERVED_CONCURRENCY"] or -1,
         "crew_admin_emails": cfg["CREW_ADMIN_EMAILS"],
+        "crew_app_repository": cfg["CREW_APP_REPOSITORY"] or product_repository(),
         "slack_team_id": cfg["SLACK_TEAM_ID"],
         "max_investigations_per_day": cfg["MAX_INVESTIGATIONS_PER_DAY"],
         "servicenow_mode": cfg["SERVICENOW_MODE"],

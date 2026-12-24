@@ -35,7 +35,7 @@ class GitHubError(Exception):
         self.status = status
 
 
-def http(method: str, url: str, token: str = "", body: Any = None) -> Any:
+def http(method: str, url: str, token: str = "", body: Any = None, timeout: float = 8) -> Any:
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(url, data=data, method=method, headers={
         "Accept": "application/vnd.github+json",
@@ -46,7 +46,7 @@ def http(method: str, url: str, token: str = "", body: Any = None) -> Any:
     })
     unsendable = False
     try:
-        with urllib.request.urlopen(request, timeout=8) as response:  # noqa: S310 (fixed https host)
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 (fixed https host)
             return json.loads(response.read())
     except urllib.error.HTTPError as exc:
         if exc.code == 404:

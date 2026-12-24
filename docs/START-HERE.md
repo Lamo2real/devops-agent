@@ -689,10 +689,39 @@ to be finished within 15 minutes.
 
 **You should see:** the crew room, with **Your agents** and your projects.
 
-**Install it like an app (optional):** in Chrome or Edge, click the install icon at the
-right of the address bar. On an iPhone, tap **Share**, then **Add to Home Screen**.
-
 **If not:** find the message in [Sign-in problems](#sign-in-problems).
+
+### Get the app (optional)
+
+The crew room can have its own icon and window. Press **Get the app**: on a computer it is
+next to **History** at the top, on a phone it is under the row with **Agents** and **Cases**.
+It shows the steps for the device you are on. **Other devices** has the steps for the others,
+and a picture that a phone's camera opens.
+
+| Device | The shortest way |
+| --- | --- |
+| **iPhone or iPad** | In Safari: the three dots, **Share**, **Add to Home Screen**. Leave **Open as Web App** on, tap **Add**. Open it from the Home Screen and sign in there once |
+| **Android** | Press **Install**. No such button? In Chrome: the three dots, **Install and create shortcut**, **Install** |
+| **Mac, Windows, Linux** | Download the app and open the file. Or install it from your browser: nothing to download, and no extra questions |
+
+**If you download it:** the app has no paid certificate from Apple or Microsoft yet, so your
+computer asks you to confirm it, once:
+
+- **Mac:** drag Crew Room into Applications and open it. In the message press **Done**, not
+  *Move to Trash*. Then open **System Settings**, **Privacy & Security**, scroll down to
+  Security and press **Open Anyway**. The button is there for about an hour after you tried to
+  open the app.
+- **Windows:** if Edge holds the file back, choose **Keep**, **Show more**, **Keep anyway**.
+  If you see *Windows protected your PC*, press **More info**, then **Run anyway**.
+- **Linux:** open the `.deb` file and press **Install** (Ubuntu, Debian). For another Linux,
+  take the `.AppImage` file and turn on **Executable as Program** in its **Properties**.
+
+The first time, the app asks for the address of your crew room. **Get the app** shows it with
+a **Copy** button.
+
+**You should see:** the crew room in its own window. The button **Get the app** is gone there.
+
+**If not:** see [The app](#the-app).
 
 ---
 
@@ -1295,6 +1324,19 @@ Find the message you see, then do what the right column says.
 | *… is still linked to the old …* | The project was deleted and made again on GitHub (or its number was corrected) while an agent works on it | Take the agent off the project and save, add the project again, then put the agent back |
 | *Reload the page to see the latest* | Someone changed it in another window | Reload the page |
 | *Something went wrong on our side* | Something unexpected broke | Reload the page and try again. If it keeps happening, see [Still stuck](#still-stuck) |
+
+### The app
+
+| You see | Do this |
+| --- | --- |
+| **Get the app** shows no download | The newest version has none for you, or GitHub did not answer. Install it from your browser: the steps are in the same window |
+| **Open Anyway** is not there (Mac) | Open Crew Room once more, press **Done** in the message, and look again within an hour. Still not there: your company decides which apps may open. Install it from your browser |
+| *Smart App Control blocked an app* (Windows) | Windows allows no exceptions here. Leave that protection on, and install it from your browser |
+| *Windows protected your PC* without **Run anyway** | Your company decides which apps may open. Install it from your browser |
+| The `.AppImage` does nothing (Linux) | Your Linux misses a part that such files need. Install it from your browser |
+| No **Add to Home Screen** (iPhone, iPad) | Scroll to the end of the list, tap **Edit Actions** and add it |
+| The app asks for an address | Open the crew room in your browser, press **Get the app** and copy the address there |
+| **Get the app** is gone from the browser | You installed it from this browser. It comes back when you remove the app |
 
 ### Sign-in problems
 
