@@ -6,8 +6,8 @@ name: upgrade
 #   patch, no bootstrap change   labelled auto-merge, merges itself once the
 #                                required "Verify release" check passes
 #   minor or major, replaces a   labelled needs-review, waits for a person
-#   file edited here, or leaves
-#   out workflow files
+#   file edited here, or no
+#   UPGRADE_PR_TOKEN
 #   bootstrap change (any level) labelled needs-bootstrap, never auto-merges;
 #                                its check fails until the AWS administrator
 #                                has run `make bootstrap` and removed the label

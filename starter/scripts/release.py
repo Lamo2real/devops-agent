@@ -45,6 +45,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable, Iterable
@@ -71,6 +72,9 @@ LABELS = {
     "needs-review": ("fbca04", "Waits for a review"),
     "needs-bootstrap": ("b60205", "AWS admin runs make bootstrap, then removes this label"),
 }
+MERGES_ITSELF = "Patch release without bootstrap changes: merges by itself once the checks pass."
+# The check that `make github-setup` requires on the production branch (starter/Makefile).
+REQUIRED_CHECK = "Verify release"
 BOT = ("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com")
 
 
@@ -353,7 +357,8 @@ def outdated_copies(root: Path, paths: list[str], older: Iterable[Files | None])
 def check_upgrade(root: Path, fetch: Fetcher, has_pr_token: bool = True) -> tuple[dict, str, str, Files]:
     """Return (plan, pr body, new VERSION text, starter files to write);
     plan is {} when up to date. Without has_pr_token the pull request cannot
-    change workflow files: they are left out and listed for a person to copy."""
+    change workflow files: they are left out and listed for a person to copy.
+    Its checks do not start by themselves either, so it never auto-merges."""
     version_text = (root / "VERSION").read_text()
     pinned = read_version_file(root / "VERSION")
     current, repo = pinned["version"], pinned["repository"]
@@ -396,7 +401,8 @@ def check_upgrade(root: Path, fetch: Fetcher, has_pr_token: bool = True) -> tupl
             outdated = outdated_copies(root, differs, older)
     edited = [path for path in differs if path not in outdated]
     left_out = [] if has_pr_token else sorted(p for p in [*changed, *removed] if p.startswith(WORKFLOWS))
-    auto_merge = lvl == "patch" and not bootstrap and not edited and not left_out
+    # Without the token the checks do not start, so auto-merge would wait forever.
+    auto_merge = lvl == "patch" and not bootstrap and not edited and has_pr_token
 
     labels = ["upgrade", f"upgrade:{lvl}"]
     labels.append("needs-bootstrap" if bootstrap else ("auto-merge" if auto_merge else "needs-review"))
@@ -416,10 +422,10 @@ def check_upgrade(root: Path, fetch: Fetcher, has_pr_token: bool = True) -> tupl
         "outdated_files": outdated,
         "left_out_files": left_out,
     }
-    return plan, pr_body(plan, repo, newer, reasons), pin(version_text, new, sha256), changed
+    return plan, pr_body(plan, repo, newer, reasons, has_pr_token), pin(version_text, new, sha256), changed
 
 
-def pr_body(plan: dict, repo: str, newer: list[dict], reasons: list[str]) -> str:
+def pr_body(plan: dict, repo: str, newer: list[dict], reasons: list[str], has_pr_token: bool = True) -> str:
     cur, new = plan["current"], plan["version"]
     lines = [f"Upgrades the deployed release from **{cur}** to **{new}** ({plan['level']}).", ""]
     if plan["left_out_files"]:
@@ -451,9 +457,12 @@ def pr_body(plan: dict, repo: str, newer: list[dict], reasons: list[str]) -> str
             "",
         ]
     elif plan["auto_merge"]:
-        lines += ["Patch release without bootstrap changes: merges by itself once the checks pass.", ""]
+        lines += [MERGES_ITSELF, ""]
     elif plan["left_out_files"]:
         lines += ["Waits for review: make the workflow changes listed above, then merge.", ""]
+    elif not has_pr_token:
+        lines += ["Waits for review: this repository has no `UPGRADE_PR_TOKEN` secret, so the checks do not start by "
+                  "themselves. Close and reopen this pull request to start them, then merge.", ""]
     elif plan["edited_files"]:
         lines += ["This pull request replaces files that were edited in this repository: review it, then merge.", ""]
     else:
@@ -503,6 +512,33 @@ def write_plan(out: Path, plan: dict, body: str, version_text: str, files: Files
         target.chmod(mode & 0o777)
 
 
+def check_is_required(base: str, run: Runner) -> bool:
+    """Whether a ruleset makes REQUIRED_CHECK required on the base branch. Without it,
+    `gh pr merge --auto` merges at once, before any check has run."""
+    try:
+        rules = json.loads(run(["gh", "api", "repos/{owner}/{repo}/rules/branches/"
+                                + urllib.parse.quote(base, safe="") + "?per_page=100"]))
+    except (subprocess.CalledProcessError, ValueError):
+        return False
+    return any(
+        check.get("context") == REQUIRED_CHECK
+        for rule in rules if rule.get("type") == "required_status_checks"
+        for check in rule["parameters"]["required_status_checks"]
+    )
+
+
+def leave_to_a_person(url: str, body_file: Path, why: str, run: Runner) -> None:
+    """The pull request promised to merge by itself, and it will not. Say so where people look."""
+    note = (f"**This update does not merge by itself:** {why} Wait until the check {REQUIRED_CHECK!r} is green, "
+            "then merge it yourself. Run `make github-setup` once, and the next updates merge by themselves again.")
+    print(f"::warning::auto-merge is left off: {why} Run make github-setup, and merge this one by hand.",
+          file=sys.stderr)
+    body_file.write_text(body_file.read_text().replace(MERGES_ITSELF, note, 1))
+    run(["gh", "pr", "edit", url, "--body-file", str(body_file),
+         "--remove-label", "auto-merge", "--add-label", "needs-review"])
+    run(["gh", "pr", "comment", url, "--body", note])
+
+
 def open_pr(root: Path, out: Path, base: str, has_pr_token: bool, run: Runner) -> str | None:
     """Open the planned upgrade pull request; return its URL, or None when
     there is nothing to open."""
@@ -540,12 +576,15 @@ def open_pr(root: Path, out: Path, base: str, has_pr_token: bool, run: Runner) -
     ]).strip()
     print(f"opened {url}", file=sys.stderr)
 
-    if plan["auto_merge"]:
+    if plan["auto_merge"] and not check_is_required(base, run):
+        leave_to_a_person(url, out / "pr-body.md", f"the check {REQUIRED_CHECK!r} is not required on {base}, so GitHub "
+                          "would merge before the checks have run.", run)
+    elif plan["auto_merge"]:
         try:
             run(["gh", "pr", "merge", url, "--auto", "--squash", "--delete-branch"])
         except subprocess.CalledProcessError:
-            print("::warning::auto-merge could not be enabled (allow auto-merge in the repository settings, "
-                  "or run make github-setup)", file=sys.stderr)
+            leave_to_a_person(url, out / "pr-body.md", "auto-merge could not be enabled. It may be off in the "
+                              "repository settings.", run)
     if not has_pr_token:
         print("::warning::opened with the default token: checks do not start by themselves. Add the "
               "UPGRADE_PR_TOKEN secret, or close and reopen the pull request.", file=sys.stderr)
