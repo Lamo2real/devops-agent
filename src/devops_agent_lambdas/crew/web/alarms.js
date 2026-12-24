@@ -81,7 +81,7 @@ export function render() {
     h("header", { class: "page-head" }, h("div", null,
       h("h2", { tabindex: "-1" }, "Alarms"),
       h("p", null, "An alarm goes to the agent of the project it belongs to. We read the alarms in this AWS account and Region only.")),
-      h("div", { class: "page-actions" }, busyButton({ busy: running, label: "Check my alarms", busyLabel: "Checking…", "data-keep": "check-alarms", onclick: check }))),
+      h("div", { class: "page-actions" }, busyButton({ busy: running, label: "Check my alarms", busyLabel: "Checking…", "data-keep": "check-alarms", "data-place": "alarms.check", onclick: check }))),
     show(alarms, open, draw),
   ];
 }
@@ -100,7 +100,7 @@ function draw(data) {
   return [
     h("p", { class: `check-line ${TONES[words.tone]}`, role: "status" }, h("span", null, words.text,
       data.lastCheck?.at && data.lastCheck.state === "done" ? [" Checked ", when(data.lastCheck.at), "."] : null)),
-    h("section", { class: "block", "aria-labelledby": "need-title" },
+    h("section", { class: "block", "aria-labelledby": "need-title", dataset: { place: "alarms.decide" } },
       h("h3", { id: "need-title" }, "Needs a project", need.length ? h("span", { class: "count num" }, String(need.length)) : null),
       cards.length ? h("ul", { class: "cards" }, cards.map(([, card]) => card)) : nothingToPlace(data.lastCheck)),
     decided.length ? h("section", { class: "block", "aria-labelledby": "decided-title" },

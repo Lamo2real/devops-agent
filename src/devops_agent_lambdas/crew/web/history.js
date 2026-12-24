@@ -47,7 +47,7 @@ export const render = () => [
 function draw({ rows: all, next }) {
   if (!all.length) return stateCard({ wide: true, title: "Nothing has been changed yet", text: "Changes your team makes in the crew room appear here." });
   return [
-    h("ul", { class: "lines frame history" }, all.map((line) => {
+    h("ul", { class: "lines frame history", dataset: { place: "history.list" } }, all.map((line) => {
       const changes = rules.historyChanges(line);
       const what = String(line.what);
       return h("li", { tabindex: "-1", "data-keep": `line-${line.id}` },
