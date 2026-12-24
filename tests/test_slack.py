@@ -146,7 +146,7 @@ def test_new_channel_gets_a_topic_and_an_amazon_q_configuration(setup_clients):
         "SlackTeamId": "T0DEVTEAM1", "SlackChannelId": "C0123ABCD9", "ConfigurationName": "acme-pilot-C0123ABCD9",
         "IamRoleArn": ENV["SLACK_ROLE_ARN"], "SnsTopicArns": [TOPIC], "LoggingLevel": "ERROR",
         "Tags": [{"TagKey": "devops-agent-crew", "TagValue": "acme-pilot"}]})
-    assert slack.ensure_channel("C0123ABCD9", ENV) == TOPIC
+    assert slack.ensure_channel("C0123ABCD9", "T0DEVTEAM1", ENV) == TOPIC
 
 
 def test_existing_channel_configuration_is_reused(setup_clients):
@@ -154,27 +154,61 @@ def test_existing_channel_configuration_is_reused(setup_clients):
            "ChatConfigurationArn": "arn:aws:chatbot::123456789012:chat-configuration/slack-channel/acme-pilot-C0123ABCD9",
            "IamRoleArn": ENV["SLACK_ROLE_ARN"], "SnsTopicArns": [TOPIC], "ConfigurationName": "acme-pilot-C0123ABCD9"}
     setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": [cfg]}, {})
-    assert slack.ensure_channel("C0123ABCD9", ENV) == TOPIC  # no update: already subscribed
+    assert slack.ensure_channel("C0123ABCD9", "T0DEVTEAM1", ENV) == TOPIC  # no update: already subscribed
 
 
 def test_setup_failure_explains_what_to_check(setup_clients):
     setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": []}, {})
     setup_clients.add_client_error("create_slack_channel_configuration", "InvalidRequestException", "workspace not authorized")
     with pytest.raises(slack.SlackSetupError, match="connected the workspace to Amazon Q"):
-        slack.ensure_channel("C0123ABCD9", ENV)
+        slack.ensure_channel("C0123ABCD9", "T0DEVTEAM1", ENV)
 
 
 def test_setup_errors_leave_aws_codes_out_of_the_message(setup_clients):
     setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": []}, {})
     setup_clients.add_client_error("create_slack_channel_configuration", "InvalidRequestException", "workspace not authorized")
     with pytest.raises(slack.SlackSetupError) as exc:
-        slack.ensure_channel("C0123ABCD9", ENV)
+        slack.ensure_channel("C0123ABCD9", "T0DEVTEAM1", ENV)
     assert "InvalidRequestException" not in str(exc.value) and "not authorized" not in str(exc.value)
 
 
-def test_no_workspace_id_means_slack_is_not_connected():
-    with pytest.raises(slack.SlackSetupError, match="not connected to this crew room yet"):
-        slack.ensure_channel("C0123ABCD9", {**ENV, "SLACK_TEAM_ID": ""})
+def test_without_a_workspace_id_nothing_is_set_up():
+    with pytest.raises(slack.SlackSetupError, match="workspace ID"):
+        slack.ensure_channel("C0123ABCD9", "", ENV)
+
+
+# The browser reads the same (tests/test_crew_web.py gives these to slackAddress() in web/rules.js).
+ADDRESSES = [
+    ("https://app.slack.com/client/T0123ABCD9/C0456EFGH1", ("C0456EFGH1", "T0123ABCD9")),
+    ("https://app.slack.com/client/T0123ABCD9/G0456EFGH1/thread/C0456EFGH1-1700000000.000100", ("G0456EFGH1", "T0123ABCD9")),
+    ("https://app.slack.com/client/E0123ABCD9/C0456EFGH1", ("C0456EFGH1", "")),
+    ("https://acme.slack.com/archives/C0456EFGH1", ("C0456EFGH1", "")),
+    ("https://acme.enterprise.slack.com/archives/C0456EFGH1", ("C0456EFGH1", "")),
+    ("https://acme.slack.com/archives/C0456EFGH1/p1700000000000100?thread_ts=1700000000.000100&cid=C0456EFGH1", ("C0456EFGH1", "")),
+    ("  C0456EFGH1 ", ("C0456EFGH1", "")),
+    ("g0456efgh1", ("G0456EFGH1", "")),
+]
+REFUSED = [
+    ("https://app.slack.com/client/T0123ABCD9/D0456EFGH1", "direct message"),
+    ("https://acme.slack.com/archives/D0456EFGH1", "direct message"),
+    ("D0456EFGH1", "direct message"),
+    ("https://app.slack.com/client/T0123ABCD9", "not a Slack channel"),
+    ("https://acme.slack.com.evil.example/archives/C0456EFGH1", "not a Slack channel"),
+    ("http://acme.slack.com/archives/C0456EFGH1", "not a Slack channel"),
+    ("https://example.com/?u=https://acme.slack.com/archives/C0456EFGH1", "not a Slack channel"),
+    ("#ops", "not a Slack channel"), ("", "not a Slack channel"),
+]
+
+
+@pytest.mark.parametrize("text,found", ADDRESSES)
+def test_every_link_slack_gives_is_read(text, found):
+    assert slack.parse_address(text) == dict(zip(("channel", "team"), found))
+
+
+@pytest.mark.parametrize("text,why", REFUSED)
+def test_what_is_not_a_channel_is_refused_in_plain_words(text, why):
+    with pytest.raises(slack.NotAnAddress, match=why):
+        slack.parse_address(text)
 
 
 def test_missing_bootstrap_rights_are_explained(monkeypatch):
@@ -183,7 +217,7 @@ def test_missing_bootstrap_rights_are_explained(monkeypatch):
     with Stubber(sns) as s:
         s.add_client_error("create_topic", "AuthorizationError", "not allowed")
         with pytest.raises(slack.SlackSetupError, match="not allowed to set up Slack yet"):
-            slack.ensure_channel("C0123ABCD9", ENV)
+            slack.ensure_channel("C0123ABCD9", "T0DEVTEAM1", ENV)
 
 
 @pytest.mark.parametrize("data", ["[1, 2]", '{"recentDatapoints": "x", "threshold": 80}', '{"recentDatapoints": [null], "threshold": 80}', "not json"])

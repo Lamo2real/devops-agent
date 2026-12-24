@@ -764,6 +764,20 @@ def check_decision(incident: dict[str, Any], proposal: dict[str, Any]) -> None:
         raise NoFix("A person gave this alarm to another project meanwhile.", [*words_of(proposal), AGAIN])
 
 
+def test_done(incident: dict[str, Any], status: str, record_id: str = "") -> dict[str, Any]:
+    """The test case of Setup is over: what the agent said is told, and nothing is fixed."""
+    done = status == "COMPLETED"
+    found = summary_of(incident["agentSpaceId"], incident["executionId"], record_id) if done and incident.get("executionId") else ""
+    cases.hand_over(incident["caseId"], "test-done" if done else NOT_FINISHED.get(status, "test-done"), attempt=incident["attempt"],
+                    found=notify.clip(notify.redact(found), 1200), from_states=(cases.NEW, cases.INVESTIGATING))
+    incidents.update(incident["sk"], {"state": incidents.NO_FIX, "reason": "a test"})
+    return {"status": "test"}
+
+
+def _is_test(incident: dict[str, Any]) -> bool:
+    return bool((cases.get(incident["caseId"]) or {}).get("test"))
+
+
 def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float | None = None) -> dict[str, Any]:
     """Run once per finished investigation (after incidents.claim)."""
     cfg = settings()
@@ -773,6 +787,8 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
     try:
         if not case or case["attempt"] != incident["attempt"]:
             raise Outdated
+        if case.get("test"):
+            return test_done(incident, status, record_id)
         if status != "COMPLETED":
             raise NoFix("The monthly limit of agent hours may be reached." if status == "CANCELED" else "",
                         ["Look at the alarm or ticket.", OPEN_IT, AGAIN], NOT_FINISHED[status])
@@ -929,6 +945,8 @@ def incident_for(space: str, task_id: str) -> dict[str, Any] | None:
 
 def linked(incident: dict[str, Any], task: dict[str, Any], now: float | None = None) -> str:
     """AWS joined this investigation to another one with the same cause: the cases go together."""
+    if _is_test(incident):  # a second test looks the same to AWS. It says nothing about another case
+        return test_done(incident, "LINKED")["status"]
     primary = incident_for(incident["agentSpaceId"], task["primaryTaskId"]) if task.get("primaryTaskId") else None
     if (cases.get(incident["caseId"]) or {}).get("attempt", incident["attempt"]) != incident["attempt"]:
         incidents.update(incident["sk"], {"state": incidents.PARKED, "reason": "a newer investigation took its place"})
@@ -953,6 +971,9 @@ def linked(incident: dict[str, Any], task: dict[str, Any], now: float | None = N
 
 
 def skipped(incident: dict[str, Any], task: dict[str, Any], now: float | None = None) -> None:
+    if _is_test(incident):
+        test_done(incident, "SKIPPED")
+        return
     case = cases.get(incident["caseId"])
     others = cases.still_on(case) if case else []
     if others:  # AWS judged one alarm. The others only follow it, so nobody looked at them.
@@ -1324,7 +1345,7 @@ def look(incident: dict[str, Any], now: int) -> str:
 def back_to_ok(case: dict[str, Any], now: int) -> bool:
     """True when the alarm is OK and nothing was left to do, so the case is closed."""
     arn = (case.get("alarm") or {}).get("arn") or ""
-    return bool(arn) and alarms.state(arn) == alarms.OK and cases.alarm_ok(arn, None, case["sk"], now=now) == "settled"
+    return bool(arn) and not case.get("test") and alarms.state(arn) == alarms.OK and cases.alarm_ok(arn, None, case["sk"], now=now) == "settled"
 
 
 def missed_ok() -> list[dict[str, Any]]:

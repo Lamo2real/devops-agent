@@ -114,6 +114,9 @@ REASONS = {
     "operator-ignore": "A person said this alarm is not ours.",
     "aws-managed": "AWS made this alarm for scaling.",
     "internal": "This alarm watches the agent itself.",
+    # a test case from Setup
+    "test-done": "The test is over. Nothing was wrong.",
+    "test-no-agent": "The agent of this project is gone.",
 }
 UNPLACED = {"no-project", "not-on-board", "other-account"}  # at most 10 a day one by one, no reminder
 # An alarm that is OK again closes only a hand-over that found and did nothing.
@@ -316,6 +319,8 @@ def _queue(case: dict[str, Any], note: dict[str, Any] | None, now: int, to: Iter
     """The jobs that send this note, or none when its key was used in this attempt."""
     if not note or _used(case, note["key"]):
         return []
+    if case.get("test"):  # nobody may take it for a real one, whatever wrote it
+        note = notify.for_test(note)
     targets = list(to) if to is not None else notify.targets(case, note)
     _use(case, note["key"])
     if notify.NOBODY in targets:
@@ -441,6 +446,11 @@ def _new_case(source: str, cid: str, title: str, now: int, **fields: Any) -> dic
 
 def _new_alarm_case(alarm: dict[str, Any], now: int) -> dict[str, Any]:
     kept = _short_alarm(alarm)
+    if alarm.get("test"):  # Setup, "Try it": the alarm is made up, so there is nothing to link to
+        case = _new_case("alarm", case_id("alarm", alarm["arn"], alarm["timestamp"]), f"Test: a made-up alarm of {alarm['repo']}", now,
+                         alarm=kept, firedCount=1, lastFiredAt=alarm["timestamp"], test=True, repo=alarm["repo"], how="operator")
+        _line(case, "The test started.", now)
+        return case
     if alarm.get("contributor"):
         kept["contributors"] = [_short_contributor(alarm)]
     case = _new_case("alarm", case_id("alarm", alarm["arn"], alarm["timestamp"]), alarm["name"], now,
@@ -553,7 +563,7 @@ def open_alarm(alarm: dict[str, Any], window_minutes: int, now: float | None = N
             _pause_between(turn)
             continue
         seen = {"seenAt": at, "name": alarm["name"], "lastFiredAt": timestamp, "ignoredWhy": "",
-                "firedCount": int((route or {}).get("firedCount") or 0) + 1}
+                "firedCount": int((route or {}).get("firedCount") or 0) + 1, **({"test": True} if alarm.get("test") else {})}
         if not case or _starts_over(case, window, at, int(alarm.get("holdUntil") or 0) > at + SUPPRESSED):
             # Only the alarm's own case: one it was joined to also speaks for other alarms.
             if last and last["state"] == HANDED_OVER and last["reason"] == "fix-did-not-help":
@@ -645,8 +655,8 @@ def route_of(arn: str) -> dict[str, Any]:
 
 
 def routes(hours: int = 0, now: float | None = None) -> list[dict[str, Any]]:
-    """Every alarm we have a row for, or only those that went off in the last hours."""
-    return db().query("ROUTE", where=[("seenAt", ">=", _now(now) - hours * 3600)] if hours else ())
+    """Every alarm we have a row for, or only those that went off in the last hours. Not the made-up ones of Setup."""
+    return [row for row in db().query("ROUTE", where=[("seenAt", ">=", _now(now) - hours * 3600)] if hours else ()) if not row.get("test")]
 
 
 def decide(arn: str, by: str, repo: str = "", ignore: bool = False, undo: bool = False, name: str = "",
@@ -1014,6 +1024,8 @@ def hand_over(case_id: str, code: str, *, headline: str = "", happened: str = ""
         if attempt is not None and case["attempt"] != attempt:
             return "wrong-state", None
         skipped = late and case["state"] == IGNORED and case["reason"] == "triage-skipped"
+        if case["state"] in from_states and case.get("test"):
+            return "moved", _end_test(case, code, found, detail, at)
         if case["state"] in from_states or skipped:
             if _needs_nobody(case):
                 case.update({k: v for k, v in (("found", found), ("did", did)) if v})
@@ -1039,6 +1051,15 @@ def hand_over(case_id: str, code: str, *, headline: str = "", happened: str = ""
                            why=f"{REASONS[code]} {detail}".strip(), todo=todo)
         return answer, [*_queue(case, note, at), *(_followers(case, at) if case["state"] == HANDED_OVER else [])]
     return _change(case_id, step, at)
+
+
+def _end_test(case: dict[str, Any], code: str, found: str, detail: str, now: int) -> list[Op]:
+    """However a test case of Setup ends, no person has to act: it is closed, with one message."""
+    case["found"] = found or case["found"]
+    _enter(case, SETTLED, now, code, detail)
+    good = code == "test-done"
+    return _queue(case, notify.note("test-end", notify.TEST, "The agent is done. Nothing is wrong." if good else "It stopped before the end. Nothing is wrong with your project.",
+                                    found=case["found"], why="" if good else case["reasonText"]), now)
 
 
 def unplaced(case_id: str, code: str, *, headline: str = "", happened: str = "", todo: Iterable[str] = (), detail: str = "",
@@ -1305,6 +1326,8 @@ def overdue(case: dict[str, Any], now: float | None = None) -> str:
                        mergedAt -> hand_over('fix-did-not-help')"""
     at = _now(now)
     age = at - case["stateAt"]
+    if case.get("test") and (case["state"] != INVESTIGATING or age < INVESTIGATION_LIMIT):
+        return "could-not-start" if case["state"] == NEW and age >= START_LIMIT else ""
     if case["state"] == NEW and at - max(case["stateAt"], case.get("holdUntil", 0)) >= START_LIMIT:
         return "could-not-start"
     if case["state"] == INVESTIGATING:
@@ -1374,6 +1397,11 @@ def unreserve(case_id: str, attempt: int, now: float | None = None) -> bool:
             return "given", []
         return "given", [{"update": ("COUNT", count), "add": {"n": -1, **({"tickets": -1} if case["source"] == "ticket" else {})}}]
     return _change(case_id, step, _now(now)) == "given"
+
+
+def investigations_today(now: float | None = None) -> int:
+    """How many places of the daily limit are used."""
+    return int((db().get("COUNT", f"{_day(_now(now))}#investigations") or {}).get("n") or 0)
 
 
 def count_run(limit: int, now: float | None = None) -> bool:

@@ -60,7 +60,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from .. import alarms, cases, projects, slack
 from . import auth, desk_routes, github, relay, vault
 from ..chat import ChatFailed
-from .agents import CREW_TAG, GITHUB_NOT_CONNECTED, ApplyError, Crew, skill_digest
+from .agents import CREW_TAG, ApplyError, Crew, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
 from .store import CHAT_TTL_SECONDS, Store
 
@@ -148,10 +148,11 @@ def deps() -> dict[str, Any]:
 
 
 class HttpError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, code: str = ""):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.code = code  # for the page, when it has to do something else than show the message
 
 
 def respond(status: int, body: Any, headers: dict[str, str] | None = None) -> dict[str, Any]:
@@ -352,8 +353,13 @@ def read_github(read: Callable[[github.Reader], T]) -> tuple[github.Reader, T]:
     return public, read(public)
 
 
-def github_secret() -> dict[str, str] | None:
-    """The code-fix credential, or None: code fixes off, or no credential in the secret yet."""
+class WrongKey(ValueError):
+    """The code-fix secret holds something, but no GitHub key as we know it."""
+
+
+def github_secret(strict: bool = False) -> dict[str, str] | None:
+    """The code-fix credential, or None: code fixes off, or no credential in the secret yet. strict: raise
+    WrongKey for a secret with something else in it."""
     arn = os.environ.get("GITHUB_SECRET_ARN", "")
     if not arn:
         return None
@@ -369,6 +375,8 @@ def github_secret() -> dict[str, str] | None:
     secret = github.credential(raw)
     if raw and secret is None:
         LOG.warning("the GitHub secret for code fixes holds neither a token nor app_id and private_key")
+        if strict:
+            raise WrongKey
     return secret
 
 
@@ -378,7 +386,14 @@ def not_found(name: str, private_visible: bool) -> str:
     return f"{name} wasn't found on GitHub. If it's private, add it with its number."
 
 
-def board() -> dict[str, Any]:
+def github_look(fresh: bool = False) -> dict[str, Any]:
+    """Is GitHub connected in AWS, for this crew room's owner? See Crew.github_service()."""
+    look = deps()["crew"].github_service(fresh)
+    return {"connected": look["state"] == "connected", "state": look["state"],
+            "problem": "" if look["state"] == "connected" else deps()["crew"].github_refusal(look)}
+
+
+def board(fresh: bool = False) -> dict[str, Any]:
     store = deps()["store"]
     agents = sorted(store.list("AGENT"), key=lambda a: a.get("createdAt", 0))
     known = skills()
@@ -388,9 +403,9 @@ def board() -> dict[str, Any]:
         "agents": [public_agent(a, known) for a in agents],
         "skills": [public_skill(s) for s in known.values()],
         "codeFixes": os.environ.get("CODE_FIXES") == "true",
-        "github": {"owner": os.environ.get("GITHUB_OWNER", ""), "connected": bool(os.environ.get("GITHUB_SERVICE_ID")),
+        "github": {"owner": os.environ.get("GITHUB_OWNER", ""), **github_look(fresh),
                    "actionsHook": bool((store.get("HOOK", "github") or {}).get("secretSetAt"))},
-        "slack": {"connected": bool(slack.TEAM_ID.match(os.environ.get("SLACK_TEAM_ID", "")))},
+        "slack": {"connected": bool(desk_routes.slack_team())},
         "usage": usage(),
     }
 
@@ -561,12 +576,12 @@ def relink_agent(repo: str) -> str:
     return "linked" if status != "invalid" and linked_to == repos[repo].get("slackChannel", "") else "unavailable"
 
 
-def refresh_slack(agent: dict[str, Any]) -> dict[str, Any]:
+def refresh_slack(agent: dict[str, Any], again: bool = False) -> dict[str, Any]:
     """The agent, with what AWS now says about its Slack link: somebody may have pressed Authorize
-    since. A valid link, and an agent that is being deployed, are left as they are."""
+    since. An agent that is being deployed is left as it is, and so is a valid link, unless again."""
     d = deps()
     link = (agent.get("applied") or {}).get("slack") or {}
-    if not link or link.get("status") == "valid":
+    if not link or (link.get("status") == "valid" and not again):
         return agent
     if not d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
         return agent
@@ -590,7 +605,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         return answer
 
     if path == "/api/board" and method == "GET":
-        return respond(200, board())
+        return respond(200, board(desk_routes.wants_fresh(event)))
 
     if path == "/api/github/repos" and method == "GET":
         owner = github_owner()
@@ -752,8 +767,10 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         data = _body(event)
         # A playbook the agent already has may be deleted since; Save drops it below.
         loadout = validate_loadout(data, set(repo_items), set(skills()) | set(agent.get("skills", [])), partial=True)
-        if loadout.get("repos", agent.get("repos")) and not os.environ.get("GITHUB_SERVICE_ID"):
-            raise HttpError(409, GITHUB_NOT_CONNECTED)
+        if loadout.get("repos", agent.get("repos")):
+            look = d["crew"].github_service()
+            if not look["serviceId"]:
+                raise HttpError(409, d["crew"].github_refusal(look))
         if not store.claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
             raise HttpError(409, f"{agent['name']} is already being deployed")
         try:
@@ -1050,7 +1067,7 @@ def answered(method: str, path: str, run: Callable[[], dict[str, Any]]) -> dict[
     try:
         return run()
     except HttpError as exc:
-        return respond(exc.status, {"error": exc.message})
+        return respond(exc.status, {"error": exc.message, **({"code": exc.code} if exc.code else {})})
     except Exception:
         LOG.exception("unhandled error on %s %s", method, path[:200])
         return respond(500, {"error": "something broke on our side; it has been logged"})

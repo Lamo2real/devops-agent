@@ -218,6 +218,8 @@ def _start(job: dict[str, Any], case: dict[str, Any]) -> None:
         task = _started_before(case)
         if task:
             return _under_way(cid, attempt, task)
+    if case.get("test"):
+        return _start_test(job, case)
     if alarm and case.get("holdUntil") and alarms.state(alarm["arn"]) == alarms.OK:
         cases.move(cid, (cases.NEW,), cases.SETTLED, reason="alarm-ok", attempt=attempt)
         return None
@@ -286,6 +288,45 @@ def _start(job: dict[str, Any], case: dict[str, Any]) -> None:
     return _under_way(cid, attempt, task)
 
 
+def _start_test(job: dict[str, Any], case: dict[str, Any]) -> None:
+    """The test case of Setup: made for one project, about an alarm that does not exist. So nothing is looked
+    up or joined, and AWS is not asked about the alarm. The rest is the way of every case."""
+    cid, attempt = case["sk"], case["attempt"]
+    agent = projects.agent_for(case["repo"])
+    if not agent:
+        return _give(case, "test-no-agent")
+    if cases.paused():
+        return _give(case, "paused")
+    if not cases.reserve(cid, int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20)):
+        return _give(case, "daily-limit")
+    cases.update(cid, {"agentId": agent["id"], "agentName": agent["name"], "agentSpaceId": agent["agentSpaceId"],
+                       "associationId": agent["associationId"], "links": {"investigation": agent.get("appUrl") or ""}}, attempt=attempt)
+    try:
+        task = alarm_trigger.client().create_backlog_task(**_test_task(case, agent))["task"]
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] not in REFUSED:
+            raise
+        LOG.error("AWS refused the test case %s: %s", cid, exc)
+        sure, task = _last_look(cid) if job["attempts"] > 1 else (True, None)
+        if not task:
+            if sure:
+                cases.unreserve(cid, attempt)
+            return _give(case, "could-not-start", detail=f"AWS refused it ({exc.response['Error']['Code']}).")
+    return _under_way(cid, attempt, task)
+
+
+def _test_task(case: dict[str, Any], agent: dict[str, Any]) -> dict[str, Any]:
+    ref = cases.ref_of(case)
+    settings = {"agent_space_id": agent["agentSpaceId"], "association_id": agent["associationId"],
+                "priority": os.environ.get("INVESTIGATION_PRIORITY") or "HIGH"}
+    return {**alarm_trigger.build_task(case["alarm"], settings, None, ref=ref), "title": case["title"][:alarm_trigger.MAX_TITLE], "description": "\n".join([
+        f"Case: {ref}", "",
+        "This is a test from the crew room. Nothing is wrong, and the alarm it names does not exist in CloudWatch.",
+        f"It checks that you can work on the repository {case['repo']} and that your answer reaches the team.", "",
+        "Keep it short. Say in two or three sentences what this repository does and what you can see of it, and that this was a test.",
+        "Do not look for a cause, do not propose changes, and do not open issues or pull requests."])}
+
+
 def _started_before(case: dict[str, Any]) -> dict[str, Any] | None:
     """The task an earlier run of this attempt made, when that run did not live to store it."""
     if not case["agentSpaceId"]:
@@ -315,6 +356,12 @@ def _under_way(cid: str, attempt: int, task: dict[str, Any]) -> None:
     """The case, the record for the fixer and the message are stored together."""
     case = cases.get(cid)
     if not case:
+        return
+    if case.get("test"):
+        note = notify.note("working", notify.TEST, "Test: this is how a message looks. Nothing is wrong.",
+                           did=f"{case['agentName']} looks at a made-up alarm of {case['repo']}.", waiting="You get one more message when it is done.")
+        cases.move(cid, (cases.NEW,), cases.INVESTIGATING, {"taskId": task["taskId"], "executionId": task.get("executionId") or "",
+                                                          "priority": task.get("priority") or ""}, note, attempt=attempt, also=[cases.incident_op(case, task)])
         return
     # The project's own choice; what a merge does is said with the pull request.
     fixes = case["agentId"] and case["repo"] and cases.effective_policy(
@@ -474,14 +521,14 @@ TODO = {
 
 def _give(case: dict[str, Any], code: str, detail: str = "", todo: list[str] | None = None) -> None:
     cases.hand_over(case["sk"], code, headline=_no_agent(case), happened=_happened(case), detail=detail,
-                    todo=todo or [TODO[code]], from_states=(cases.NEW,), attempt=case["attempt"])
+                    todo=todo or ([TODO[code]] if code in TODO else []), from_states=(cases.NEW,), attempt=case["attempt"])
     _over_already(case, code)
 
 
 def _over_already(case: dict[str, Any], code: str) -> None:
     """The alarm can be OK again before its case is handed over. No other OK event follows then, so
     nothing else would close a case that needs nobody any more."""
-    if not case.get("alarm") or code not in cases.SETTLES or alarms.state(case["alarm"]["arn"]) != alarms.OK:
+    if not case.get("alarm") or case.get("test") or code not in cases.SETTLES or alarms.state(case["alarm"]["arn"]) != alarms.OK:
         return
     try:
         cases.alarm_ok(case["alarm"]["arn"], None, case["sk"])

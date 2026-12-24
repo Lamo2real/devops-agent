@@ -167,6 +167,15 @@ class DevDesk:
         if cases.paused():
             cases.hand_over(case["sk"], "paused", now=now)
             return
+        if case.get("test"):  # Setup, "Try it"
+            agent, attempt = agent_on(case["repo"]), case["attempt"]
+            if not agent:
+                cases.hand_over(case["sk"], "test-no-agent", now=now)
+                return
+            begin(case["sk"], case["repo"], agent, next(self.tasks), now, how="operator")
+            self.plans[case["sk"]] = (now + self.pace, [lambda now: cases.hand_over(
+                case["sk"], "test-done", found=f"I can read {case['repo']}. This was a test, and nothing is wrong.", attempt=attempt, now=now)])
+            return
         if case["source"] == "alarm":
             found = decide_alarm(case["alarm"])
         elif ends == "no-project":
