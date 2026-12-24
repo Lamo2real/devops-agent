@@ -333,7 +333,7 @@ def test_the_help_after_the_last_button_can_be_reached(page):
     expect(page.get_by_role("textbox", name="Project number")).to_be_focused()
     page.keyboard.press("Tab")
     page.keyboard.press("Tab")
-    assert page.evaluate("document.activeElement.textContent") == "How do I find the number?"
+    assert page.evaluate("document.activeElement.textContent") == "How do I find it?"
     page.keyboard.press("Tab")
     expect(button(page, "Done")).to_be_focused()  # still inside the dialog
 
@@ -464,12 +464,10 @@ def test_the_name_of_the_last_agent_is_not_filled_in_again(page):
     expect(field).to_have_value("")
 
 
-def test_the_keyboard_keeps_its_place_after_cancel_hide_and_remove(page):
+def test_the_keyboard_keeps_its_place_after_cancel_and_remove(page):
     button(page, "Add an agent").first.click()
     button(page, "Cancel").click()
     assert "Add an agent" in focused(page)
-    button(page, "Hide").click()
-    assert focused(page)
     add_project(page)
     button(page, f"Remove {PROJECT}").click()
     assert "Add a project" in focused(page)

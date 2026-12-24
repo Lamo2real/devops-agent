@@ -223,7 +223,7 @@ def test_an_optional_step_is_skipped_and_taken_up_again(room, desk):
     page.locator("#setup-code-fixes button").click()
     opened(page, "code-fixes")
     button(page, "Skip for now").click()
-    opened(page, "github")
+    expect(opened(page, "github").locator("h3")).to_be_focused()  # the button is gone, the place is not
     expect(page.locator("#setup-code-fixes")).to_contain_text("Set up")
     page.locator("#setup-code-fixes button").click()
     opened(page, "code-fixes")
