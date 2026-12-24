@@ -97,11 +97,11 @@ class FakeGitHub:
             {"tag_name": tag, "body": body, "draft": draft, "prerelease": prerelease, "assets": assets}
         )
 
-    def add_built(self, tmp_path: Path, tag: str, bootstrap_tf="# bootstrap v1\n", body=None, prev=None,
+    def add_built(self, tmp_path: Path, tag: str, bootstrap_tf="# bootstrap v1\n", body=None, changed=False,
                   starter=None, with_starter=True):
         src, tracked, lam = make_source(tmp_path / tag, bootstrap_tf, starter)
         out = tmp_path / tag / "dist"
-        pkg.build(tag, src, tracked, lam, out, previous_bootstrap_digest=prev)
+        pkg.build(tag, src, tracked, lam, out, bootstrap_changed=changed)
         name = f"devops-agent-{tag}.tar.gz"
         assets = {
             name: (out / name).read_bytes(),
@@ -249,13 +249,38 @@ def test_build_is_reproducible_and_complete(tmp_path):
 
 def test_build_flags_a_bootstrap_change_in_the_notes(tmp_path):
     src, tracked, lam = make_source(tmp_path)
-    same = pkg.build("v1.0.1", src, tracked, lam, tmp_path / "same", previous_bootstrap_digest=None)
+    same = pkg.build("v1.0.1", src, tracked, lam, tmp_path / "same")
     assert "bootstrap re-run" not in (tmp_path / "same" / "NOTES.md").read_text()
     assert "gh variable get PROJECT_ENV > project.env" in (tmp_path / "same" / "NOTES.md").read_text()
-    changed = pkg.build("v1.1.0", src, tracked, lam, tmp_path / "changed", previous_bootstrap_digest="0" * 64)
+    changed = pkg.build("v1.1.0", src, tracked, lam, tmp_path / "changed", bootstrap_changed=True)
     assert changed["bootstrap_changed"] is True
     assert "Needs the bootstrap re-run" in (tmp_path / "changed" / "NOTES.md").read_text()
     assert same["bootstrap_digest"] == changed["bootstrap_digest"]
+
+
+def test_only_a_committed_change_of_the_bootstrap_counts(tmp_path, monkeypatch):
+    """The release runs `make test` first, and its `terraform init` writes to the lock file in the folder."""
+    monkeypatch.setattr(pkg, "ROOT", tmp_path)
+
+    def commit(path, text, tag=""):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+        pkg.git("add", "-A")
+        pkg.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+        if tag:
+            pkg.git("tag", tag)
+    pkg.git("init", "-q")
+    for path in pkg.BOOTSTRAP_INPUT_SOURCES:
+        commit(path, (ROOT / path).read_text())
+    lock = "terraform/bootstrap/.terraform.lock.hcl"
+    commit(lock, "hashes = [mac]\n")
+    assert pkg.changed_since_last("v1.0.0") is False  # the first release
+    commit("terraform/bootstrap/main.tf", "# one\n", tag="v1.0.0")
+    commit("src/app.py", "pass\n", tag="v1.0.1")
+    (tmp_path / lock).write_text("hashes = [mac, linux]\n")
+    assert pkg.changed_since_last("v1.0.1") is False
+    commit("terraform/bootstrap/main.tf", "# two\n")
+    assert pkg.changed_since_last("v1.0.2") is True
 
 
 def test_build_needs_the_lambda_package(tmp_path):
@@ -466,7 +491,7 @@ def test_bootstrap_change_in_a_skipped_release_is_noticed(tmp_path):
     """v1.0.1 changed the bootstrap and v1.0.2 changed it back: the flag still counts."""
     gh = FakeGitHub()
     gh.add_built(tmp_path, "v1.0.0")
-    gh.add_built(tmp_path, "v1.0.1", prev="0" * 64)
+    gh.add_built(tmp_path, "v1.0.1", changed=True)
     gh.add_built(tmp_path, "v1.0.2")
     root = customer_repo(tmp_path)
     plan, body, _, _ = rel.check_upgrade(root, gh)
