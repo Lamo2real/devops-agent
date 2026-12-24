@@ -4,6 +4,8 @@
                               case it belongs to (caseId, attempt). Made by cases.incident_op
   pk ALARM,    sk <fixKey>    the open fix, when fixes were tried (loop guard), and how big the
                               alarm's disk really is (diskGib). fixKey: alarm ARN or ticket:<sys_id>
+  pk ASKED,    sk <repo>#<n>  we asked GitHub to merge this pull request by itself (on)
+  pk LEFT,     sk <branch>    a fix that nobody follows any more (open) and may still merge by itself
 
 States: INVESTIGATING -> FIXING -> PR_OPEN -> MERGED, or NEEDS_YOU / NO_FIX at any step. PARKED: joined
 to another investigation, skipped by AWS, or never finished; nobody looks at it any more, but findings
@@ -82,6 +84,34 @@ def open_ones(state: str) -> list[dict[str, Any]]:
 def with_more() -> list[dict[str, Any]]:
     """Records with new findings (moreFrom, an execution id) that people have not heard yet."""
     return cases.db().query("INCIDENT", where=[("moreFrom", ">", "")])
+
+
+def _pull_key(repo: str, number: int) -> tuple[str, str]:
+    return "ASKED", f"{repo.lower()}#{int(number)}"
+
+
+def set_asked(repo: str, number: int, on: bool) -> None:
+    cases.db().transact([{"update": _pull_key(repo, number), "set": {"on": on, "expires_at": _now(None) + KEEP_SECONDS}}])
+
+
+def asked(repo: str, number: int) -> bool:
+    return bool((cases.db().get(*_pull_key(repo, number)) or {}).get("on"))
+
+
+def leave_fix(incident: dict[str, Any], branch: str) -> None:
+    """This record stops following its fix, or ends before we know if there is one."""
+    told = bool(incident.get("prNumber")) or bool((cases.db().get("LEFT", branch) or {}).get("told"))
+    cases.db().transact([{"update": ("LEFT", branch), "set": {
+        "open": True, "told": told, "repo": incident["repo"], "caseId": incident["caseId"], "did": incident.get("did") or "",
+        "autoMerge": bool(incident.get("autoMerge")), "leftAt": _now(None), "expires_at": _now(None) + KEEP_SECONDS}}])
+
+
+def left_fixes() -> list[dict[str, Any]]:
+    return cases.db().query("LEFT", where=[("open", "=", True)])
+
+
+def left_fix_done(branch: str) -> None:
+    cases.db().transact([{"update": ("LEFT", branch), "set": {"open": False, "told": True}}])
 
 
 def alarm_state(fix_key: str) -> dict[str, Any]:

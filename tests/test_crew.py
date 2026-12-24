@@ -1768,3 +1768,24 @@ def test_the_address_of_the_agents_own_web_app_is_kept(d):
     assert call("PUT", f"/api/agents/{agent['id']}", {})[1]["appUrl"] == ""
     d["devops"].fail_on = None
     assert call("PUT", f"/api/agents/{agent['id']}", {})[1]["appUrl"] == out["appUrl"]
+
+
+def test_a_dropped_connection_to_github_is_explained(d, monkeypatch):
+    import http.client
+
+    from devops_agent_lambdas.crew import github
+
+    def dropped(request, timeout):
+        raise http.client.RemoteDisconnected("Remote end closed connection without response")
+    monkeypatch.setattr(github.urllib.request, "urlopen", dropped)
+    with pytest.raises(github.GitHubError, match="could not be reached"):
+        github.http("GET", "https://api.github.com/users/acme-ab")
+
+
+def test_a_full_board_still_refreshes_its_own_projects(d, monkeypatch):
+    first = call("GET", "/api/github/repos")[1]["repos"][0]["name"]
+    others = [r["name"] for r in call("GET", "/api/github/repos")[1]["repos"][1:]]
+    assert call("POST", "/api/repos", {"name": first})[0] == 201
+    monkeypatch.setattr(app, "MAX_REPOS", 1)
+    assert call("POST", "/api/repos", {"name": first})[0] == 201
+    assert others and call("POST", "/api/repos", {"name": others[0]})[0] == 409

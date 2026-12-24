@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.client import HTTPException
 from typing import Any
 
 LOG = logging.getLogger(__name__)
@@ -28,6 +29,9 @@ LOG = logging.getLogger(__name__)
 API = "https://api.github.com"
 FIX_BRANCH = re.compile(r"^devops-agent/fix-[A-Za-z0-9._-]{1,80}$")
 REPO = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
+
+
+SYMLINK = "120000"  # the mode git gives one
 
 
 class GitHubError(Exception):
@@ -130,6 +134,7 @@ def http(method: str, url: str, token: str, body: Any = None, auth: str = "Beare
         "User-Agent": "devops-agent-fixer",
         **({"Content-Type": "application/json"} if data else {}),
     })
+    unsendable = False
     try:
         with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310 - fixed https host
             raw = response.read()
@@ -138,12 +143,22 @@ def http(method: str, url: str, token: str, body: Any = None, auth: str = "Beare
         detail = ""
         try:
             detail = json.loads(exc.read() or b"{}").get("message", "")
-        except ValueError:
+        except (ValueError, OSError, HTTPException):  # not JSON, or cut off: the status says enough
             pass
+        # GitHub says "slow down" with 403 as well as 429; only a real 403 is about permissions.
+        headers = exc.headers or {}
+        slow_down = exc.code == 403 and (headers.get("Retry-After") or headers.get("X-RateLimit-Remaining") == "0"
+                                         or "rate limit" in str(detail).lower())
         raise GitHubError(f"GitHub answered {exc.code} to {method} {urllib.parse.urlparse(url).path}: {detail}".strip(),
-                          exc.code) from None
-    except (urllib.error.URLError, TimeoutError) as exc:
+                          429 if slow_down else exc.code) from None
+    except (OSError, HTTPException) as exc:  # URLError, time-outs, dropped connections
         raise GitHubError(f"GitHub could not be reached: {exc}") from None
+    except json.JSONDecodeError:
+        raise GitHubError("GitHub's answer could not be read", 502) from None
+    except ValueError:  # Python refused the header, and its message shows the token
+        unsendable = True
+    if unsendable:  # raised here, so that no log can print that message with this one
+        raise GitHubError("the GitHub key in the secret has a line break or another character that cannot be sent")
 
 
 # --- the repository ------------------------------------------------------------------------
@@ -163,7 +178,7 @@ class Repo:
     def connect(cls, full_name: str, secret: dict[str, Any], call: Any = None) -> "Repo":
         call = call or http
         if secret.get("token"):
-            return cls(full_name, str(secret["token"]), call)
+            return cls(full_name, str(secret["token"]).strip(), call)
         if not (secret.get("app_id") and secret.get("private_key")):
             raise GitHubError("the GitHub secret has neither app_id and private_key nor token")
         jwt = app_jwt(str(secret["app_id"]), str(secret["private_key"]))
@@ -201,7 +216,10 @@ class Repo:
             text = base64.b64decode(item["content"]).decode("utf-8")
         except UnicodeDecodeError:
             raise GitHubError(f"{path} is not a text file") from None
-        return text, self._mode(path, ref)
+        mode = self._mode(path, ref)
+        if mode == SYMLINK:  # GitHub shows the text of the file it points to; writing it here would replace the link
+            raise GitHubError(f"{path} is a link to another file")
+        return text, mode
 
     def _mode(self, path: str, ref: str) -> str:
         tree = self.api("GET", f"/git/commits/{ref}")["tree"]["sha"]
@@ -212,7 +230,7 @@ class Repo:
             if entry is None:
                 return "100644"
             if i == len(parts) - 1:
-                return entry.get("mode", "100644") if entry.get("mode") in ("100644", "100755") else "100644"
+                return entry["mode"] if entry.get("mode") in ("100644", "100755", SYMLINK) else "100644"
             tree = entry["sha"]
         return "100644"
 
@@ -257,21 +275,40 @@ class Repo:
     def stop_auto_merge(self, pull: dict[str, Any]) -> bool:
         """Take that back: the pull request waits for a person. False when GitHub did not do it."""
         query = "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }"
-        return self._mutate(query, pull, "turned off")
+        return bool(self._mutate(query, pull, "turned off"))
 
-    def auto_merge(self, pull: dict[str, Any]) -> bool:
+    @staticmethod
+    def merges_by_us(pull: dict[str, Any], asked: bool) -> bool:
+        """Is auto-merge on because this credential turned it on? It also opened the pull request. When
+        GitHub does not say who did, it counts as ours; what a person turned on stays theirs. With a person's
+        token both have the same name, so then it is ours only when we asked for it."""
+        on = pull.get("auto_merge")
+        who = (on or {}).get("enabled_by") or {}
+        login = str(who.get("login") or "")
+        if not on or (login and login != (pull.get("user") or {}).get("login")):
+            return False
+        return asked or not login or who.get("type") == "Bot" or login.endswith("[bot]")
+
+    def auto_merge(self, pull: dict[str, Any]) -> bool | None:
         """Ask GitHub to merge the pull request once the required checks pass. False when
-        the repository does not allow it (no branch protection, or auto-merge off)."""
+        the repository does not allow it (no branch protection, or auto-merge off), None when we cannot know."""
         query = ("mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) "
                  "{ clientMutationId } }")
-        return self._mutate(query, pull, "turned on")
+        on = self._mutate(query, pull, "turned on")
+        if on is None:
+            try:
+                on = bool(self.pull(pull["number"]).get("auto_merge"))
+            except GitHubError:
+                LOG.warning("could not see if %s merges by itself", pull.get("html_url"), exc_info=True)
+        return on
 
-    def _mutate(self, query: str, pull: dict[str, Any], what: str) -> bool:
+    def _mutate(self, query: str, pull: dict[str, Any], what: str) -> bool | None:
+        """True: done. False: GitHub refused. None: no answer, so it may be done or not."""
         try:
             out = self._call("POST", f"{API}/graphql", self.token, {"query": query, "variables": {"id": pull["node_id"]}})
-        except GitHubError:
+        except GitHubError as exc:
             LOG.warning("auto-merge could not be %s for %s", what, pull.get("html_url"), exc_info=True)
-            return False
+            return None if not exc.status or exc.status >= 500 else False
         if out.get("errors"):
             LOG.warning("auto-merge not %s for %s: %s", what, pull.get("html_url"), out["errors"])
             return False

@@ -620,8 +620,6 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
     if path == "/api/repos" and method == "POST":
         data = _body(event)
         name = str(data.get("name", "")).strip()
-        if len(store.list("REPO")) >= MAX_REPOS:
-            raise HttpError(409, f"at most {MAX_REPOS} repositories")
         owner = github_owner()
         reader = github_reader()
         # Without a credential GitHub shows no private repository, so its id is taken as given.
@@ -643,6 +641,8 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
                                  f"remove {twin} here first, then add {repo['name']}.")
         # A new number would leave the agent linked to the old repository on GitHub.
         old = store.get("REPO", repo["name"])
+        if not old and len(store.list("REPO")) >= MAX_REPOS:
+            raise HttpError(409, f"at most {MAX_REPOS} repositories")
         if old and old["id"] != repo["id"]:
             agent = next((a["name"] for a in store.list("AGENT") if _deployed_on(a, repo["name"])), None)
             if agent:
@@ -676,7 +676,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         known = skills()
         name = team_name(playbook["title"])
         if not name:
-            raise HttpError(400, "title: use letters or digits")
+            raise HttpError(400, "title: use at least one letter a-z or a digit")
         if len(store.list("SKILL")) >= MAX_PLAYBOOKS:
             raise HttpError(409, f"at most {MAX_PLAYBOOKS} playbooks of your own")
         clash = same_title(playbook["title"], known)

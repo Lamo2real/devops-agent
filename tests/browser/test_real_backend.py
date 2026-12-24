@@ -148,3 +148,17 @@ def test_the_numbers_are_read_when_the_screen_opens_not_with_every_refresh(page)
         with page.expect_response(lambda answer: "/api/cases?" in answer.url):
             pass
     assert sum("/summary" in url for url in asked) == 1 and sum("/api/cases?" in url for url in asked) > 1
+
+
+def test_an_address_that_changes_while_the_room_loads_is_opened_once(page):
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if "/api/cases/summary" in r.url else None)
+    page.add_init_script("""const answer = Response.prototype.json; Response.prototype.json = async function () {
+      const data = await answer.call(this);
+      if (this.url.endsWith("/api/board") && !window.moved) { window.moved = true; location.hash = "cases"; }
+      return data;
+    };""")  # after the answer, before the room starts: its event comes when the screen is open already
+    page.reload()
+    expect(page.locator(".summary")).to_be_visible()
+    page.wait_for_timeout(300)
+    assert len(asked) == 1

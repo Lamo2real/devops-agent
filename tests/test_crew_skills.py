@@ -124,7 +124,7 @@ def test_a_title_with_quotes_and_accents_stays_valid_frontmatter(d):
 @pytest.mark.parametrize("changes, message", [
     ({"title": ""}, "title: 1 to 60"),
     ({"title": "x" * 61}, "title: 1 to 60"),
-    ({"title": "!!!"}, "title: use letters or digits"),
+    ({"title": "!!!"}, "title: use at least one letter a-z or a digit"),
     ({"when": " "}, "when: 1 to 300"),
     ({"steps": "x" * 4001}, "steps: 1 to 4000"),
     ({"tell": "x" * 301}, "tell: 0 to 300"),

@@ -16,6 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from http.client import HTTPException
 from typing import Any, Callable, Iterator
 
 from .. import github_app
@@ -43,6 +44,7 @@ def http(method: str, url: str, token: str = "", body: Any = None) -> Any:
         **({"Authorization": f"Bearer {token}"} if token else {}),
         **({"Content-Type": "application/json"} if data else {}),
     })
+    unsendable = False
     try:
         with urllib.request.urlopen(request, timeout=8) as response:  # noqa: S310 (fixed https host)
             return json.loads(response.read())
@@ -52,8 +54,14 @@ def http(method: str, url: str, token: str = "", body: Any = None) -> Any:
         if exc.code == 429 or exc.headers.get("X-RateLimit-Remaining") == "0" or exc.headers.get("Retry-After"):
             raise GitHubError("GitHub rate limit reached, try again in a few minutes", exc.code) from exc
         raise GitHubError(f"GitHub answered {exc.code}", exc.code) from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except (OSError, HTTPException) as exc:  # URLError, time-outs, dropped connections
         raise GitHubError("GitHub could not be reached") from exc
+    except json.JSONDecodeError:
+        raise GitHubError("GitHub's answer could not be read", 502) from None
+    except ValueError:  # Python refused the header, and its message shows the token
+        unsendable = True
+    if unsendable:  # raised here, so that no log can print that message with this one
+        raise GitHubError("the GitHub key in the secret has a line break or another character that cannot be sent")
 
 
 # --- the credential -------------------------------------------------------------------------
@@ -68,7 +76,7 @@ def credential(raw: str) -> dict[str, str] | None:
     if not isinstance(value, dict):
         return None
     if value.get("token"):
-        return {"token": str(value["token"])}
+        return {"token": str(value["token"]).strip()}
     if value.get("app_id") and value.get("private_key"):
         app = {"app_id": str(value["app_id"]), "private_key": str(value["private_key"])}
         return {**app, "installation_id": str(value["installation_id"])} if value.get("installation_id") else app
