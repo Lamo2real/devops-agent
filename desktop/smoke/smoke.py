@@ -209,7 +209,8 @@ def to_front() -> None:
     if MAC:
         run("osascript", "-e", 'tell application "Crew Room" to activate')
     elif WINDOWS:
-        powershell("(New-Object -ComObject WScript.Shell).AppActivate('Crew Room')")
+        powershell("$shell = New-Object -ComObject WScript.Shell; "
+                   "foreach ($try in 1..10) { if ($shell.AppActivate('Crew Room')) { break }; Start-Sleep 1 }")
     else:
         run("xdotool", "search", "--sync", "--onlyvisible", "--name", "^Crew Room$", "windowactivate", "--sync")
     time.sleep(1)
@@ -217,6 +218,7 @@ def to_front() -> None:
 
 def quit_app(process: subprocess.Popen) -> None:
     """As a person does it."""
+    time.sleep(3)
     if MAC:
         run("osascript", "-e", 'tell application "Crew Room" to quit')
     elif WINDOWS:

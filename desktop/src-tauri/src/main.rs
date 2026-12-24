@@ -154,6 +154,10 @@ async fn open_room(app: AppHandle, address: String, agent: String) -> Result<(),
         .map_err(|e| format!("The window could not be opened. Close the app and start it again. ({e})"))?;
     *app.state::<Shell>().room.lock().unwrap() = Some(room);
     old.iter().chain(&app.get_webview_window(START)).for_each(|window| drop(window.destroy()));
+    // When a window closes, Windows may bring another program to the front.
+    if let Some(window) = rooms(&app).iter().find(|window| old.iter().all(|gone| gone.label() != window.label())) {
+        drop(window.set_focus());
+    }
     Ok(())
 }
 
