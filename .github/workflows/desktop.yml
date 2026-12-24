@@ -189,3 +189,18 @@ jobs:
           path: desktop/shots/
           if-no-files-found: ignore
           retention-days: 7
+      # TEMPORARY: a picture of the real web app
+      - uses: astral-sh/setup-uv@v10.4.2
+      - working-directory: .
+        run: |
+          make venv
+          (make crew-dev > /tmp/dev.log 2>&1 &)
+          sleep 8; cat /tmp/dev.log; curl -s http://localhost:8787/api/config || true
+          mkdir -p ~/.config/app.crewroom.desktop; echo http://localhost:8787 > ~/.config/app.crewroom.desktop/address.txt
+          for app in /usr/bin/crew-room desktop/out/Crew-Room.AppImage; do
+            xvfb-run -a -s "-screen 0 1400x1000x24" bash -c 'openbox & sleep 1; "$0" & sleep 20; import -window root "desktop/shots/real-$(basename "$0").png"; xdotool key ctrl+q; sleep 3' "$app"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: real
+          path: desktop/shots/

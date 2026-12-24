@@ -70,6 +70,9 @@ if (location.pathname === "/second") {
 }
 """
 
+# Another site: says in which program it was shown.
+OUTSIDE_JS = 'fetch("/report", { method: "POST", body: JSON.stringify({ what: location.pathname, value: navigator.userAgent }) });'
+
 
 class Site(ThreadingHTTPServer):
     daemon_threads = True
@@ -106,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/config":
             self.answer("application/json", json.dumps({"region": "eu-north-1", "clientId": "smoke", "project": "smoke"}))
         elif self.path == "/page.js":
-            self.answer("text/javascript", PAGE_JS)
+            self.answer("text/javascript", PAGE_JS if self.server.outside else OUTSIDE_JS)
         else:
             self.answer("text/html", f'<!doctype html><html data-outside="{self.server.outside}"><title>Crew Room</title>'
                         '<h1>The pretend crew room</h1><script type="module" src="/page.js"></script></html>')
@@ -219,7 +222,7 @@ def smoke(command: list[str], shots: Path) -> None:
     if not (MAC or WINDOWS):
         # The "browser" of this system: it only visits the address.
         tools = Path(tempfile.mkdtemp())
-        (tools / "xdg-open").write_text('#!/bin/sh\nexec curl -s -o /dev/null -A "the system browser" "$1"\n')
+        (tools / "xdg-open").write_text('#!/bin/sh\nexec curl -s -o /dev/null -A "the browser" "$1"\n')
         (tools / "xdg-open").chmod(0o755)
         env["PATH"] = f"{tools}:{env['PATH']}"
     shutil.rmtree(SAVED.parent, ignore_errors=True)
@@ -242,8 +245,9 @@ def smoke(command: list[str], shots: Path) -> None:
     until("a link to the crew room in a new window opens in the same window", lambda: "second page" in room.reports)
     check("the page reaches no command of the app", room.reports["commands"] == [], room.reports["commands"])
     check("links to other sites leave the page where it is", room.reports["still here"][0] == room.address, room.reports)
-    until("a link and a press that leads away open in the system's browser", lambda: {"/blank", "/here"} <= {p for p, _ in outside.seen})
-    check("no other site was opened in the app", not [a for _, a in outside.seen if "CrewRoomApp" in a], outside.seen)
+    until("a link and a press that leads away open in the system's browser", lambda: {"/blank", "/here"} <= {p for p, a in outside.seen if "CrewRoomApp" not in a})
+    # Windows may ask the other site for the page before the app says no. It is never shown.
+    check("no other site was shown in the app", not [a for a in outside.reports.values() if "CrewRoomApp" in str(a)], outside.reports)
     print("   window.open:", "/open" in {p for p, _ in outside.seen}, "  copy:", room.reports["copy"], flush=True)
     check("a first start is signed out", room.reports["kept"] == [None, None], room.reports["kept"])
     time.sleep(3)

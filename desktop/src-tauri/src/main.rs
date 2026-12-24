@@ -227,6 +227,7 @@ fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
         .title("Crew Room")
         .inner_size(1280.0, 860.0)
         .min_inner_size(380.0, 520.0)
+        .prevent_overflow()
         .center()
         .user_agent(agent)
         .initialization_script(include_str!("session.js"))
