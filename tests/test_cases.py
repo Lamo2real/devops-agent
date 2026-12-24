@@ -2243,3 +2243,28 @@ def test_after_a_new_hand_over_the_last_word_is_not_back_to_normal(db):  # noqa:
     assert cases.alarm_ok(ARN, stamp(NOW + 30), now=NOW + 30) and cases.done(cid, "a person", now=NOW + 60)
     cases.open_alarm(alarm(NOW + 120), 60, now=NOW + 120)
     assert state(cid) == "HANDED_OVER" and not cases.get(cid)["flapping"]
+
+
+@pytest.mark.parametrize("hold,due", [(0, 0), (NOW + HOUR, 0), (NOW + 2 * HOUR, 2 * HOUR)])
+def test_a_mute_that_ends_early_no_longer_keeps_the_alarm_waiting(db, hold, due):  # noqa: F811
+    first, _ = cases.open_alarm(alarm(holdUntil=NOW + 8 * HOUR), 60, now=NOW)
+    cases.alarm_ok(ARN, stamp(NOW + 1800), now=NOW + 1800)
+    at = NOW + 5400
+    assert cases.open_alarm(alarm(at, holdUntil=hold), 60, now=at)[1] == "repeat"
+    case = cases.get(first["sk"])
+    (job,) = [j for j in db.all("JOB") if j["kind"] == "start"]
+    assert job["dueAt"] == case["holdUntil"] == max(at, NOW + due) and not case["okAt"]
+    assert not cases.overdue(case, now=at)
+
+
+def test_a_later_mute_does_not_make_the_alarm_wait_longer(db):  # noqa: F811
+    first, _ = cases.open_alarm(alarm(holdUntil=NOW + HOUR), 60, now=NOW)
+    cases.open_alarm(alarm(NOW + 600, holdUntil=NOW + 8 * HOUR), 60, now=NOW + 600)
+    assert cases.get(first["sk"])["holdUntil"] == NOW + HOUR
+
+
+def test_the_parts_that_went_off_during_a_mute_are_kept_when_it_ends_early(db):  # noqa: F811
+    part = lambda n: {"contributor": {"id": n, "attributes": {"TableName": n}}}  # noqa: E731
+    first, _ = cases.open_alarm(alarm(holdUntil=NOW + 8 * HOUR, **part("orders")), 60, now=NOW)
+    cases.open_alarm(alarm(NOW + 600, **part("late")), 60, now=NOW + 600)
+    assert [c["id"] for c in cases.get(first["sk"])["alarm"]["contributors"]] == ["orders", "late"]

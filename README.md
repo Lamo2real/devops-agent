@@ -352,6 +352,7 @@ alarm on the CloudWatch agent metric `disk_used_percent` (dimensions `InstanceId
 | --- | --- |
 | EBS volume tagged `devops-agent-disk-auto-grow=true` | Snapshot first (point-in-time copy), then the volume grows in place by `DISK_GROW_PERCENT` (EBS Elastic Volumes: no data is moved, the server keeps running), then the partition and file system grow. The owner gets what was done, before and after. |
 | Not tagged (the value must be exactly `true`), at its cap (`DISK_MAX_GIB` or tag `devops-agent-disk-max-gib`), last size change not finished yet, not on the last partition, no `growpart` on the server, LVM, RAID, encrypted, not EBS, not ext4/XFS, Windows, a metric-math alarm | Nothing is changed (checked before the snapshot). The owner gets a summary: how full, the largest folders, why it was not grown and what to do. |
+| The disk is not full: it is below the alarm's limit by now, nothing is mounted at the path, or the server sends no data | Nothing is changed. The owner is told what to check. |
 | Four size changes in 24 hours (AWS's limit) | AWS refuses the change after the snapshot was taken. The owner is told. |
 | Volume already bigger than its file system (an earlier last step failed) | No new snapshot or resize: only the partition and file system grow. |
 | Resized, but the partition or file system could not grow | The owner is told the new volume size, the snapshot, and the two commands to finish by hand. |

@@ -603,6 +603,11 @@ def _count_firing(case: dict[str, Any], route: dict[str, Any], alarm: dict[str, 
     case["firedCount"] = case.get("firedCount", 0) + 1
     if (case.get("alarm") or {}).get("arn") == alarm["arn"]:  # not for an alarm that was joined to it
         case.update(lastFiredAt=alarm["timestamp"], okAt=0)
+        hold = max(int(alarm.get("holdUntil") or 0), now)
+        if case["state"] == NEW and case.get("holdUntil", 0) > hold:  # the mute was lifted, or ends earlier
+            parts = case["alarm"].get("contributors")  # those that went off during the mute
+            case.update(holdUntil=hold, alarm={**_short_alarm(alarm), **({"contributors": parts} if parts else {})})
+            return "repeat", [_job(case, "start", "start", "desk", now, hold)]
     # A firing from before the merge that comes late says nothing about the fix.
     # Neither does a muted one, for now: the sweep looks two hours after the merge.
     if case["state"] == MERGED and not alarm.get("holdUntil") and (epoch(alarm["timestamp"]) or now) >= case["mergedAt"]:
@@ -1125,7 +1130,8 @@ def join(child_id: str, parent_id: str, why: str = "joined", now: float | None =
 
 def follow(parent_id: str, now: float | None = None) -> int:
     """The 'follow' job: every joined case gets the parent's outcome, and its ticket the parent's
-    message. How many were changed. Can run any number of times, also side by side."""
+    message. How many were changed. Can run any number of times, also side by side. An ignored alarm says
+    nothing about a ticket that a person wrote: while that is open, it is investigated by itself."""
     at, first = _now(now), get(parent_id)
     if not first or first["state"] == JOINED:  # the case that one was joined to has its followers now
         return 0
@@ -1156,6 +1162,10 @@ def follow(parent_id: str, now: float | None = None) -> int:
         note = notify.note(f"joined-{news}", kind, parent["reasonText"] or f"There is a fix for {parent['title']}.",
                            found=parent["found"], did=parent["did"], todo=[] if kind == notify.SETTLED else parent["todo"])
         return "moved", _queue(case, note, at, to=(notify.SERVICENOW,))
+    if first["state"] == IGNORED:
+        for child in _joined(first):
+            if child.get("ticket") and not ticket_closed(child):
+                restart(child["sk"], "The agent", at)
     return sum(_change(child, step, at) == "moved" for child in sorted(first.get("followers") or set()))
 
 

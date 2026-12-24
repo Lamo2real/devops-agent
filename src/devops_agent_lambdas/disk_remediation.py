@@ -96,11 +96,13 @@ def settings() -> dict[str, Any]:
 
 class Stop(Exception):
     """Remediation cannot go on; the message tells the owner why, and todo what to do
-    when that is not simply "free up space or make the disk bigger"."""
+    when that is not simply "free up space or make the disk bigger". not_full: what to say
+    instead of "the disk is almost full", when the disk is not what is wrong."""
 
-    def __init__(self, message: str, todo: list[str] | None = None):
+    def __init__(self, message: str, todo: list[str] | None = None, not_full: str = ""):
         super().__init__(message)
         self.todo = todo or []
+        self.not_full = not_full
 
 
 class Busy(Exception):
@@ -127,6 +129,14 @@ def threshold_of(state: dict[str, Any]) -> float | None:
         return None
 
 
+def no_data(state: dict[str, Any]) -> bool:
+    """Did the alarm go off because the server sent nothing? Then nobody knows how full the disk is."""
+    try:
+        return json.loads(state["reasonData"])["recentDatapoints"] == []
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def parse_alarm(event: dict[str, Any], prefixes: list[str]) -> dict[str, Any] | None:
     detail = event.get("detail") or {}
     name = detail.get("alarmName", "")
@@ -146,6 +156,7 @@ def parse_alarm(event: dict[str, Any], prefixes: list[str]) -> dict[str, Any] | 
         "arn": next(iter(event.get("resources") or []), ""),
         "reason": (detail.get("state") or {}).get("reason", ""),
         "threshold": threshold_of(detail.get("state") or {}),
+        "silent": no_data(detail.get("state") or {}),
         "instance": "", "path": "", "device": "", "fstype": "",
         "problem": "",
     }
@@ -441,6 +452,27 @@ def above_limit(alarm: dict[str, Any], report: dict[str, str]) -> bool:
         return False
 
 
+def check_mounted(alarm: dict[str, Any], report: dict[str, str]) -> None:
+    """With nothing mounted at the path the report is about the disk below it, usually the server's own."""
+    if report.get("target", alarm["path"]).rstrip("/") != alarm["path"].rstrip("/"):
+        report.clear()
+        raise Stop(f"No disk is mounted at {alarm['path']}, so the alarm gets no data.",
+                   [f"Find out why the disk is not mounted at {alarm['path']}, and mount it again."],
+                   not_full="A disk is missing")
+
+
+def check_full(alarm: dict[str, Any], report: dict[str, str]) -> None:
+    """An alarm can also go off because no data came, or be over by now. A disk never gets smaller again."""
+    try:
+        used = float(report["used_pct"].rstrip("%"))
+    except (KeyError, ValueError):
+        return
+    if alarm["threshold"] is not None and used < alarm["threshold"] - 1:  # the server and the alarm round differently
+        raise Stop(f"The disk is below the alarm's limit of {alarm['threshold']:g}% now. Perhaps somebody freed up space, or the "
+                   "server sent no data.",
+                   ["Check that the CloudWatch agent runs on the server and sends data."], not_full="A disk is not full")
+
+
 def wait_for_other_run(alarm: dict[str, Any], volume_id: str, report: dict[str, str], cfg: dict[str, Any],
                        clock: Clock) -> int:
     """The new size, once the server uses it; the other run tells the owner. Only looks, because the
@@ -721,9 +753,21 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
         if instance.get("Platform") == "windows":
             raise Stop("Windows disks are not grown automatically")
 
-        report = run_document(cfg["report_document"], alarm["instance"], alarm["path"], wait_seconds=min(90, clock.left()))
-        check_layout(report)
-        volume_id = volume_for(report, instance.get("BlockDeviceMappings", []))
+        try:
+            report = run_document(cfg["report_document"], alarm["instance"], alarm["path"], wait_seconds=min(90, clock.left()))
+        except Stop as exc:
+            if not alarm.get("silent"):
+                raise
+            raise Stop(f"The server sends no data, and we could not look at the disk. {exc}",
+                       ["Check that the server runs, and that its CloudWatch agent and its SSM agent run."],
+                       not_full="No data about a disk") from exc
+        check_mounted(alarm, report)
+        try:
+            check_layout(report)
+            volume_id = volume_for(report, instance.get("BlockDeviceMappings", []))
+        except Stop:
+            check_full(alarm, report)
+            raise
         volume = ec2.describe_volumes(VolumeIds=[volume_id])["Volumes"][0]
         owner = tags_of(volume).get(TAG_OWNER, owner)
         repo = tagged or tags_of(volume).get(project_tag, "").strip() or repo
@@ -731,9 +775,12 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
         unused = has_unused_space(report, int(volume["Size"]))
         mbr = old_partition_table(report)
         if mbr and int(volume["Size"]) >= MBR_MAX_GIB and not unused:  # also untagged: nobody should make it bigger
+            check_full(alarm, report)
             raise Stop(MBR_FULL, ["Free up space on the server (old logs, caches, temporary files), or move the data to a new "
                                   "disk with a GPT partition table."])
         action, value = decide(volume, modifications_of(volume_id), cfg, now, unused, mbr)
+        if action in ("grow", "notify"):
+            check_full(alarm, report)
         if action == "notify":
             raise Stop(str(value))
         if action != "wait":
@@ -822,6 +869,14 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
                 "- Finish on the server:",
                 *(f"    {command}" for command in finish_commands(alarm, report)),
                 f"- {size_in_code(f'{size} GiB')}",
+            ])
+        elif getattr(exc, "not_full", ""):
+            tell_case(alarm, "not-grown", f"{exc.not_full} on server {alarm['instance']}.", did="We changed nothing.", why=reason, todo=exc.todo,
+                      happened=f"The disk at {alarm['path']} is {report['used_pct']} full." if report.get("used_pct") else "")
+            notify(cfg, owner, f"{exc.not_full} on {where}: please check", [
+                "A disk alarm went off. Nothing was changed.", "", f"Why not:   {reason}", "",
+                *summary_lines(alarm, report, volume), "",
+                "What to do:", *(f"- {step}" for step in exc.todo),
             ])
         else:
             snap = f"A safety snapshot {progress['snapshot']} was taken; the volume itself was not changed." if progress.get("snapshot") else "Nothing was changed."

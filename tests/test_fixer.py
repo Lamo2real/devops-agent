@@ -2312,6 +2312,32 @@ def test_a_change_that_makes_terraform_delete_something_is_never_made_or_advised
         assert not any("The change the agent suggests" in t or "by hand" in t for t in told["todo"])
 
 
+@pytest.mark.parametrize("kind,find,replace,refused", [
+    ("aws_instance", "i3en.large", "i3en.xlarge", True), ("aws_instance", "m6idn.large", "m6idn.2xlarge", True),
+    ("aws_instance", "m7i.large", "m7i.xlarge", False), ("aws_instance", "r6g.large", "r6g.xlarge", False),
+    ("aws_launch_template", "i3en.large", "i3en.xlarge", False),  # does not touch the servers that run
+])
+def test_a_server_with_local_disks_is_never_stopped_for_a_bigger_size(kind, find, replace, refused):
+    before = f'resource "{kind}" "a" {{\n  instance_type = "{find}"\n}}\n'
+    if not refused:
+        assert fixer.check_change("a.tf", before, before.replace(find, replace)) == 2
+        return
+    with pytest.raises(fixer.NoFix, match="local disks is lost") as stopped:
+        fixer.check_change("a.tf", before, before.replace(find, replace))
+    assert stopped.value.dangerous
+    words = fixer.words_of({"change": "Bigger.", "files": [{"path": "a.tf", "edits": [{"find": find, "replace": replace}]}]})
+    assert fixer.COPY_FIRST in words  # a project that only looks
+
+
+def test_server_types_with_local_disks_are_known():
+    local = "i3 i3en i4i i4g i7ie i8g im4gn is4gen d2 d3 d3en h1 x1 x1e x2gd x2idn x2iedn z1d m5d m5ad m6id c5d c6gd r5dn r6gd r8gd g4dn g4ad g5 g6 g6e p3dn p4d p5 f1 trn1 c3 m3 r3"
+    others = "t2 t3 t3a t4g m4 m5 m5a m5n m6i m7i-flex m8g c4 c5 c5n c7gn r4 r5 r5b r6g x2iezn x8g inf1 g5g u7i-12tb mac2"
+    other = {"change": "", "files": [{"path": "a.tf", "edits": [{"find": "i3.large.search", "replace": "i3.xlarge.search"}]}]}
+    assert fixer.COPY_FIRST not in fixer.words_of(other)  # AWS moves that data itself
+    assert [k for k in local.split() if not fixer.LOCAL_DISKS.fullmatch(k)] == []
+    assert [k for k in others.split() if fixer.LOCAL_DISKS.fullmatch(k)] == []
+
+
 def test_a_file_with_windows_line_endings_keeps_them():
     two = "".join(f'resource "aws_lambda_function" "{n}" {{\n  handler = "{n}.main"\n  timeout = 30\n}}\n' for n in "ab").replace("\n", "\r\n")
     edit = {"find": 'handler = "b.main"\n  timeout = 30', "replace": 'handler = "b.main"\n  timeout = 60'}
