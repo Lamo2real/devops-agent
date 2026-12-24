@@ -458,6 +458,7 @@ def test_an_empty_crew_room_can_be_turned_off(deploy):
         run = deploy.run("deploy.sh", **how)
         assert run.returncode == 0, run.stderr
         assert f"{deploy.config('NAME_PREFIX')}-crew-*" in run.stderr and "all cases and their history" in run.stderr
+        assert f"{deploy.config('NAME_PREFIX')}-slack-*" in run.stderr
     assert deploy.commands("terraform", " apply ") and not deploy.commands("aws", "secretsmanager")
 
 

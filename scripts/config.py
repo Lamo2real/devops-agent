@@ -338,8 +338,8 @@ def load(env: dict[str, str]) -> Config:
         errors.append("ALARM_NAME_PREFIXES: list at least one prefix")
     if values["DIRECTED_ACTIONS_ENABLED"]:
         warnings.append(
-            "DIRECTED_ACTIONS_ENABLED=true: the agent may change AWS resources after an operator approves. "
-            "Recommended only after the pilot."
+            "DIRECTED_ACTIONS_ENABLED=true: the agent may ask an operator to approve changes, but it can still make none, "
+            "because this template gives it no role that may. Set it to false unless you add such a role yourself."
         )
     if values["AWS_REGION"] not in SUPPORTED_REGIONS:
         warnings.append(

@@ -111,6 +111,7 @@ def test_warnings_for_non_eu_region_and_directed_actions():
     cfg = c.load(env(AWS_REGION="us-east-1", DIRECTED_ACTIONS_ENABLED="true"))
     assert any("outside the EU" in w for w in cfg.warnings)
     assert any("DIRECTED_ACTIONS_ENABLED" in w for w in cfg.warnings)
+    assert any("no role that may" in w for w in cfg.warnings)
 
 
 @pytest.mark.parametrize("region, unknown, outside", [
