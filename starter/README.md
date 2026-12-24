@@ -57,8 +57,8 @@ changed (an edit here to a file the release left alone stays), with the release 
 
 | Release | Label | What happens |
 | --- | --- | --- |
-| Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes (the release, the settings and the plan), then deploys |
-| Minor or major, it replaces a file edited here, or it could not include workflow files (no `UPGRADE_PR_TOKEN`) | `needs-review` | Waits for someone to review and merge; the workflow changes to make by hand are listed at the top |
+| Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes (the release, the settings and the plan), then deploys. With `GITHUB_MODE=token` there is no plan: the check stays red and says how to merge it yourself |
+| Minor or major, it replaces a file edited here, there is no `UPGRADE_PR_TOKEN`, or auto-merge could not be turned on | `needs-review` | Waits for someone to review and merge; the workflow changes to make by hand are listed at the top |
 | Changes the bootstrap stack (any level) | `needs-bootstrap` | Never auto-merges. `Verify release` fails until the AWS administrator has run `make bootstrap` on the pull request's branch and removed the label |
 
 A newer release closes the older upgrade pull request. Closing one unmerged skips that

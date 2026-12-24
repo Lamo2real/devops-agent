@@ -335,7 +335,9 @@ into `.release/`, checks its sha256 and runs the same target there with the cust
 `upgrade.yml` runs on weekday mornings and opens a pull request that bumps `VERSION` and
 updates the starter files that changed (`Makefile`, `scripts/release.py`, the workflows),
 with the release notes. Patch releases are labelled `auto-merge` and merge themselves when
-the required `Verify release` check passes, which needs a successful plan; minor and major releases, and upgrades that
+the required `Verify release` check passes, which needs a successful plan. They wait for
+a person when nothing can be planned (`GITHUB_MODE=token`), when that check is not required on
+`main`, or without `UPGRADE_PR_TOKEN`. Minor and major releases, and upgrades that
 would replace a starter file edited in the customer repository, wait for review. When the
 bootstrap digest differs between the pinned and the new release, the pull request is
 labelled `needs-bootstrap`, says at the top that the AWS administrator must run

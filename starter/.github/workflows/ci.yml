@@ -3,11 +3,12 @@ name: ci
 # Pull requests: download and verify the pinned release, validate project.env
 # and plan with the read-only role. "Verify release" is the check that
 # `make github-setup` makes required on the production branch. It is the last job and
-# passes only when the others did, the plan included, so an upgrade never merges by
-# itself on a failed or unfinished plan.
+# passes only when the others did. Where nothing can be planned (no plan role yet, or
+# GITHUB_MODE=token) it passes for a person who merges, never for a pull request that
+# merges by itself.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, auto_merge_enabled, auto_merge_disabled]
   workflow_dispatch:
 
 permissions:
@@ -67,6 +68,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      planned: ${{ steps.planned.outputs.planned }}
     env:
       DEVOPS_AGENT_RELEASE_TOKEN: ${{ secrets.DEVOPS_AGENT_RELEASE_TOKEN }}
       GH_TOKEN: ${{ github.token }}
@@ -108,6 +111,10 @@ jobs:
           DEVOPS_AGENT_GITHUB_TOKEN: ${{ secrets.DEVOPS_AGENT_GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: make plan
+      - name: Was anything planned
+        # With GITHUB_MODE=token `make plan` ends well without a plan: pull requests do not get the token.
+        id: planned
+        run: if [ -f .release/build/main.tfplan ]; then echo "planned=true" >> "$GITHUB_OUTPUT"; fi
 
   verify:
     # Started by hand there is no plan, so that run must not count as the required check.
@@ -121,21 +128,25 @@ jobs:
         env:
           CHECK: ${{ needs.check.result }}
           PLAN: ${{ needs.plan.result }}
-          AUTO_MERGE: ${{ contains(github.event.pull_request.labels.*.name, 'auto-merge') }}
+          PLANNED: ${{ needs.plan.outputs.planned }}
+          # Both: the label is there before auto-merge is on, and auto-merge stays on when somebody removes the label.
+          AUTO_MERGE: ${{ contains(github.event.pull_request.labels.*.name, 'auto-merge') || github.event.pull_request.auto_merge != null }}
         run: |
           if [ "$CHECK" != success ]; then
             echo "::error::The job 'Release and settings' of this run did not pass ($CHECK). Open it and read its last red lines."
             exit 1
           fi
+          if [ "$PLAN" = success ] && [ "$PLANNED" != true ]; then PLAN=skipped; fi
           case "$PLAN" in
             success) echo "The release, the settings and the plan are fine." ;;
             skipped)
-              # No plan role yet, a pull request from a fork, or a run started by hand.
+              # No plan role yet, GITHUB_MODE=token, a pull request from a fork, or a run started by hand.
+              why="The variable AWS_PLAN_ROLE_ARN is missing (make github-setup sets it), project.env has GITHUB_MODE=token, or this is not a pull request from this repository."
               if [ "$AUTO_MERGE" = true ]; then
-                echo "::error::There is no Terraform plan, so this update does not install itself. The variable AWS_PLAN_ROLE_ARN is missing: run make github-setup."
+                echo "::error::There is no Terraform plan, so this pull request must not merge by itself. $why To merge it yourself: read what changes, press Disable auto-merge if it is on, remove the auto-merge label, and wait for this check again."
                 exit 1
               fi
-              echo "::notice::Nothing was planned: the variable AWS_PLAN_ROLE_ARN is missing (make github-setup sets it), or this is not a pull request from this repository."
+              echo "::notice::The release and the settings are fine, but nothing was planned. $why"
               ;;
             *)
               echo "::error::The job 'Terraform plan (read-only role)' of this run did not finish ($PLAN). Open it and read its last red lines."

@@ -1256,7 +1256,9 @@ budget alert in AWS (**Billing and Cost Management**, **Budgets**).
 ### See who changed what
 
 Open **History**. It shows who changed a setting, took a case (or took it over) or paused the agent. Lines are
-kept for 400 days. Changes to agents, projects and playbooks, chats and sign-ins are not in it.
+kept for 400 days. What the agent may do in a project, who hears about it and which project an alarm
+belongs to are in it too. Not in it: adding, changing or removing agents, adding or removing projects,
+playbooks, chats and sign-ins.
 Changes to `project.env` are in the history of your repository on GitHub.
 
 ### Updates
@@ -1267,7 +1269,7 @@ opens a pull request called **Upgrade AWS DevOps Agent to vX.Y.Z**. Look at its 
 | Label | What you do |
 | --- | --- |
 | `auto-merge` | Nothing. It installs itself once its checks pass, the plan included. A red check stops it: open it and read its last red lines |
-| `needs-review` | Read what changed at the top of the pull request, then press **Merge** |
+| `needs-review` | Read what changed at the top of the pull request, then press **Merge**. A small update gets this label too when it can't install itself. It says why, and what makes the next ones automatic |
 | `needs-bootstrap` | See below |
 
 **`needs-bootstrap`:** the AWS administrator does Part 6 on the pull request's branch
@@ -1480,6 +1482,7 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | `several registrations for …` | GitHub is registered more than once in AWS. Write one of the numbers in the message after `GITHUB_SERVICE_ID=` in `project.env` |
 | `sha256 … does not match` | The download is not the version your repository expects. Nothing is installed. Run it again. Still the same: don't change `VERSION` to get past it, ask whoever gave you this product |
 | **Verify release** is red | It waits for the other jobs of the same run. Open the red one of those and read its last lines |
+| **Verify release** says `There is no Terraform plan` | The update can't install itself, because nobody checked what it changes in AWS. Is `AWS_PLAN_ROLE_ARN` missing? Do Part 7 again, then **Re-run all jobs**. With `GITHUB_MODE=token` there is never a plan: read what changes, press **Disable auto-merge** if you see it, remove the `auto-merge` label, wait for the check again and press **Merge** |
 | A deploy fails with `Nothing was deployed` | The line says which setting is missing or different. Do Part 7 again for a missing variable |
 | A deploy fails with `live check: …` | See **If not** in Part 9 |
 | `CREW_ENABLED is off, but the crew room still has … agent(s)` | Follow **Turn the crew room off** in Part 13 |

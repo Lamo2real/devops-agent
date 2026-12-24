@@ -370,27 +370,67 @@ def test_starter_plans_every_pull_request_run_and_cancels_the_older_ones():
     head = (c.ROOT / "starter/.github/workflows/ci.yml").read_text().split("\njobs:\n")[0]
     assert "\nconcurrency:\n  group: ci-${{ github.event.pull_request.number" in head
     assert "\n  cancel-in-progress: true" in head
+    types = re.search(r"types: \[(.*)\]", head)[1].split(", ")
+    assert {"labeled", "unlabeled", "auto_merge_enabled", "auto_merge_disabled"} < set(types)
 
 
-@pytest.mark.parametrize("check, plan, auto_merge, passes", [
-    ("success", "success", "true", True),
-    ("success", "failure", "true", False),
-    ("success", "cancelled", "true", False),
-    ("success", "failure", "false", False),
-    ("success", "", "false", False),
-    ("failure", "skipped", "false", False),
-    ("cancelled", "skipped", "true", False),
-    ("success", "skipped", "true", False),  # no plan role: an update does not install itself
-    ("success", "skipped", "false", True),  # the first pull request, before make github-setup
+@pytest.mark.parametrize("labels, auto_merge, itself", [
+    (["upgrade", "auto-merge"], None, True),  # the runs that start before `gh pr merge --auto`
+    (["upgrade", "auto-merge"], {"merge_method": "squash"}, True),
+    (["upgrade"], {"merge_method": "squash"}, True),  # the label was removed: GitHub still merges it
+    (["upgrade", "needs-review"], None, False),
 ])
-def test_the_required_check_of_the_starter_needs_the_plan(check, plan, auto_merge, passes):
+def test_the_starter_knows_an_update_that_merges_itself_without_its_label(labels, auto_merge, itself):
+    condition = re.search(r"AUTO_MERGE: \$\{\{ (.*) \}\}", starter_job("verify"))[1]
+    for old, new in ((".labels.*.name", ".labels"), ("!= null", "is not None"), ("||", "or")):
+        assert old in condition
+        condition = condition.replace(old, new)
+    github = NS(event=NS(pull_request=NS(labels=labels, auto_merge=auto_merge)))
+    assert eval(condition, {"github": github, "contains": lambda items, item: item in items}) is itself
+
+
+@pytest.mark.parametrize("planned", [True, False])
+def test_the_starter_says_whether_anything_was_planned(tmp_path, planned):
+    """GITHUB_MODE=token: `make plan` ends well, and nothing was planned."""
+    job = starter_job("plan")
+    assert "planned: ${{ steps.planned.outputs.planned }}" in job and "        id: planned\n" in job
+    assert "PLANNED: ${{ needs.plan.outputs.planned }}" in starter_job("verify")
+    assert '-out="$BUILD/main.tfplan"' in (c.ROOT / "scripts/deploy.sh").read_text()
+    assert 'BUILD="$ROOT/build"' in (c.ROOT / "scripts/lib.sh").read_text()
+    (tmp_path / ".release/build").mkdir(parents=True)
+    if planned:
+        (tmp_path / ".release/build/main.tfplan").write_text("plan")
+    out = tmp_path / "out"
+    out.touch()
+    script = re.search(r"        id: planned\n        run: (.*)", job)[1]
+    subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=tmp_path, check=True,
+                   env={"GITHUB_OUTPUT": str(out), "PATH": "/usr/bin:/bin"})
+    assert out.read_text() == ("planned=true\n" if planned else "")
+
+
+@pytest.mark.parametrize("check, plan, planned, auto_merge, passes", [
+    ("success", "success", "true", "true", True),
+    ("success", "failure", "", "true", False),
+    ("success", "cancelled", "", "true", False),
+    ("success", "failure", "", "false", False),
+    ("success", "", "", "false", False),
+    ("failure", "skipped", "", "false", False),
+    ("cancelled", "skipped", "", "true", False),
+    ("success", "skipped", "", "true", False),  # no plan role: an update does not install itself
+    ("success", "skipped", "", "false", True),  # the first pull request, before make github-setup
+    ("success", "success", "", "true", False),  # GITHUB_MODE=token: the job ends well without a plan
+    ("success", "success", "", "false", True),
+])
+def test_the_required_check_of_the_starter_needs_the_plan(check, plan, planned, auto_merge, passes):
     job = starter_job("verify")
     assert "'Verify release'" in job and "    needs: [check, plan]\n" in job
     assert "    if: ${{ always() }}\n" in job  # GitHub counts a skipped job as passed
     run = subprocess.run(["bash", "-eo", "pipefail", "-c", last_script(job)], capture_output=True, text=True,
-                         env={"CHECK": check, "PLAN": plan, "AUTO_MERGE": auto_merge, "PATH": "/usr/bin:/bin"})
+                         env={"CHECK": check, "PLAN": plan, "PLANNED": planned, "AUTO_MERGE": auto_merge, "PATH": "/usr/bin:/bin"})
     assert (run.returncode == 0) is passes, run.stdout
     assert ("::error::" in run.stdout) is not passes
+    assert ("the plan are fine" in run.stdout) is (passes and planned == "true")
+    assert ("nothing was planned" in run.stdout) is (passes and planned != "true")
 
 
 @pytest.mark.parametrize("role, branch, words", [
