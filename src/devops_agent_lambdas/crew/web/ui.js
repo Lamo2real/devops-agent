@@ -21,9 +21,9 @@ export const go = (path) => { location.hash = path; };
 
 // ------------------------------------------------------------------- API
 
-export async function api(method, path, body) {
+export async function api(method, path, body, more) {
   try {
-    return await callApi(method, path, body);
+    return await callApi(method, path, body, more);
   } catch (e) {
     if (e.signedOut) shell.signedOut(e);
     if (e.status) e.message = plain(e.message);

@@ -132,7 +132,8 @@ export class ApiError extends Error {
 }
 
 // Calls the Crew Room API. A 401 refreshes the tokens and tries once more.
-export async function callApi(method, path, body, more = {}) {
+// `as`: how to read a good answer, for example "arrayBuffer" for sound.
+export async function callApi(method, path, body, { as = "json", ...more } = {}) {
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
@@ -149,6 +150,7 @@ export async function callApi(method, path, body, more = {}) {
     if (res.status === 401) throw new ApiError("Your session ended. Sign in again.", { signedOut: true });
     // The CloudFront address stops waiting after a minute; the work goes on in AWS.
     if (res.status === 504) throw new ApiError("This is taking longer than usual. It keeps going, and the room updates when it's done.", { slow: true });
+    if (res.ok && as !== "json") return res[as]();
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, { status: res.status });
     return data;

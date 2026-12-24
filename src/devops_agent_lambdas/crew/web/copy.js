@@ -10,6 +10,30 @@ export const ACTS = {
 
 export const actsLabel = (s) => (s.acts === "fixes" ? `${ACTS.fixes[0]}: ${s.fix}` : ACTS[s.acts][0]);
 
+// What Help says about the microphone and talking. help_voice.js picks the line by its state.
+export const VOICE_SAYS = {
+  asking: "Allow the microphone in your browser",
+  listening: "Listening",
+  cleaning: "Writing it down",
+  thinking: "Thinking",
+  speaking: "Speaking. Talk to interrupt.",
+  echo: "Speaking. Tap to interrupt.",
+  muted: "Muted",
+  unread: "Listening. That answer couldn't be read aloud.",
+  refused: "The microphone is blocked. Allow it in your browser's settings for this page, then press again. You can still type.",
+  "no-microphone": "No microphone found. You can still type.",
+  "microphone-busy": "Another app may be using the microphone. Close it and press again. You can still type.",
+  unsupported: "This browser can't listen here. You can still type.",
+  lost: (button) => `The connection was lost. Press ${button} to go on.`,
+  unreachable: "Voice can't connect. This network may block it. Try again in a minute, or type.",
+  busy: "Voice is busy right now. Try again in a minute, or type.",
+  silent: (button) => `Stopped listening. Press ${button} to go on.`,
+  budget: "Help has reached today's limit.",
+  failed: "Voice isn't working right now. You can still type.",
+  notice: (place) => `Your voice is turned into text by AWS in ${place}. This app does not save the recording. AWS may use it to improve its services unless your organization opted out.`,
+  noticePhone: "Your iPhone may ask for the microphone each time you open the app.",
+};
+
 // Server messages that talk about repositories, deploys or settings files become plain
 // sentences. First match wins, so the specific rules come before the general ones.
 const GENERIC = "Something went wrong on our side. Please try again in a moment.";
