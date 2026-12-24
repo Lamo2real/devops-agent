@@ -33,7 +33,7 @@ else
 fi
 
 # Secrets the crew room made: <prefix>-crew-*, tag devops-agent-crew=<prefix>. Webhooks for
-# failed GitHub Actions runs, Teams links (-teams-*) and the ServiceNow sign-in (-servicenow).
+# failed GitHub Actions runs, Teams links (-teams-*) and the ServiceNow (-servicenow) and Jira (-jira) sign-ins.
 CREW_SECRETS=()
 if secrets=$(aws secretsmanager list-secrets --region "$REGION" --filters Key=name,Values="$PREFIX-crew-" \
     --query "SecretList[].[Name, Tags[?Key=='devops-agent-crew'].Value | [0]]" --output text); then

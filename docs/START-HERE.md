@@ -55,6 +55,7 @@ You need two kinds of access. One person can have both.
 | **GitHub owner**: an owner of your company's GitHub organization | Parts 3, 4, 7 and 8 | Once |
 | **Slack administrator**, only if your team uses Slack | A few minutes in Part 11.2 | Once |
 | **ServiceNow administrator**, only if you want tickets looked into | Part 12.1 | Once |
+| **Atlassian administrator**, only if you want Jira tickets | 10 minutes in Part 12.2 | Once |
 
 If you are not both, book **one hour together** for Parts 4 to 9.1.
 
@@ -969,6 +970,7 @@ Each extra is optional. Do them in any order, at any time later.
 | Extra | What it does | How |
 | --- | --- | --- |
 | **ServiceNow tickets** (Preview) | The agent looks into new tickets of the groups you choose | Part 12.1, below |
+| **Jira tickets** (Preview) | You get a Jira ticket when a person has to act | Part 12.2, below |
 | **Failed GitHub Actions runs** | A failed build or deploy goes to the project's agent, which finds out why | [GitHub Actions failures](ONBOARDING.md#github-actions-failures) |
 | **Code fixes** | The agent opens a pull request that fixes the cause, like a bigger disk, for a person to merge | [Code fixes](ONBOARDING.md#code-fixes) |
 | **Full-disk fix** | A full disk is made bigger on its own, after a snapshot | Set `DISK_REMEDIATION_ENABLED=true` and `FIRST_CONTACT_EMAILS` (see the lines in `project.env`). Tag each volume that may grow `devops-agent-disk-auto-grow=true`. The name of the disk's alarm must start with one of your `ALARM_NAME_PREFIXES` |
@@ -1114,6 +1116,56 @@ few minutes.
 **To stop:** press **Disconnect** on the same page. Your groups and projects are kept. To turn
 it off for good, press **Disconnect** first, then set `SERVICENOW_MODE=off`.
 
+### 12.2 Jira tickets (Preview)
+
+*Preview: tested against a copy of Jira's interface that we made ourselves, not yet against a
+real company's Jira. Start with one project.*
+
+When a person has to act on a case, the crew room makes a ticket in Jira. **A person closes the
+ticket.** The crew room only makes tickets and adds comments. You need Jira Cloud, with an address
+like `yourcompany.atlassian.net`. Nothing changes in `project.env`.
+
+Who: anyone who can sign in to the crew room, and an **Atlassian administrator** for 10 minutes.
+
+1. Open **Setup** and press **Open Jira**.
+2. **Ask your Atlassian admin:** press **Copy the message** and send it to them. **Read the
+   message** shows what it says. They make a sign-in only for the crew room, and give you a client
+   ID and a client secret. The secret is a password: use your password manager, not a chat or an
+   e-mail. When you have both, press **I have the client ID and secret**.
+3. **Sign in to Jira:** fill in **Site address**, **Client ID** and **Client secret**, and press
+   **Sign in**. When Jira refuses it, nothing is stored.
+4. **Which Jira project?** Press **Choose** next to a project. Choose the **Jira project**, then the
+   **Type of ticket**, and press **Save**. *No tickets* means that this project makes none. Then
+   press **Next**.
+5. **Try it:** press **Check it**. It makes nothing in Jira. Want to see a real ticket? Press
+   **Make one test ticket**, and close it in Jira afterwards. Then press **Finish**.
+
+**You should see:** four ticks under **Try it**, and **Setup** shows a tick at **Jira**.
+
+**If not:**
+
+| You see | Do this |
+| --- | --- |
+| *Jira refused the sign-in* | Check the client ID and the client secret. Ask the Atlassian administrator for a new secret if it still fails |
+| *This sign-in has no access to …* | Check the site address. The Atlassian administrator gives the service account access to that site |
+| Your Jira project is not in the list | The service account cannot see it, or it is a project for customer service. Those are left out, because customers can read comments there |
+| *… cannot be used. It needs a field we do not fill in* | Choose another type of ticket, or ask who manages the Jira project to make that field optional |
+| *The service account may not make tickets …* | The Atlassian administrator gives it that right in the Jira project |
+
+**What happens with a case**
+
+- Your team is asked in its channel at once, as always. About 10 minutes later the ticket is made.
+  Is the problem over by then? Then there is no ticket.
+- Each case has one ticket. What happens later becomes a comment on it. The case shows a link to it.
+- The same alarm goes off again within 7 days, and its ticket is still open: it gets a comment.
+- At most 20 new tickets a day are made for each project. Your channel hears it when that is reached.
+- A Jira ticket does not count as a person who was told. So keep a Slack or Teams channel.
+
+**To stop for one project:** press **Change** next to it, choose *No tickets*, and press **Save**.
+**To stop for all:** press **Back** until you see **Sign in to Jira**, then press **Disconnect**. The
+sign-in and your choices are removed. Tickets that exist stay as they are. **Change sign-in** is for
+a new client secret or another site.
+
 ---
 
 ## Part 13. Everyday life
@@ -1190,6 +1242,7 @@ The board, the chats, all cases and their history are deleted. Do it in this ord
 
 1. In the crew room, while everything is still on:
    - **ServiceNow in use?** Open **Setup**, **Open ServiceNow**, and press **Disconnect**.
+   - **Jira in use?** Open **Setup**, then **Jira**, and press **Disconnect** (Part 12.2).
    - **Teams in use?** Press **Stop using Teams here** for the default channel and for each
      project that has a Teams channel.
    - Remove every agent. While agents are left, the deploy stops and says so: without the
@@ -1232,7 +1285,7 @@ AWS_PROFILE=customer-admin make destroy
 ```
 
 It first lists, in yellow `warning:` lines, what it will delete: the agents, the secrets the
-crew room made (webhooks, Teams links and the ServiceNow sign-in) and the Slack setup. Then it asks **Destroy all of this? (yes/no)**.
+crew room made (webhooks, Teams links, and the ServiceNow and Jira sign-ins) and the Slack setup. Then it asks **Destroy all of this? (yes/no)**.
 Type `yes`. Anything else stops it, and nothing is deleted.
 
 **You should see:** it ends without an `error:` line. The agents, the crew room and the
@@ -1269,6 +1322,10 @@ Find the message you see, then do what the right column says.
 | *We could not start an investigation* | AWS refused it or did not answer | Open the case: it shows the reason when AWS gave one. Press **Investigate again**. Still the same: open the project's agent and see if it says **Needs a hand** |
 | *The note on the ServiceNow ticket could not be sent* | ServiceNow refused the note | Open **Setup**, **Open ServiceNow**, and press **Check connection** with that ticket's number (Part 12.1) |
 | *No tickets were read in the last 15 minutes* | ServiceNow doesn't answer, or the sign-in changed | The same: **Check connection** says which step fails |
+| *The Jira ticket of this case could not be made or updated* | Jira refused it or did not answer. The last lines of the case say why | Open **Setup**, then **Jira**, and press **Check it** (Part 12.2) |
+| *We could not tell whether the Jira ticket was made* on a case | Jira did not answer twice | Look in Jira for a ticket with the title of the case |
+| *The Jira ticket is gone* on a case | Somebody deleted it, or the service account may not see it any more | Nothing. This case gets no new ticket |
+| *No Jira ticket: 20 were made today* on a case | The limit for one project and one day | Read the case in the crew room. If it happens often, first fix the alarm that goes off all the time |
 | *Others are changing this right now* | Two people or programs changed the same thing | Try again in a moment |
 | *Check that @Amazon Q is in the channel* | The Slack channel can't receive messages | In that channel, type `/invite @Amazon Q` |
 | *Code fixes are off* | The agent suggests changes, but doesn't open pull requests | Do the code fixes extra (Part 12), or make the changes by hand |
@@ -1364,6 +1421,7 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | **Channel** | Where your team hears about alarms: in Slack or in Microsoft Teams |
 | **Crew room** | The web page where you manage and chat with your agents |
 | **Deploy** | Installing or updating everything in your AWS account. Merging to `main` does it |
+| **Jira ticket** | A task in your company's Jira. The crew room makes one when a person has to act |
 | **Playbook** | A job an agent knows how to do, like "find out why the disk is full" |
 | **Project** | One of your GitHub repositories, with one agent on it |
 | **Pull request** | A proposed change on GitHub that people can check before it is merged |

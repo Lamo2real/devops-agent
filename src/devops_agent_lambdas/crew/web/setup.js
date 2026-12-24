@@ -4,26 +4,29 @@ import { h, svg, ICON } from "./dom.js";
 import { session } from "./auth.js";
 import * as channels from "./channels.js";
 import * as servicenow from "./servicenow.js";
+import * as jira from "./jira.js";
 import { api, box, busyButton, clear, drawerBack, focusOn, go, load, report, shell, show, toast, when } from "./ui.js";
 
 const steps = box();
+const SUBS = { servicenow, jira }; // screens of their own, at #setup/<name>
 const s = { sub: "", asking: false, busy: false };
 
 const get = () => api("GET", "/api/setup");
 
 export function open(sub) {
-  s.sub = sub === "servicenow" ? sub : "";
-  if (s.sub) servicenow.open();
+  s.sub = Object.hasOwn(SUBS, sub || "") ? sub : "";
+  if (s.sub) SUBS[s.sub].open();
   else load(steps, get, { quiet: Boolean(steps.data) });
 }
-export const refresh = () => (s.sub ? servicenow.refresh() : load(steps, get, { quiet: true }));
-export const title = () => (s.sub ? "ServiceNow" : "Setup");
-export function reset() { Object.assign(s, { sub: "", asking: false, busy: false }); clear(steps); servicenow.reset(); }
+export const refresh = () => (s.sub ? SUBS[s.sub].refresh() : load(steps, get, { quiet: true }));
+export const title = () => (s.sub ? { servicenow: "ServiceNow", jira: "Jira" }[s.sub] : "Setup");
+export function reset() { Object.assign(s, { sub: "", asking: false, busy: false }); clear(steps); servicenow.reset(); jira.reset(); }
 
 // Where a line is put right. Lines without a place here are for the admin, and their text says so.
 // `again`: worth opening when it is done, too.
 const PLACES = [
   { is: /servicenow/, label: "Open ServiceNow", open: () => go("setup/servicenow"), again: true },
+  { is: /^jira$/, label: "Open Jira", open: () => go("setup/jira"), again: true },
   { is: /alarms/, label: "Open Alarms", open: () => go("alarms") },
   { is: /agent|project/, label: "Open Agents", open: () => go("agents") },
   { is: /e-?mail/, label: "Send a test", open: (step) => channels.open("", `step-${step.id}`, '[data-keep="test-email"]') },
@@ -31,7 +34,7 @@ const PLACES = [
 ];
 const ADMIN_ONLY = { "alert-email": "todo" }; // the address is set in project.env, not here
 function placeOf(step) {
-  if (step.state === "off" || ADMIN_ONLY[step.id] === step.state) return null;
+  if ((step.state === "off" && step.id !== "jira") || ADMIN_ONLY[step.id] === step.state) return null;
   const place = PLACES.find((p) => p.is.test(step.id));
   return step.state === "ok" && !place?.again ? null : place;
 }
@@ -41,7 +44,7 @@ const MARK = { ok: ["Done", null], todo: ["To do", null], warn: ["Needs a look",
 function renderStep(step, i, current) {
   const [word, sign] = MARK[step.state] || MARK.todo;
   const place = placeOf(step);
-  return h("li", { class: `step setup-step ${step.state} ${i === current ? "now" : ""}`, "aria-current": i === current ? "step" : null },
+  return h("li", { class: `step setup-step ${step.state} ${i === current ? "now" : ""}`, "aria-current": i === current ? "step" : null, id: `step-${step.id}`, "data-place": `setup.${step.id}` },
     h("span", { class: "step-dot", "aria-hidden": "true" }, step.state === "ok" ? svg(ICON.check) : sign || String(i + 1)),
     h("div", null, h("strong", null, step.title, h("span", { class: "sr" }, ` (${word})`)), step.help ? h("p", null, step.help) : null),
     place ? h("button", { class: `btn small ${i === current ? "go" : "ghost"}`, type: "button", onclick: () => place.open(step),
@@ -58,7 +61,7 @@ function draw({ steps: all }) {
 }
 
 export function render() {
-  if (s.sub) return servicenow.render();
+  if (s.sub) return SUBS[s.sub].render();
   return [
     h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, "Setup"),
       h("p", null, "What has to be in place so that a person hears about every alarm and ticket."))),

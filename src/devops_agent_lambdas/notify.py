@@ -45,7 +45,8 @@ LAST_LINE = "Written with an AI agent. Check before you act."
 ASKS = {NEEDS_YOU, PR_READY}  # a person has to act: always by e-mail too. Ask asks(note), not this
 NOT_STARTED = "not_started"  # a look of its own, see look(); not a kind
 
-SLACK, TEAMS, EMAIL, SERVICENOW = "slack", "teams", "email", "servicenow"
+SLACK, TEAMS, EMAIL, SERVICENOW, JIRA = "slack", "teams", "email", "servicenow", "jira"
+TICKETS = {SERVICENOW, JIRA}  # never a person who was reached
 SLACK_DEFAULT, TEAMS_DEFAULT = "slack-default", "teams-default"
 NOBODY = "nobody"  # not a channel: nothing is set up, so the desk marks the case and fails its run
 
@@ -100,11 +101,20 @@ _SECRETS = [
 
 class NotDelivered(Exception):
     """A message did not go out; the text is one plain sentence for the crew room, without
-    addresses or secrets. retry_after: seconds the other side asked us to wait (0 = as usual)."""
+    addresses or secrets. retry_after: seconds the other side asked us to wait (0 = as usual).
+    final: trying again cannot help."""
 
-    def __init__(self, message: str, retry_after: int = 0):
+    def __init__(self, message: str, retry_after: int = 0, final: bool = False):
         super().__init__(message)
-        self.retry_after = retry_after
+        self.retry_after, self.final = retry_after, final
+
+
+class NotYet(Exception):
+    """It has to wait so many seconds. Not a failed try."""
+
+    def __init__(self, seconds: int):
+        super().__init__(f"not for {seconds} seconds")
+        self.seconds = seconds
 
 
 def redact(text: Any) -> str:
@@ -177,6 +187,9 @@ def links_of(case: dict[str, Any], note: dict[str, Any] | None = None) -> list[t
     named = (("pr", "Pull request"), ("investigation", "Investigation"), ("ticket", f"ServiceNow {number}".strip()),
              ("repo", "Repository"), ("alarm", "Alarm"))
     found = [(label, links[key]) for key, label in named if re.fullmatch(r"https://[^\s<>|\"]+", str(links.get(key) or ""))]
+    jira = case.get("jira") or {}
+    if re.fullmatch(r"https://[^\s<>|\"]+", str(jira.get("url") or "")):
+        found.append((f"Jira {jira['key']}", jira["url"]))
     first = 1 if note and note["kind"] == PR_READY and found and found[0][0] == "Pull request" else 0
     return found[:first] + _crew_link(case) + found[first:]
 
@@ -204,7 +217,22 @@ def targets(case: dict[str, Any], note: dict[str, Any]) -> list[str]:
     found = found or [NOBODY]
     if case.get("ticket") and os.environ.get("SERVICENOW_MODE") == "notes":
         found.append(SERVICENOW)
+    if _wants_jira(case, note, repo):
+        found.append(JIRA)
     return found
+
+
+def _wants_jira(case: dict[str, Any], note: dict[str, Any], repo: dict[str, Any]) -> bool:
+    """A Jira ticket is made when a person has to act, and hears everything from then on. A joined case has
+    none of its own: what is said about it goes to the ticket of the case it follows, if there is one."""
+    if not (repo.get("jira") or {}).get("projectKey") or case.get("test") or case.get("jiraGone"):
+        return False
+    has = (case.get("jira") or {}).get("key")
+    if not has and case.get("joinedTo"):
+        has = ((table.db().get("CASE", case["joinedTo"]) or {}).get("jira") or {}).get("key")
+        if not has:
+            return False
+    return bool(has or asks(note)) and bool((table.db().get("SETTING", "jira") or {}).get("site"))
 
 
 # --- one message, the same in every channel ----------------------------------------------------
@@ -329,7 +357,7 @@ def send(case: dict[str, Any], note: dict[str, Any], target: str) -> None:
                                             teams.secret_name(prefix, repo)
             slack-default, teams-default    the same from SETTING/notify; the secret's key is 'default'
             email                           plain text to ALERTS_TOPIC_ARN, subject at most 99 characters
-            (servicenow goes to servicenow.write(case, note), nobody goes nowhere)
+            (servicenow and jira go to write(case, note) of their modules, nobody goes nowhere)
 
     Returns None when the other side accepted it. Raises NotDelivered for everything else, with a
     sentence that holds no address: a channel that was removed since, a refusal, a time-out.

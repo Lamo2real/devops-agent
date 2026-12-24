@@ -451,6 +451,16 @@ class FakeServiceNowModule:
         return steps
 
 
+def fake_jira_module() -> Any:
+    """The real jira.py against a pretend site (.site): what the crew room checks is checked here too."""
+    import functools
+
+    from devops_agent_lambdas import jira
+    from fake_jira import FakeJira
+    site = FakeJira()
+    return SimpleNamespace(**{**vars(jira), "Client": functools.partial(jira.Client, request=site.request), "site": site})
+
+
 def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     """Point the real handler at the fakes. Returns the dependency dict. With
     private_visible the code-fix secret holds a token, so private projects show."""
@@ -465,7 +475,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     db = MemoryDb()
     cases.use(db)
     desk_routes.forget_numbers()
-    teams, servicenow = FakeTeams(), FakeServiceNowModule()
+    teams, servicenow, jira = FakeTeams(), FakeServiceNowModule(), fake_jira_module()
     store = FakeStore(db)
     devops = FakeDevOpsAgent(delay=delay)
     secrets = FakeSecretsManager()
@@ -492,6 +502,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
         "decide_alarm": decide_alarm,
         "teams": lambda: teams,
         "servicenow": lambda: servicenow,
+        "jira": lambda: jira,
         "now_ms": lambda: int(time.time() * 1000),
     })
     return app._DEPS
@@ -536,6 +547,13 @@ def pretend_servicenow(deps: dict[str, Any]) -> None:
     cases.save("SETTING", "servicenow", {"instanceUrl": snow.secret["instanceUrl"]}, "operator@example.com", "the ServiceNow sign-in")
 
 
+def pretend_jira(deps: dict[str, Any]) -> None:
+    """The desk's jira.py uses the pretend site too. Sign in with test-client and test-value."""
+    from devops_agent_lambdas import jira
+    jira.Client = deps["jira"]().Client
+    jira._SECRETS[:] = [deps["secrets"]]
+
+
 def dev_route(desk: Any, method: str, path: str, body: str) -> tuple[int, Any]:
     """The calls that exist only here."""
     if (method, path) == ("GET", "/api/dev/messages"):
@@ -559,6 +577,7 @@ def main() -> None:
     # Background work runs in a thread, as the async Lambda invoke would.
     app._DEPS["invoke"] = lambda payload: threading.Thread(target=app.handler, args=(payload,), daemon=True).start()
     pretend_servicenow(app._DEPS)
+    pretend_jira(app._DEPS)
     if os.environ.get("CREW_DEV_EMPTY") != "1":
         os.environ.update(CODE_FIXES="true", CODE_FIX_AUTO_MERGE="true")
         fill(app._DEPS)

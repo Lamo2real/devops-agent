@@ -527,13 +527,14 @@ export const routeFor = (routes, kind, sysId) => routes.find((r) => r.kind === k
 
 const FIELDS = { slackChannel: "Slack channel", slackMention: "Person to tag", teamsLabel: "Teams channel", policy: "What the agent may do",
   alwaysEmail: "Always e-mail", repo: "Project", minPriority: "Lowest priority", groups: "Ticket groups", routes: "Which project",
-  instanceUrl: "Address", channelsConfirmedAt: "Messages arrive", emailConfirmedAt: "E-mail arrives", ignore: "Not ours" };
-const HIDDEN = ["by", "at", "on", "state", "enabledAt"]; // said by the line itself, or only for our code
+  instanceUrl: "Address", channelsConfirmedAt: "Messages arrive", emailConfirmedAt: "E-mail arrives", ignore: "Not ours", site: "Address", jira: "Jira tickets" };
+const HIDDEN = ["by", "at", "on", "state", "enabledAt", "connectedAt", "problem", "problemAt"]; // said by the line itself, or only for our code
 
 function sayValue(field, v) {
   if (v === null || v === undefined || v === "" || v === 0) return "nothing";
   if (v === true || v === false) return v ? "yes" : "no";
   if (field === "policy") return policyTitle(v);
+  if (field === "jira") return v.projectKey ? `${v.projectName}, ${v.typeName}` : "nothing";
   if (/At$/.test(field)) return typeof v === "object" ? Object.entries(v).filter(([, at]) => at).map(([kind]) => KINDS[kind] || kind).join(", ") || "nothing" : "yes";
   if (Array.isArray(v)) return v.map((x) => (x?.repo ? `${x.name} to ${x.repo}` : x?.name || String(x))).join(", ") || "nothing";
   return typeof v === "object" ? JSON.stringify(v) : String(v);

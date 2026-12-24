@@ -1,6 +1,6 @@
 """The desk: the one Lambda that runs the jobs of cases (cases.py) and sends messages.
 
-Only the desk may send to Slack, Teams, e-mail and ServiceNow, and only it starts investigations when
+Only the desk may send to Slack, Teams, e-mail, ServiceNow and Jira, and only it starts investigations when
 the crew room is on. Other Lambdas change a case; the jobs that causes are stored with the change.
 
 handler(event, context) gets one of two events:
@@ -63,6 +63,11 @@ def _servicenow() -> Any:
     return servicenow
 
 
+def _jira() -> Any:
+    from . import jira  # only where Jira is connected
+    return jira
+
+
 def _mode() -> str:
     return os.environ.get("SERVICENOW_MODE") or "off"
 
@@ -115,7 +120,7 @@ def _poll() -> bool:
 def say(job: dict[str, Any]) -> bool:
     case = cases.get(job["caseId"]) if job["caseId"] else None
     target = job["target"]
-    ticket = target == notify.SERVICENOW
+    ticket = target in notify.TICKETS
     if cases.outdated(job, case):
         cases.finish_job(job)
         return True
@@ -127,21 +132,26 @@ def say(job: dict[str, Any]) -> bool:
     if ticket and cases.paused():
         cases.postpone_job(job, 15 * MINUTE)
         return True
+    final = False
     try:
         wanted = True
         if ticket:
-            wanted = _servicenow().write(case, job["note"])  # False: closed or switched off, and the timeline says so
+            module = _jira() if target == notify.JIRA else _servicenow()
+            wanted = module.write(case, job["note"])  # False: not wanted any more
         else:
             notify.send(case or {}, job["note"], target)
+    except notify.NotYet as exc:
+        cases.postpone_job(job, exc.seconds)
+        return True
     except notify.NotDelivered as exc:
-        error, wait = str(exc), min(exc.retry_after, MAX_WAIT)
+        error, wait, final = str(exc), min(exc.retry_after, MAX_WAIT), exc.final
     except Exception as exc:  # noqa: BLE001 - its text could hold an address, so it stays out of the log and the crew room
         LOG.error("could not send %s: %s", job["sk"], type(exc).__name__)
         error, wait = f"an unexpected error ({type(exc).__name__})", 0
     else:
         _store(cases.sent if wanted else cases.finish_job, job)
         return True
-    if job["attempts"] >= SAY_TRIES:
+    if final or job["attempts"] >= SAY_TRIES:
         return not cases.gave_up(job, error)
     if job["attempts"] >= cases.FALL_BACK_TRIES:
         cases.fall_back(job)

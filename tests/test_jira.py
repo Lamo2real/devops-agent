@@ -1,0 +1,464 @@
+"""Jira: one ticket per case, comments, limits, and every way it can go wrong (jira.py, and what desk.py,
+cases.py and notify.py do for it). cases.py, desk.py and jira.py are real; the site is scripts/fake_jira.py.
+
+Not proven here, because only a real Jira Cloud site can: that accessible-resources lists the site for a
+service account's OAuth 2.0 sign-in; that the two classic scopes are enough for createmeta and mypermissions;
+that createmeta names its lists issueTypes and fields; and how long a new ticket cannot be found by its label.
+"""
+
+import functools
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+from botocore.exceptions import ClientError
+from devops_agent_lambdas import cases, desk, jira, notify, outbound
+from fake_jira import FakeJira
+from memory_db import db  # noqa: F401
+from test_desk import ARN, fire, ticket, world  # noqa: F401 - world is a fixture
+
+DAY = cases.DAY
+
+
+class Secrets:
+    value = ""
+
+    def get_secret_value(self, SecretId):  # noqa: N803
+        assert SecretId == "acme-pilot-crew-jira"
+        if not self.value:
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": ""}}, "GetSecretValue")
+        return {"SecretString": self.value}
+
+
+@pytest.fixture
+def site(world, monkeypatch):  # noqa: F811
+    fake = FakeJira(clock=lambda: world.now)
+    secrets = Secrets()
+    secrets.value = json.dumps(fake.secret)
+    monkeypatch.setattr(jira, "Client", functools.partial(jira.Client, request=fake.request))
+    monkeypatch.setattr(jira, "_SECRETS", [secrets])
+    monkeypatch.setattr(jira, "_CLIENT", {})
+    monkeypatch.setenv("CREW_URL", "https://crew.example.com")
+    world.db.items[("SETTING", "jira")] = {"pk": "SETTING", "sk": "jira", "site": fake.site, "connectedAt": 1, "problem": "", "problemAt": 0}
+    project(world, "orders")
+    fake.stored = secrets
+    return fake
+
+
+def project(world, name, **more):  # noqa: F811
+    world.db.items[("REPO", name)] = {"pk": "REPO", "sk": name, "name": name, "jira": {
+        "projectKey": "SHOP", "projectName": "Web shop", "typeId": "10001", "typeName": "Task"}, **more}
+
+
+def asked(world, code="needs-human", arn=ARN, **more):  # noqa: F811
+    """A case that was handed over just now."""
+    cid = fire(world, arn)
+    cases.move(cid, (cases.NEW,), cases.INVESTIGATING, {"repo": "orders"})
+    cases.hand_over(cid, code, **{"found": "The disk is full.", "did": "We looked at the logs.", "todo": ["Make it bigger."], **more})
+    return cid
+
+
+def of(cid):
+    return cases.get(cid)
+
+
+def texts(cid):
+    return [line["text"] for line in of(cid)["timeline"]]
+
+
+def jobs(world):  # noqa: F811
+    return [j for (pk, _), j in world.db.items.items() if pk == "JOB" and j.get("target") == "jira"]
+
+
+# --- when, and what is in it ---------------------------------------------------------------------
+
+def test_a_case_that_waits_ten_minutes_for_a_person_gets_a_ticket(world, site):  # noqa: F811
+    cid = asked(world)
+    world.minutes(9)
+    assert not site.issues and "hand-over" in world.keys()  # the channel heard it at once
+    world.minutes(3)
+    assert list(site.issues) == ["SHOP-1"] and of(cid)["jira"] == {"key": "SHOP-1", "url": "https://example.atlassian.net/browse/SHOP-1"}
+    made = site.issues["SHOP-1"]
+    from fake_jira import text_of
+    text = text_of(made["fields"]["description"])
+    assert made["fields"]["summary"] == of(cid)["title"] and made["fields"]["labels"] == ["crew-room", cid]
+    for part in ("The disk is full.", "We looked at the logs.", "Make it bigger.", "What you need to do", "Open in the crew room"):
+        assert part in text
+    assert made["comments"] == [] and of(cid)["jiraDelivery"] == "ok" and not of(cid).get("jiraUnsure")
+    assert "The Jira ticket SHOP-1 was made." in texts(cid)
+    assert ("Jira SHOP-1", "https://example.atlassian.net/browse/SHOP-1") in notify.links_of(of(cid))
+    assert not jobs(world) and not [k for k in world.db.items if k[0] == "SETTING" and k[1].startswith("jira-")]  # no lease is left behind
+
+
+def test_secrets_are_not_in_the_ticket(world, site):  # noqa: F811
+    cid = asked(world, found="The password=hunter2hunter2 is wrong.")
+    world.minutes(12)
+    assert cid and "hunter2" not in json.dumps(site.issues)
+
+
+def test_two_messages_at_the_same_time_make_one_ticket_and_one_comment(world, site):  # noqa: F811
+    cid = asked(world)
+    cases.say(cid, notify.note("update-1", notify.UPDATE, "There is more.", todo=["Read this."]))
+    world.minutes(13)
+    assert site.made() == 1
+    [comment] = site.comments("SHOP-1")
+    assert "There is more." in comment and f"Ref: {cid}/1/update-1/" in comment
+    cases.say(cid, notify.note("update-2", notify.UPDATE, "Only news."))  # with a ticket it hears everything, at once
+    world.minutes(1)
+    assert len(site.comments("SHOP-1")) == 2
+
+
+@pytest.mark.parametrize("code", ["daily-limit", "no-agent"])
+def test_what_ends_within_ten_minutes_makes_no_ticket(world, site, code):  # noqa: F811
+    cid = asked(world, code, found="", did="")
+    world.minutes(5)
+    assert cases.alarm_ok(ARN) and of(cid)["state"] == cases.SETTLED
+    lines = texts(cid)
+    world.minutes(10)
+    assert not site.issues and not jobs(world)
+    assert not [t for t in texts(cid)[len(lines):] if "Jira" in t] and of(cid)["jiraDelivery"] == ""
+
+
+def test_a_new_hand_over_waits_its_own_ten_minutes(world, site):  # noqa: F811
+    cid = asked(world, "daily-limit", found="", did="")
+    world.minutes(5)
+    cases.alarm_ok(ARN)
+    world.minutes(40)
+    cases.restart(cid, "Ann")
+    cases.move(cid, (cases.NEW,), cases.INVESTIGATING, {"repo": "orders"})
+    cases.hand_over(cid, "needs-human", found="x")
+    world.minutes(9)
+    assert not site.issues
+    world.minutes(3)
+    assert site.made() == 1
+
+
+def test_a_pause_holds_the_ticket_and_a_settled_case_gets_none(world, site):  # noqa: F811
+    cid = asked(world, "no-agent", found="", did="")
+    cases.set_pause(True, "Ann")
+    world.minutes(30)
+    assert not site.issues and jobs(world)
+    cases.alarm_ok(ARN)
+    cases.set_pause(False, "Ann")
+    world.minutes(20)
+    assert not site.issues and not jobs(world) and of(cid)["jiraDelivery"] == ""
+
+
+def test_no_ticket_without_a_choice_a_sign_in_or_for_a_test(world, site):  # noqa: F811
+    cid = asked(world)
+    note = notify.note("x", notify.NEEDS_YOU, "x")
+    assert notify.JIRA in notify.targets(of(cid), note)
+    assert notify.JIRA not in notify.targets({**of(cid), "test": True}, note)
+    assert notify.JIRA not in notify.targets(of(cid), notify.note("x", notify.FIXED, "x"))
+    world.db.items[("SETTING", "jira")]["site"] = ""  # disconnected while a message waits: it is dropped
+    assert notify.JIRA not in notify.targets(of(cid), note)
+    world.minutes(12)
+    assert not site.issues and not jobs(world)
+    world.db.items[("SETTING", "jira")]["site"] = site.site
+    project(world, "orders", jira={})
+    assert notify.JIRA not in notify.targets(of(cid), note)
+
+
+def test_joined_cases_use_the_ticket_of_the_case_they_follow(world, site):  # noqa: F811
+    parent = asked(world)
+    child = asked(world, arn=f"{ARN}-2")
+    world.minutes(5)
+    cases.join(child, parent)
+    world.minutes(15)
+    assert site.made() == 1 and of(parent)["jira"]["key"] == "SHOP-1" and not of(child).get("jira")
+    assert not jobs(world)
+    late = asked(world, arn=f"{ARN}-3")
+    assert cases.join(late, parent)
+    world.minutes(12)
+    assert site.made() == 1 and any("is about the same thing as" in c for c in site.comments("SHOP-1"))
+
+
+def test_a_ticket_from_servicenow_can_have_a_jira_ticket_too(world, site, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("SERVICENOW_MODE", "notes")
+    cid = ticket(world)
+    cases.move(cid, (cases.NEW,), cases.INVESTIGATING, {"repo": "orders"})
+    cases.hand_over(cid, "needs-human", found="x")
+    world.minutes(12)
+    assert world.notes and site.made() == 1
+    assert (of(cid)["ticketDelivery"], of(cid)["jiraDelivery"]) == ("ok", "ok")
+
+
+# --- an alarm that keeps coming back ---------------------------------------------------------------
+
+def again(world):  # noqa: F811
+    """The alarm goes off again after its window, as a new case."""
+    return asked(world)
+
+
+def test_a_flapping_alarm_comments_on_its_open_ticket(world, site):  # noqa: F811
+    first = asked(world)
+    world.minutes(12)
+    cases.done(first, "Ann")
+    world.tick(2 * DAY)
+    second = again(world)
+    assert second != first
+    world.minutes(12)
+    assert site.made() == 1 and of(second)["jira"]["key"] == "SHOP-1"
+    [comment] = site.comments("SHOP-1")
+    assert comment.startswith("The alarm went off again.") and "The disk is full." in comment
+
+
+@pytest.mark.parametrize("what", ["closed", "deleted", "old", "other project"])
+def test_a_ticket_that_is_no_use_any_more_leads_to_a_new_one(world, site, what):  # noqa: F811
+    first = asked(world)
+    world.minutes(12)
+    cases.done(first, "Ann")
+    if what == "closed":
+        site.issues["SHOP-1"]["status"] = "Done"
+    elif what == "deleted":
+        site.issues["SHOP-0"] = site.issues.pop("SHOP-1")
+        site.issues["SHOP-0"]["fields"]["labels"] = []
+        site.issues["SHOP-1x"] = {"fields": {"labels": []}, "id": "0", "at": 0}  # the next one has another number
+    elif what == "other project":
+        world.db.items[("REPO", "orders")]["jira"]["projectKey"] = "OPS"
+    world.tick((8 if what == "old" else 2) * DAY)
+    second = again(world)
+    world.minutes(12)
+    assert of(second)["jira"]["key"] not in ("", "SHOP-1")
+    assert cases.route_of(ARN)["jira"]["key"] == of(second)["jira"]["key"]
+
+
+def test_the_21st_ticket_of_a_day_is_not_made_and_the_team_hears_it_once(world, site):  # noqa: F811
+    ids = [asked(world, arn=f"{ARN}-{n}") for n in range(23)]
+    world.minutes(20)
+    without = [cid for cid in ids if not of(cid).get("jira")]
+    assert site.made() == 20 and len(without) == 3
+    assert all("No Jira ticket: 20 were made today." in texts(cid) and of(cid)["jiraDelivery"] == "" for cid in without)
+    assert world.keys().count("jira-limit") == 1
+    world.tick(DAY)
+    late = asked(world, arn=f"{ARN}-late")
+    world.minutes(12)
+    assert of(late)["jira"]["key"] == "SHOP-21"
+
+
+# --- it is never a person ---------------------------------------------------------------------------
+
+def test_a_jira_ticket_never_counts_as_a_person_who_was_reached(world, site):  # noqa: F811
+    cid = asked(world)
+    world.send_fails["slack-default"] = notify.NotDelivered("Slack says no.")
+    world.minutes(80)
+    assert site.made() == 1 and of(cid)["jiraDelivery"] == "ok"
+    assert of(cid)["delivery"] == "failed" and not of(cid).get("reached")
+
+
+def test_a_jira_message_that_still_waits_does_not_hide_that_nobody_was_reached(world, site):  # noqa: F811
+    cid = asked(world)
+    [job] = [j for (pk, _), j in world.db.items.items() if pk == "JOB" and j["target"] == "slack-default"]
+    cases.gave_up({**job}, "Slack says no.")
+    assert jobs(world) and of(cid)["delivery"] == "failed"
+
+
+def test_trouble_with_jira_holds_nothing_else_up(world, site):  # noqa: F811
+    cid = asked(world)
+    site.fail(*["500"] * 50)
+    world.minutes(100)
+    assert world.keys().count("hand-over") == 1 and of(cid)["delivery"] == "ok"
+    assert of(cid)["jiraDelivery"] == "failed" and any(t.startswith("Could not send to Jira: ") for t in texts(cid))
+
+
+# --- no clear answer ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("fault", ["timeout-after-saving", "500-after-saving"])
+def test_a_ticket_that_was_made_without_an_answer_is_found_by_its_label(world, site, fault):  # noqa: F811
+    cid = asked(world)
+    world.minutes(10)
+    site.fail(fault)
+    world.minutes(1)
+    assert site.made() == 1 and not of(cid).get("jira") and of(cid)["jiraUnsure"]["tries"] == 1
+    world.minutes(4)
+    assert site.made() == 1 and of(cid)["jira"]["key"] == "SHOP-1" and site.comments("SHOP-1") == []
+    assert of(cid)["jiraDelivery"] == "ok" and not of(cid)["jiraUnsure"]
+
+
+def test_at_most_two_tickets_are_tried_then_a_person_hears_it(world, site):  # noqa: F811
+    cid = asked(world)
+    site.search_lag = DAY  # the search never finds them in time
+    world.minutes(10)
+    site.fail("timeout-after-saving", "ok", "timeout-after-saving")
+    failed = world.minutes(10)
+    assert site.made() == 2 and failed == 1 and of(cid)["jiraDelivery"] == "failed"
+    assert any(jira.UNSURE in t for t in texts(cid))
+    cases.say(cid, notify.note("update-1", notify.UPDATE, "More.", todo=["x"]))
+    world.minutes(5)
+    assert site.made() == 2
+    world.tick(DAY)  # now the search knows them: the older one is used
+    cases.say(cid, notify.note("update-2", notify.UPDATE, "Even more.", todo=["x"]))
+    world.minutes(3)
+    assert site.made() == 2 and of(cid)["jira"]["key"] == "SHOP-1"
+
+
+def test_a_call_that_never_left_is_simply_made_again(world, site):  # noqa: F811
+    cid = asked(world)
+    world.minutes(10)
+    site.fail("never-sent")
+    world.minutes(1)
+    assert not of(cid)["jiraUnsure"]
+    world.minutes(3)
+    assert site.made() == 1 and ("GET", "/search/jql") not in site.calls
+
+
+def test_a_crash_after_the_ticket_was_made_makes_no_second_one(world, site):  # noqa: F811
+    from memory_db import Crash
+    cid = asked(world)
+    world.minutes(10)
+    create, calls = FakeJira._create, []
+
+    def dies(self, fields):
+        calls.append(create(self, fields))
+        raise Crash
+    site._create = functools.partial(dies, site)
+    with pytest.raises(Crash):
+        world.minutes(1)
+    del site._create
+    world.minutes(10)
+    assert site.made() == 1 and of(cid)["jira"]["key"] == "SHOP-1" and of(cid)["jiraDelivery"] == "ok"
+
+
+def test_a_comment_without_an_answer_is_not_written_twice(world, site):  # noqa: F811
+    cid = asked(world)
+    world.minutes(12)
+    cases.say(cid, notify.note("update-1", notify.UPDATE, "Only news."))
+    answer, lost = site._api, []
+
+    def loses_the_first_comment(method, path, params, body, fault):
+        first = method == "POST" and not lost
+        lost.extend([path] if first else [])
+        return answer(method, path, params, body, "timeout-after-saving" if first else fault)
+    site._api = loses_the_first_comment
+    world.minutes(4)
+    assert lost == ["/issue/SHOP-1/comment"] and len(site.comments("SHOP-1")) == 1 and not jobs(world)
+
+
+def test_another_run_that_is_at_it_is_waited_for(world, site):  # noqa: F811
+    cid = asked(world)
+    token = cases.lease(f"jira-{cid}", 10_000)
+    world.minutes(15)
+    assert token and not site.issues and jobs(world)[0]["attempts"] == 0  # not a failed try
+
+
+# --- refusals --------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("status", ["401", "403"])
+def test_a_refused_sign_in_is_shown_and_tried_again(world, site, status):  # noqa: F811
+    cid = asked(world)
+    world.minutes(10)
+    site.fail(status, status)
+    world.minutes(1)
+    assert cases.setting("jira")["problem"] == "Jira refused the sign-in." and cases.setting("jira")["problemAt"]
+    site.faults.clear()
+    world.minutes(3)
+    assert of(cid)["jira"] and cases.setting("jira")["problem"] == ""
+
+
+def test_a_token_that_ended_early_is_replaced(world, site):  # noqa: F811
+    client = jira.connect()
+    client.projects()
+    site.tokens.clear()
+    assert client.projects()[0]
+
+
+def test_a_ticket_that_is_gone_is_not_made_again(world, site):  # noqa: F811
+    cid = asked(world)
+    world.minutes(12)
+    site.issues.clear()
+    cases.say(cid, notify.note("update-1", notify.UPDATE, "More.", todo=["x"]))
+    world.minutes(2)
+    assert any("The Jira ticket is gone." in t for t in texts(cid)) and of(cid)["jiraDelivery"] == "failed"
+    cases.say(cid, notify.note("update-2", notify.UPDATE, "More.", todo=["x"]))
+    world.minutes(30)
+    assert not site.issues and not jobs(world)
+
+
+def test_a_refused_field_is_named_and_not_tried_again(world, site):  # noqa: F811
+    world.db.items[("REPO", "orders")]["jira"]["typeId"] = "10002"  # it asks for the field Team since
+    cid = asked(world)
+    failed = world.minutes(12)
+    assert failed == 1 and any("because of this field: Team." in t for t in texts(cid)) and not jobs(world)
+    assert not of(cid)["jiraUnsure"]
+    assert [i["n"] for (pk, sk), i in world.db.items.items() if pk == "COUNT" and "#jira#" in sk] == [0]  # the count is given back
+
+
+def test_too_many_calls_wait_as_long_as_jira_says(world, site):  # noqa: F811
+    cid = asked(world)
+    world.minutes(10)
+    site.fail("429")
+    world.minutes(1)
+    [job] = jobs(world)
+    assert job["dueAt"] >= world.now - 60 + 120
+    world.minutes(3)
+    assert of(cid)["jira"]
+
+
+def test_the_ticket_of_another_site_is_left_alone(world, site):  # noqa: F811
+    cid = asked(world)
+    world.minutes(12)
+    world.db.items[("CASE", cid)]["jira"]["url"] = "https://before.atlassian.net/browse/SHOP-1"
+    cases.say(cid, notify.note("update-1", notify.UPDATE, "More."))
+    world.minutes(2)
+    assert site.comments("SHOP-1") == [] and not jobs(world)
+
+
+# --- the client --------------------------------------------------------------------------------------------
+
+def test_no_sign_in_in_an_error(site):
+    client = jira.Client({**site.secret, "clientSecret": "wrong-value"})
+    with pytest.raises(jira.JiraError) as caught:
+        client.projects()
+    assert "wrong-value" not in repr(caught.value) and "test-client" not in repr(caught.value) and caught.value.status == 401
+
+
+def test_the_site_is_found_by_its_address(site):
+    client = jira.Client({k: v for k, v in site.secret.items() if k != "cloudId"})
+    assert client.site_id() == site.secret["cloudId"]
+    with pytest.raises(jira.JiraError, match="has no access to other.atlassian.net"):
+        jira.Client({**site.secret, "site": "other.atlassian.net"}).site_id()
+
+
+@pytest.mark.parametrize("address", ["", "example.com", "a.b.atlassian.net", "x.atlassian.net.evil.example", "x.atlassian.net/y"])
+def test_only_an_atlassian_site_is_called(address):
+    with pytest.raises(jira.JiraError):
+        jira.Client({"site": address, "clientId": "a", "clientSecret": "b"})
+
+
+def test_types_say_why_they_cannot_be_used(site):
+    site.types["10004"] = {"name": "Idea", "more": {}, "without": ("labels",)}
+    site.types["10005"] = {"name": "Many fields", "more": {f"customfield_{n}": (f"F{n}", n == 99) for n in range(100)}}
+    found = {t["name"]: t["why"] for t in jira.connect().types("SHOP")}
+    assert found == {"Task": "", "Bug": "It needs a field we do not fill in: Team.", "Idea": "It has no field called Labels, and we need it.",
+                     "Many fields": "It needs a field we do not fill in: F99."}  # also on the second page
+
+
+def test_projects_of_a_service_desk_are_never_offered(site, monkeypatch):
+    assert [p["key"] for p in jira.connect().projects()[0]] == ["SHOP", "OPS"]
+    monkeypatch.setattr(jira, "KINDS", ("software",))
+    assert jira.connect().project("HELP") is None
+
+
+def test_strange_answers_are_errors_in_words(site):
+    for body in (b"<html>", b"[]", b'"x"', b"{}"):
+        client = jira.Client(site.secret)
+        real = client._request
+        client._request = lambda *a, body=body, real=real, **k: real(*a, **k) if "auth." in a[1] else outbound.Reply(200, {}, body)
+        for ask in (client.projects, lambda c=client: c.types("SHOP"), lambda c=client: c.labelled("x"), lambda c=client: c.open("SHOP-1"),
+                    lambda c=client: c.create("SHOP", "10001", "x", ["x"], [])):
+            with pytest.raises(jira.JiraError):
+                ask()
+
+
+def test_the_document_is_plain_text(site):
+    doc = jira.document(["one\n\ntwo", ("ul", ["[link](https://x.example)"]), ("a", "Case", "https://crew.example.com/")])
+    assert [n["type"] for n in doc["content"][0]["content"]] == ["text", "hardBreak", "hardBreak", "text"]
+    assert "marks" not in json.dumps(doc["content"][1]) and "marks" in json.dumps(doc["content"][2])
+
+
+def test_the_desk_sends_no_jira_job_to_servicenow(world, site):  # noqa: F811
+    assert desk._jira() is jira and notify.TICKETS == {"servicenow", "jira"}

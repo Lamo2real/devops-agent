@@ -39,7 +39,7 @@ what you should see and what to do if you don't. Settings, limits, rights and da
 - Making alarms for your systems. It works with the alarms you have.
 - On-call. It sends messages and one reminder. It does not phone or page anyone.
 
-**Preview:** ServiceNow and Microsoft Teams are built from the official documentation and tested
+**Preview:** ServiceNow, Jira and Microsoft Teams are built from the official documentation and tested
 against imitations. They are not yet proven on real customer systems.
 
 Without the crew room (`CREW_ENABLED=false`) only alarms named `symptom-…` start an investigation,
@@ -219,7 +219,7 @@ repositories without a token, write entries as `name:id`
 | `DevOpsAgentRole-WebappAdmin-<prefix>` | `aidevops.amazonaws.com` (AssumeRole, TagSession) | `AIDevOpsOperatorAppAccessPolicy` | main |
 | `DevOpsAgentRole-SecondaryAccount-<suffix>` | Exactly this Agent Space ARN | `AIDevOpsAgentAccessPolicy` | module, per extra account |
 | `<prefix>-fn-alarm-trigger` | Lambda | Create, list and read investigations in the main Agent Space; with the crew room on, the crew table and calling the desk; its dead-letter queue | main |
-| `<prefix>-fn-desk` | Lambda | Create and list investigations in the main Agent Space and in those tagged `devops-agent-crew=<prefix>`; read alarms and tags; the crew table; publish to the alert e-mail and Slack topics; read the Teams links and, unless `SERVICENOW_MODE=off`, the ServiceNow sign-in in Secrets Manager | main, `CREW_ENABLED` |
+| `<prefix>-fn-desk` | Lambda | Create and list investigations in the main Agent Space and in those tagged `devops-agent-crew=<prefix>`; read alarms and tags; the crew table; publish to the alert e-mail and Slack topics; read the Teams links and, unless `SERVICENOW_MODE=off`, the ServiceNow sign-in, and the Jira sign-in in Secrets Manager | main, `CREW_ENABLED` |
 | `<prefix>-fn-usage-guard` | Lambda | `aidevops:GetAccountUsage`, `cloudwatch:PutMetricData` in its namespace | main |
 | `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; its DynamoDB table; read alarms and tags; Slack topics and channel configurations; the secrets it makes itself (`<prefix>-crew-*`); call the desk; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
 | `<prefix>-fn-slack` | Amazon Q Developer in chat | None: it only posts notifications | main, `SLACK_TEAM_ID` |
@@ -399,7 +399,7 @@ address. Its design is described in [docs/design](docs/design/README.md).
 | **Agents** | Add projects and agents, put an agent on a project, choose its playbooks, start it, chat with it. Choose each project's channel and what the agent may do there |
 | **Cases** | See every alarm and ticket: *Working on it*, *Waiting for you*, *Fixed* or *Closed*. Take one, close it, or have it investigated again |
 | **Alarms** | **Check my alarms**, and say whose an alarm is |
-| **Setup** | See what is still missing, test the channels, connect ServiceNow, pause the agent |
+| **Setup** | See what is still missing, test the channels, connect ServiceNow and Jira, pause the agent |
 | **History** | See who changed what |
 
 - **One agent per project, one project per agent.** Each agent is its own Agent Space, with the
@@ -418,7 +418,7 @@ address. Its design is described in [docs/design](docs/design/README.md).
 - **Storage:** one DynamoDB table, with point-in-time recovery
   ([what is kept, and how long](docs/ONBOARDING.md#data-what-is-sent-where-and-how-long-it-is-kept)).
 - **Try it without AWS:** `make crew-dev` runs the app on http://localhost:8787 against a
-  simulated AWS, Slack, Teams and ServiceNow.
+  simulated AWS, Slack, Teams, ServiceNow and Jira.
 
 ### Whose alarm is it?
 
@@ -507,7 +507,7 @@ make destroy
 
 This deletes the Agent Space with its investigations, plus everything else in the main
 stack, and first what the crew room made itself: its agents' Agent Spaces, its secrets
-(webhooks, Teams links, the ServiceNow sign-in), its Slack topics and its Amazon Q channel configurations. Anything whose tags it cannot read is
+(webhooks, Teams links, the ServiceNow and Jira sign-ins), its Slack topics and its Amazon Q channel configurations. Anything whose tags it cannot read is
 listed before the confirmation and left in place, for the operator to remove by hand.
 The bootstrap stack (state bucket, boundaries, CI roles) stays. Its state is in the
 bucket under `bootstrap/<prefix>.tfstate`. An account-level GitHub App registration
@@ -540,7 +540,7 @@ scripts/package_release.py release bundle, checksum and starter archive
 src/devops_agent_lambdas/  alarm_trigger, desk, fixer, disk_remediation, usage_guard (one
                            module each); crew/ (the crew room app and its web/ files); shared
                            modules: cases (every case and its messages), projects, alarms,
-                           notify, slack, teams, servicenow, github_app and others
+                           notify, slack, teams, servicenow, jira, github_app and others
 terraform/bootstrap/       state bucket, boundaries, GitHub OIDC roles
 terraform/main/            the agent stack (+ tests/ with mocked providers)
 terraform/modules/         secondary-account-role
@@ -557,7 +557,8 @@ docs/                      START-HERE.md, ONBOARDING.md; design/ (the crew room'
 
 - One AWS account and one Region. `SOURCE_ACCOUNT_ROLE_ARNS` lets the main agent read other
   accounts, but alarms from there are not picked up.
-- ServiceNow and Microsoft Teams are in Preview.
+- ServiceNow, Jira and Microsoft Teams are in Preview.
+- Jira: one Jira Cloud site, at most 20 new tickets a day for each project. Jira tickets do not start cases.
 - The daily limit counts investigations, not minutes or money. Set an AWS Budgets alert too.
 - GitHub App registration (`GITHUB_MODE=app`) is a one-time browser step per AWS account;
   AWS does not offer it through an API. Token mode is fully automated.

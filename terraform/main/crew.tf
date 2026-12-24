@@ -12,7 +12,7 @@
 # Every Agent Space it creates carries the tag devops-agent-crew=<prefix> and
 # scripts/destroy.sh removes them before the stack is destroyed, together with
 # the secrets the app makes (<prefix>-crew-*, same tag): webhooks, Teams links and
-# the ServiceNow sign-in.
+# the ServiceNow and Jira sign-ins.
 # -----------------------------------------------------------------------------
 
 locals {
@@ -23,7 +23,7 @@ locals {
   crew_function_name = "${local.name_prefix}-crew"
   crew_function_arn  = "arn:${local.partition}:lambda:${var.aws_region}:${local.account_id}:function:${local.crew_function_name}"
   # Secrets the crew app makes itself: webhooks (one per agent and one for GitHub), Teams
-  # links and the ServiceNow sign-in.
+  # links and the ServiceNow and Jira sign-ins.
   crew_secret_glob = "arn:${local.partition}:secretsmanager:${var.aws_region}:${local.account_id}:secret:${local.name_prefix}-crew-*"
 }
 

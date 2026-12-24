@@ -14,7 +14,7 @@ details in code, commits, pull requests or log output.
 | Crew room backend (one Lambda) | `src/devops_agent_lambdas/crew/` (`app.py` has the routes, `agents.py` the AWS calls) |
 | Crew room page, plain JS modules, no build step | `src/devops_agent_lambdas/crew/web/` |
 | Cases: every state change and queued message | `src/devops_agent_lambdas/cases.py`; only `desk.py` starts investigations and sends messages |
-| Alarms, code fixes, disk fix, Slack, Teams, ServiceNow | `src/devops_agent_lambdas/*.py` |
+| Alarms, code fixes, disk fix, Slack, Teams, ServiceNow, Jira | `src/devops_agent_lambdas/*.py` |
 | Main stack (CI deploys it) / bootstrap (an AWS admin applies it) | `terraform/main` / `terraform/bootstrap` |
 | Playbooks | `knowledge/skills/<name>/SKILL.md` |
 | What customers receive | `starter/`, and the bundle made by `scripts/package_release.py` |
@@ -49,6 +49,7 @@ make crew-dev      # the crew room on http://localhost:8787 against a simulated 
 - Agents have read access. Only the fixer (allow-listed Terraform settings, through a pull
   request) and the disk fix (opt-in volumes, snapshot first) change anything. In ServiceNow
   only work notes are written, and only with `SERVICENOW_MODE=notes`; a person closes tickets.
+- Jira tickets are created and commented, never edited or closed; the desk does it, not the agent.
 - Nothing may depend on a service run by the vendor.
 - In the crew room, say "agent" (not "helper") and "project" for a repository. Short, plain
   sentences; no jargon, no exclamation marks. The default arrow cursor everywhere.
