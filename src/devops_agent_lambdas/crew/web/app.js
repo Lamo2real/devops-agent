@@ -1566,8 +1566,8 @@ function closeImport() {
 window.addEventListener("keydown", (e) => {
   const dialog = document.querySelector(".drawer");
   if (e.key === "Tab" && dialog) {
-    // Keyboard focus stays inside an open dialog.
-    const items = [...dialog.querySelectorAll("button, input, select, textarea, a[href], summary, [tabindex]:not([tabindex='-1'])")].filter((el) => !el.disabled && el.offsetParent);
+    // Keyboard focus stays inside an open dialog. What a closed fold hides cannot take it.
+    const items = [...dialog.querySelectorAll("button, input, select, textarea, a[href], summary, [tabindex]:not([tabindex='-1'])")].filter((el) => !el.disabled && el.offsetParent && !el.closest("details:not([open]) > :not(summary)"));
     const first = items[0], last = items.at(-1);
     if (!dialog.contains(document.activeElement)) { e.preventDefault(); first?.focus(); }
     else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
