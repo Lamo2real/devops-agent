@@ -1,6 +1,7 @@
 """What CloudWatch says about an alarm: its state, its tags, and when to look at it.
 
-Alarms are read from this account in this Region only (ACCOUNT_ID, AWS_REGION).
+Alarms are read from this account in this Region only (ACCOUNT_ID, AWS_REGION). Of an alarm from another
+account (accounts.py) we know only what its events told us: its state is in its ROUTE row.
 
 An alarm is the same dict everywhere, from alarm_trigger.parse_alarm_event or every():
 name, arn, region, account, timestamp, previous, reason, reason_data, description, metrics,
@@ -21,6 +22,8 @@ from typing import Any, Iterable
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+
+from .table import db
 
 LOG = logging.getLogger(__name__)
 
@@ -60,10 +63,15 @@ def epoch(value: Any) -> float:
 
 def here(arn: str) -> bool:
     """Is it an alarm of this account and Region?"""
+    return here_in(arn, os.environ.get("ACCOUNT_ID") or "")
+
+
+def here_in(arn: str, account: str) -> bool:
+    """Is it an alarm of that account ("" = any) in our Region?"""
     parts = arn.split(":", 6)
     return (len(parts) == 7 and parts[2] == "cloudwatch" and parts[5] == "alarm" and bool(parts[6])
             and parts[3] == (os.environ.get("AWS_REGION") or parts[3])
-            and parts[4] == (os.environ.get("ACCOUNT_ID") or parts[4]))
+            and parts[4] == (account or parts[4]))
 
 
 def name_of(arn: str) -> str:
@@ -81,7 +89,7 @@ def state(arn: str) -> str:
     """OK, ALARM, INSUFFICIENT_DATA, MISSING (deleted), or UNKNOWN (not ours to read, or AWS did
     not answer). Never raises: UNKNOWN is never a reason to say something is fixed."""
     if not here(arn):
-        return UNKNOWN
+        return _told(arn)
     try:
         page = client().describe_alarms(AlarmNames=[name_of(arn)], AlarmTypes=TYPES)
     except (ClientError, BotoCoreError):
@@ -91,6 +99,16 @@ def state(arn: str) -> str:
     if not found:
         return MISSING
     value = found.get("StateValue")
+    return value if value in (OK, ALARM, INSUFFICIENT_DATA) else UNKNOWN
+
+
+def _told(arn: str) -> str:
+    """The state the last event of an alarm of another account told us."""
+    try:
+        value = (db().get("ROUTE", arn) or {}).get("state")
+    except Exception:  # noqa: BLE001 - state() never raises
+        LOG.warning("could not read the last known state of an alarm", exc_info=True)
+        return UNKNOWN
     return value if value in (OK, ALARM, INSUFFICIENT_DATA) else UNKNOWN
 
 
@@ -180,9 +198,16 @@ def every(children_of: str = "") -> list[dict[str, Any]]:
 
 
 def read(arns: Iterable[str]) -> list[dict[str, Any]]:
-    """These alarms with all we need to know about them. One that is gone is left out."""
+    """These alarms with all we need to know about them. One that is gone is left out. One of another
+    account has only its name and the state we were told, and is left out while we know no state."""
+    arns = list(arns)
     names = [name_of(a) for a in arns if here(a)]
     out: list[dict[str, Any]] = []
+    for arn in arns:
+        if not here(arn) and (value := _told(arn)) != UNKNOWN:
+            parts = arn.split(":", 6)
+            out.append({"name": parts[6], "arn": arn, "region": parts[3], "account": parts[4], "timestamp": "", "previous": UNKNOWN,
+                        "reason": "", "reason_data": "", "description": "", "metrics": [], "state": value})
     for i in range(0, len(names), 100):  # DescribeAlarms takes 100 names
         page = client().describe_alarms(AlarmNames=names[i:i + 100], AlarmTypes=TYPES, MaxRecords=100)
         out += [_from_describe(a) for part in LISTS for a in page.get(part) or []]

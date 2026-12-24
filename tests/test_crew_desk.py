@@ -68,7 +68,7 @@ def denied(*args, **kwargs):
 # --- every route -----------------------------------------------------------------------------
 
 CASE = "20261030T120000Z-a-0123456789ab"
-CALLS = [(method, re.sub(r"\(\[A-Za.*?\)", GAME, pattern.replace(f"({cases.CASE_ID.pattern})", CASE)))
+CALLS = [(method, re.sub(r"\(\[A-Za.*?\)", GAME, pattern.replace(f"({cases.CASE_ID.pattern})", CASE).replace("([0-9]{12})", "210987654321")))
          for pattern, methods in desk_routes.ROUTES for method in methods]
 
 
@@ -986,7 +986,7 @@ def test_setup_of_a_new_crew_room_says_what_to_do_first(d, monkeypatch):
     assert found[0]["id"] == "alert-email" and found[0]["state"] == "todo" and "ALERT_EMAILS" in found[0]["help"]
     states = {s["id"]: s["state"] for s in found}
     assert states == {"alert-email": "todo", "default-channel": "todo", "github": "ok", "agent": "todo", "alarms": "todo",
-                      "servicenow": "todo", "code-fixes": "off", "slack-agent": "off"}
+                      "servicenow": "todo", "code-fixes": "off", "accounts": "off", "slack-agent": "off"}
     assert all(s["help"] for s in found if s["state"] != "ok")
 
 

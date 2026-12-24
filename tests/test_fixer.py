@@ -156,6 +156,7 @@ def world(monkeypatch, db):  # noqa: F811
     monkeypatch.setattr(fixer, "_CLIENTS", {"devops": agent, "chat": agent, "secretsmanager": Secrets()})
     monkeypatch.setattr(alarms, "_CLIENT", [watch])
     store.record(TASK, ALARM, PROJECT, "exec-1")
+    db.items[("AGENT", "a1")] = {"pk": "AGENT", "sk": "a1", "id": "a1", "name": "Pixel"}  # without other tools, so its fixes may go live
     return {"store": store, "github": github, "told": Told(db), "agent": agent, "alarm": watch, "db": db}
 
 

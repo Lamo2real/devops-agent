@@ -26,6 +26,7 @@ API (every /api route except /api/config needs a Cognito access token):
     DELETE /api/agents/<id>/messages        start a new conversation
 
 Cases, alarms, who hears about them, pause, history, ServiceNow and setup: desk_routes.py.
+More AWS accounts, and POST /hooks/alarms where they send their alarms: account_routes.py.
 
 GitHub itself calls POST /hooks/github (no sign-in; each delivery is signed with
 the secret above). A failed workflow run goes to the agent on its repository.
@@ -58,7 +59,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import alarms, cases, projects, slack
-from . import auth, desk_routes, github, relay, vault
+from . import account_routes, auth, desk_routes, github, relay, vault
 from ..chat import ChatFailed
 from .agents import CREW_TAG, GITHUB_NOT_CONNECTED, ApplyError, Crew, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
@@ -131,6 +132,8 @@ def deps() -> dict[str, Any]:
             "invoke": lambda payload: boto3.client("lambda", config=cfg).invoke(
                 FunctionName=os.environ["AWS_LAMBDA_FUNCTION_NAME"], InvocationType="Event",
                 Payload=json.dumps(payload).encode()),
+            "hand_on": lambda function, payload: boto3.client("lambda", config=cfg).invoke(
+                FunctionName=os.environ[function], InvocationType="Event", Payload=json.dumps(payload).encode()),
             "github_call": github.http,
             "slack_setup": slack.ensure_channel,
             "slack_publish": lambda channel, body: slack.client("sns").publish(
@@ -261,6 +264,7 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
         "webhook": bool(applied.get("webhook")),
         "consoleUrl": f"https://{region}.console.aws.amazon.com/aidevops/home?region={region}#/agentspaces/{space}" if space else "",
         "busy": _held(agent, "chatting", CHAT_STALE_MS),
+        "accounts": account_routes.of_agent(agent),
         "createdAt": agent.get("createdAt", 0),
         # Goes up when what the agent is set up to do changes; a save sends the one it started from.
         "revision": agent.get("revision", 0),
@@ -384,7 +388,7 @@ def board() -> dict[str, Any]:
     known = skills()
     return {
         **desk_routes.board_fields(deps()),
-        "repos": [desk_routes.public_repo(r) for r in sorted(store.list("REPO"), key=lambda r: r.get("importedAt", 0))],
+        "repos": [desk_routes.public_repo(r, agents) for r in sorted(store.list("REPO"), key=lambda r: r.get("importedAt", 0))],
         "agents": [public_agent(a, known) for a in agents],
         "skills": [public_skill(s) for s in known.values()],
         "codeFixes": os.environ.get("CODE_FIXES") == "true",
@@ -752,6 +756,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         data = _body(event)
         # A playbook the agent already has may be deleted since; Save drops it below.
         loadout = validate_loadout(data, set(repo_items), set(skills()) | set(agent.get("skills", [])), partial=True)
+        loadout.update(account_routes.ticks(data, agent, d))
         if loadout.get("repos", agent.get("repos")) and not os.environ.get("GITHUB_SERVICE_ID"):
             raise HttpError(409, GITHUB_NOT_CONNECTED)
         if not store.claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
@@ -853,13 +858,13 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
 
 # --- GitHub Actions runs -------------------------------------------------------------------
 
-def hook_url(event: dict[str, Any]) -> str:
+def hook_url(event: dict[str, Any], path: str = HOOK_PATH) -> str:
     """Where GitHub should send deliveries: the host this request came to. Behind
     CloudFront that is the Lambda function URL, not the CloudFront address; it
     works because the function URL is public and the route checks each signature."""
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     host = (headers.get("x-forwarded-host") or headers.get("host") or "").split(",")[0].strip()
-    return f"https://{host}{HOOK_PATH}"
+    return f"https://{host}{path}"
 
 
 def github_hook(event: dict[str, Any]) -> dict[str, Any]:
@@ -1023,6 +1028,11 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any] | None
         if method != "POST":
             return respond(405, {"error": "method not allowed"})
         return answered(method, path, lambda: github_hook(event))
+
+    if path == account_routes.HOOK_PATH:
+        if method != "POST":
+            return respond(405, {"error": "method not allowed"})
+        return answered(method, path, lambda: account_routes.alarm_hook(event, deps()))
 
     if not path.startswith("/api/"):
         if method not in ("GET", "HEAD"):

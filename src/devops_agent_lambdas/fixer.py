@@ -35,7 +35,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import alarms, cases, github_app, incidents, notify, slack
+from . import accounts, alarms, cases, github_app, incidents, notify, slack
 from .chat import Answer, ChatFailed
 
 LOG = logging.getLogger(__name__)
@@ -623,8 +623,11 @@ def temporary(exc: Exception) -> bool:
 def policy_of(incident: dict[str, Any], source: str) -> str:
     """What the agent may do in this project now: 'look', 'suggest' or 'auto'."""
     cfg = settings()
+    # Asked again now: a tool added during the investigation counts too.
+    outside = bool((cases.get(incident.get("caseId") or "-") or {}).get("outside")) or accounts.outside(
+        incident.get("agentId") or "", incident.get("alarmArn") or "")
     return cases.effective_policy(cases.db().get("REPO", incident["repo"]) if incident.get("repo") else None,
-                                  cfg["fixes"], cfg["auto_merge"], source)
+                                  cfg["fixes"], cfg["auto_merge"], source, outside)
 
 
 def branch_of(incident: dict[str, Any]) -> str:
@@ -1035,6 +1038,8 @@ def on_alarm_ok(event: dict[str, Any]) -> dict[str, Any]:
         return {"status": "ignored"}
     fix_seen(arn, cases.HANDED_OVER)  # merged since the last sweep: then the cause is not "still there"
     since = ((event.get("detail") or {}).get("state") or {}).get("timestamp") or event.get("time") or time.time()
+    if event.get("crewAccount") and not alarms.here(arn):
+        cases.note_state(arn, alarms.OK, since)
     answer = cases.alarm_ok(arn, since)
     if answer == "noted":  # its fix may have been merged since the last sweep
         answer = fix_seen(arn, cases.PR_OPEN) or answer

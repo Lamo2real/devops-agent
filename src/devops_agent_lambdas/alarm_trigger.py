@@ -19,6 +19,9 @@ That is all this Lambda does then: the desk (desk.py) finds the project, starts 
 investigation with build_task() and tells people. Nothing is caught here: when the case
 cannot be stored, Lambda tries again, and then the dead-letter queue and its alarm know.
 Only this stack's own alarm (the smoke test) still goes the way described above.
+
+Alarms of other accounts come from the crew room's POST /hooks/alarms, which has checked them and
+adds "crewAccount". Our own names mean nothing there: every one of them becomes a case.
 """
 
 from __future__ import annotations
@@ -193,6 +196,7 @@ def build_task(alarm: dict[str, Any], settings: dict[str, Any], project: dict[st
         "",
         "Metrics:",
         _metric_summary(alarm["metrics"]),
+        *([settings["note"]] if settings.get("note") else []),
         "",
         "Investigate the root cause and write a mitigation plan. Correlate with recent deployments, "
         "commits and configuration changes. Say which code or configuration change in the repository "
@@ -283,6 +287,9 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     alarm = parse_alarm_event(event)
     if alarm is None:
         return {"status": "ignored"}
+    if settings["projects"] and event.get("crewAccount") and not alarms.here(alarm["arn"]):
+        cases.note_state(alarm["arn"], alarms.ALARM, alarm["timestamp"], alarm["name"])
+        return open_case(alarm, settings["dedup_minutes"])
     own = os.environ.get("OWN_ALARM_PREFIX", "")
     # This stack's own alarms (the smoke test) always stay with the main Agent Space.
     if settings["projects"] and not (own and alarm["name"].startswith(own)):

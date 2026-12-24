@@ -38,9 +38,9 @@ from typing import Any, Callable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .. import alarms, cases, notify, projects, slack
+from .. import accounts, alarms, cases, notify, projects, slack
 from ..table import db
-from . import app, vault
+from . import account_routes, app, vault
 from .agents import CREW_TAG
 
 LOG = logging.getLogger(__name__)
@@ -319,14 +319,18 @@ def list_alarms(req: Request) -> dict[str, Any]:
                           "caseId": route["caseId"], "firedCount": route["firedCount"]})
         elif code:
             ignored.append({**seen, "why": cases.REASONS[code], "byPerson": False})
+    named = {r["sk"]: {"id": r["sk"], "name": r["name"]} for r in req.deps["store"].list("ACCOUNT")}
+    for row in (*needs, *ignored, *decided):
+        if accounts.account_of(row["arn"]) in named:
+            row["account"] = named[accounts.account_of(row["arn"])]
     return app.respond(200, {"needsProject": needs, "ignored": ignored, "decided": decided, "lastCheck": check})
 
 
 def decide(req: Request) -> dict[str, Any]:
     data = req.body()
     arn, name, repo = _text(data, "arn", 600), _text(data, "name", 255), _text(data, "repo", 100)
-    if not alarms.here(arn):
-        raise refuse(400, "arn: an alarm of this AWS account and Region")
+    if not alarms.here(arn) and not accounts.of(arn):
+        raise refuse(400, "arn: an alarm of a connected AWS account, in our Region")
     choice = [bool(repo), data.get("ignore") is True, data.get("undo") is True]
     if choice.count(True) != 1:
         raise refuse(400, "give one of repo, ignore and undo")
@@ -337,7 +341,7 @@ def decide(req: Request) -> dict[str, Any]:
     cases.decide(arn, req.user, repo=repo, ignore=choice[1], undo=choice[2], name=name)
     if ignored:
         _ours_again(req, arn)
-    if choice[2] and before:
+    if choice[2] and before and alarms.here(arn):  # the check looks at the main account only
         _unplace_again(req, arn, before)
     forget_numbers()
     return app.respond(200, alarm_row(cases.route_of(arn)))
@@ -447,8 +451,13 @@ def policy_ceiling() -> str:
     return cases.effective_policy(None, *_allowed(), "alarm")
 
 
-def public_repo(repo: dict[str, Any]) -> dict[str, Any]:
-    return {**{k: v for k, v in app._clean(repo).items() if k != "channelsSetAt"}, "policy": repo.get("policy", ""), "channels": channels_of(repo)}
+def public_repo(repo: dict[str, Any], agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """agents: when they were read already. waitsForPerson: its fixes would go live by themselves, but its agent
+    uses other tools, so they wait (cases.effective_policy)."""
+    agent = next((a for a in agents if a["id"] == repo["agent"]), None) if agents is not None and repo.get("agent") else (
+        db().get("AGENT", repo["agent"]) if repo.get("agent") else None)
+    waits = bool(agent and accounts.uses_tools(agent)) and cases.effective_policy(repo, *_allowed(), "alarm") == "auto"
+    return {"waitsForPerson": waits, **{k: v for k, v in app._clean(repo).items() if k != "channelsSetAt"}, "policy": repo.get("policy", ""), "channels": channels_of(repo)}
 
 
 def _repo(req: Request, name: str) -> dict[str, Any]:
@@ -961,6 +970,7 @@ def setup(req: Request) -> dict[str, Any]:
     _servicenow_steps(req, step)
     _code_fix_step(step)
 
+    step("accounts", "More AWS accounts", *account_routes.setup_step(req.deps))
     states = [((a.get("applied") or {}).get("slack") or {}).get("status", "") for a in agents if ((a.get("applied") or {}).get("slack"))]
     if not states:
         step("slack-agent", "Agent in Slack", "off", "Optional. The agent can also post its own findings in a project's Slack channel.")
@@ -1037,6 +1047,11 @@ ROUTES: list[tuple[str, dict[str, Callable[..., dict[str, Any]]]]] = [
     (r"/api/servicenow/choices", {"GET": servicenow_choices}),
     (r"/api/servicenow/check", {"POST": check_servicenow}),
     (r"/api/setup", {"GET": setup}),
+    # More AWS accounts. Looked up when called: the two modules import each other.
+    (r"/api/accounts", {"GET": lambda req: account_routes.list_accounts(req), "POST": lambda req: account_routes.add(req)}),
+    (r"/api/accounts/([0-9]{12})", {"PUT": lambda req, account: account_routes.change(req, account),
+                                    "DELETE": lambda req, account: account_routes.remove(req, account)}),
+    (r"/api/accounts/([0-9]{12})/paste", {"POST": lambda req, account: account_routes.new_paste(req, account)}),
 ]
 
 

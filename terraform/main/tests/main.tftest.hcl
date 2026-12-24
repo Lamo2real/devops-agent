@@ -382,6 +382,18 @@ run "crew_room" {
     && env.CREW_TABLE_NAME == "acme-orders-pilot-crew"])
     error_message = "Every Lambda that changes a case decides the same way where its message goes."
   }
+  assert {
+    condition     = toset(one([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "HandOnAlarms"]).resources) == toset(["arn:aws:lambda:eu-north-1:123456789012:function:acme-orders-pilot-alarm-trigger", "arn:aws:lambda:eu-north-1:123456789012:function:acme-orders-pilot-fixer"])
+    error_message = "The crew room hands alarms of other accounts to the alarm Lambda and the fixer, and to nothing else."
+  }
+  assert {
+    condition     = aws_lambda_function.crew[0].environment[0].variables.TRIGGER_FUNCTION_NAME == aws_lambda_function.alarm_trigger.function_name && aws_lambda_function.crew[0].environment[0].variables.FIXER_FUNCTION_NAME == aws_lambda_function.fixer[0].function_name
+    error_message = "The crew room has to know the Lambdas that handle alarms."
+  }
+  assert {
+    condition     = length([for st in data.aws_iam_policy_document.crew[0].statement : st if contains(st.actions, "iam:PassRole") && anytrue([for r in st.resources : endswith(r, "role/*")])]) == 0 && length([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "ProtectMainAgentSpace" && st.effect == "Deny"]) == 1
+    error_message = "Linking another account needs the right to pass every role: an admin does it, never the crew room."
+  }
 }
 
 run "desk" {

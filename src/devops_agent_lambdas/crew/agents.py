@@ -17,8 +17,9 @@ from typing import Any, Callable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from .. import accounts
 from ..chat import Answer, ChatFailed
-from . import vault
+from . import account_texts, vault
 from .skills import knowledge_dir
 
 LOG = logging.getLogger(__name__)
@@ -51,6 +52,9 @@ class ApplyError(Exception):
 
 
 GITHUB_NOT_CONNECTED = "Projects can't be linked until your admin connects GitHub."
+REPLACED = "AWS dropped the agent's link to your main account when this one was added. We made that link again. Press Save changes on the agent to get the text for your AWS admin once more."
+NOT_USABLE = "AWS cannot use the access in that account. Run the text for that account again."
+STILL_LINKED = "The agent can still read this account. Press Save changes on the agent to try again."
 NO_ANSWER = "No answer this time. Try asking another way."
 
 
@@ -120,14 +124,9 @@ class Crew:
             existing = self._finder(space, found)
 
             if not applied.get("monitorAssociationId"):
-                config = {"aws": {
-                    "assumableRoleArn": self.env["AGENTSPACE_ROLE_ARN"],
-                    "accountId": self.env["ACCOUNT_ID"],
-                    "accountType": "monitor",
-                }}
                 applied["monitorAssociationId"] = existing(
                     "aws", lambda c: (c.get("aws") or {}).get("accountId") == self.env["ACCOUNT_ID"]
-                ) or self._associate(space, "aws", config)
+                ) or self._associate(space, "aws", self._main_account())
                 save()
 
             orders = standing_orders(agent.get("orders", ""))
@@ -211,6 +210,14 @@ class Crew:
             except (ClientError, BotoCoreError, ApplyError):
                 LOG.warning("agent %s: Slack link not changed", agent.get("name"), exc_info=True)
 
+            # Which extra AWS accounts it may read. An admin makes those links (accounts.py); here
+            # they are looked at, and the ones nobody wants any more are taken away.
+            if "accounts" in agent or accounts.links(agent):
+                try:
+                    self._sort_accounts(agent, applied, save, again=True)
+                except (ClientError, BotoCoreError):
+                    LOG.warning("agent %s: links to other accounts not looked at", agent.get("name"), exc_info=True)
+
             # Failed GitHub Actions runs reach the agent through its webhook. Optional
             # too: without it the agent works, and the next Save tries again.
             if not applied.get("webhook"):
@@ -259,6 +266,71 @@ class Crew:
             applied["slack"] = {**link, "status": status}
             self.store.set_fields("AGENT", agent["id"], {"applied": applied})
         return {**agent, "applied": applied}
+
+    def _main_account(self) -> dict[str, Any]:
+        return {"aws": {"assumableRoleArn": self.env["AGENTSPACE_ROLE_ARN"], "accountId": self.env["ACCOUNT_ID"], "accountType": "monitor"}}
+
+    def accounts_state(self, agent: dict[str, Any]) -> dict[str, Any]:
+        """The agent, with what AWS now says about its links to other accounts stored on it. The caller holds
+        the agent (applying), and gets ClientError or BotoCoreError when AWS does not answer."""
+        applied = dict(agent.get("applied") or {})
+        self._sort_accounts(agent, applied, lambda: self.store.set_fields("AGENT", agent["id"], {"applied": applied}))
+        return {**agent, "applied": applied}
+
+    def _sort_accounts(self, agent: dict[str, Any], applied: dict[str, Any], save: Callable[[], None], again: bool = False) -> None:
+        """Never makes a link to another account: AWS would ask for the right to pass every role. An admin does
+        that, with a text from account_texts.link. again: a link that failed may be tried once more."""
+        space, wanted = applied["agentSpaceId"], accounts.wanted(agent)
+        before = {a: dict(link) for a, link in (applied.get("accounts") or {}).items()}
+        known = {a: link for a, link in before.items() if not (again and link["state"] == accounts.FAILED and not link.get("associationId"))}
+        listed = self._list_associations(space)
+        extra = self._extra_accounts(listed)
+        main = next((a["associationId"] for a in listed
+                     if ((a.get("configuration") or {}).get("aws") or {}).get("accountId") == self.env["ACCOUNT_ID"]), "")
+        lost = not main and bool(applied.get("monitorAssociationId"))
+        if lost:  # the admin's text may have replaced it: without it the agent sees nothing
+            LOG.error("agent %s: its link to the main account was gone, so it is made again", agent.get("name"))
+            main = self._associate(space, "aws", self._main_account())
+        if main and main != applied.get("monitorAssociationId"):
+            applied["monitorAssociationId"] = main
+            save()
+        now: dict[str, dict[str, Any]] = {}
+        for account in wanted:
+            link, had = extra.get(account), known.get(account) or {}
+            if lost and had.get("state") != accounts.LINKED:
+                now[account] = {"associationId": "", "state": accounts.FAILED, "problem": REPLACED}
+            elif not link:
+                if had.get("state") == accounts.FAILED:
+                    now[account] = {**had, "associationId": ""}
+            elif link.get("status") == "invalid":
+                now[account] = {"associationId": link["associationId"], "state": accounts.FAILED, "problem": NOT_USABLE}
+            elif link.get("status") != "pending-confirmation":
+                now[account] = {"associationId": link["associationId"], "state": accounts.LINKED, "problem": ""}
+        for account, link in extra.items():
+            if account in wanted:
+                continue
+            try:
+                self._disassociate(space, link["associationId"])  # only from _extra_accounts: never the main account's
+            except (ClientError, BotoCoreError):
+                LOG.warning("agent %s: could not be unlinked from another account", agent.get("name"), exc_info=True)
+                now[account] = {"associationId": link["associationId"], "state": accounts.FAILED, "problem": STILL_LINKED}
+        if now != before or "accounts" not in applied:
+            applied["accounts"] = now
+            save()
+
+    def _extra_accounts(self, listed: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """The associations with our own role in another account, by account. One that AWS or an admin made for
+        something else, and the link to the main account, are never among them."""
+        out = {}
+        partition = self.env["AGENTSPACE_ROLE_ARN"].split(":")[1]
+        for assoc in listed:
+            config = assoc.get("configuration") or {}
+            source = config.get("sourceAws") or {}
+            account = str(source.get("accountId") or "")
+            if "aws" not in config and accounts.ID.fullmatch(account) and account != self.env["ACCOUNT_ID"] \
+                    and source.get("assumableRoleArn") == account_texts.role_arn(partition, account, self.env["NAME_PREFIX"]):
+                out[account] = assoc
+        return out
 
     def _finder(self, space: str, found: dict[str, list[dict[str, Any]]]) -> Callable[..., str | None]:
         """Looks up an association of the space, listing them once (into found["all"])."""

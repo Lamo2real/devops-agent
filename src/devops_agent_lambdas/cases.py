@@ -432,7 +432,7 @@ def _new_case(source: str, cid: str, title: str, now: int, **fields: Any) -> dic
         "associationId": "", "taskId": "", "executionId": "", "priority": "", "found": "", "did": "", "todo": [], "links": {},
         "outcome": "", "joinedTo": "", "followed": "", "newsRev": 1, "copyRev": 0, "delivery": "", "ticketDelivery": "",
         "firedCount": 0, "lastFiredAt": "", "againAt": 0, "flapping": False,
-        "okAt": 0, "mergedAt": 0, "holdUntil": 0, "counted": 0, "autoMerge": False, "asked": False, "settledFrom": "", "takenBy": "", "takenAt": 0, "closedBy": "",
+        "okAt": 0, "mergedAt": 0, "holdUntil": 0, "counted": 0, "outside": False, "autoMerge": False, "asked": False, "settledFrom": "", "takenBy": "", "takenAt": 0, "closedBy": "",
         "closedAt": 0, "endedAt": 0, "timeline": [], "createdAt": now, "updatedAt": now, "expires_at": now + KEEP, **fields,
     }
     _tidy(case)
@@ -642,6 +642,21 @@ def ignore_alarm(alarm: dict[str, Any], code: str, now: float | None = None) -> 
 def route_of(arn: str) -> dict[str, Any]:
     """The alarm's row, {} when it never went off. decision: {repo} or {ignore: True}, with by and at."""
     return db().get("ROUTE", arn) or {}
+
+
+def note_state(arn: str, state: str, at: Any, name: str = "") -> bool:
+    """What an event said about an alarm of another account, which we cannot ask about later (alarms.state).
+    An older event changes nothing. False then."""
+    now, since = _now(None), int(epoch(at) * 1000)
+    for turn in range(TRIES):
+        route = db().get("ROUTE", arn)
+        if route and since <= int(route.get("stateAt") or 0):
+            return False
+        fields = {"state": state, "stateAt": since, "name": (route or {}).get("name") or name or arn.split(":", 6)[-1]}
+        if db().transact([_route_op(route, arn, now, **fields)]):
+            return True
+        _pause_between(turn)
+    raise Busy("the state of the alarm could not be stored")
 
 
 def routes(hours: int = 0, now: float | None = None) -> list[dict[str, Any]]:
@@ -1230,7 +1245,7 @@ def restart(case_id: str, by: str, now: float | None = None) -> str:
             case.update(repo=chosen, how="operator", agentName="", links={k: v for k, v in case["links"].items() if k != "repo"})
         case.update(attempt=case["attempt"] + 1, restartedAt=at, joinedTo="", taskId="", executionId="", found="", did="", todo=[], closedFrom="",
                     takenBy="", takenAt=0, delivery="", ticketDelivery="", okAt=0, mergedAt=0, holdUntil=0, againAt=0, flapping=False, autoMerge=False,
-                    disk={}, links={k: v for k, v in case["links"].items() if k not in ("pr", "investigation")})
+                    outside=False, disk={}, links={k: v for k, v in case["links"].items() if k not in ("pr", "investigation")})
         _enter(case, NEW, at)
         return "restarted", [_job(case, "start", "start", "desk", at), log_op(by, f"investigate again: {case['title']}", "", "", at),
                              *_followers(case, at), *more]
@@ -1281,12 +1296,13 @@ def done(case_id: str, by: str, now: float | None = None) -> str:
     return _person(case_id, step, at)
 
 
-def effective_policy(repo_item: dict[str, Any] | None, fixes_on: bool, auto_on: bool, source: str) -> str:
+def effective_policy(repo_item: dict[str, Any] | None, fixes_on: bool, auto_on: bool, source: str, outside: bool = False) -> str:
     """What the agent may do here: 'look', 'suggest' or 'auto'. The project's own choice, never more than
-    project.env allows, and never 'auto' for a ticket. No choice = what project.env allows. (The disk
+    project.env allows, and never 'auto' for a ticket, or when text from outside our team could steer the
+    agent (outside: another tool, or an alarm of another account; accounts.outside). No choice = what project.env allows. (The disk
     fix is different: it stops only for a stored 'look'.)"""
     order = ["look", "suggest", "auto"]
-    ceiling = 0 if not fixes_on else 1 if not auto_on or source == "ticket" else 2
+    ceiling = 0 if not fixes_on else 1 if not auto_on or source == "ticket" or outside else 2
     chosen = str((repo_item or {}).get("policy") or "")
     return order[min(ceiling, order.index(chosen) if chosen in order else 0 if chosen else ceiling)]
 
