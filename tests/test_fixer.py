@@ -2261,3 +2261,22 @@ def test_a_line_break_after_the_key_does_no_harm():
     from devops_agent_lambdas.crew import github
     assert fixer.github_app.Repo.connect("acme-ab/orders", {"token": "github_pat_x\n"}).token == "github_pat_x"
     assert github.credential(json.dumps({"token": "github_pat_x\n"})) == {"token": "github_pat_x"}
+
+
+def test_alarms_that_follow_one_aws_skips_are_not_closed_in_silence(world):
+    other, _ = cases.open_alarm({"previous": "OK", "reason": "", "reason_data": "", "description": "", "metrics": [], **OTHER}, 60)
+    first = world["store"].case()["sk"]
+    cases.update(first, {"repo": "orders-service"})
+    assert cases.join(other["sk"], first, "storm")
+    world["told"].clear()
+    task = {"status": "SKIPPED", "statusReason": "Below the severity you set."}
+    fixer.skipped(world["store"].get(TASK), task)
+    fixer.skipped(world["store"].get(TASK), task)
+    case, (told,) = cases.get(first), world["told"]
+    assert case["state"] == "HANDED_OVER" and "Still on: symptom-orders-cpu." in case["reasonText"]
+    assert told["kind"] == "needs_you" and "others are still on" in told["headline"]
+
+
+def test_an_alarm_aws_skips_alone_is_closed(world):
+    fixer.skipped(world["store"].get(TASK), {"status": "SKIPPED"})
+    assert world["store"].case()["state"] == "IGNORED"

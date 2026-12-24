@@ -47,7 +47,7 @@ import boto3
 from botocore.config import Config
 
 from . import notify
-from .alarms import console_url, epoch
+from .alarms import SUPPRESSED, console_url, epoch
 from .table import Op, db, use  # noqa: F401 - cases.db() and cases.use() are how others reach the table
 
 LOG = logging.getLogger(__name__)
@@ -130,7 +130,7 @@ TAKEN_FOR = DAY          # after "I've got it", new firings of the alarm only co
 STORM_SECONDS, STORM_SIZE = 5 * 60, 2
 TOLD_FOR = DAY           # the same alarm without a project is told once in this time
 UNPLACED_PER_DAY = 10
-NAMED = 10               # joined alarms a message names one by one
+NAMED, NAMED_CHARS = 10, 350  # joined alarms a message names one by one, and the room for their names
 TOLD_TOGETHER = "Told in one message with the others of that day."
 FALL_BACK_TRIES = 3      # after so many failed tries a message also goes to the default channels
 CONTRIBUTORS, CONTRIBUTOR_NOTES = 40, 10  # parts of one alarm (series, tables): kept, and told one by one
@@ -198,19 +198,24 @@ def shown(case: dict[str, Any]) -> str:
     return {FIXED: SHOWN_FIXED, SETTLED: CLOSED, IGNORED: CLOSED}.get(state or "", WORKING_ON_IT)
 
 
+def _size(value: Any) -> int:
+    """Bytes in the table: text is stored as UTF-8, so a letter outside a-z counts 2 to 4."""
+    return len(json.dumps(value, default=str, ensure_ascii=False).encode("utf-8", "replace"))
+
+
 def _short_alarm(alarm: dict[str, Any]) -> dict[str, Any]:
     """The parsed alarm in at most ALARM_BYTES, with everything the project lookup needs."""
     limits = {"reason": 1000, "reason_data": 3000, "description": 1500, "alarmRule": 2000}
     out = {k: (v[:limits.get(k, 600)] if isinstance(v, str) else copy.deepcopy(v)) for k, v in alarm.items()}
-    if len(json.dumps(out.get("tags") or {})) > ALARM_BYTES // 4:
+    if _size(out.get("tags") or {}) > ALARM_BYTES // 4:
         out.pop("tags")  # they can be asked for again
     lists = [k for k in ("metrics", "triggeringAlarms", "logGroups") if isinstance(out.get(k), list)]
-    while len(json.dumps(out, default=str)) > ALARM_BYTES:
-        longest = max(lists, key=lambda k: len(json.dumps(out[k], default=str)), default="")
+    while _size(out) > ALARM_BYTES:
+        longest = max(lists, key=lambda k: _size(out[k]), default="")
         if longest and out[longest]:
             out[longest] = out[longest][:len(out[longest]) // 2]
         else:
-            out = {k: v for k, v in out.items() if isinstance(v, (str, int))}
+            out = {k: v for k, v in out.items() if isinstance(v, (str, int)) or k in lists}
             break
     return out
 
@@ -338,7 +343,7 @@ def _story(case: dict[str, Any], followed: dict[str, Any] | None = None) -> str:
 def _enter(case: dict[str, Any], state: str, now: int, reason: str = "", text: str = "") -> None:
     """Put the case in this state, with its reason."""
     if state == HANDED_OVER and case["state"] != HANDED_OVER:  # a new hand-over belongs to nobody yet
-        case.update(takenBy="", takenAt=0)
+        case.update(takenBy="", takenAt=0, flapping=False)
         _forget(case, PER_HAND_OVER)
     if state in (MERGED, FIXED):
         case["todo"] = []  # "check the pull request, press Merge": that is done
@@ -426,7 +431,7 @@ def _new_case(source: str, cid: str, title: str, now: int, **fields: Any) -> dic
         "reason": "", "reasonText": "", "repo": "", "how": "", "agentId": "", "agentName": "", "agentSpaceId": "",
         "associationId": "", "taskId": "", "executionId": "", "priority": "", "found": "", "did": "", "todo": [], "links": {},
         "outcome": "", "joinedTo": "", "followed": "", "newsRev": 1, "copyRev": 0, "delivery": "", "ticketDelivery": "",
-        "firedCount": 0, "lastFiredAt": "", "againAt": 0,
+        "firedCount": 0, "lastFiredAt": "", "againAt": 0, "flapping": False,
         "okAt": 0, "mergedAt": 0, "holdUntil": 0, "counted": 0, "autoMerge": False, "asked": False, "settledFrom": "", "takenBy": "", "takenAt": 0, "closedBy": "",
         "closedAt": 0, "endedAt": 0, "timeline": [], "createdAt": now, "updatedAt": now, "expires_at": now + KEEP, **fields,
     }
@@ -499,8 +504,13 @@ def _newer(timestamp: str, than: str) -> bool:
 def _went_off_again(case: dict[str, Any], window: int, now: int) -> dict[str, Any] | None:
     """A message for a firing while the case waits for a person, at most one in this window."""
     if case.get("againAt", 0) > now - window:
-        return None
-    case["againAt"] = now
+        if not _used(case, "alarm-ok") or case.get("flapping"):
+            return None
+        # The last thing people read is that it is back to normal, so they hear once more. Its next OK is not told.
+        case["flapping"] = True
+        return notify.note(f"again-{case['firedCount']}", notify.UPDATE, f"The alarm {case['title']} keeps going off and back to normal.",
+                           waiting="It may be on now. We do not write about every change.")
+    case.update(againAt=now, flapping=False)
     if case["state"] == PR_OPEN:
         pr = (case.get("links") or {}).get("pr") or ""
         return notify.note(f"again-{case['firedCount']}", notify.UPDATE,
@@ -544,7 +554,7 @@ def open_alarm(alarm: dict[str, Any], window_minutes: int, now: float | None = N
             continue
         seen = {"seenAt": at, "name": alarm["name"], "lastFiredAt": timestamp, "ignoredWhy": "",
                 "firedCount": int((route or {}).get("firedCount") or 0) + 1}
-        if not case or _starts_over(case, window, at):
+        if not case or _starts_over(case, window, at, int(alarm.get("holdUntil") or 0) > at + SUPPRESSED):
             # Only the alarm's own case: one it was joined to also speaks for other alarms.
             if last and last["state"] == HANDED_OVER and last["reason"] == "fix-did-not-help":
                 replaced = last["sk"]
@@ -573,9 +583,15 @@ def _pair(own: dict[str, Any], case: dict[str, Any]) -> list[dict[str, Any]]:
     return [_begin(own)] if own["sk"] == case["sk"] else [_begin(case), _begin(own)]
 
 
-def _starts_over(case: dict[str, Any], window: int, now: int) -> bool:
+def _starts_over(case: dict[str, Any], window: int, now: int, held: bool = False) -> bool:
     if case["state"] in OPEN:
         return False
+    # Nobody looked into it then: it had no project or agent, or was muted and OK again before the start.
+    # That can be different now, so the desk decides again. It tells people once a day about the same alarm.
+    if case["state"] == SETTLED and case["reason"] == "alarm-ok" and case["settledFrom"] in UNPLACED | {"", "no-agent"}:
+        return True
+    if case["state"] == SETTLED and held:  # in a mute window: a new case waits until that ends
+        return True
     if case["state"] == FIXED or case["reason"] == "fix-did-not-help":
         return True
     if case["state"] == HANDED_OVER and case.get("takenBy") and case["takenAt"] > now - TAKEN_FOR:
@@ -588,13 +604,13 @@ def _count_firing(case: dict[str, Any], route: dict[str, Any], alarm: dict[str, 
     if (case.get("alarm") or {}).get("arn") == alarm["arn"]:  # not for an alarm that was joined to it
         case.update(lastFiredAt=alarm["timestamp"], okAt=0)
     # A firing from before the merge that comes late says nothing about the fix.
-    if case["state"] == MERGED and (epoch(alarm["timestamp"]) or now) >= case["mergedAt"]:
+    # Neither does a muted one, for now: the sweep looks two hours after the merge.
+    if case["state"] == MERGED and not alarm.get("holdUntil") and (epoch(alarm["timestamp"]) or now) >= case["mergedAt"]:
         return "again", _give(case, "fix-did-not-help", now, todo=CHECK_THE_FIX)
     if case["state"] == SETTLED:
         before = case.get("settledFrom")
-        told = bool(before) and before == route.get("toldCode") and route["toldAt"] > now - TOLD_FOR
-        if told or before in UNPLACED:  # told today already, alone or in the message about all the others
-            return "repeat", _give(case, before, now, detail=f"Told on {_day(route['toldAt'])}." if told else TOLD_TOGETHER, tell=False)
+        if before and before == route.get("toldCode") and route["toldAt"] > now - TOLD_FOR:  # told today already
+            return "repeat", _give(case, before, now, detail=f"Told on {_day(route['toldAt'])}.", tell=False)
         return "again", _give(case, "again", now, key="again")
     # A case nobody took is told again when the last thing people read is that the alarm is back to normal.
     if case["state"] == PR_OPEN or (case["state"] == HANDED_OVER and (case.get("takenBy") or _used(case, "alarm-ok"))):
@@ -670,6 +686,17 @@ def decide(arn: str, by: str, repo: str = "", ignore: bool = False, undo: bool =
         _change(route["caseId"], step if ignore else back, at)
 
 
+def named(titles: list[str]) -> str:
+    """The first of these names, as many as a message has room for, and how many more there are."""
+    shown = titles[:1]
+    for title in titles[1:NAMED]:
+        if len(", ".join([*shown, title])) > NAMED_CHARS:
+            break
+        shown.append(title)
+    more = len(titles) - len(shown)
+    return ", ".join(shown) + (f" and {more} more" if more else "")
+
+
 def _joined(case: dict[str, Any]) -> list[dict[str, Any]]:
     """The cases that follow this one now."""
     return [child for child in map(get, sorted(case.get("followers") or ()))
@@ -713,7 +740,7 @@ def alarm_ok(arn: str, ok_since: Any = None, case_id: str = "", now: float | Non
         settled = case["state"] == HANDED_OVER and case["reason"] in SETTLES
         on = still_on(case) if fixed or settled else []
         if on and fixed and at >= case["mergedAt"] + MERGED_LIMIT:
-            return "told", _give(case, "fix-did-not-help", at, todo=CHECK_THE_FIX, detail=f"Still on: {', '.join(on[:5])}{' and more' if len(on) > 5 else ''}.")
+            return "told", _give(case, "fix-did-not-help", at, todo=CHECK_THE_FIX, detail=f"Still on: {named(on)}.")
         if on:
             return "others", None if noted and ok_since is None else []
         if fixed:
@@ -950,8 +977,7 @@ def _give(case: dict[str, Any], code: str, now: int, *, key: str = "hand-over", 
         earlier = case.get("earlier") or ()  # the same alarm, not one more
         others = [child["title"] for child in _joined(case) if child["sk"] not in earlier]
         if others:
-            more = f" and {len(others) - NAMED} more" if len(others) > NAMED else ""
-            detail = f"{detail} Also waiting: {', '.join(others[:NAMED])}{more}.".strip()
+            detail = f"{detail} Also waiting: {named(others)}.".strip()
     _enter(case, HANDED_OVER, now, code, detail)
     if not tell:
         return _followers(case, now)
@@ -1193,7 +1219,7 @@ def restart(case_id: str, by: str, now: float | None = None) -> str:
         if chosen and chosen != case["repo"]:  # what a person chose since is shown at once, not only when the desk has run
             case.update(repo=chosen, how="operator", agentName="", links={k: v for k, v in case["links"].items() if k != "repo"})
         case.update(attempt=case["attempt"] + 1, restartedAt=at, joinedTo="", taskId="", executionId="", found="", did="", todo=[],
-                    takenBy="", takenAt=0, delivery="", ticketDelivery="", okAt=0, mergedAt=0, holdUntil=0, againAt=0, autoMerge=False,
+                    takenBy="", takenAt=0, delivery="", ticketDelivery="", okAt=0, mergedAt=0, holdUntil=0, againAt=0, flapping=False, autoMerge=False,
                     disk={}, links={k: v for k, v in case["links"].items() if k not in ("pr", "investigation")})
         _enter(case, NEW, at)
         return "restarted", [_job(case, "start", "start", "desk", at), log_op(by, f"investigate again: {case['title']}", "", "", at),

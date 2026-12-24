@@ -510,16 +510,18 @@ def open_case(event: dict[str, Any]) -> str:
 
 
 def tell_case(alarm: dict[str, Any], result: str, headline: str, *, happened: str = "", did: str = "", why: str = "",
-              todo: list[str] | None = None, quiet: bool = False) -> None:
+              todo: list[str] | None = None, quiet: bool = False, size: int = 0) -> None:
     """Keep how it went ('grown' or 'not-grown') on the case, and say it there once, and again when a
-    later run could not grow the disk for a reason people have not heard. quiet: another run says it.
-    Never raises."""
+    later run gave the disk another size, or could not grow it for a reason people have not heard.
+    quiet: another run says it. Never raises."""
     if not alarm.get("caseId"):
         return
-    disk = {"result": result, "text": notes.clip(" ".join(t for t in (did, why) if t), 1200), "at": int(time.time())}
+    disk = {"result": result, "text": notes.clip(" ".join(t for t in (did, why) if t), 1200), "size": int(size), "at": int(time.time())}
     try:
         before = (cases.get(alarm["caseId"]) or {}).get("disk") or {}
-        news = result == "not-grown" and before and (before["result"], before["text"]) != (result, disk["text"])
+        # Of a bigger disk only the size is news: the same run tried again says the rest in other words.
+        news = before and (before["result"] != result or (before["text"] != disk["text"] if result == "not-grown" else
+                                                          before.get("size", 0) != disk["size"]))
         note = notes.note(f"disk-{disk['at']}" if news else "disk", notes.NEEDS_YOU if result == "not-grown" and todo else notes.UPDATE,
                           headline, happened=happened, did=did, why=why, todo=todo or [])
         if quiet or not cases.say(alarm["caseId"], note, {"disk": disk}):  # said before: only the newest result counts
@@ -541,7 +543,7 @@ def grown_message(alarm: dict[str, Any], volume: dict[str, Any], value: int | st
     tell_case(alarm, "grown", f"The disk on server {alarm['instance']} was almost full, so we made it bigger.",
               happened=f"The disk at {alarm['path']} was almost full.",
               did=f"We made the disk bigger, from {volume['Size']} GB to {value} GB. Nothing was moved or deleted. {backup}{now}",
-              todo=[size_in_code(f"{value} GB")])
+              todo=[size_in_code(f"{value} GB")], size=int(value) if str(value).isdigit() else 0)
 
 
 def alarm_repo(alarm: dict[str, Any]) -> str:
@@ -652,7 +654,7 @@ def finish(alarm: dict[str, Any], owner: str, volume: dict[str, Any], report: di
               happened=f"The disk at {alarm['path']} was almost full.",
               did=f"The disk was already {size} GB, but the server used only a part of it. Now it uses all of it. "
                   f"Nothing was moved or deleted.{now}",
-              todo=[size_in_code(f"{size} GB")])
+              todo=[size_in_code(f"{size} GB")], size=size)
     try:
         notify(cfg, owner, f"Disk grown on {where}", [
             "The disk was running out of space. The volume was already bigger than its file system, so the agent only "
@@ -718,7 +720,7 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
         if action == "wait":
             size = wait_for_other_run(alarm, volume_id, report, cfg, clock)
             remember_size(alarm, size)
-            tell_case(alarm, "grown", "The disk was made bigger already.", did=f"The disk is {size} GB now.", quiet=True)
+            tell_case(alarm, "grown", "The disk was made bigger already.", did=f"The disk is {size} GB now.", quiet=True, size=size)
             LOG.info("another run grew %s (snapshot left by this one: %s)", volume_id, progress.get("snapshot", "none"))
             return {"action": "grown-by-another-run", "volume": volume_id, "size": size}
         remember_size(alarm, int(value))

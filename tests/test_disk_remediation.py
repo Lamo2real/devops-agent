@@ -443,13 +443,24 @@ def test_the_case_is_the_one_of_the_alarm_router(case, monkeypatch):
     assert seen[1] == ""  # ignored: only the disk is fixed
 
 
-def test_a_second_run_on_the_same_case_keeps_the_newest_result_and_stays_quiet(aws, sent, case):
+def test_a_second_run_on_the_same_case_that_makes_the_disk_bigger_after_all_is_told(aws, sent, case):
     expect_up_to_decision(aws, vol_tags={})
     run()
     expect_up_to_decision(aws)
     expect_growing(aws)
     run()
-    assert len(case.told) == 1 and case.disk["result"] == "grown"
+    assert [m["key"] == "disk" for m in case.told] == [True, False] and "made it bigger" in case.told[1]["headline"]
+    assert case.disk["result"] == "grown" and case.disk["size"]
+
+
+@pytest.mark.parametrize("size,told", [(150, 1), (225, 2)])
+def test_a_disk_that_grows_again_is_told_with_its_new_size(monkeypatch, case, size, told):
+    alarm = {"caseId": case.open(), "name": "a", "instance": "i-1", "path": "/data"}
+    clock = iter(range(2_000_000_000, 2_000_000_100))
+    monkeypatch.setattr(dr.time, "time", lambda: next(clock))
+    dr.grown_message(alarm, {"Size": 100}, 150, {"snapshot": "snap-1"}, {"used_pct": "61%"})
+    dr.grown_message(alarm, {"Size": 100 if size == 150 else 150}, size, {"snapshot": "snap-2"}, {"used_pct": "60%"})
+    assert len(case.told) == told and f"{size} GB" in case.told[-1]["did"]
 
 
 @pytest.mark.parametrize("resized", [False, True])
