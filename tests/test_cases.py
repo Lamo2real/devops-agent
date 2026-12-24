@@ -1528,7 +1528,8 @@ def test_alarms_over_the_limit_stay_quiet_when_they_go_off_again(db):  # noqa: F
         cases.alarm_ok(arn, stamp(NOW + 60), now=NOW + 60)
     count = len(says(db))
     for arn in arns:
-        assert cases.open_alarm(alarm(NOW + 900, arn), 60, now=NOW + 900)[1] == "repeat"
+        case, answer = cases.open_alarm(alarm(NOW + 900, arn), 60, now=NOW + 900)
+        assert answer == "new" and cases.unplaced(case["sk"], "no-project", now=NOW + 900) == "quiet"
     assert len(says(db)) == count
     waiting = cases.in_states(["HANDED_OVER"])
     assert len(waiting) == 40 and all("Told " in c["reasonText"] and not cases.overdue(c, NOW + HOUR) for c in waiting)
@@ -1947,7 +1948,7 @@ def test_nobody_is_asked_to_merge_a_fix_that_is_merged(db, monkeypatch, end):  #
         assert state(cid) == "FIXED" and cases.get(cid)["todo"] == []
 
 
-def test_steps_given_with_a_fixed_case_stay_and_those_of_a_settled_one_are_there_when_it_comes_back(db, monkeypatch):  # noqa: F811
+def test_steps_given_with_a_fixed_case_stay_and_those_of_a_settled_one_are_not_repeated(db, monkeypatch):  # noqa: F811
     cid = opened("INVESTIGATING")
     cases.move(cid, ("INVESTIGATING",), "FIXED", {"todo": ["Clean up."]}, reason="disk-grown", now=NOW)
     assert cases.get(cid)["todo"] == ["Clean up."]
@@ -1957,8 +1958,6 @@ def test_steps_given_with_a_fixed_case_stay_and_those_of_a_settled_one_are_there
     cases.alarm_ok(ARN + "-np", stamp(NOW + 60), now=NOW + 60)
     cases.follow(other, now=NOW + 60)
     assert [j["note"]["todo"] for j in says(db) if j["caseId"] == child and "SETTLED" in j["key"]] == [[]]
-    cases.open_alarm(alarm(NOW + 120, ARN + "-np"), 60, now=NOW + 120)
-    assert state(other) == "HANDED_OVER" and cases.get(other)["todo"] == ["Add the tag."]
 
 
 def test_a_fix_that_was_only_slow_is_not_called_useless_when_the_alarm_is_ok(db):  # noqa: F811
@@ -2014,8 +2013,13 @@ def test_an_alarm_that_comes_back_after_nothing_urgent_is_told_also_when_nobody_
     assert (told["kind"], told["found"], told["todo"]) == (notify.NEEDS_YOU, "A slow query.", ["Stop the report."])
     cases.sent(claimed(db, "alarm-ok", "slack-default", NOW + 2700), now=NOW + 2700)
     assert cases.alarm_ok(ARN, stamp(NOW + 2800), now=NOW + 2800) == "told" and says(db, "alarm-ok")
+    cases.sent(claimed(db, "alarm-ok", "slack-default", NOW + 2800), now=NOW + 2800)
     cases.open_alarm(alarm(NOW + 2900), 60, now=NOW + 2900)
-    assert not says(db, "again-4")  # one per window
+    assert "keeps going off" in says(db, "again-4")[0]["note"]["headline"]  # the last word is not "back to normal"
+    for i in range(3):  # and after that nothing more in this window
+        assert cases.alarm_ok(ARN, stamp(NOW + 3000 + 200 * i), now=NOW + 3000 + 200 * i) != "told"
+        cases.open_alarm(alarm(NOW + 3100 + 200 * i), 60, now=NOW + 3100 + 200 * i)
+    assert not says(db, "alarm-ok") and not [k for k in keys(db, cid) if k in ("again-5", "again-6", "again-7")]
 
 
 def test_the_case_of_a_fix_that_did_not_help_goes_on_in_the_new_one(db):  # noqa: F811
@@ -2165,3 +2169,77 @@ def test_outbound_follows_no_redirect_and_names_no_address(monkeypatch, caplog):
         with pytest.raises(ValueError) as err:
             outbound.request("GET", bad)
         assert "secret" not in str(err.value)
+
+
+# an alarm nobody could look into goes off again
+
+@pytest.mark.parametrize("code", ["no-project", "no-agent"])
+def test_an_alarm_that_had_no_project_or_agent_is_looked_at_again(db, code):  # noqa: F811
+    cid = opened()
+    cases.unplaced(cid, code, now=NOW)
+    cases.decide(ARN, "a person", repo="orders", now=NOW + 60)
+    assert cases.alarm_ok(ARN, stamp(NOW + 120), now=NOW + 120) == "settled"
+    case, answer = cases.open_alarm(alarm(NOW + 600), 60, now=NOW + 600)
+    assert answer == "new" and case["sk"] != cid and db.jobs("start")
+
+
+def test_an_alarm_that_was_muted_and_fine_again_is_looked_at_when_it_really_goes_off(db):  # noqa: F811
+    first, _ = cases.open_alarm(alarm(holdUntil=NOW + 600), 60, now=NOW)
+    cases.move(first["sk"], ("NEW",), "SETTLED", reason="alarm-ok", now=NOW + 600)
+    assert cases.open_alarm(alarm(NOW + 900), 60, now=NOW + 900)[1] == "new"
+
+
+def test_a_muted_alarm_waits_also_when_it_had_a_case(db):  # noqa: F811
+    cid = opened("INVESTIGATING")
+    cases.hand_over(cid, "no-findings", now=NOW)
+    cases.alarm_ok(ARN, stamp(NOW + 60), now=NOW + 60)
+    count = len(says(db))
+    case, answer = cases.open_alarm(alarm(NOW + 600, holdUntil=NOW + 8 * HOUR), 60, now=NOW + 600)
+    assert answer == "new" and case["holdUntil"] == NOW + 8 * HOUR and len(says(db)) == count
+
+
+def test_a_muted_firing_after_a_merge_does_not_call_the_fix_useless(db):  # noqa: F811
+    cid = merged_with_steps()
+    assert cases.open_alarm(alarm(NOW + 600, holdUntil=NOW + 8 * HOUR), 60, now=NOW + 600)[1] == "repeat"
+    assert state(cid) == "MERGED" and not cases.get(cid)["okAt"]
+
+
+def test_the_alarms_that_also_wait_are_counted_when_their_names_do_not_fit(db):  # noqa: F811
+    first = opened()
+    names = [f"symptom-{i}-" + "x" * 65 for i in range(12)]
+    for name in names:
+        case, _ = cases.open_alarm({**alarm(arn=f"{ARN}-{name}"), "name": name}, 60, now=NOW)
+        assert cases.join(case["sk"], first, "storm", now=NOW)
+    cases.hand_over(first, "could-not-start", now=NOW)
+    why = says(db, "hand-over")[0]["note"]["why"]
+    shown = sum(name in why for name in names)
+    assert 1 < shown < 10 and why.endswith(f"and {12 - shown} more.")
+
+
+@pytest.mark.parametrize("letter", ["x", "\u969c", "\u00e5"])
+def test_an_alarm_with_very_long_texts_keeps_what_the_task_needs(db, letter):  # noqa: F811
+    parts = [{"arn": f"{ARN}-{i}", "name": letter * 200} for i in range(100)]
+    big = alarm(description=letter * 1024, reason=letter * 1023, reason_data=letter * 4000, alarmRule=letter * 9000, triggeringAlarms=parts,
+                metrics=[{"id": letter * 250}] * 100)
+    kept = cases.get(cases.open_alarm(big, 60, now=NOW)[0]["sk"])["alarm"]
+    assert isinstance(kept["metrics"], list) and isinstance(kept["triggeringAlarms"], list)
+    assert len(json.dumps(kept, ensure_ascii=False, default=str).encode()) < 40_000
+    assert kept["triggeringAlarms"] or letter == "\u969c"
+
+
+def test_an_alarm_that_another_one_suppresses_does_not_get_a_case_per_flap(db):  # noqa: F811
+    cid = opened("INVESTIGATING")
+    cases.hand_over(cid, "no-findings", now=NOW)
+    for i in range(1, 4):
+        at = NOW + 600 * i
+        cases.alarm_ok(ARN, stamp(at), now=at)
+        case, _ = cases.open_alarm(alarm(at + 60, holdUntil=at + 60 + 300), 60, now=at + 60)
+        assert case["sk"] == cid
+
+
+def test_after_a_new_hand_over_the_last_word_is_not_back_to_normal(db):  # noqa: F811
+    cid = opened("HANDED_OVER")
+    cases.update(cid, {"flapping": True, "againAt": NOW})
+    assert cases.alarm_ok(ARN, stamp(NOW + 30), now=NOW + 30) and cases.done(cid, "a person", now=NOW + 60)
+    cases.open_alarm(alarm(NOW + 120), 60, now=NOW + 120)
+    assert state(cid) == "HANDED_OVER" and not cases.get(cid)["flapping"]

@@ -912,6 +912,12 @@ def linked(incident: dict[str, Any], task: dict[str, Any], now: float | None = N
 
 
 def skipped(incident: dict[str, Any], task: dict[str, Any], now: float | None = None) -> None:
+    case = cases.get(incident["caseId"])
+    others = cases.still_on(case) if case else []
+    if others:  # AWS judged one alarm. The others only follow it, so nobody looked at them.
+        cases.hand_over(incident["caseId"], "needs-human", attempt=incident["attempt"], now=now, from_states=(cases.INVESTIGATING,),
+                        headline="AWS decided that the first of these alarms needs no investigation, but others are still on.",
+                        detail=f"Still on: {cases.named(others)}.", todo=["Look at the alarms that are still on.", AGAIN])
     cases.move(incident["caseId"], (cases.INVESTIGATING,), cases.IGNORED, reason="triage-skipped",
                detail=str(task.get("statusReason") or ""), attempt=incident["attempt"], now=now)
     incidents.update(incident["sk"], {"state": incidents.PARKED, "reason": "skipped by AWS"})
