@@ -990,10 +990,25 @@ def test_with_nothing_mounted_at_the_path_the_disk_below_it_is_left_alone(aws, s
     assert "No disk is mounted at /data" in text and "Largest folders" not in text and "almost full" not in text
 
 
-@pytest.mark.parametrize("used,target,threshold,stops", [
-    ("89%", "/data", 90.0, False), ("88%", "/data", 90.0, True), ("31%", "/data", None, False), ("", "/data", 90.0, False)])
-def test_rounding_or_an_unknown_limit_does_not_stop_the_disk_fix(used, target, threshold, stops):
-    alarm = {"path": "/data", "threshold": threshold}
+def test_a_disk_that_was_measured_too_full_and_is_well_below_now_is_told_as_that(aws, sent):
+    expect_up_to_decision(aws, report=REPORT.replace("92%", "62%"))
+    e = event()
+    e["detail"]["state"]["reasonData"] = json.dumps({"recentDatapoints": [99.6, 97.2, 94.0], "threshold": 90.0})
+    dr.remediate(dr.parse_alarm(e, ["symptom-"]), CFG, NOW)
+    assert "almost full for a while" in sent[0][1] and "what filled the disk" in sent[0][2] and "CloudWatch agent" not in sent[0][2]
+
+
+@pytest.mark.parametrize("points,silent", [([], True), ([31.0], True), ([31.0, 94.0], False), (None, False)])
+def test_an_alarm_without_a_value_above_its_limit_is_silent(points, silent):
+    data = {"threshold": 90.0, **({} if points is None else {"recentDatapoints": points})}
+    assert dr.no_data({"reasonData": json.dumps(data)}) is silent
+
+
+@pytest.mark.parametrize("used,target,threshold,quiet,stops", [
+    ("89%", "/data", 90.0, True, False), ("88%", "/data", 90.0, True, True), ("31%", "/data", None, True, False),
+    ("", "/data", 90.0, True, False), ("81%", "/data", 90.0, False, False), ("79%", "/data", 90.0, False, True)])
+def test_rounding_or_an_unknown_limit_does_not_stop_the_disk_fix(used, target, threshold, quiet, stops):
+    alarm = {"path": "/data", "threshold": threshold, "silent": quiet}
     dr.check_mounted(alarm, {"target": target})
     dr.check_mounted(alarm, {})  # the report of an older version
     dr.check_mounted({"path": "/"}, {"target": "/"})

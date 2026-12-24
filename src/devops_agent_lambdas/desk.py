@@ -345,7 +345,9 @@ def _joined(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any]) -
     Both sides write before they read, so when they come together one of them sees the other."""
     if not ticket:
         for other in cases.tickets_about(case["alarm"]["arn"]) if _mode() != "off" else ():
-            if not (other["state"] == cases.HANDED_OVER and (other["found"] or other["takenBy"])):  # it has its answer, or its person
+            # Not one that has its answer or its person, or that was sent its own way before (attempt 2 and later):
+            # an alarm that AWS skips each time would start its investigation over and over.
+            if other["attempt"] == 1 and not (other["state"] == cases.HANDED_OVER and (other["found"] or other["takenBy"])):
                 cases.join(other["sk"], case["sk"])
         return False
     known = {row["sk"]: row["name"] for row in cases.routes(hours=24)}

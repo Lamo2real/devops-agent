@@ -130,9 +130,11 @@ def threshold_of(state: dict[str, Any]) -> float | None:
 
 
 def no_data(state: dict[str, Any]) -> bool:
-    """Did the alarm go off because the server sent nothing? Then nobody knows how full the disk is."""
+    """Did the alarm go off because the server sent nothing, and not because a value was too high?
+    Then nobody knows how full the disk is."""
     try:
-        return json.loads(state["reasonData"])["recentDatapoints"] == []
+        data = json.loads(state["reasonData"])
+        return not any(float(p) >= float(data["threshold"]) for p in data["recentDatapoints"])
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -461,16 +463,24 @@ def check_mounted(alarm: dict[str, Any], report: dict[str, str]) -> None:
                    not_full="A disk is missing")
 
 
+CLOSE = 10  # percent points
+
+
 def check_full(alarm: dict[str, Any], report: dict[str, str]) -> None:
-    """An alarm can also go off because no data came, or be over by now. A disk never gets smaller again."""
+    """An alarm can also go off because no data came, or be over by now. A disk never gets smaller again.
+    One that was measured too full and is still close to the limit is grown: it goes up and down."""
     try:
         used = float(report["used_pct"].rstrip("%"))
     except (KeyError, ValueError):
         return
-    if alarm["threshold"] is not None and used < alarm["threshold"] - 1:  # the server and the alarm round differently
-        raise Stop(f"The disk is below the alarm's limit of {alarm['threshold']:g}% now. Perhaps somebody freed up space, or the "
-                   "server sent no data.",
-                   ["Check that the CloudWatch agent runs on the server and sends data."], not_full="A disk is not full")
+    if alarm["threshold"] is None or used >= alarm["threshold"] - (1 if alarm.get("silent") else CLOSE):  # 1: they round differently
+        return
+    if not alarm.get("silent"):
+        raise Stop(f"The disk was above the alarm's limit of {alarm['threshold']:g}% when the alarm went off, and is well below it now.",
+                   ["Find out what filled the disk for a while (a large job, logs). If it can happen again, make the disk bigger."],
+                   not_full="A disk was almost full for a while")
+    raise Stop(f"The server sent no data, so the alarm went off. The disk is below the alarm's limit of {alarm['threshold']:g}%.",
+               ["Check that the CloudWatch agent runs on the server and sends data."], not_full="A disk is not full")
 
 
 def wait_for_other_run(alarm: dict[str, Any], volume_id: str, report: dict[str, str], cfg: dict[str, Any],

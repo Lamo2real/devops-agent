@@ -837,3 +837,23 @@ def test_a_ticket_with_an_answer_keeps_it_when_the_mute_of_its_alarm_ends(ticket
     tickets.minutes(125)
     after = cases.get(case["sk"])
     assert after["state"] == "HANDED_OVER" and after["found"] and tickets.case(LOUD)["state"] == "INVESTIGATING"
+
+
+def test_a_ticket_is_sent_its_own_way_only_once(tickets, monkeypatch):
+    monkeypatch.setenv("SERVICENOW_MODE", "notes")
+    tickets.fire(LOUD)
+    tickets.minutes(2)
+    tickets.snow.add_ticket(tickets.group, f"Customers cannot pay, {LOUD} is red", priority="1")
+    tickets.minutes(3)
+    for _ in range(3):
+        task = tickets.tasks.index([t for t in tickets.tasks if t.get("status") != "SKIPPED" and LOUD in t["title"] and "INC" not in t["title"]][-1])
+        tickets.tasks[task].update(status="SKIPPED", statusReason="Below severity")
+        tickets.event_of(task + 1, "Skipped")
+        tickets.minutes(3)
+        tickets.ok(LOUD)
+        tickets.minutes(90)
+        tickets.fire(LOUD)
+        tickets.minutes(3)
+    (case,) = [c for c in tickets.db.all("CASE") if c["source"] == "ticket"]
+    assert case["attempt"] == 2 and case["state"] != "JOINED"
+    assert len(tickets.tasks) == 5  # four of the alarm, one of the ticket
