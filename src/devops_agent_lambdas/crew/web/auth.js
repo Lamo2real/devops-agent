@@ -62,6 +62,7 @@ export async function cognito(action, body) {
     const type = String(data.__type || "").split("#").pop();
     const known = {
       NotAuthorizedException: notAuthorized(data.message),
+      PasswordResetRequiredException: "Your password was reset. Press Forgot your password? to choose a new one.",
       CodeMismatchException: "That code didn't match. Use the newest code from your app.",
       EnableSoftwareTokenMFAException: "That code didn't match. Use the newest code from your app.",
       InvalidPasswordException: passwordRule(data.message),

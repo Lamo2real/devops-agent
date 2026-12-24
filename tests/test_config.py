@@ -452,6 +452,14 @@ def test_the_example_says_what_the_limits_cost_and_protect():
     assert "public" in comments["CREW_RESERVED_CONCURRENCY"] and "ask AWS for a higher limit" in comments["CREW_RESERVED_CONCURRENCY"]
 
 
+def test_the_guides_way_to_turn_the_crew_room_off_is_valid():
+    part_5 = {"GITHUB_MODE": "app", "GITHUB_REPOS": "", "CREW_ADMIN_EMAILS": "ana@example.com"}
+    c.load(env(**part_5, CREW_ENABLED="true"))
+    off = {**part_5, "CREW_ENABLED": "false", "SERVICENOW_MODE": "off", "CODE_FIXES_ENABLED": "false", "CREW_CDN_ENABLED": "false"}
+    assert "GITHUB_REPOS" in errors_of(env(**off))
+    c.load(env(**{**off, "GITHUB_MODE": "off"}))
+
+
 def test_identity_center_sign_in_is_a_warning_because_the_deploy_role_has_no_rights_for_it():
     idc = {"OPERATOR_AUTH": "idc", "IDC_INSTANCE_ARN": "arn:aws:sso:::instance/ssoins-1234567890abcdef"}
     assert any("OPERATOR_AUTH=idc" in w for w in c.load(env(**idc)).warnings)

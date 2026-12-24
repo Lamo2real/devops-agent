@@ -2280,3 +2280,51 @@ def test_alarms_that_follow_one_aws_skips_are_not_closed_in_silence(world):
 def test_an_alarm_aws_skips_alone_is_closed(world):
     fixer.skipped(world["store"].get(TASK), {"status": "SKIPPED"})
     assert world["store"].case()["state"] == "IGNORED"
+
+
+# --- changes that would make Terraform delete something ----------------------------------------
+
+SERVER = '''resource "aws_instance" "app" {
+  ebs_block_device {
+    device_name = "/dev/sdf"
+    volume_size = 100
+  }
+}
+'''
+
+
+@pytest.mark.parametrize("text,find,replace,disk,status", [
+    (SERVER, "volume_size = 100", "volume_size = 200", 0, "no-fix"),
+    (SERVER, "volume_size = 100", "volume_size = 200", 150, "no-fix"),
+    (SERVER, "volume_size = 100", "volume_size = 150", 150, "no-fix"),  # perhaps not the only server made from this code
+    ('resource "aws_eks_node_group" "a" {\n  disk_size = 20\n}\n', "disk_size = 20", "disk_size = 40", 0, "no-fix"),
+    ('resource "aws_elasticache_cluster" "a" {\n  node_type = "cache.m5.large"\n}\n', "cache.m5.large", "cache.m5.xlarge", 0, "no-fix"),
+])
+def test_a_change_that_makes_terraform_delete_something_is_never_made_or_advised(world, text, find, replace, disk, status):
+    if disk:
+        world["store"].set_alarm_state(ARN, {"diskGib": disk})
+    world["github"].files["terraform/disk.tf"] = text
+    world["agent"].answers = [proposal(files=[{"path": "terraform/disk.tf", "edits": [{"find": find, "replace": replace}]}])]
+    assert fixer.handler(finished())["status"] == status, world["told"]
+    if status == "no-fix":
+        told = world["told"][0]
+        assert "makes Terraform" in json.dumps(told, ensure_ascii=False) and replace not in json.dumps(told["todo"])
+        assert not any("The change the agent suggests" in t or "by hand" in t for t in told["todo"])
+
+
+def test_a_file_with_windows_line_endings_keeps_them():
+    two = "".join(f'resource "aws_lambda_function" "{n}" {{\n  handler = "{n}.main"\n  timeout = 30\n}}\n' for n in "ab").replace("\n", "\r\n")
+    edit = {"find": 'handler = "b.main"\n  timeout = 30', "replace": 'handler = "b.main"\n  timeout = 60'}
+    files = fixer.apply_edits({"files": [{"path": "a.tf", "edits": [edit]}]}, lambda path: (two, "100644"), fixer.settings())
+    text = files["a.tf"][0]
+    assert text.count("timeout = 60\r\n") == 1 and text.count("\n") == text.count("\r\n") == two.count("\r\n")
+
+
+@pytest.mark.parametrize("change,find,replace,warned", [
+    ("Makes the disk 200 GB.", "volume_size = 100", "volume_size = 200", True),
+    ("Makes the disk 200 GB.", "100", "200", True),  # does not say what it is
+    ("Gives it more time.", "timeout = 30", "timeout = 60", False),
+])
+def test_a_change_people_make_by_hand_says_when_to_look_at_the_plan(change, find, replace, warned):
+    words = fixer.words_of({"change": change, "files": [{"path": "a.tf", "edits": [{"find": find, "replace": replace}]}]})
+    assert (fixer.CHECK_THE_PLAN in words) is warned and len(words) == 2 + warned
