@@ -52,20 +52,7 @@ fn main() {
     let app = app.menu(menu);
     app.manage(Shell::default())
         .invoke_handler(tauri::generate_handler![start_view, open_room])
-        .on_menu_event(|app, event| {
-            let app = app.clone();
-            match event.id().as_ref() {
-                "reload" => drop(tauri::async_runtime::spawn(reload(app))),
-                // Windows can't make a window while it handles the menu, so these run beside it.
-                "change" => drop(thread::spawn(move || {
-                    let address = saved(&app).map(String::from).unwrap_or_default();
-                    show_start(&app, View { address, ..View::default() });
-                })),
-                "licences" => drop(thread::spawn(move || show_licences(&app))),
-                "quit" => app.exit(0),
-                _ => {}
-            }
-        })
+        .on_menu_event(|app, event| chosen(app, event.id().as_ref()))
         .setup(|app| {
             let address = saved(app.handle()).map(String::from).unwrap_or_default();
             show_start(app.handle(), View { open: !address.is_empty(), address, ..View::default() });
@@ -73,6 +60,31 @@ fn main() {
         })
         .run(context())
         .expect("the app could not start");
+}
+
+/// An item of the menu.
+fn chosen(app: &AppHandle, item: &str) {
+    let app = app.clone();
+    match item {
+        "reload" => drop(tauri::async_runtime::spawn(reload(app))),
+        // Windows can't make a window while it handles the menu, so these run beside it.
+        "change" => drop(thread::spawn(move || {
+            let address = saved(&app).map(String::from).unwrap_or_default();
+            show_start(&app, View { address, ..View::default() });
+        })),
+        "licences" => drop(thread::spawn(move || show_licences(&app))),
+        "quit" => app.exit(0),
+        _ => {}
+    }
+}
+
+/// The menu's shortcuts on Windows, from keys.js. A page can do no more with it than reload or quit.
+fn is_shortcut(app: &AppHandle, url: &Url) -> bool {
+    let shortcut = cfg!(windows) && url.scheme() == "crewroom" && matches!(url.path(), "reload" | "quit");
+    if shortcut {
+        chosen(app, url.path());
+    }
+    shortcut
 }
 
 // Once only: on a Mac each use adds the app's description to the program.
@@ -170,7 +182,10 @@ fn save<R: Runtime>(app: &AppHandle<R>, room: &Url) -> Result<(), Box<dyn std::e
 // ------------------------------------------------------------------- windows
 
 /// A page that is part of the app stays in its window; its links open in the browser.
-fn own_page(url: &Url) -> bool {
+fn own_page(app: &AppHandle, url: &Url) -> bool {
+    if is_shortcut(app, url) {
+        return false;
+    }
     let own = url.scheme() == "tauri" || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"));
     if !own && matches!(url.scheme(), "http" | "https") {
         open_outside(url);
@@ -184,6 +199,8 @@ fn build(app: &AppHandle, window: WebviewWindowBuilder<'_, Wry, AppHandle>) -> t
     let window = window.menu(menu(app)?);
     #[cfg(target_os = "macos")]
     let _ = app;
+    #[cfg(windows)]
+    let window = window.initialization_script(include_str!("keys.js"));
     window.build().map(drop)
 }
 
@@ -198,7 +215,10 @@ fn show_start(app: &AppHandle, view: View) {
                 .inner_size(560.0, 640.0)
                 .min_inner_size(380.0, 480.0)
                 .center()
-                .on_navigation(own_page)
+                .on_navigation({
+                    let app = app.clone();
+                    move |to| own_page(&app, to)
+                })
                 .on_new_window(|_, _| NewWindowResponse::Deny),
         ),
     };
@@ -215,7 +235,10 @@ fn show_licences(app: &AppHandle) {
             WebviewWindowBuilder::new(app, LICENCES, WebviewUrl::App("licences.html".into()))
                 .title("Licences")
                 .inner_size(760.0, 720.0)
-                .on_navigation(own_page)
+                .on_navigation({
+                    let app = app.clone();
+                    move |to| own_page(&app, to)
+                })
                 .on_new_window(|_, _| NewWindowResponse::Deny),
         ),
     };
@@ -245,14 +268,17 @@ fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
         .user_agent(agent)
         .initialization_script(include_str!("session.js"))
         .on_navigation({
-            let room = room.clone();
+            let (app, room) = (app.clone(), room.clone());
             move |to| match go(&room, to) {
                 Go::Stay => true,
                 Go::Outside => {
                     open_outside(to);
                     false
                 }
-                Go::Refuse => false,
+                Go::Refuse => {
+                    is_shortcut(&app, to);
+                    false
+                }
             }
         })
         // target="_blank" and window.open: never a second window.
