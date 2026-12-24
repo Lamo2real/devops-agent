@@ -1,0 +1,199 @@
+name: desktop
+
+# The Crew Room apps for Mac, Windows and Linux (desktop/README.md). Pull requests that touch them
+# build and test them; release.yml calls this with the version of the release.
+on:
+  pull_request:
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop.yml"
+      # shared with the web app
+      - "src/devops_agent_lambdas/crew/web/icons/logo.svg"
+      - "src/devops_agent_lambdas/crew/web/fonts/**"
+  workflow_call:
+    inputs:
+      version:
+        description: The release, like v1.2.3
+        type: string
+        required: true
+    # All optional: without them the apps are built unsigned, and the log says so.
+    secrets:
+      APPLE_CERTIFICATE: { required: false }
+      APPLE_CERTIFICATE_PASSWORD: { required: false }
+      APPLE_SIGNING_IDENTITY: { required: false }
+      APPLE_API_ISSUER: { required: false }
+      APPLE_API_KEY: { required: false }
+      APPLE_API_KEY_P8: { required: false }
+      AZURE_TENANT_ID: { required: false }
+      AZURE_CLIENT_ID: { required: false }
+      AZURE_CLIENT_SECRET: { required: false }
+      AZURE_SIGNING_ENDPOINT: { required: false }
+      AZURE_SIGNING_ACCOUNT: { required: false }
+      AZURE_SIGNING_PROFILE: { required: false }
+
+permissions:
+  contents: read
+
+concurrency:
+  # Not github.workflow: in a call that is the caller, which would then wait for itself.
+  group: desktop-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: desktop
+
+jobs:
+  prepare:
+    name: Icons, fonts and licences
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci --ignore-scripts
+      - name: cargo-about
+        env:
+          VERSION: 0.9.3
+          SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+        run: |
+          name=cargo-about-$VERSION-x86_64-unknown-linux-musl
+          curl -fsSL -o about.tar.gz "https://github.com/EmbarkStudios/cargo-about/releases/download/$VERSION/$name.tar.gz"
+          echo "$SHA256  about.tar.gz" | sha256sum -c
+          tar -xzf about.tar.gz
+          mv "$name/cargo-about" "$HOME/.cargo/bin/"
+          rm -r about.tar.gz "$name"
+      - run: (cd src-tauri && cargo generate-lockfile && mkdir -p icons && touch build.rs && cargo fmt)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: first-lock
+          path: |
+            desktop/src-tauri/Cargo.lock
+            desktop/src-tauri/src
+            desktop/src-tauri/build.rs
+      - run: ./prepare.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: prepared
+          path: |
+            desktop/ui
+            desktop/src-tauri/icons
+          retention-days: 1
+
+  build:
+    name: ${{ matrix.name }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Mac, os: macos-latest, artifact: desktop-mac }
+          - { name: Windows, os: windows-latest, artifact: desktop-windows }
+          # The oldest Ubuntu there is: what is built on it runs on newer systems too.
+          - { name: Linux, os: ubuntu-22.04, artifact: desktop-linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: prepared
+          path: desktop
+      - name: What Tauri needs on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2 xvfb openbox xdotool xclip imagemagick
+      - name: Both kinds of Mac
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: npm ci --ignore-scripts
+      - name: Unit tests
+        # Not on Windows: the rules are the same there, and test programs lack the manifest Tauri needs to start.
+        if: runner.os != 'Windows'
+        working-directory: desktop/src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Build
+        env:
+          VERSION: ${{ inputs.version || 'v0.0.0' }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          # Only for a release. A pull request never gets them.
+          APPLE_CERTIFICATE: ${{ github.event_name != 'pull_request' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ github.event_name != 'pull_request' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_API_ISSUER: ${{ github.event_name != 'pull_request' && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_API_KEY: ${{ github.event_name != 'pull_request' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_P8: ${{ github.event_name != 'pull_request' && secrets.APPLE_API_KEY_P8 || '' }}
+          AZURE_TENANT_ID: ${{ github.event_name != 'pull_request' && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_ID: ${{ github.event_name != 'pull_request' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ github.event_name != 'pull_request' && secrets.AZURE_CLIENT_SECRET || '' }}
+          AZURE_SIGNING_ENDPOINT: ${{ github.event_name != 'pull_request' && secrets.AZURE_SIGNING_ENDPOINT || '' }}
+          AZURE_SIGNING_ACCOUNT: ${{ github.event_name != 'pull_request' && secrets.AZURE_SIGNING_ACCOUNT || '' }}
+          AZURE_SIGNING_PROFILE: ${{ github.event_name != 'pull_request' && secrets.AZURE_SIGNING_PROFILE || '' }}
+        run: ./build.sh "${VERSION#v}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: desktop/out/
+          if-no-files-found: error
+          retention-days: 7
+
+      # --- as a person installs it ------------------------------------------------------------
+      - name: Mac, open the DMG, copy the app and start it
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" out/Crew-Room.dmg
+          ls -la "$RUNNER_TEMP/dmg"
+          [ "$(readlink "$RUNNER_TEMP/dmg/Applications")" = /Applications ]
+          cp -R "$RUNNER_TEMP/dmg/Crew Room.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          app="/Applications/Crew Room.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep -E 'Signature|flags'
+          lipo "$app/Contents/MacOS/crew-room" -verify_arch arm64 x86_64
+          python3 smoke/smoke.py --shots shots -- "$app/Contents/MacOS/crew-room"
+      - name: Windows, install without a question and start it
+        if: runner.os == 'Windows'
+        run: |
+          powershell -NoProfile -Command '$p = Start-Process out/Crew-Room-Setup.exe /S -Wait -PassThru; exit $p.ExitCode'
+          app="$(cygpath "$LOCALAPPDATA")/Crew Room"
+          ls -la "$app"
+          python smoke/smoke.py --shots shots -- "$(cygpath -w "$app/crew-room.exe")"
+          powershell -NoProfile -Command 'Start-Process "$env:LOCALAPPDATA/Crew Room/uninstall.exe" /S -Wait'
+          for _ in $(seq 30); do [ -e "$app/crew-room.exe" ] || break; sleep 1; done
+          [ ! -e "$app/crew-room.exe" ]
+      - name: Linux, install the .deb and start it, then the AppImage
+        if: runner.os == 'Linux'
+        run: ./smoke/linux.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-${{ matrix.artifact }}
+          path: desktop/shots/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  newest-linux:
+    name: Linux, on the newest Ubuntu too
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-linux
+          path: desktop/out
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq xvfb openbox xdotool xclip imagemagick
+          ./smoke/linux.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-newest-linux
+          path: desktop/shots/
+          if-no-files-found: ignore
+          retention-days: 7

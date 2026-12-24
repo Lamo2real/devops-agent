@@ -1,0 +1,8 @@
+{
+  "name": "crew-room-desktop",
+  "private": true,
+  "description": "Only the Tauri command line, which builds the installers",
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

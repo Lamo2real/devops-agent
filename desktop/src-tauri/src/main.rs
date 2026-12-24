@@ -1,0 +1,353 @@
+//! The Crew Room in its own window. The web app comes from the customer's own AWS; this shell
+//! asks for its address, remembers it and opens it. The page from the internet can call nothing
+//! here: see capabilities/start.json and the tests at the end.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod address;
+mod check;
+mod links;
+
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use links::{Go, go, open_outside};
+use serde::Serialize;
+use tauri::{
+    AppHandle, Manager, Runtime, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
+    webview::{NewWindowResponse, PageLoadEvent},
+};
+
+const START: &str = "start";
+const LICENCES: &str = "licences";
+
+/// What the start page shows.
+#[derive(Clone, Default, Serialize)]
+struct View {
+    address: String,
+    /// Open the address right away: the app was started and knows it already.
+    open: bool,
+    problem: String,
+}
+
+#[derive(Default)]
+struct Shell {
+    view: Mutex<View>,
+    room: Mutex<Option<Url>>,
+    opened: AtomicU32,
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(Shell::default())
+        .invoke_handler(tauri::generate_handler![start_view, open_room])
+        .menu(menu)
+        .on_menu_event(|app, event| {
+            let app = app.clone();
+            match event.id().as_ref() {
+                "reload" => drop(tauri::async_runtime::spawn(reload(app))),
+                // Windows can't make a window while it handles the menu, so these run beside it.
+                "change" => drop(thread::spawn(move || {
+                    let address = saved(&app).map(String::from).unwrap_or_default();
+                    show_start(&app, View { address, ..View::default() });
+                })),
+                "licences" => drop(thread::spawn(move || show_licences(&app))),
+                "quit" => app.exit(0),
+                _ => {}
+            }
+        })
+        .setup(|app| {
+            let address = saved(app.handle()).map(String::from).unwrap_or_default();
+            show_start(app.handle(), View { open: !address.is_empty(), address, ..View::default() });
+            Ok(())
+        })
+        .run(context())
+        .expect("the app could not start");
+}
+
+// Once only: on a Mac each use adds the app's description to the program.
+fn context<R: Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
+fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let reload = MenuItemBuilder::with_id("reload", "Reload").accelerator("CmdOrCtrl+R").build(app)?;
+    let change = MenuItemBuilder::with_id("change", "Change address…").build(app)?;
+    let licences = MenuItemBuilder::with_id("licences", "Licences").build(app)?;
+    #[cfg(target_os = "macos")]
+    {
+        // Copy, paste and the other shortcuts work on a Mac only when they are in the menu.
+        let app_menu = SubmenuBuilder::new(app, "Crew Room").about(None).item(&licences).separator().item(&change)
+            .separator().hide().hide_others().show_all().separator().quit().build()?;
+        let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
+        let view = SubmenuBuilder::new(app, "View").item(&reload).separator().fullscreen().build()?;
+        let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().build()?;
+        MenuBuilder::new(app).items(&[&app_menu, &edit, &view, &window]).build()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let quit = MenuItemBuilder::with_id("quit", "Quit").accelerator("CmdOrCtrl+Q").build(app)?;
+        let only = SubmenuBuilder::new(app, "Crew Room").item(&reload).item(&change).separator().item(&licences)
+            .separator().item(&quit).build()?;
+        MenuBuilder::new(app).item(&only).build()
+    }
+}
+
+// ------------------------------------------------------------------- what the start page may call
+
+#[tauri::command]
+fn start_view(shell: State<'_, Shell>) -> View {
+    shell.view.lock().unwrap().clone()
+}
+
+/// Checks the address, remembers it and opens the Crew Room. The error is shown on the page.
+/// `agent` is the browser name the start page has, which is the normal one of this computer.
+#[tauri::command]
+async fn open_room(app: AppHandle, address: String, agent: String) -> Result<(), String> {
+    let room = address::read(&address)?;
+    let version = app.package_info().version.to_string();
+    check::check(&room, &version).await?;
+    if let Err(e) = save(&app, &room) {
+        eprintln!("the address could not be saved: {e}"); // it is asked again at the next start
+    }
+    let old = rooms(&app);
+    show_room(&app, &room, &user_agent(&agent, &version))
+        .map_err(|e| format!("The window could not be opened. Close the app and start it again. ({e})"))?;
+    *app.state::<Shell>().room.lock().unwrap() = Some(room);
+    old.iter().chain(&app.get_webview_window(START)).for_each(|window| drop(window.destroy()));
+    Ok(())
+}
+
+/// The browser's own name with the app's behind it. The web app looks for it.
+fn user_agent(browser: &str, version: &str) -> String {
+    let browser: String = browser.chars().filter(|c| matches!(c, ' '..='~')).take(500).collect();
+    format!("{} CrewRoomApp/{version}", browser.trim()).trim_start().to_owned()
+}
+
+// ------------------------------------------------------------------- the address on this computer
+
+fn address_file<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PathBuf> {
+    Ok(app.path().app_config_dir()?.join("address.txt"))
+}
+
+fn saved<R: Runtime>(app: &AppHandle<R>) -> Option<Url> {
+    address::read(&fs::read_to_string(address_file(app).ok()?).ok()?).ok()
+}
+
+fn save<R: Runtime>(app: &AppHandle<R>, room: &Url) -> Result<(), Box<dyn std::error::Error>> {
+    let file = address_file(app)?;
+    fs::create_dir_all(file.parent().ok_or("no folder")?)?;
+    Ok(fs::write(file, room.as_str())?)
+}
+
+// ------------------------------------------------------------------- windows
+
+/// A page that is part of the app stays in its window; its links open in the browser.
+fn own_page(url: &Url) -> bool {
+    let own = url.scheme() == "tauri" || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"));
+    if !own && matches!(url.scheme(), "http" | "https") {
+        open_outside(url);
+    }
+    own
+}
+
+fn show_start(app: &AppHandle, view: View) {
+    *app.state::<Shell>().view.lock().unwrap() = view;
+    let shown = match app.get_webview_window(START) {
+        Some(window) => window.reload().and_then(|()| window.set_focus()),
+        None => WebviewWindowBuilder::new(app, START, WebviewUrl::App("index.html".into()))
+            .title("Crew Room")
+            .inner_size(560.0, 640.0)
+            .min_inner_size(380.0, 480.0)
+            .center()
+            .on_navigation(own_page)
+            .on_new_window(|_, _| NewWindowResponse::Deny)
+            .build()
+            .map(drop),
+    };
+    if let Err(e) = shown {
+        eprintln!("the start page could not be shown: {e}");
+    }
+}
+
+fn show_licences(app: &AppHandle) {
+    let shown = match app.get_webview_window(LICENCES) {
+        Some(window) => window.set_focus(),
+        None => WebviewWindowBuilder::new(app, LICENCES, WebviewUrl::App("licences.html".into()))
+            .title("Licences")
+            .inner_size(760.0, 720.0)
+            .on_navigation(own_page)
+            .on_new_window(|_, _| NewWindowResponse::Deny)
+            .build()
+            .map(drop),
+    };
+    if let Err(e) = shown {
+        eprintln!("the licences could not be shown: {e}");
+    }
+}
+
+fn is_room(label: &str) -> bool {
+    label.starts_with("room-")
+}
+
+fn rooms(app: &AppHandle) -> Vec<WebviewWindow> {
+    app.webview_windows().into_iter().filter(|(label, _)| is_room(label)).map(|(_, window)| window).collect()
+}
+
+fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
+    // A new name each time: the window before it may still be closing.
+    let label = format!("room-{}", app.state::<Shell>().opened.fetch_add(1, Ordering::Relaxed));
+    let loaded = Arc::new(AtomicBool::new(false));
+    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(room.clone()))
+        .title("Crew Room")
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(380.0, 520.0)
+        .center()
+        .user_agent(agent)
+        .initialization_script(include_str!("session.js"))
+        .on_navigation({
+            let room = room.clone();
+            move |to| match go(&room, to) {
+                Go::Stay => true,
+                Go::Outside => {
+                    open_outside(to);
+                    false
+                }
+                Go::Refuse => false,
+            }
+        })
+        // target="_blank" and window.open: never a second window.
+        .on_new_window({
+            let (app, label, room) = (app.clone(), label.clone(), room.clone());
+            move |to, _| {
+                match go(&room, &to) {
+                    Go::Stay => {
+                        let window = app.get_webview_window(&label);
+                        thread::spawn(move || window.map(|w| w.navigate(to)));
+                    }
+                    Go::Outside => open_outside(&to),
+                    Go::Refuse => {}
+                }
+                NewWindowResponse::Deny
+            }
+        })
+        .on_page_load({
+            let loaded = loaded.clone();
+            move |_, page| {
+                if page.event() == PageLoadEvent::Finished {
+                    loaded.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+    // The other systems let a page copy text after a press without being asked.
+    #[cfg(target_os = "linux")]
+    let builder = builder.enable_clipboard_access();
+    builder.build()?;
+
+    // Never a blank window: if the page does not come, say so and offer to try again.
+    let (app, room) = (app.clone(), room.clone());
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(30));
+        if !loaded.load(Ordering::Relaxed) && app.get_webview_window(&label).is_some() {
+            back_to_start(&app, &room, "Your Crew Room did not open. Check your internet connection, then try again.".into());
+        }
+    });
+    Ok(())
+}
+
+fn back_to_start(app: &AppHandle, room: &Url, problem: String) {
+    let old = rooms(app);
+    show_start(app, View { address: room.to_string(), open: false, problem });
+    old.iter().for_each(|window| drop(window.destroy()));
+}
+
+/// Asks first whether the Crew Room answers: a page that can't be reached would leave a blank window.
+async fn reload(app: AppHandle) {
+    let Some(window) = rooms(&app).pop() else {
+        if let Some(start) = app.get_webview_window(START) {
+            drop(start.reload());
+        }
+        return;
+    };
+    let Some(room) = app.state::<Shell>().room.lock().unwrap().clone() else { return };
+    match check::check(&room, &app.package_info().version.to_string()).await {
+        Ok(()) => drop(window.reload()),
+        Err(problem) => drop(thread::spawn(move || back_to_start(&app, &room, problem))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::{
+        ipc::{CallbackFn, InvokeBody},
+        test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder},
+        webview::InvokeRequest,
+    };
+
+    #[test]
+    fn the_app_adds_its_name_to_the_browsers() {
+        assert_eq!(user_agent("Mozilla/5.0 (X11) Safari/605.1.15", "1.2.3"), "Mozilla/5.0 (X11) Safari/605.1.15 CrewRoomApp/1.2.3");
+        assert_eq!(user_agent("a\r\nX: b\u{e9}", "1.2.3"), "aX: b CrewRoomApp/1.2.3");
+        assert_eq!(user_agent("", "1.2.3"), "CrewRoomApp/1.2.3");
+    }
+
+    #[test]
+    fn only_the_start_window_has_permissions_and_no_address_has() {
+        let file: serde_json::Value = serde_json::from_str(include_str!("../capabilities/start.json")).unwrap();
+        assert_eq!(file["windows"], serde_json::json!([START]));
+        assert_eq!(file["permissions"], serde_json::json!(["allow-start-view", "allow-open-room"]));
+        assert!(file.get("remote").is_none() && file.get("webviews").is_none());
+        assert_eq!(fs::read_dir("capabilities").unwrap().count(), 1);
+        let app = context::<MockRuntime>();
+        assert_eq!(serde_json::to_value(&app.config().app.security.capabilities).unwrap(), serde_json::json!(["start"]));
+        assert!(!app.config().app.with_global_tauri);
+        assert!(!is_room(START) && !is_room(LICENCES));
+    }
+
+    /// The real permissions of the app, with a handler that says when it was reached.
+    #[test]
+    fn a_page_from_the_internet_reaches_no_command() {
+        let app = mock_builder()
+            .invoke_handler(|invoke| {
+                invoke.resolver.resolve("reached");
+                true
+            })
+            .build(context())
+            .unwrap();
+        let ask = |label: &str, from: &str, cmd: &str| {
+            let window = app.get_webview_window(label).unwrap_or_else(|| {
+                WebviewWindowBuilder::new(&app, label, WebviewUrl::default()).build().unwrap()
+            });
+            get_ipc_response(&window, InvokeRequest {
+                cmd: cmd.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: from.parse().unwrap(),
+                body: InvokeBody::default(),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            })
+            .is_ok()
+        };
+        let own = if cfg!(windows) { "http://tauri.localhost/" } else { "tauri://localhost/" };
+        for cmd in ["start_view", "open_room"] {
+            assert!(ask(START, own, cmd), "the start page needs {cmd}");
+            for from in ["https://crew.example.com/", "http://localhost:8787/"] {
+                assert!(!ask("room-0", from, cmd) && !ask(START, from, cmd), "{cmd} from {from}");
+            }
+            assert!(!ask("room-0", own, cmd) && !ask(LICENCES, own, cmd));
+        }
+        for cmd in ["plugin:event|listen", "plugin:window|close", "plugin:webview|create_webview_window", "plugin:app|version"] {
+            assert!(!ask("room-0", "https://crew.example.com/", cmd) && !ask(START, own, cmd), "{cmd}");
+        }
+    }
+}

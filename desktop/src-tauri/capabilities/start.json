@@ -1,0 +1,7 @@
+{
+  "$schema": "https://schema.tauri.app/config/2/capability",
+  "identifier": "start",
+  "description": "The start page, which is part of the app, may ask for its state and open an address. No other window, and no page from the internet, may call anything.",
+  "windows": ["start"],
+  "permissions": ["allow-start-view", "allow-open-room"]
+}
