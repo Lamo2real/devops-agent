@@ -21,8 +21,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  desktop:
+    name: Apps
+    uses: ./.github/workflows/desktop.yml
+    with:
+      version: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+    # Without them the apps are not signed (desktop/README.md).
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+
   release:
     name: Test, package and publish
+    needs: desktop # nothing is published when one of the apps can't be built
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -49,6 +70,18 @@ jobs:
         run: make test
       - name: Package
         run: python3 scripts/package_release.py build --version "$VERSION" --out dist
+      - name: Add the apps
+        uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: dist
+      - name: Check the apps
+        run: |
+          cd dist
+          for app in Crew-Room.dmg Crew-Room-Setup.exe Crew-Room.AppImage Crew-Room.deb; do
+            sha256sum -c "$app.sha256"
+          done
       - name: Show what was built
         run: |
           ls -l dist
@@ -65,6 +98,10 @@ jobs:
             "dist/devops-agent-$VERSION.tar.gz.sha256" \
             "dist/devops-agent-starter-$VERSION.tar.gz" \
             dist/release.json \
+            dist/Crew-Room.dmg dist/Crew-Room.dmg.sha256 \
+            dist/Crew-Room-Setup.exe dist/Crew-Room-Setup.exe.sha256 \
+            dist/Crew-Room.AppImage dist/Crew-Room.AppImage.sha256 \
+            dist/Crew-Room.deb dist/Crew-Room.deb.sha256 \
             --verify-tag --title "$VERSION" \
             --notes-file dist/NOTES.md --generate-notes
       - name: Keep the dry-run build

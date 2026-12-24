@@ -124,7 +124,10 @@ mod tests {
             ("404 Not Found", CONFIG),
             ("302 Found\r\nLocation: /elsewhere", ""),
         ] {
-            assert!(run(&answer(status, body).0).unwrap_err().contains("There is no Crew Room at"), "{status} {body:.40}");
+            assert!(
+                run(&answer(status, body).0).unwrap_err().contains("There is no Crew Room at"),
+                "{status} {body:.40}"
+            );
         }
         assert!(run(&answer("503 Service Unavailable", "").0).unwrap_err().contains("in a minute"));
     }
@@ -149,7 +152,10 @@ mod tests {
             Duration::from_secs(10),
         ))
         .unwrap_err();
-        assert!(explain(&error, "no-such-host.invalid", true).contains("couldn't find no-such-host.invalid"), "{error:?}");
+        assert!(
+            explain(&error, "no-such-host.invalid", true).contains("couldn't find no-such-host.invalid"),
+            "{error:?}"
+        );
         assert!(explain(&error, "no-such-host.invalid", false).contains("not connected"));
     }
 }

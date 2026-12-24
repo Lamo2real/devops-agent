@@ -85,9 +85,20 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     #[cfg(target_os = "macos")]
     {
         // Copy, paste and the other shortcuts work on a Mac only when they are in the menu.
-        let app_menu = SubmenuBuilder::new(app, "Crew Room").about(None).item(&licences).separator().item(&change)
-            .separator().hide().hide_others().show_all().separator().quit().build()?;
-        let edit = SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
+        let app_menu = SubmenuBuilder::new(app, "Crew Room")
+            .about(None)
+            .item(&licences)
+            .separator()
+            .item(&change)
+            .separator()
+            .hide()
+            .hide_others()
+            .show_all()
+            .separator()
+            .quit()
+            .build()?;
+        let edit =
+            SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
         let view = SubmenuBuilder::new(app, "View").item(&reload).separator().fullscreen().build()?;
         let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().build()?;
         MenuBuilder::new(app).items(&[&app_menu, &edit, &view, &window]).build()
@@ -95,8 +106,14 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     #[cfg(not(target_os = "macos"))]
     {
         let quit = MenuItemBuilder::with_id("quit", "Quit").accelerator("CmdOrCtrl+Q").build(app)?;
-        let only = SubmenuBuilder::new(app, "Crew Room").item(&reload).item(&change).separator().item(&licences)
-            .separator().item(&quit).build()?;
+        let only = SubmenuBuilder::new(app, "Crew Room")
+            .item(&reload)
+            .item(&change)
+            .separator()
+            .item(&licences)
+            .separator()
+            .item(&quit)
+            .build()?;
         MenuBuilder::new(app).item(&only).build()
     }
 }
@@ -257,7 +274,11 @@ fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
     thread::spawn(move || {
         thread::sleep(Duration::from_secs(30));
         if !loaded.load(Ordering::Relaxed) && app.get_webview_window(&label).is_some() {
-            back_to_start(&app, &room, "Your Crew Room did not open. Check your internet connection, then try again.".into());
+            back_to_start(
+                &app,
+                &room,
+                "Your Crew Room did not open. Check your internet connection, then try again.".into(),
+            );
         }
     });
     Ok(())
@@ -295,7 +316,10 @@ mod tests {
 
     #[test]
     fn the_app_adds_its_name_to_the_browsers() {
-        assert_eq!(user_agent("Mozilla/5.0 (X11) Safari/605.1.15", "1.2.3"), "Mozilla/5.0 (X11) Safari/605.1.15 CrewRoomApp/1.2.3");
+        assert_eq!(
+            user_agent("Mozilla/5.0 (X11) Safari/605.1.15", "1.2.3"),
+            "Mozilla/5.0 (X11) Safari/605.1.15 CrewRoomApp/1.2.3"
+        );
         assert_eq!(user_agent("a\r\nX: b\u{e9}", "1.2.3"), "aX: b CrewRoomApp/1.2.3");
         assert_eq!(user_agent("", "1.2.3"), "CrewRoomApp/1.2.3");
     }
@@ -308,7 +332,10 @@ mod tests {
         assert!(file.get("remote").is_none() && file.get("webviews").is_none());
         assert_eq!(fs::read_dir("capabilities").unwrap().count(), 1);
         let app = context::<MockRuntime>();
-        assert_eq!(serde_json::to_value(&app.config().app.security.capabilities).unwrap(), serde_json::json!(["start"]));
+        assert_eq!(
+            serde_json::to_value(&app.config().app.security.capabilities).unwrap(),
+            serde_json::json!(["start"])
+        );
         assert!(!app.config().app.with_global_tauri);
         assert!(!is_room(START) && !is_room(LICENCES));
     }
@@ -324,18 +351,21 @@ mod tests {
             .build(context())
             .unwrap();
         let ask = |label: &str, from: &str, cmd: &str| {
-            let window = app.get_webview_window(label).unwrap_or_else(|| {
-                WebviewWindowBuilder::new(&app, label, WebviewUrl::default()).build().unwrap()
-            });
-            get_ipc_response(&window, InvokeRequest {
-                cmd: cmd.into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: from.parse().unwrap(),
-                body: InvokeBody::default(),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.into(),
-            })
+            let window = app
+                .get_webview_window(label)
+                .unwrap_or_else(|| WebviewWindowBuilder::new(&app, label, WebviewUrl::default()).build().unwrap());
+            get_ipc_response(
+                &window,
+                InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: CallbackFn(0),
+                    error: CallbackFn(1),
+                    url: from.parse().unwrap(),
+                    body: InvokeBody::default(),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
             .is_ok()
         };
         let own = if cfg!(windows) { "http://tauri.localhost/" } else { "tauri://localhost/" };
@@ -346,7 +376,9 @@ mod tests {
             }
             assert!(!ask("room-0", own, cmd) && !ask(LICENCES, own, cmd));
         }
-        for cmd in ["plugin:event|listen", "plugin:window|close", "plugin:webview|create_webview_window", "plugin:app|version"] {
+        for cmd in
+            ["plugin:event|listen", "plugin:window|close", "plugin:webview|create_webview_window", "plugin:app|version"]
+        {
             assert!(!ask("room-0", "https://crew.example.com/", cmd) && !ask(START, own, cmd), "{cmd}");
         }
     }

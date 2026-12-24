@@ -297,6 +297,27 @@ def test_real_repository_bundle_paths():
     for needed in ("Makefile", "scripts/deploy.sh", "scripts/config.py", "terraform/main/versions.tf",
                    "terraform/bootstrap/main.tf", "knowledge/AGENTS.md", "src/requirements.txt"):
         assert needed in paths
+    assert not [p for p in paths if p.startswith("desktop/")]
+
+
+APPS = ("Crew-Room.dmg", "Crew-Room-Setup.exe", "Crew-Room.AppImage", "Crew-Room.deb")
+
+
+def test_a_release_has_all_apps_or_is_not_published():
+    text = (ROOT / ".github/workflows/release.yml").read_text()
+    jobs = text.split("\njobs:\n")[1]
+    assert "uses: ./.github/workflows/desktop.yml" in jobs
+    assert "\n    needs: desktop" in jobs[jobs.index("  release:\n"):]
+    create = jobs[jobs.index("gh release create"):jobs.index("--verify-tag")]
+    for app in APPS:
+        assert f"dist/{app} dist/{app}.sha256" in create
+        assert app in jobs[jobs.index("Check the apps"):jobs.index("Show what was built")]
+        assert f"out/{app}" in (ROOT / "desktop/build.sh").read_text()
+
+
+def test_the_apps_alone_do_not_deploy_to_aws():
+    ignored = re.search(r"paths-ignore: (\[.*\])", (ROOT / ".github/workflows/deploy.yml").read_text())
+    assert "desktop/**" in json.loads(ignored[1])
 
 
 # --- starter: VERSION --------------------------------------------------------------
@@ -351,6 +372,22 @@ def test_fetch_unpacks_verifies_and_copies_project_env(tmp_path):
     rel.fetch_release(root, dest, gh)
     assert gh.calls == []
     assert (dest / "project.env").read_text() == "PROJECT_NAME=changed\n"
+
+
+def test_fetch_and_upgrade_ignore_the_apps_of_a_release(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1")
+    for release in gh.releases:
+        for app in APPS:
+            for name in (app, app + ".sha256"):
+                url = f"https://api.github.com/repos/{REPO}/releases/assets/{release['tag_name']}/{name}"
+                release["assets"].insert(0, {"name": name, "url": url})  # not served: asking for one fails
+    root = customer_repo(tmp_path)
+    rel.fetch_release(root, root / ".release", gh)
+    assert rel.check_upgrade(root, gh)[0]["version"] == "v1.0.1"
+    assert not list(root.rglob("Crew-Room*"))
+    assert not [url for url in gh.calls if "Crew-Room" in url]
 
 
 def test_fetch_checks_the_pinned_sha256(tmp_path):

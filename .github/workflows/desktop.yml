@@ -62,14 +62,6 @@ jobs:
           tar -xzf about.tar.gz
           mv "$name/cargo-about" "$HOME/.cargo/bin/"
           rm -r about.tar.gz "$name"
-      - run: (cd src-tauri && cargo generate-lockfile && mkdir -p icons && touch build.rs && cargo fmt)
-      - uses: actions/upload-artifact@v7
-        with:
-          name: first-lock
-          path: |
-            desktop/src-tauri/Cargo.lock
-            desktop/src-tauri/src
-            desktop/src-tauri/build.rs
       - run: ./prepare.sh
       - uses: actions/upload-artifact@v7
         with:

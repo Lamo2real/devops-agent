@@ -6,7 +6,8 @@ const TYPO: &str = "That doesn't look like a web address. Check it for typos.";
 
 /// The Crew Room's address (scheme, host and port, nothing after it), or what is wrong in plain words.
 pub fn read(typed: &str) -> Result<Url, String> {
-    let around = |c: char| c.is_whitespace() || c.is_control() || "<>()[]\"'“”‘’`,;\u{200b}\u{200e}\u{200f}\u{feff}".contains(c);
+    let around =
+        |c: char| c.is_whitespace() || c.is_control() || "<>()[]\"'“”‘’`,;\u{200b}\u{200e}\u{200f}\u{feff}".contains(c);
     // "Our Crew Room: https://crew.example.com" has the address in it.
     let words: Vec<&str> = typed.split_whitespace().map(|w| w.trim_matches(around)).filter(|w| !w.is_empty()).collect();
     let text = match words.as_slice() {
@@ -85,9 +86,18 @@ mod tests {
         assert!(read("  ").unwrap_err().contains("first"));
         assert!(read("me@example.com").unwrap_err().contains("email"));
         for typed in [
-            "crew", "https//crew.example.com", "ttps://crew.example.com", "crew example com", "https://", "https://crew",
-            "javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "https://me:secret@crew.example.com",
-            "tauri://localhost", "https://crew..example.com:99999",
+            "crew",
+            "https//crew.example.com",
+            "ttps://crew.example.com",
+            "crew example com",
+            "https://",
+            "https://crew",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,x",
+            "https://me:secret@crew.example.com",
+            "tauri://localhost",
+            "https://crew..example.com:99999",
         ] {
             assert_eq!(read(typed).map(String::from), Err(TYPO.into()), "{typed:?}");
         }
