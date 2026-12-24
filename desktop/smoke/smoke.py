@@ -37,14 +37,25 @@ SAVED = HOME / APP_ID / "address.txt"
 PAGE_JS = """
 const say = (what, value) => fetch("/report", { method: "POST", body: JSON.stringify({ what, value }) });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
-const click = (href, target) => { const a = document.createElement("a"); Object.assign(a, { href, target, rel: "noopener noreferrer", textContent: "x" }); document.body.append(a); a.click(); };
+// Waits for the test to press Enter on it: browsers open windows only after a real press.
+const press = async (name, tag, attrs) => {
+  const it = Object.assign(document.createElement(tag), { textContent: name, ...attrs });
+  document.body.append(it);
+  it.focus();
+  const pressed = new Promise((done) => it.addEventListener("click", done, { once: true }));
+  await say(`press ${name}`, true);
+  await pressed;
+  await wait(1500);
+};
+const blank = { target: "_blank", rel: "noopener noreferrer" };
 const outside = document.documentElement.dataset.outside;
 
 if (location.pathname === "/second") {
   await say("second page", navigator.userAgent);
 } else {
   await say("agent", navigator.userAgent);
-  await say("kept", [sessionStorage.getItem("crew.refresh"), localStorage.getItem("crew.sound")]);
+  const kept = sessionStorage.getItem("crew.refresh");
+  await say("kept", [kept, localStorage.getItem("crew.sound")]);
   sessionStorage.setItem("crew.refresh", "token-1");
   localStorage.setItem("crew.sound", "off");
 
@@ -59,14 +70,18 @@ if (location.pathname === "/second") {
     } catch { /* refused, as it must be */ }
   }
   await say("commands", reached);
-  await say("copy", await navigator.clipboard.writeText("copied in the crew room").then(() => "ok", (e) => String(e)));
 
-  click(`${outside}/blank`, "_blank"); await wait(1500);
-  window.open(`${outside}/open`, "_blank"); await wait(1500);
-  location.href = `${outside}/here`; await wait(1500);
-  location.href = "crew-room-test:nothing"; await wait(1500);
-  await say("still here", [location.origin, window.length]);
-  click("/second", "_blank");
+  if (!kept) {
+    let copied;
+    await press("copy", "button", { onclick: () => { copied = navigator.clipboard.writeText("copied in the crew room").then(() => "ok", String); } });
+    await say("copied", await copied);
+    await press("blank", "a", { href: `${outside}/blank`, ...blank });
+    await press("open", "button", { onclick: () => window.open(`${outside}/open`, "_blank") });
+    await press("here", "a", { href: `${outside}/here` });
+    location.href = "crew-room-test:nothing"; await wait(1500);
+    await say("still here", [location.origin, window.length]);
+    await press("second", "a", { href: "/second", ...blank });
+  }
 }
 """
 
@@ -185,6 +200,15 @@ def quit_app(process: subprocess.Popen) -> None:
     process.wait(timeout=30)
 
 
+def close_browser() -> None:
+    """The system's browser, with its welcome screen, would stay in front of the app."""
+    if MAC:
+        subprocess.run(["killall", "Safari"], stderr=subprocess.DEVNULL)
+    elif WINDOWS:
+        # The app's own pages run in msedgewebview2.exe.
+        subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def picture(folder: Path, name: str) -> None:
     file = folder / f"{name}.png"
     if MAC:
@@ -242,13 +266,26 @@ def smoke(command: list[str], shots: Path) -> None:
     check("the browser name ends with the app's", re.fullmatch(r"Mozilla/5\.0 .+ CrewRoomApp/\d+\.\d+\.\d+", agent) is not None, agent)
     check("the server sees the same name", ("/", agent) in room.seen, room.seen)
     until("the app remembers the address", lambda: SAVED.is_file() and SAVED.read_text() == f"{room.address}/")
-    until("a link to the crew room in a new window opens in the same window", lambda: "second page" in room.reports)
+
+    def press(name: str, what: str, true) -> None:
+        until(f"the page waits for a press on {name}", lambda: f"press {name}" in room.reports)
+        close_browser()
+        to_front()
+        enter()
+        until(what, true)
+
+    def in_browser(path: str) -> bool:
+        return any(p == path and "CrewRoomApp" not in a for p, a in outside.seen)
+
+    press("copy", "the page can copy text", lambda: room.reports.get("copied") == "ok")
+    press("blank", "a link that opens a new window opens in the system's browser", lambda: in_browser("/blank"))
+    press("open", "window.open opens in the system's browser", lambda: in_browser("/open"))
+    press("here", "a link to another site opens in the system's browser", lambda: in_browser("/here"))
+    press("second", "a link to the crew room in a new window opens in the same window", lambda: "second page" in room.reports)
     check("the page reaches no command of the app", room.reports["commands"] == [], room.reports["commands"])
     check("links to other sites leave the page where it is", room.reports["still here"][0] == room.address, room.reports)
-    until("a link and a press that leads away open in the system's browser", lambda: {"/blank", "/here"} <= {p for p, a in outside.seen if "CrewRoomApp" not in a})
     # Windows may ask the other site for the page before the app says no. It is never shown.
     check("no other site was shown in the app", not [a for a in outside.reports.values() if "CrewRoomApp" in str(a)], outside.reports)
-    print("   window.open:", "/open" in {p for p, _ in outside.seen}, "  copy:", room.reports["copy"], flush=True)
     check("a first start is signed out", room.reports["kept"] == [None, None], room.reports["kept"])
     time.sleep(3)
     quit_app(app)
@@ -258,12 +295,13 @@ def smoke(command: list[str], shots: Path) -> None:
     app = start()
     until("the page is loaded without a question", lambda: "kept" in room.reports)
     check("the sign-in and the settings are kept", room.reports["kept"] == ["token-1", "off"], room.reports["kept"])
-    until("the page is done", lambda: "second page" in room.reports)
+    until("the page is done", lambda: "commands" in room.reports)
     quit_app(app)
 
     print("# The crew room does not answer", flush=True)
     port = room.server_address[1]
     room.stop()
+    close_browser()
     app = start()
     time.sleep(12)
     to_front()
@@ -271,7 +309,7 @@ def smoke(command: list[str], shots: Path) -> None:
     check("the app is still open", app.poll() is None)
     room = Site(port, outside.address)
     enter()  # "Try again" has the focus
-    until("Try again opens the crew room", lambda: "second page" in room.reports)
+    until("Try again opens the crew room", lambda: "commands" in room.reports)
     quit_app(app)
     print("All good.")
 
