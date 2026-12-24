@@ -822,6 +822,29 @@ The crew room stores it in AWS and never shows it again.
 On the **Agents** page, find the project's card. It says **No channel chosen**. Press
 **Choose** and fill in the same things as above. To change it later, press **Change**.
 
+#### Several channels
+
+A crew room can have up to 50 channels, and a project up to 10 of them. You connect a channel
+once, and then tick it for each project that should use it. Every channel a project has ticked
+gets every message about that project.
+
+1. Press **Add another** next to the channels (**Add a channel** when there is none yet), and
+   pick **Slack**, **Microsoft Teams** or **E-mail**.
+2. Follow the small steps. For Slack you can paste any link to the channel, or its ID. If
+   the workspace can't be read from it, one more box asks for the **Workspace ID**: it starts
+   with `T`, and AWS shows it on the page where you connected Slack.
+3. Press **Connect and send a test**. Answer **Did it arrive?** with **Yes, it arrived** or
+   **No**. After **No** you see what usually stops it, and **Send again**.
+4. For Slack, say who to tag when a person is needed, or press **Not now**.
+
+The first channel you connect gets the messages of every project without a channel of its
+own. **Channels for every project** changes that.
+
+Press a channel to open it. It shows who uses it and when a message was last sent there. The
+buttons are **Send a test**, **Rename**, **Tag someone** and **Remove**. **Remove** first says who
+loses the channel. Projects that had no other channel then use the channels for every
+project, and without any of those, the alert e-mail.
+
 **You should see:** a tick on the line **Default channel** on the **Setup** page, and the
 channel on the project's card.
 
@@ -837,7 +860,8 @@ channel on the project's card.
 **Which messages come by e-mail?** Everything a person has to act on is also sent to
 `ALERT_EMAILS`. Once a default channel is confirmed, you can turn that off with **Always
 e-mail what needs a person**. When a project's channel fails three times, the message also
-goes to the default channel.
+goes to the default channels that the project does not already use. Its other channels are
+not held up.
 
 **A default channel or the alert e-mail stops working?** When a message there could not be
 sent, its line on the **Setup** page shows why. Send a new test message, and answer that it

@@ -10,7 +10,7 @@ from botocore.stub import ANY, Stubber
 from devops_agent_lambdas import notify, slack
 
 ENV = {"AWS_REGION": "eu-north-1", "ACCOUNT_ID": "123456789012", "NAME_PREFIX": "acme-pilot",
-       "SLACK_TEAM_ID": "T0DEVTEAM1", "SLACK_ROLE_ARN": "arn:aws:iam::123456789012:role/acme-pilot-fn-slack"}
+       "SLACK_ROLE_ARN": "arn:aws:iam::123456789012:role/acme-pilot-fn-slack"}
 TOPIC = "arn:aws:sns:eu-north-1:123456789012:acme-pilot-slack-C0123ABCD9"
 
 
@@ -146,7 +146,7 @@ def test_new_channel_gets_a_topic_and_an_amazon_q_configuration(setup_clients):
         "SlackTeamId": "T0DEVTEAM1", "SlackChannelId": "C0123ABCD9", "ConfigurationName": "acme-pilot-C0123ABCD9",
         "IamRoleArn": ENV["SLACK_ROLE_ARN"], "SnsTopicArns": [TOPIC], "LoggingLevel": "ERROR",
         "Tags": [{"TagKey": "devops-agent-crew", "TagValue": "acme-pilot"}]})
-    assert slack.ensure_channel("C0123ABCD9", ENV) == TOPIC
+    assert slack.ensure_channel("C0123ABCD9", "T0DEVTEAM1", ENV) == TOPIC
 
 
 def test_existing_channel_configuration_is_reused(setup_clients):
@@ -154,27 +154,27 @@ def test_existing_channel_configuration_is_reused(setup_clients):
            "ChatConfigurationArn": "arn:aws:chatbot::123456789012:chat-configuration/slack-channel/acme-pilot-C0123ABCD9",
            "IamRoleArn": ENV["SLACK_ROLE_ARN"], "SnsTopicArns": [TOPIC], "ConfigurationName": "acme-pilot-C0123ABCD9"}
     setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": [cfg]}, {})
-    assert slack.ensure_channel("C0123ABCD9", ENV) == TOPIC  # no update: already subscribed
+    assert slack.ensure_channel("C0123ABCD9", "T0DEVTEAM1", ENV) == TOPIC  # no update: already subscribed
 
 
 def test_setup_failure_explains_what_to_check(setup_clients):
     setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": []}, {})
     setup_clients.add_client_error("create_slack_channel_configuration", "InvalidRequestException", "workspace not authorized")
     with pytest.raises(slack.SlackSetupError, match="connected the workspace to Amazon Q"):
-        slack.ensure_channel("C0123ABCD9", ENV)
+        slack.ensure_channel("C0123ABCD9", "T0DEVTEAM1", ENV)
 
 
 def test_setup_errors_leave_aws_codes_out_of_the_message(setup_clients):
     setup_clients.add_response("describe_slack_channel_configurations", {"SlackChannelConfigurations": []}, {})
     setup_clients.add_client_error("create_slack_channel_configuration", "InvalidRequestException", "workspace not authorized")
     with pytest.raises(slack.SlackSetupError) as exc:
-        slack.ensure_channel("C0123ABCD9", ENV)
+        slack.ensure_channel("C0123ABCD9", "T0DEVTEAM1", ENV)
     assert "InvalidRequestException" not in str(exc.value) and "not authorized" not in str(exc.value)
 
 
 def test_no_workspace_id_means_slack_is_not_connected():
-    with pytest.raises(slack.SlackSetupError, match="not connected to this crew room yet"):
-        slack.ensure_channel("C0123ABCD9", {**ENV, "SLACK_TEAM_ID": ""})
+    with pytest.raises(slack.SlackSetupError, match="need the workspace ID"):
+        slack.ensure_channel("C0123ABCD9", "", ENV)
 
 
 def test_missing_bootstrap_rights_are_explained(monkeypatch):
@@ -183,7 +183,7 @@ def test_missing_bootstrap_rights_are_explained(monkeypatch):
     with Stubber(sns) as s:
         s.add_client_error("create_topic", "AuthorizationError", "not allowed")
         with pytest.raises(slack.SlackSetupError, match="not allowed to set up Slack yet"):
-            slack.ensure_channel("C0123ABCD9", ENV)
+            slack.ensure_channel("C0123ABCD9", "T0DEVTEAM1", ENV)
 
 
 @pytest.mark.parametrize("data", ["[1, 2]", '{"recentDatapoints": "x", "threshold": 80}', '{"recentDatapoints": [null], "threshold": 80}', "not json"])

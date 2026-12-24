@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from devops_agent_lambdas import cases, notify
+from devops_agent_lambdas import cases, channels, notify
 
 REGION, ACCOUNT = "eu-north-1", "123456789012"
 OPERATOR, COLLEAGUE = "operator@example.com", "colleague@example.com"
@@ -283,8 +283,13 @@ def fill(deps: dict[str, Any]) -> None:
 
     now = int(time.time())
     long_ago = now - 20 * DAY
-    cases.save("REPO", SHOP, {"slackChannel": "C0SHOPOPS1", "channelsConfirmedAt": {"slack": long_ago}}, OPERATOR, f"who hears about {SHOP}", now=long_ago)
-    cases.save("SETTING", "notify", {"slackChannel": "C0OPSTEAM1", "channelsConfirmedAt": {"slack": long_ago}, "emailConfirmedAt": long_ago},
+    for channel, name in (("C0SHOPOPS1", "#shop-oncall"), ("C0OPSTEAM1", "#platform")):
+        cases.db().transact([{"put": {
+            "pk": "CHANNEL", "sk": channels.slack_id(channel), "kind": "slack", "name": name, "slackChannel": channel, "teamId": "T0DEVTEAM1",
+            "confirmedAt": long_ago, "setAt": long_ago * 1000, "testedAt": long_ago * 1000, "addedAt": long_ago, "addedBy": OPERATOR,
+            "lastOkAt": now - 3600, "problem": "", "problemAt": 0}}, cases.log_op(OPERATOR, f"connected {name} in Slack", "", "", now=long_ago)])
+    cases.save("REPO", SHOP, {"channels": [channels.slack_id("C0SHOPOPS1")], "mentions": {}}, OPERATOR, f"who hears about {SHOP}", now=long_ago)
+    cases.save("SETTING", "notify", {"channels": [channels.slack_id("C0OPSTEAM1")], "mentions": {}, "emailConfirmedAt": long_ago},
                OPERATOR, "who hears about projects without a channel", now=long_ago + 60)
     cases.save("REPO", PLATFORM, {"policy": "look"}, COLLEAGUE, f"what the agent may do in {PLATFORM}", now=now - 9 * DAY)
     Samples(deps, now).all()

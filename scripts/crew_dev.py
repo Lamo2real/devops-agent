@@ -27,6 +27,7 @@ import json
 import os
 import sys
 import datetime
+import functools
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,7 +35,9 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
 
+import botocore.session
 from botocore.exceptions import ClientError
+from botocore.validate import ParamValidator
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests"), str(ROOT / "scripts")]
@@ -140,6 +143,19 @@ class FakeStore:
             item[field] = ""
 
 
+@functools.cache
+def aws_shape(operation: str) -> Any:
+    """What AWS accepts for this operation, from the installed boto3 model."""
+    return botocore.session.get_session().get_service_model("devops-agent").operation_model(operation).input_shape
+
+
+def check_shape(operation: str, request: dict[str, Any]) -> None:
+    """A request with a wrong or missing field fails here as it would in AWS."""
+    report = ParamValidator().validate(request, aws_shape(operation))
+    if report.has_errors():
+        raise AssertionError(f"{operation}: {report.generate_report()}")
+
+
 class FakeDevOpsAgent:
     """Records calls and answers like the AWS DevOps Agent API."""
 
@@ -154,6 +170,7 @@ class FakeDevOpsAgent:
         self.assets: dict[str, dict[str, Any]] = {}
         self.slack_registered = True
         self.slack_status = "valid"              # what AWS says about an agent's Slack link
+        self.one_slack_link = False              # a new Slack link takes the place of the one before it
         self.slack_channels: list[str] = []      # channels set up for owner messages
         self.slack_messages: list[tuple[str, dict[str, Any]]] = []  # (channel, message) sent
         self.ended_chats: set[str] = set()       # conversations AWS has expired
@@ -185,6 +202,7 @@ class FakeDevOpsAgent:
 
     def associate_service(self, **kw: Any) -> dict[str, Any]:
         self._call("associate_service", kw)
+        check_shape("AssociateService", kw)
         assoc = {"associationId": f"assoc-{next(self.ids)}", "serviceId": kw["serviceId"],
                  "configuration": kw["configuration"], "agentSpaceId": kw["agentSpaceId"],
                  "status": self.slack_status if kw["serviceId"] == "svc-slack" else "valid"}
@@ -192,6 +210,8 @@ class FakeDevOpsAgent:
                 a["serviceId"] == "event_channel" and a["agentSpaceId"] == kw["agentSpaceId"] for a in self.associations):
             raise ClientError({"Error": {"Code": "ConflictException", "Message": "event_channel already registered"}},
                               "AssociateService")
+        if self.one_slack_link and kw["serviceId"] == "svc-slack":
+            self.associations = [a for a in self.associations if (a["serviceId"], a["agentSpaceId"]) != ("svc-slack", kw["agentSpaceId"])]
         self.associations.append(assoc)
         if kw["serviceId"] != "event_channel":
             return {"association": assoc}
@@ -213,6 +233,10 @@ class FakeDevOpsAgent:
 
     def update_association(self, **kw: Any) -> dict[str, Any]:
         self._call("update_association", kw)
+        check_shape("UpdateAssociation", kw)
+        for assoc in self.associations:
+            if assoc["associationId"] == kw["associationId"]:
+                assoc["configuration"] = kw["configuration"]
         return {"association": {"associationId": kw["associationId"], "status": self.slack_status}}
 
     def get_association(self, **kw: Any) -> dict[str, Any]:
@@ -484,7 +508,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
         "check_signature": lambda *args: True,  # the dev token is unsigned
         "invoke": lambda payload: app.handler(payload),
         "github_call": fake_github,
-        "slack_setup": devops.slack_channels.append,
+        "slack_setup": lambda channel, team: devops.slack_channels.append(channel),
         "slack_publish": lambda channel, body: devops.slack_messages.append((channel, body)),
         "skills": available_skills,
         "alarms": sample_alarms,

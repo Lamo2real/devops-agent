@@ -631,7 +631,8 @@ def test_a_channel_from_before_this_release_can_be_confirmed(d):
 
 
 def failing(target, at):
-    cases.db().transact([{"update": ("SETTING", "channel-failures"), "set": {target: {"at": at, "error": "the channel does not exist any more."}}}])
+    job = {"target": target, "caseId": ""}
+    cases.db().transact(cases._went(job, {}, at, "the channel does not exist any more."))
 
 
 def test_a_default_channel_that_fails_is_not_shown_as_working(d, monkeypatch):
@@ -694,15 +695,16 @@ def test_a_message_that_did_not_arrive_shows_the_causes(d):
 def test_the_default_channel_works_like_a_projects_own(d):
     status, body, _ = call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7"})
     assert status == 200 and body == {"slackMention": "U0456EFGH7", "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True, "emailProblem": "",
-                                      "channels": [{"kind": "slack", "label": "C0123ABCD9", "confirmedAt": 0, "problem": ""}]}
-    assert notify.default_targets() == [notify.SLACK_DEFAULT]
+                                      "mentions": {"slack-C0123ABCD9": "U0456EFGH7"},
+                                      "channels": [{"id": "slack-C0123ABCD9", "kind": "slack", "name": "C0123ABCD9", "label": "C0123ABCD9", "confirmedAt": 0, "problem": ""}]}
+    assert notify.default_targets() == [f"{notify.SLACK_DEFAULT}:slack-C0123ABCD9"]
     assert call("POST", f"{NOTIFY}/test", {"kind": "slack"})[0] == 200
     assert "no channel of its own" in d["devops"].slack_messages[0][1]["content"]["description"]
     assert arrived(NOTIFY, "slack")[1]["channels"][0]["confirmedAt"]
 
 
 def test_a_slack_problem_with_the_default_channel_is_explained(d):
-    def refuse(channel):
+    def refuse(channel, team):
         raise slack.SlackSetupError("Slack is not connected to this crew room yet.")
     d["slack_setup"] = refuse
     status, body, _ = call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9"})

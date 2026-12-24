@@ -133,6 +133,9 @@ def say(job: dict[str, Any]) -> bool:
             wanted = _servicenow().write(case, job["note"])  # False: closed or switched off, and the timeline says so
         else:
             notify.send(case or {}, job["note"], target)
+    except notify.ChannelGone as exc:
+        cases.gave_up(job, str(exc), gone=True)
+        return True
     except notify.NotDelivered as exc:
         error, wait = str(exc), min(exc.retry_after, MAX_WAIT)
     except Exception as exc:  # noqa: BLE001 - its text could hold an address, so it stays out of the log and the crew room

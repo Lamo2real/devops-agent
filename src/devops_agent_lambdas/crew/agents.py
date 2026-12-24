@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from .. import channels
 from ..chat import Answer, ChatFailed
 from . import vault
 from .skills import knowledge_dir
@@ -204,7 +205,7 @@ class Crew:
                 applied["repos"].pop(name)
                 save()
 
-            # The agent posts its own findings in its repository's owner channel.
+            # The agent posts its own findings in its project's Slack channels.
             # Optional, like the operator app: a Slack problem never fails the deploy.
             try:
                 self._link_slack(space, agent, applied, repos, wanted_repos, existing, save)
@@ -231,11 +232,9 @@ class Crew:
         save(status="ready", error="")
         return {**agent, "applied": applied, "status": "ready", "error": ""}
 
-    def relink_slack(self, agent: dict[str, Any], repos: dict[str, dict[str, Any]]) -> tuple[str, str]:
-        """Move only the agent's own Slack link to its repository's owner channel,
-        leaving the rest of its deploy and its status alone. Returns the channel it is
-        now linked to ("" for none) and what AWS says about the link ("valid", "invalid",
-        "pending-confirmation" or ""); raises ClientError or BotoCoreError."""
+    def relink_slack(self, agent: dict[str, Any], repos: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        """Make only the agent's own Slack links follow its project's channels, leaving the rest of its
+        deploy and its status alone. Returns what is applied now; raises ClientError or BotoCoreError."""
         applied: dict[str, Any] = dict(agent.get("applied") or {})
         space = applied["agentSpaceId"]
 
@@ -244,29 +243,34 @@ class Crew:
 
         wanted_repos = [r for r in agent.get("repos", []) if r in repos]
         self._link_slack(space, agent, applied, repos, wanted_repos, self._finder(space, {}), save)
-        link = applied.get("slack") or {}
-        return link.get("channel", ""), link.get("status", "")
+        return applied
 
     def refresh_slack(self, agent: dict[str, Any]) -> dict[str, Any]:
-        """The agent, with the status AWS gives its Slack link now stored on it."""
+        """The agent, with the status AWS gives its Slack links now stored on it."""
         applied = dict(agent.get("applied") or {})
-        link = applied.get("slack")
-        if not link:
+        links = channels.slack_links(applied)
+        changed = False
+        for link in links.values():
+            if link.get("status") == "valid":
+                continue
+            found = self.client.get_association(agentSpaceId=applied["agentSpaceId"], associationId=link["associationId"])
+            status = found["association"].get("status", "")
+            changed = changed or status != link.get("status", "")
+            link["status"] = status
+        if not changed:
             return agent
-        found = self.client.get_association(agentSpaceId=applied["agentSpaceId"], associationId=link["associationId"])
-        status = found["association"].get("status", "")
-        if status != link.get("status", ""):
-            applied["slack"] = {**link, "status": status}
-            self.store.set_fields("AGENT", agent["id"], {"applied": applied})
+        applied.pop("slack", None)
+        applied["slackLinks"] = links
+        self.store.set_fields("AGENT", agent["id"], {"applied": applied})
         return {**agent, "applied": applied}
 
     def _finder(self, space: str, found: dict[str, list[dict[str, Any]]]) -> Callable[..., str | None]:
         """Looks up an association of the space, listing them once (into found["all"])."""
-        def existing(service: str, match: Callable[[dict[str, Any]], bool]) -> str | None:
+        def existing(service: str, match: Callable[[dict[str, Any]], bool], but: set[str] = frozenset()) -> str | None:
             if "all" not in found:
                 found["all"] = self._list_associations(space)
             for assoc in found["all"]:
-                if assoc.get("serviceId") == service and match(assoc.get("configuration") or {}):
+                if assoc.get("serviceId") == service and assoc["associationId"] not in but and match(assoc.get("configuration") or {}):
                     return assoc["associationId"]
             return None
         return existing
@@ -285,43 +289,96 @@ class Crew:
 
     def _link_slack(self, space: str, agent: dict[str, Any], applied: dict[str, Any], repos: dict[str, Any],
                     wanted_repos: list[str], existing: Callable[..., str | None], save: Callable[..., None]) -> None:
-        channel = next((str(repos[r].get("slackChannel") or "") for r in wanted_repos), "")
-        slack = self._slack_service() if channel else None
-        off = bool(channel and not slack)  # an optional step the admin has not done: nothing to try again here
+        """One link for each Slack channel its project uses, kept in applied["slackLinks"]."""
+        wanted = list(dict.fromkeys(c for r in wanted_repos for c in channels.slack_channels(repos[r])))
+        slack = self._slack_service() if wanted else None
+        off = bool(wanted and not slack)  # an optional step the admin has not done: nothing to try again here
+        links = channels.slack_links(applied)
+
+        def store(**flags: bool) -> None:
+            applied.pop("slack", None)  # the one link of older records
+            applied["slackLinks"] = links
+            for flag, on in flags.items():
+                applied.update({flag: True}) if on else applied.pop(flag, None)
+            save()
+
         if off != bool(applied.get("slackOff")):
-            applied.update(slackOff=True) if off else applied.pop("slackOff")
-            save()
-        have = applied.get("slack") or {}
-        broken = bool(slack and have.get("status") == "invalid")
-        if broken:  # AWS says it does not work: make a new one
-            self._disassociate(space, have["associationId"])
-            applied.pop("slack")
-            save()
-            have = {}
-        if slack and have.get("channel") != channel:
-            config = {"slack": {
-                "workspaceId": slack["teamId"], "workspaceName": slack["teamName"],
-                "transmissionTarget": {"opsOncallTarget": {"channelId": channel}},
-            }}
-            # One Slack link per agent: change the one it has (or one an apply cut off
-            # before saving it left behind), else make it.
-            association = have.get("associationId") or (not broken and existing(slack["serviceId"], lambda c: "slack" in c))
-            if association:
+            store(slackOff=off)
+        if off:
+            return  # what is linked now may work again once Slack is registered
+        if len(wanted) < 2 and applied.get("slackOne"):
+            store(slackOne=False)  # with a second channel again, AWS is asked again
+        removed: set[str] = set()
+        for channel in [c for c in wanted if (links.get(c) or {}).get("status") == "invalid"]:
+            self._disassociate(space, links[channel]["associationId"])  # AWS says it does not work: make a new one
+            removed.add(links.pop(channel)["associationId"])
+            store()
+        for channel in wanted:
+            if channel in links:
+                continue
+            if applied.get("slackOne") and any(c in links for c in wanted):
+                break  # AWS keeps one link per agent, and it has a channel
+            config = self._slack_config(slack, channel)
+            # A link to a channel that is not used any more moves. So does one that an apply cut off before saving
+            # it left behind: AWS knows it, we do not.
+            unused = next((c for c in links if c not in wanted), "")
+            ours = {link["associationId"] for link in links.values()}
+            left = None if unused else self._slack_left(existing, slack["serviceId"], channel, ours | removed)
+            association = links[unused]["associationId"] if unused else left
+            kept = next((c for c in wanted if c in links), "")
+            link = self._moved(space, association, config) if association else None
+            if not link:
                 try:
-                    link = self.client.update_association(
-                        agentSpaceId=space, associationId=association, configuration=config)["association"]
+                    link = self._new_association(space, slack["serviceId"], config)
                 except ClientError as exc:
-                    if exc.response["Error"]["Code"] != "ResourceNotFoundException":
+                    if not kept or exc.response["Error"]["Code"] != "ConflictException":
                         raise
-                    link = self._new_association(space, slack["serviceId"], config)  # removed outside the app
-            else:
-                link = self._new_association(space, slack["serviceId"], config)
-            applied["slack"] = {"associationId": link["associationId"], "channel": channel, "status": link.get("status", "")}
-            save()
-        elif not channel and have.get("associationId"):
-            self._disassociate(space, have["associationId"])
-            applied.pop("slack")
-            save()
+                    store(slackOne=True)
+                    break
+                if kept and self._replaced(space, links[kept]["associationId"], link["associationId"]):
+                    back = self._moved(space, link["associationId"], self._slack_config(slack, kept)) or link
+                    links[kept] = {"associationId": link["associationId"], "status": back.get("status", "")}
+                    store(slackOne=True)
+                    break
+            links.pop(unused, None)
+            links[channel] = {"associationId": link["associationId"], "status": link.get("status", "")}
+            store()
+        for channel in [c for c in links if c not in wanted]:
+            self._disassociate(space, links[channel]["associationId"])
+            links.pop(channel)
+            store()
+
+    @staticmethod
+    def _slack_config(slack: dict[str, str], channel: str) -> dict[str, Any]:
+        return {"slack": {
+            "workspaceId": slack["teamId"], "workspaceName": slack["teamName"],
+            "transmissionTarget": {"opsOncallTarget": {"channelId": channel}},
+        }}
+
+    @staticmethod
+    def _slack_left(existing: Callable[..., str | None], service: str, channel: str, ours: set[str]) -> str | None:
+        """An association AWS has and we do not know: the one to this channel, else any other to Slack."""
+        def target(c: dict[str, Any]) -> str:
+            return (((c.get("slack") or {}).get("transmissionTarget") or {}).get("opsOncallTarget") or {}).get("channelId", "")
+        for match in (lambda c: target(c) == channel, lambda c: "slack" in c):
+            found = existing(service, match, ours)
+            if found:
+                return found
+        return None
+
+    def _moved(self, space: str, association: str, config: dict[str, Any]) -> dict[str, Any] | None:
+        """The link after it was pointed at another channel; None when it was removed outside the app."""
+        try:
+            return self.client.update_association(agentSpaceId=space, associationId=association, configuration=config)["association"]
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ResourceNotFoundException":
+                raise
+            return None
+
+    def _replaced(self, space: str, before: str, now: str) -> bool:
+        """Did the new link take the place of the one before? AWS says a new association "overwrites the existing
+        association of the same service", and not whether that holds for a second Slack channel."""
+        return before == now or before not in {a["associationId"] for a in self._list_associations(space)}
 
     def _add_webhook(self, space: str, agent: dict[str, Any], applied: dict[str, Any],
                      existing: Callable[..., str | None], save: Callable[..., None]) -> None:

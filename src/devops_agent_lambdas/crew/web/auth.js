@@ -125,9 +125,9 @@ export async function refreshTokens() {
 // `signedOut`: the tokens could not be refreshed. `slow`: still running, not a failure.
 // `status`: the server refused, and the message is its own words.
 export class ApiError extends Error {
-  constructor(message, { slow = false, signedOut = false, status = 0 } = {}) {
+  constructor(message, { slow = false, signedOut = false, status = 0, code = "" } = {}) {
     super(message);
-    Object.assign(this, { slow, signedOut, status });
+    Object.assign(this, { slow, signedOut, status, code });
   }
 }
 
@@ -150,7 +150,7 @@ export async function callApi(method, path, body, more = {}) {
     // The CloudFront address stops waiting after a minute; the work goes on in AWS.
     if (res.status === 504) throw new ApiError("This is taking longer than usual. It keeps going, and the room updates when it's done.", { slow: true });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, { status: res.status });
+    if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, { status: res.status, code: data.code || "" });
     return data;
   }
 }

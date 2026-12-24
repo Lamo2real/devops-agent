@@ -396,7 +396,7 @@ address. Its design is described in [docs/design](docs/design/README.md).
 
 | Page | What people do there |
 | --- | --- |
-| **Agents** | Add projects and agents, put an agent on a project, choose its playbooks, start it, chat with it. Choose each project's channel and what the agent may do there |
+| **Agents** | Add projects and agents, put an agent on a project, choose its playbooks, start it, chat with it. Choose each project's channels and what the agent may do there |
 | **Cases** | See every alarm and ticket: *Working on it*, *Waiting for you*, *Fixed* or *Closed*. Take one, close it, or have it investigated again |
 | **Alarms** | **Check my alarms**, and say whose an alarm is |
 | **Setup** | See what is still missing, test the channels, connect ServiceNow, pause the agent |

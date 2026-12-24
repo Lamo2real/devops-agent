@@ -35,7 +35,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import alarms, cases
+from . import alarms, cases, channels
 
 LOG = logging.getLogger(__name__)
 
@@ -414,6 +414,6 @@ def agent_for(repo: str) -> dict[str, Any] | None:
         "agentSpaceId": applied["agentSpaceId"],
         "associationId": applied["monitorAssociationId"],
         "repoLinked": repo in (applied.get("repos") or {}),
-        "slackChannel": str((applied.get("slack") or {}).get("channel") or ""),
+        "slackChannel": next(iter(sorted(channels.slack_links(applied))), ""),
         "appUrl": str(applied.get("operatorAppUrl") or ""),
     }

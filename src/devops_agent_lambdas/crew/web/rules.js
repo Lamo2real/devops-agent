@@ -497,8 +497,55 @@ export const channelOf = (row, kind) => channelsOf(row).find((c) => c.kind === k
 export function channelLine(repo) {
   const have = channelsOf(repo);
   if (!have.length) return { missing: true, text: "No channel chosen" };
-  const untested = have.filter((c) => !c.confirmedAt);
-  return { missing: false, text: `${have.map((c) => (c.kind === "teams" ? "Teams" : KINDS[c.kind])).join(" and ")}${untested.length ? ", not confirmed" : ""}` };
+  const untested = have.some((c) => !c.confirmedAt);
+  const names = [...new Set(have.map(shortName))];
+  const text = names.length > 3 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(" and ");
+  return { missing: false, text: `${text}${untested ? ", not confirmed" : ""}` };
+}
+
+const SLACK_ID = /^[CG][A-Z0-9]{8,12}$/;
+const shortName = (c) => (c.name && c.name !== "Teams channel" && !SLACK_ID.test(c.name) ? (c.kind === "teams" ? `Teams: ${c.name}` : c.name) : c.kind === "teams" ? "Teams" : KINDS[c.kind]);
+
+// What a channel is called on its own. One without a name shows the id Slack gives it.
+export const channelName = (c) => (c.kind === "slack" ? c.name : c.name === "Teams channel" ? c.name : `Teams: ${c.name}`);
+
+export const MAX_CHANNELS = 10; // of one project
+
+// What a tile says under the name, and whether it needs a look. Only a valid link means the agent posts there.
+export function tileState(c, on = false) {
+  if (c.problem) return { bad: true, note: c.problem };
+  if (!c.confirmedAt) return { bad: true, note: "Nobody has confirmed that messages arrive here." };
+  const agent = on && c.kind === "slack" ? {
+    valid: " The agent posts its findings here.",
+    "pending-confirmation": " Press Authorize on the message from AWS in this channel, and the agent posts there too.",
+    "one-only": " The agent itself posts in the first channel only.",
+    invalid: " The agent's own link to Slack does not work. Send a test in Setup to make it again." }[c.agentPosts] || "" : "";
+  return { bad: false, note: `Messages arrive here.${agent}` };
+}
+
+// The choice after one tile was pressed. The person to tag goes with the channel.
+export function withChannel(chosen, mentions, id, on) {
+  const channels = on ? [...new Set([...chosen, id])] : chosen.filter((c) => c !== id);
+  return { channels, mentions: Object.fromEntries(Object.entries(mentions).filter(([c]) => channels.includes(c))) };
+}
+
+export function defaultsLine(all, defaults) {
+  const names = all.filter((c) => defaults.includes(c.id)).map(channelName);
+  return names.length ? `Messages go to the channels for every project: ${names.join(", ")}.` : "Messages go to the alert e-mail.";
+}
+
+// The people to tag of one place: a project, or "" for every project. The server takes them all at once.
+export const mentionsOf = (all, place) => Object.fromEntries(all.filter((c) => c.mentions?.[place]).map((c) => [c.id, c.mentions[place]]));
+
+// A pasted Slack link or channel ID: { channel, team } or { problem }. slack.py parse_address() reads the same.
+export function slackAddress(text) {
+  const t = String(text || "").trim();
+  const client = /^https:\/\/app\.slack\.com\/client\/([TE][A-Z0-9]{8,12})\/([CGD][A-Z0-9]{8,12})(?:[/?#]\S*)?$/.exec(t);
+  const archive = /^https:\/\/[a-z0-9-]+(?:\.enterprise)?\.slack\.com\/archives\/([CGD][A-Z0-9]{8,12})(?:[/?#]\S*)?$/.exec(t);
+  const channel = client?.[2] || archive?.[1] || (/^[CGD][A-Z0-9]{8,12}$/i.test(t) ? t.toUpperCase() : "");
+  if (channel.startsWith("D")) return { problem: "This is a direct message. Open a channel." };
+  if (!channel) return { problem: "This is not a Slack channel. Copy the channel's link in Slack and paste it here." };
+  return { channel, team: client?.[1].startsWith("T") ? client[1] : "" };
 }
 
 // Only what was changed is sent; an emptied Slack channel takes its person along.

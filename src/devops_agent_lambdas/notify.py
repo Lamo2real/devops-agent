@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import table
+from . import channels, table
 
 LOG = logging.getLogger(__name__)
 
@@ -47,6 +47,9 @@ NOT_STARTED = "not_started"  # a look of its own, see look(); not a kind
 
 SLACK, TEAMS, EMAIL, SERVICENOW = "slack", "teams", "email", "servicenow"
 SLACK_DEFAULT, TEAMS_DEFAULT = "slack-default", "teams-default"
+# A place a message goes: one of the names above, with ':<channel id>' behind it for Slack and Teams. Without an
+# id it is the first channel of that kind: messages from before there could be several, and rows from then.
+# Only kind_of, channel_of and is_default take a target apart.
 NOBODY = "nobody"  # not a channel: nothing is set up, so the desk marks the case and fails its run
 
 REMOVED = "[removed]"
@@ -105,6 +108,14 @@ class NotDelivered(Exception):
     def __init__(self, message: str, retry_after: int = 0):
         super().__init__(message)
         self.retry_after = retry_after
+
+
+class ChannelGone(NotDelivered):
+    """Somebody removed this channel. No use in trying again, and nothing is broken."""
+
+    def __init__(self, name: str = ""):
+        super().__init__(f"Not sent to {name}: the channel was removed." if name else "There is no channel here any more.")
+        self.name = name
 
 
 def redact(text: Any) -> str:
@@ -181,13 +192,37 @@ def links_of(case: dict[str, Any], note: dict[str, Any] | None = None) -> list[t
     return found[:first] + _crew_link(case) + found[first:]
 
 
-def _channels(row: dict[str, Any], slack: str, teams: str) -> list[str]:
-    return ([slack] if row.get("slackChannel") else []) + ([teams] if row.get("teamsLabel") else [])
+def kind_of(target: str) -> str:
+    """SLACK, TEAMS, EMAIL, SERVICENOW or NOBODY."""
+    return target.split(":")[0].removesuffix("-default")
 
 
-def default_targets() -> list[str]:
-    """The default channels; without any, e-mail; without that, []. For a channel that keeps failing."""
-    found = _channels(table.db().get("SETTING", "notify") or {}, SLACK_DEFAULT, TEAMS_DEFAULT)
+def channel_of(target: str) -> str:
+    """The id of the channel, '' for a target without one."""
+    return target.partition(":")[2]
+
+
+def is_default(target: str) -> bool:
+    """A channel for everything without one of its own, not a project's."""
+    return target.split(":")[0].endswith("-default")
+
+
+def _to(row: dict[str, Any], name: str, there: list[dict[str, Any]]) -> list[str]:
+    ends = "" if name else "-default"
+    return [f"{c['kind']}{ends}" + ("" if channels.is_old(row) else f":{c['id']}") for c in there]
+
+
+def _own(repo: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    row = (table.db().get("REPO", repo) or {}) if repo else {}
+    return row, channels.of(row, repo) if row else []
+
+
+def default_targets(except_of: str = "") -> list[str]:
+    """The default channels; without any, e-mail; without that, []. For a channel that keeps failing.
+    except_of: a project; its own channels have the message already."""
+    row = table.db().get("SETTING", "notify") or {}
+    own = {c["id"] for c in _own(except_of)[1]}
+    found = _to(row, "", [c for c in channels.of(row) if c["id"] not in own])
     return found or ([EMAIL] if os.environ.get("ALERT_EMAILS_SET") == "true" else [])
 
 
@@ -195,9 +230,9 @@ def targets(case: dict[str, Any], note: dict[str, Any]) -> list[str]:
     """Every place this note goes, each its own job: all channels of the project, or else the default
     channels; e-mail as well when a person has to act, or when there is no channel at all; and the
     ticket. No person among them = nobody hears it, whatever the ticket gets."""
-    settings = table.db().get("SETTING", "notify") or {}
-    repo = (table.db().get("REPO", case["repo"]) or {}) if case.get("repo") else {}
-    found = _channels(repo, SLACK, TEAMS) or _channels(settings, SLACK_DEFAULT, TEAMS_DEFAULT)
+    settings, repo = table.db().get("SETTING", "notify") or {}, str(case.get("repo") or "")
+    row, own = _own(repo)
+    found = _to(row, repo, own) or _to(settings, "", channels.of(settings))
     always = settings.get("alwaysEmail") is not False
     if os.environ.get("ALERT_EMAILS_SET") == "true" and (not found or (always and asks(note))):
         found.append(EMAIL)
@@ -324,24 +359,24 @@ def send(case: dict[str, Any], note: dict[str, Any], target: str) -> None:
 
     case    the case as it is now, or {} for a message about no case (the daily limit): then there
             is no project, no thread and no link but the one to the crew room.
-    target  slack, teams                    the project's channel: REPO/<case.repo> slackChannel and
-                                            slackMention, or the Teams link in the secret
-                                            teams.secret_name(prefix, repo)
-            slack-default, teams-default    the same from SETTING/notify; the secret's key is 'default'
+    target  slack:<id>, teams:<id>          a channel of the project: CHANNEL/<id>, the person to tag from
+                                            REPO/<case.repo>, a Teams link from channels.secret_name()
+            slack-default:<id>, ...         the same, with the person from SETTING/notify
+            slack, teams, slack-default, teams-default    the first channel of that kind there
             email                           plain text to ALERTS_TOPIC_ARN, subject at most 99 characters
             (servicenow goes to servicenow.write(case, note), nobody goes nowhere)
 
     Returns None when the other side accepted it. Raises NotDelivered for everything else, with a
-    sentence that holds no address: a channel that was removed since, a refusal, a time-out.
+    sentence that holds no address: a refusal, a time-out; and ChannelGone for one that was removed since.
     It never retries by itself, never picks another target and never writes to the table.
     Show heading(note), the headline, PARTS that are not empty, links_of(case, note) and LAST_LINE.
     Mention a person only when asks(note).
     """
-    ways = {SLACK: _to_slack, SLACK_DEFAULT: _to_slack, TEAMS: _to_teams, TEAMS_DEFAULT: _to_teams, EMAIL: _to_email}
-    if target not in ways:
+    ways = {SLACK: _to_slack, TEAMS: _to_teams, EMAIL: _to_email}
+    if kind_of(target) not in ways:
         raise ValueError(f"send() does not send to {target!r}")
     try:
-        ways[target](case or {}, note, target)
+        ways[kind_of(target)](case or {}, note, target)
     except NotDelivered:
         raise
     except (ClientError, BotoCoreError) as exc:
@@ -350,7 +385,7 @@ def send(case: dict[str, Any], note: dict[str, Any], target: str) -> None:
         if target == EMAIL and code == "NotFound":
             raise NotDelivered("The AWS topic for alert e-mails does not exist.") from None
         if code in ("NotFound", "NotFoundException", "ResourceNotFoundException", "InvalidRequestException"):
-            raise NotDelivered("This channel is not set up in AWS any more. Save it again in the crew room.") from None
+            raise NotDelivered("This channel is not set up in AWS any more. Remove it in the crew room and connect it again.") from None
         if code in ("AuthorizationError", "AccessDenied", "AccessDeniedException"):
             raise NotDelivered("AWS does not allow the agent to send to this channel.") from None
         raise NotDelivered("AWS did not accept the message.") from None
@@ -359,34 +394,37 @@ def send(case: dict[str, Any], note: dict[str, Any], target: str) -> None:
         raise NotDelivered("The message could not be sent because of a fault in our own code or settings.") from None
 
 
-def _place_of(case: dict[str, Any], note: dict[str, Any], default: bool) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The row that names the channel, and the note. A project with a channel of its own only gets
-    here with the default one when its own failed: then the note says so."""
-    repo = str(case.get("repo") or "")
-    row = (table.db().get("REPO", repo) or {}) if repo else {}
-    if not default:
-        return row, note
-    if row.get("slackChannel") or row.get("teamsLabel"):
-        note = {**note, "sentHere": f"You read this here because we could not reach a channel of {repo}."}
-    return table.db().get("SETTING", "notify") or {}, note
+def _place_of(case: dict[str, Any], note: dict[str, Any], target: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The channel, with the person to tag there, and the note. A project with a channel of its own only
+    gets here with the default one when its own failed: then the note says so."""
+    repo, wanted, kind = str(case.get("repo") or ""), channel_of(target), kind_of(target)
+    row, there = _own(repo)
+    if is_default(target):
+        if there:
+            note = {**note, "sentHere": f"You read this here because we could not reach a channel of {repo}."}
+        there = channels.of(table.db().get("SETTING", "notify") or {})
+    found = next((c for c in there if (c["id"] == wanted if wanted else c["kind"] == kind)), None)
+    if not found and wanted:  # not chosen here any more, but still connected: it gets what it was promised
+        found = table.db().get("CHANNEL", wanted)
+        found = {**found, "id": wanted, "mention": ""} if found else None
+    if not found:
+        raise ChannelGone(channels.name_of(wanted) if wanted else "")
+    return found, note
 
 
 def _to_slack(case: dict[str, Any], note: dict[str, Any], target: str) -> None:
     from . import slack  # slack.py uses this module
-    row, note = _place_of(case, note, target == SLACK_DEFAULT)
-    channel, mention = str(row.get("slackChannel") or ""), str(row.get("slackMention") or "")
-    if not slack.CHANNEL_ID.match(channel):
+    channel, note = _place_of(case, note, target)
+    if not slack.CHANNEL_ID.match(channel["slackChannel"]):
         raise NotDelivered("There is no Slack channel here any more.")
-    slack.publish(channel, slack.render(note, case, mention if slack.USER_ID.match(mention) else ""))
+    mention = channel["mention"]
+    slack.publish(channel["slackChannel"], slack.render(note, case, mention if slack.USER_ID.match(mention) else ""))
 
 
 def _to_teams(case: dict[str, Any], note: dict[str, Any], target: str) -> None:
     from . import slack, teams
-    default = target == TEAMS_DEFAULT
-    row, note = _place_of(case, note, default)
-    if not row.get("teamsLabel"):
-        raise NotDelivered("There is no Teams channel here any more.")
-    name = teams.secret_name(os.environ["NAME_PREFIX"], "default" if default else case["repo"])
+    channel, note = _place_of(case, note, target)
+    name = channels.secret_name(os.environ["NAME_PREFIX"], channel["id"])
     url = slack.client("secretsmanager").get_secret_value(SecretId=name).get("SecretString") or ""
     teams.post(url.strip(), teams.card(note, case))
 
