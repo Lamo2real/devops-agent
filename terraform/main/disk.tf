@@ -49,6 +49,8 @@ resource "aws_ssm_document" "disk_report" {
           "PK=$(lsblk -no PKNAME \"$SRC\" | head -1)",
           "DISK=$${PK:-$(basename \"$SRC\")}",
           "echo \"source=$SRC\"",
+          # Another path than M: nothing is mounted at M, and all of this is about the disk below it.
+          "echo \"target=$(findmnt -n -o TARGET --target \"$M\")\"",
           "echo \"fstype=$(findmnt -n -o FSTYPE --target \"$M\")\"",
           "echo \"layout=$TYPE\"",
           "echo \"disk=$DISK\"",

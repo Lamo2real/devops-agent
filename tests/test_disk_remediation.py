@@ -3,6 +3,7 @@ real EC2, SSM and SNS API models, so a wrong parameter fails here."""
 
 from datetime import datetime, timedelta, timezone
 
+import json
 import boto3
 import pytest
 from botocore.stub import ANY, Stubber
@@ -948,3 +949,71 @@ def test_finishing_a_disk_past_what_its_partition_table_can_use_says_so(aws, sen
     expect_command(aws, "acme-pilot-disk-grow", "size_kb=2107000000\nused_kb=1\nused_pct=67%\n", C2)
     assert run()["action"] == "file-system-grown"
     assert "uses 2 TB of it" in case.told[0]["did"] and "uses all of it" not in case.told[0]["did"]
+
+
+# --- alarms about a disk that is not full --------------------------------------------------------
+
+def silent(threshold=90.0):
+    e = event()
+    e["detail"]["state"]["reasonData"] = json.dumps({"recentDatapoints": [], "threshold": threshold})
+    return dr.parse_alarm(e, ["symptom-"])
+
+
+def test_a_disk_below_the_limit_is_not_made_bigger(aws, sent):
+    expect_up_to_decision(aws, report=REPORT.replace("92%", "31%"))
+    result = dr.remediate(silent(), CFG, NOW)
+    assert result["action"] == "notified"
+    subject, text = sent[0][1], sent[0][2]
+    assert "is not full on" in subject and "31% used" in text and "below the alarm's limit of 90%" in text and "Nothing was changed" in text
+    assert "almost full" not in subject + text and "running out" not in text
+
+
+def test_an_unsupported_disk_that_is_not_full_is_not_called_full(aws, sent):
+    expect_instance(aws)
+    expect_command(aws, "acme-pilot-disk-report", REPORT.replace("92%", "31%").replace("layout=disk", "layout=lvm"), C1)
+    dr.remediate(silent(), CFG, NOW)
+    assert "is not full on" in sent[0][1] and "almost full" not in sent[0][1] + sent[0][2]
+
+
+def test_a_server_that_does_not_answer_is_not_said_to_have_a_full_disk(aws, sent):
+    expect_instance(aws)
+    aws["ssm"].add_client_error("send_command", "InvalidInstanceId")
+    dr.remediate(silent(), CFG, NOW)
+    assert "No data about a disk" in sent[0][1] and "full" not in sent[0][1] and "running out" not in sent[0][2]
+
+
+def test_with_nothing_mounted_at_the_path_the_disk_below_it_is_left_alone(aws, sent):
+    expect_instance(aws)
+    expect_command(aws, "acme-pilot-disk-report", REPORT + "target=/\n", C1)
+    assert dr.remediate(silent(), CFG, NOW)["action"] == "notified"
+    text = sent[0][1] + sent[0][2]
+    assert "No disk is mounted at /data" in text and "Largest folders" not in text and "almost full" not in text
+
+
+def test_a_disk_that_was_measured_too_full_and_is_well_below_now_is_told_as_that(aws, sent):
+    expect_up_to_decision(aws, report=REPORT.replace("92%", "62%"))
+    e = event()
+    e["detail"]["state"]["reasonData"] = json.dumps({"recentDatapoints": [99.6, 97.2, 94.0], "threshold": 90.0})
+    dr.remediate(dr.parse_alarm(e, ["symptom-"]), CFG, NOW)
+    assert "almost full for a while" in sent[0][1] and "what filled the disk" in sent[0][2] and "CloudWatch agent" not in sent[0][2]
+
+
+@pytest.mark.parametrize("points,silent", [([], True), ([31.0], True), ([31.0, 94.0], False), (None, False)])
+def test_an_alarm_without_a_value_above_its_limit_is_silent(points, silent):
+    data = {"threshold": 90.0, **({} if points is None else {"recentDatapoints": points})}
+    assert dr.no_data({"reasonData": json.dumps(data)}) is silent
+
+
+@pytest.mark.parametrize("used,target,threshold,quiet,stops", [
+    ("89%", "/data", 90.0, True, False), ("88%", "/data", 90.0, True, True), ("31%", "/data", None, True, False),
+    ("", "/data", 90.0, True, False), ("81%", "/data", 90.0, False, False), ("79%", "/data", 90.0, False, True)])
+def test_rounding_or_an_unknown_limit_does_not_stop_the_disk_fix(used, target, threshold, quiet, stops):
+    alarm = {"path": "/data", "threshold": threshold, "silent": quiet}
+    dr.check_mounted(alarm, {"target": target})
+    dr.check_mounted(alarm, {})  # the report of an older version
+    dr.check_mounted({"path": "/"}, {"target": "/"})
+    if stops:
+        with pytest.raises(dr.Stop):
+            dr.check_full(alarm, {"used_pct": used})
+    else:
+        dr.check_full(alarm, {"used_pct": used})

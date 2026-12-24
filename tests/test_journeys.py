@@ -769,3 +769,91 @@ def test_an_investigation_from_before_the_upgrade_ends_as_a_case(world):
     world.ok()
     world.minutes(2)
     assert cases.shown(world.case()) == "Fixed" and len(world.db.all("CASE")) == 1 and len(world.tasks) == 1
+
+
+# --- a ticket about an alarm that nobody looks at ----------------------------------------------
+
+LOUD = "symptom-orders-5xx"
+
+
+def muted(world, hours):  # noqa: F811
+    end = datetime.fromtimestamp(world.now + hours * HOUR, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+    world.fire(LOUD, state={"value": "ALARM", "reason": "x", "timestamp": world.stamp(), "muteDetail": {"muteWindowEnd": end}})
+
+
+def test_an_alarm_that_goes_off_after_its_mute_was_lifted_is_looked_at_at_once(world):
+    muted(world, 8)
+    world.minutes(60)
+    world.ok(LOUD)
+    world.minutes(30)
+    assert not world.tasks
+    world.fire(LOUD)
+    world.minutes(3)
+    assert len(world.tasks) == 1 and world.case(LOUD)["state"] == "INVESTIGATING"
+
+
+@pytest.mark.parametrize("still_on", [False, True])
+def test_a_ticket_does_not_wait_behind_a_muted_alarm(tickets, monkeypatch, still_on):
+    monkeypatch.setenv("SERVICENOW_MODE", "read")
+    muted(tickets, 2)
+    tickets.minutes(5)
+    tickets.snow.add_ticket(tickets.group, f"Customers cannot pay, {LOUD} is red", priority="1")
+    tickets.minutes(10)
+    (case,) = [c for c in tickets.db.all("CASE") if c["source"] == "ticket"]
+    assert case["state"] == "INVESTIGATING" and len(tickets.tasks) == 1
+    if not still_on:
+        tickets.ok(LOUD)
+    tickets.minutes(125)
+    assert tickets.case(LOUD)["state"] == ("INVESTIGATING" if still_on else "SETTLED")
+    assert cases.get(case["sk"])["state"] == ("JOINED" if still_on else "INVESTIGATING")
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_a_ticket_is_not_closed_with_the_alarm_aws_skips(tickets, monkeypatch, closed):
+    monkeypatch.setenv("SERVICENOW_MODE", "notes")
+    tickets.fire(LOUD)
+    tickets.minutes(2)
+    number = tickets.snow.add_ticket(tickets.group, f"Customers cannot pay, {LOUD} is red", priority="1")
+    tickets.minutes(3)
+    if closed:
+        monkeypatch.setattr(cases, "ticket_closed", lambda case: bool(case.get("ticket")))
+    tickets.tasks[0].update(status="SKIPPED", statusReason="Below severity")
+    tickets.event_of(1, "Skipped")
+    tickets.minutes(3)
+    (case,) = [c for c in tickets.db.all("CASE") if c["source"] == "ticket"]
+    assert tickets.case(LOUD)["state"] == "IGNORED"
+    assert (case["state"], len(tickets.tasks)) == (("JOINED", 1) if closed else ("INVESTIGATING", 2))
+    assert closed or not any("Back to normal" in str(n) for n in tickets.snow.notes(number))
+
+
+def test_a_ticket_with_an_answer_keeps_it_when_the_mute_of_its_alarm_ends(tickets, monkeypatch):
+    monkeypatch.setenv("SERVICENOW_MODE", "read")
+    muted(tickets, 2)
+    tickets.minutes(5)
+    tickets.snow.add_ticket(tickets.group, f"Customers cannot pay, {LOUD} is red", priority="1")
+    tickets.minutes(5)
+    (case,) = [c for c in tickets.db.all("CASE") if c["source"] == "ticket"]
+    cases.hand_over(case["sk"], "needs-human", found="A report holds all connections.", todo=["Stop the report."])
+    tickets.minutes(125)
+    after = cases.get(case["sk"])
+    assert after["state"] == "HANDED_OVER" and after["found"] and tickets.case(LOUD)["state"] == "INVESTIGATING"
+
+
+def test_a_ticket_is_sent_its_own_way_only_once(tickets, monkeypatch):
+    monkeypatch.setenv("SERVICENOW_MODE", "notes")
+    tickets.fire(LOUD)
+    tickets.minutes(2)
+    tickets.snow.add_ticket(tickets.group, f"Customers cannot pay, {LOUD} is red", priority="1")
+    tickets.minutes(3)
+    for _ in range(3):
+        task = tickets.tasks.index([t for t in tickets.tasks if t.get("status") != "SKIPPED" and LOUD in t["title"] and "INC" not in t["title"]][-1])
+        tickets.tasks[task].update(status="SKIPPED", statusReason="Below severity")
+        tickets.event_of(task + 1, "Skipped")
+        tickets.minutes(3)
+        tickets.ok(LOUD)
+        tickets.minutes(90)
+        tickets.fire(LOUD)
+        tickets.minutes(3)
+    (case,) = [c for c in tickets.db.all("CASE") if c["source"] == "ticket"]
+    assert case["attempt"] == 2 and case["state"] != "JOINED"
+    assert len(tickets.tasks) == 5  # four of the alarm, one of the ticket

@@ -345,7 +345,10 @@ def _joined(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any]) -
     Both sides write before they read, so when they come together one of them sees the other."""
     if not ticket:
         for other in cases.tickets_about(case["alarm"]["arn"]) if _mode() != "off" else ():
-            cases.join(other["sk"], case["sk"])
+            # Not one that has its answer or its person, or that was sent its own way before (attempt 2 and later):
+            # an alarm that AWS skips each time would start its investigation over and over.
+            if other["attempt"] == 1 and not (other["state"] == cases.HANDED_OVER and (other["found"] or other["takenBy"])):
+                cases.join(other["sk"], case["sk"])
         return False
     known = {row["sk"]: row["name"] for row in cases.routes(hours=24)}
     try:
@@ -363,7 +366,9 @@ def _joined(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any]) -
         last = cases.get(route["caseId"]) if route.get("caseId") and route["seenAt"] >= time.time() - cases.DAY else None
         if last:
             found.append(cases.root(last))
-    found = [c for c in found if c["state"] != cases.IGNORED]  # nobody would answer the ticket
+    # Behind an ignored alarm, or one that waits for the end of a mute, nobody would answer the ticket.
+    # If that alarm is still on after the mute, its own start joins the ticket (above).
+    found = [c for c in found if c["state"] != cases.IGNORED and not (c["state"] == cases.NEW and c.get("holdUntil"))]
     if not found:
         return False
     return cases.join(case["sk"], max(found, key=lambda c: (c["state"] in cases.OPEN, c["sk"]))["sk"])

@@ -107,6 +107,10 @@ RESOURCE = re.compile(r'^resource\s+"([a-z0-9_]+)"\s+"[^"]*"\s*\{$')
 # The settings that size the disk behind an alarm on a server.
 DISK_SIZES = {("aws_ebs_volume", "size"), ("aws_instance", "root_block_device.volume_size")}
 # Whether one of these is in REBUILDS shows only in the file, which is not always read.
+# Server types with disks inside the host (instance store). A new size stops the server, which empties them.
+LOCAL_DISKS = re.compile(r"[a-z]+\d+[a-z]*d[a-z]*|i[ms]?\d.*|[dhx]1e?|hs1|d[23].*|[cmr]3|[cm]1|m2|g[267].*|g5|gr6.*|p[456].*|f[12]|trn\d.*|dl1")
+SERVER_TYPE = re.compile(r"(?<![\w.-])([a-z][a-z0-9-]*)\.(?:nano|micro|small|medium|large|\d*xlarge|metal)\b(?!\.search)")
+COPY_FIRST = "This kind of server has local disks. A new size empties them, so first copy what is on them to an EBS volume or to S3."
 MAY_REBUILD = re.compile(r"\b(volume_size|disk_size|node_type)\b")
 CHECK_THE_PLAN = ("Look at the plan before you merge this. If it says \"must be replaced\", stop: "
                   "Terraform would delete something and make it new.")
@@ -253,6 +257,8 @@ def request(incident: dict[str, Any], full_repo: str, branch: str, summary: str,
         "- Never change the volume_size of an ebs_block_device in an aws_instance, the disk_size of an aws_eks_node_group or the "
         "node_type of an "
         "aws_elasticache_cluster: Terraform would delete the resource and make a new one. Answer NEEDS_HUMAN and say so.",
+        "- Never change the instance_type of an aws_instance that has local disks (instance store, for example i3, m5d or r6gd): "
+        "the server stops and they are emptied. Answer NEEDS_HUMAN and say so.",
         "- Never touch permissions (IAM), secrets, the CI pipeline (.github), CODEOWNERS, or anything that "
         "deletes data or resources.",
         "- If no code change in this repository fixes it (a one-off spike, a problem elsewhere, a decision "
@@ -403,6 +409,11 @@ def check_change(path: str, before: str, after: str, changes: list[str] | None =
                 if (sa["family"], sa["end"]) != (sb["family"], sb["end"]) or not size_rank(sa) < size_rank(sb) <= 4 * size_rank(sa):
                     raise NoFix(f"the change in {path} sets {setting} from {a} to {b}. Only a bigger size of the same "
                                 "kind, at most 4 times, is changed automatically.", HAND_FIX)
+                if blocks[0] == "aws_instance" and LOCAL_DISKS.fullmatch(b.strip('"').split(".")[0]):
+                    raise NoFix(f"the agent wanted to change {setting} in {path} from {a} to {b}. That stops the server, and "
+                                "everything on its local disks is lost.",
+                                ["Copy what is on the local disks to an EBS volume or to S3 first.",
+                                 "Then change the size in the code, and put the data back when the server runs again."], dangerous=True)
             else:
                 raise NoFix(f"the change in {path} sets {setting} to {b[:80]}. Only a bigger number or another "
                             "instance size is changed automatically.", HAND_FIX)
@@ -684,7 +695,8 @@ def words_of(proposal: dict[str, Any]) -> list[str]:
                   for e in (edits if isinstance(edits, list) else []) if isinstance(e, dict)]
     edits = json.dumps(proposal.get("files") or "", ensure_ascii=False)
     risky = MAY_REBUILD.search(f"{change} {edits}") or (proposal.get("files") and "=" not in edits)  # no name of a setting: unknown
-    return [*lines[:4], *([CHECK_THE_PLAN] if risky else [])]
+    local = any(LOCAL_DISKS.fullmatch(kind) for kind in SERVER_TYPE.findall(f"{change} {edits}"))
+    return [*lines[:4], *([COPY_FIRST] if local else []), *([CHECK_THE_PLAN] if risky else [])]
 
 
 def propose_change(incident: dict[str, Any], full_repo: str, branch: str, summary: str, cfg: dict[str, Any],

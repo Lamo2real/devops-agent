@@ -492,6 +492,8 @@ value (never from 0), or set a bigger instance size of the same kind (at most 4 
 Changes that make Terraform delete a resource and make a new one are left out: the size of an
 `ebs_block_device` (it replaces the server and deletes the disk), the `disk_size` of an EKS node
 group, and the `node_type` of an `aws_elasticache_cluster`. For these your team hears what to do instead.
+The size of an `aws_instance` with local disks (instance store, such as i3, m5d or r6gd) is left out too: a
+new size stops the server, and that empties those disks.
 One exception: for `cpu` and `memory` of an ECS task definition the plan says "must be replaced". That
 is normal: it makes a new version of the task definition and deletes no data.
 
