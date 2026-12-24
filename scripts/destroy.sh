@@ -53,10 +53,10 @@ CHATBOT_REGION="us-east-2"  # keep in step with CHATBOT_REGION in src/devops_age
 SLACK_CONFIGS=()
 SLACK_TOPICS=()
 slack_missing() {
-  if [[ "$(cfg CREW_ENABLED)" == "true" && -n "$(cfg SLACK_TEAM_ID)" ]]; then
+  if [[ "$(cfg CREW_ENABLED)" == "true" ]]; then
     die "cannot list $1 (update the AWS CLI or check permissions); the crew room's Slack channels would be left behind"
   fi
-  warn "cannot list $1; skipping the Slack check (Slack is not set up)"
+  warn "cannot list $1; skipping the Slack check (CREW_ENABLED is off)"
 }
 if configs=$(aws chatbot describe-slack-channel-configurations --region "$CHATBOT_REGION" \
     --query "SlackChannelConfigurations[?starts_with(ConfigurationName, '$PREFIX-')].ChatConfigurationArn" --output text); then

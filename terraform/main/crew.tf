@@ -16,8 +16,9 @@
 # -----------------------------------------------------------------------------
 
 locals {
-  crew_count  = var.crew_enabled ? 1 : 0
-  slack_count = var.crew_enabled && var.slack_team_id != "" ? 1 : 0
+  crew_count = var.crew_enabled ? 1 : 0
+  # People choose their Slack workspace in the crew room, so what Slack needs is always there.
+  slack_count = local.crew_count
   # One SNS topic per owner channel, made by the crew app; Amazon Q posts what lands on it.
   slack_topic_glob   = "arn:${local.partition}:sns:${var.aws_region}:${local.account_id}:${local.name_prefix}-slack-*"
   crew_function_name = "${local.name_prefix}-crew"
@@ -402,13 +403,15 @@ resource "aws_lambda_function" "crew" {
       AGENTSPACE_ROLE_ARN = aws_iam_role.agentspace.arn
       OPERATOR_ROLE_ARN   = aws_iam_role.operator.arn
       # Repositories in the app need the GitHub App (reviews do not run in token mode).
+      # Without an ID the app looks for the connection itself, unless a token is used.
       GITHUB_SERVICE_ID = var.github_mode == "app" ? local.github_service_id : ""
+      GITHUB_MODE       = var.github_mode
       GITHUB_OWNER      = var.github_owner
       GITHUB_OWNER_TYPE = var.github_owner_type
       GITHUB_SECRET_ARN = local.fixes_count == 1 ? aws_secretsmanager_secret.github_fixer[0].arn : ""
       AGENT_LOCALE      = var.agent_locale
       SLACK_TEAM_ID     = var.slack_team_id
-      SLACK_ROLE_ARN    = local.slack_count == 1 ? aws_iam_role.slack[0].arn : ""
+      SLACK_ROLE_ARN    = aws_iam_role.slack[0].arn
       # What the Setup tab may promise: suggested changes become pull requests, disks grow.
       CODE_FIXES          = tostring(var.code_fixes_enabled)
       CODE_FIX_AUTO_MERGE = tostring(var.code_fix_auto_merge)

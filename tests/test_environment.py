@@ -13,13 +13,13 @@ AWS_SETS = {"AWS_REGION", "AWS_DEFAULT_REGION", "AWS_LAMBDA_FUNCTION_NAME"}
 # Read by a module the Lambda loads, and left out on purpose.
 LEFT_OUT = {
     "*": {"AWS_PARTITION", "MAX_FILES", "MAX_LINES", "FIXES_PER_ALARM_PER_WEEK"},  # the default is what we want
-    "alarm_trigger": {"SLACK_TEAM_ID", "SLACK_ROLE_ARN",  # only the crew room sets channels up
+    "alarm_trigger": {"SLACK_ROLE_ARN",  # only the crew room sets channels up
                       "ALERTS_TOPIC_ARN", "CREW_URL", "GITHUB_OWNER"},  # only the desk does this
-    "desk": {"SLACK_TEAM_ID", "SLACK_ROLE_ARN",
+    "desk": {"SLACK_ROLE_ARN",
              "OWN_ALARM_PREFIX", "DEDUP_WINDOW_MINUTES"},  # the alarm router has seen the alarm already
-    "disk": {"SLACK_TEAM_ID", "SLACK_ROLE_ARN", "ALERTS_TOPIC_ARN", "GITHUB_OWNER",
+    "disk": {"SLACK_ROLE_ARN", "ALERTS_TOPIC_ARN", "GITHUB_OWNER",
              "AGENT_SPACE_ID", "ASSOCIATION_ID", "INVESTIGATION_PRIORITY", "OWN_ALARM_PREFIX"},  # it starts no investigation
-    "fixer": {"SLACK_TEAM_ID", "SLACK_ROLE_ARN", "ALERTS_TOPIC_ARN", "CREW_URL"},
+    "fixer": {"SLACK_ROLE_ARN", "ALERTS_TOPIC_ARN", "CREW_URL"},
     "crew": {"ALERTS_TOPIC_ARN", "CREW_URL",  # its own address is not known before it exists
              "CODE_FIXES_ENABLED"},  # called CODE_FIXES here; the other is for the text of tasks, which the desk starts
 }
