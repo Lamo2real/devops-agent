@@ -4,7 +4,8 @@ import { h, svg, ICON } from "./dom.js";
 import { session } from "./auth.js";
 import * as channels from "./channels.js";
 import * as servicenow from "./servicenow.js";
-import { api, box, busyButton, clear, drawerBack, focusOn, go, load, report, shell, show, toast, when } from "./ui.js";
+import * as help from "./help.js";
+import { api, askAbout, box, busyButton, clear, drawerBack, focusOn, go, load, modal, report, shell, show, toast, when } from "./ui.js";
 
 const steps = box();
 const s = { sub: "", asking: false, busy: false };
@@ -23,6 +24,7 @@ export function reset() { Object.assign(s, { sub: "", asking: false, busy: false
 // Where a line is put right. Lines without a place here are for the admin, and their text says so.
 // `again`: worth opening when it is done, too.
 const PLACES = [
+  { is: /^help$/, label: "Open Help", open: () => shell.help.show() },
   { is: /servicenow/, label: "Open ServiceNow", open: () => go("setup/servicenow"), again: true },
   { is: /alarms/, label: "Open Alarms", open: () => go("alarms") },
   { is: /agent|project/, label: "Open Agents", open: () => go("agents") },
@@ -36,14 +38,19 @@ function placeOf(step) {
   return step.state === "ok" && !place?.again ? null : place;
 }
 
+// Where Help points: two lines have a shorter name than their id.
+const HELP_PLACES = { "alert-email": "email", "default-channel": "channels" };
+
 const MARK = { ok: ["Done", null], todo: ["To do", null], warn: ["Needs a look", "!"], off: ["Off", "–"] };
 
 function renderStep(step, i, current) {
   const [word, sign] = MARK[step.state] || MARK.todo;
   const place = placeOf(step);
-  return h("li", { class: `step setup-step ${step.state} ${i === current ? "now" : ""}`, "aria-current": i === current ? "step" : null },
+  const open = step.state === "todo" || step.state === "warn", at = `setup.${HELP_PLACES[step.id] || step.id}`;
+  return h("li", { class: `step setup-step ${step.state} ${i === current ? "now" : ""}`, "aria-current": i === current ? "step" : null, dataset: { place: at } },
     h("span", { class: "step-dot", "aria-hidden": "true" }, step.state === "ok" ? svg(ICON.check) : sign || String(i + 1)),
-    h("div", null, h("strong", null, step.title, h("span", { class: "sr" }, ` (${word})`)), step.help ? h("p", null, step.help) : null),
+    h("div", null, h("strong", null, step.title, h("span", { class: "sr" }, ` (${word})`)), step.help ? h("p", null, step.help) : null,
+      step.id === "help" ? help.renderSwitch() : open ? askAbout({ place: at, label: step.title, question: `How do I get “${step.title}” done?` }) : null),
     place ? h("button", { class: `btn small ${i === current ? "go" : "ghost"}`, type: "button", onclick: () => place.open(step),
       "data-keep": `step-${step.id}`, "aria-label": `${place.label}: ${step.title}` }, step.state === "ok" ? "Change" : place.label) : null);
 }
@@ -53,7 +60,7 @@ function draw({ steps: all }) {
   const left = all.filter((x) => x.state === "todo" || x.state === "warn").length;
   return [
     h("p", { class: left ? "hint" : "notice", role: "status" }, left ? `${left} of ${all.length} need you. Start with the marked one.` : "Everything is set up."),
-    h("ol", { class: "steps setup-steps frame" }, all.map((x, i) => renderStep(x, i, current))),
+    h("ol", { class: "steps setup-steps frame", dataset: { place: "setup.steps" } }, all.map((x, i) => renderStep(x, i, current))),
   ];
 }
 
@@ -73,7 +80,7 @@ const paused = () => shell.state.board.paused || {};
 
 function renderPause() {
   const on = paused().on;
-  return h("section", { class: "pause-card frame", "aria-labelledby": "pause-title" },
+  return h("section", { class: "pause-card frame", "aria-labelledby": "pause-title", dataset: { place: "setup.pause" } },
     h("div", null, h("h3", { id: "pause-title" }, on ? "The agent is paused" : "Pause the agent"),
       h("p", { class: "hint" }, on ? "Resume it when you are ready. Alarms that came in meanwhile stay with your team until somebody presses Investigate again."
         : "For planned work, or when something looks wrong. It stops investigations, fixes and notes on tickets. Your team still hears about every alarm.")),
@@ -120,7 +127,7 @@ async function setPause(on) {
 export const dialog = {
   isOpen: () => s.asking,
   close: closeAsk,
-  render: () => drawerBack(closeAsk, h("div", { class: "drawer frame confirm-dialog pause-dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "ask-pause", "aria-describedby": "ask-pause-text" },
+  render: () => drawerBack(closeAsk, h("div", { class: "drawer frame confirm-dialog pause-dialog", role: "alertdialog", "aria-modal": modal(), "aria-labelledby": "ask-pause", "aria-describedby": "ask-pause-text" },
     h("div", { class: "drawer-body" },
       h("h2", { id: "ask-pause" }, "Pause the agent for everybody?"),
       h("p", { id: "ask-pause-text" }, "Until somebody resumes it, no new investigation starts, no fix is made or merged, no disk is made bigger and no ticket gets a note. Your team still hears about every alarm and ticket."),

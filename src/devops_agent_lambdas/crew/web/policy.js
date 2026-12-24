@@ -2,7 +2,7 @@
 
 import { h } from "./dom.js";
 import * as rules from "./rules.js";
-import { api, banner, busyButton, drawerBack, focusOn, keepFocus, shell, toast } from "./ui.js";
+import { api, askAbout, banner, busyButton, drawerBack, focusOn, keepFocus, modal, shell, toast } from "./ui.js";
 
 const s = { repo: "", picked: "", busy: false, error: "" };
 
@@ -56,7 +56,7 @@ export function render() {
   const { board } = shell.state;
   // Without a choice of its own a project follows the admin's settings, and the disk fix still runs.
   const undecided = !repo.policy && ceiling() === "look" && board.skills.some((k) => k.acts === "fixes");
-  return drawerBack(close, h("div", { class: "drawer frame policy-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "policy-title" },
+  return drawerBack(close, h("div", { class: "drawer frame policy-dialog", role: "dialog", "aria-modal": modal(), "aria-labelledby": "policy-title" },
     h("header", null, h("h2", { id: "policy-title" }, `What may the agent do on ${repo.name}?`), h("button", { class: "btn ghost small", type: "button", onclick: close }, "Close")),
     h("form", { class: "drawer-body", onsubmit: save },
       h("fieldset", { class: "choices" }, h("legend", { class: "sr" }, "What the agent may do"),
@@ -69,6 +69,6 @@ export function render() {
               allowed ? null : h("span", { class: "hint why-off" }, "Your admin has not turned this on.")));
         })),
       undecided ? banner("", h("p", null, "Nothing is chosen for this project yet, so a full disk that your admin opted in is still made bigger. Press Save to stop that too.")) : null,
-      s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,
+      s.error ? [h("p", { class: "error-text", role: "alert" }, s.error), askAbout({ error: s.error })] : null,
       h("div", { class: "foot-row" }, busyButton({ busy: s.busy, type: "submit", kind: "go", label: "Save", busyLabel: "Saving…", "data-keep": "policy-save" })))));
 }

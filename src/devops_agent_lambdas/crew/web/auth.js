@@ -123,23 +123,24 @@ export async function refreshTokens() {
 }
 
 // `signedOut`: the tokens could not be refreshed. `slow`: still running, not a failure.
-// `status`: the server refused, and the message is its own words.
+// `status`: the server refused, and the message is its own words. `code`, `usd` and `ref`: what it added to them.
 export class ApiError extends Error {
-  constructor(message, { slow = false, signedOut = false, status = 0 } = {}) {
+  constructor(message, { slow = false, signedOut = false, status = 0, code = "", usd = 0, ref = "" } = {}) {
     super(message);
-    Object.assign(this, { slow, signedOut, status });
+    Object.assign(this, { slow, signedOut, status, code, usd, ref });
   }
 }
 
-// Calls the Crew Room API. A 401 refreshes the tokens and tries once more.
+// Calls the Crew Room API. A 401 refreshes the tokens and tries once more. A Blob (part of a file) goes as it is.
 export async function callApi(method, path, body, more = {}) {
+  const raw = body instanceof Blob;
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
       res = await fetch(path, {
         method,
-        headers: { Authorization: `Bearer ${session.access}`, ...(body ? { "Content-Type": "application/json" } : {}) },
-        body: body ? JSON.stringify(body) : undefined,
+        headers: { Authorization: `Bearer ${session.access}`, ...(body ? { "Content-Type": raw ? "application/octet-stream" : "application/json" } : {}) },
+        body: body && !raw ? JSON.stringify(body) : body,
         ...more,
       });
     } catch {
@@ -150,7 +151,7 @@ export async function callApi(method, path, body, more = {}) {
     // The CloudFront address stops waiting after a minute; the work goes on in AWS.
     if (res.status === 504) throw new ApiError("This is taking longer than usual. It keeps going, and the room updates when it's done.", { slow: true });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, { status: res.status });
+    if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, { status: res.status, code: data.code, usd: data.usd, ref: data.ref });
     return data;
   }
 }

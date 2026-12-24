@@ -3,7 +3,7 @@
 
 import { h, svg, ICON } from "./dom.js";
 import * as rules from "./rules.js";
-import { api, banner, busyButton, drawerBack, exactly, focusOn, keepFocus, shell } from "./ui.js";
+import { api, askAbout, banner, busyButton, drawerBack, exactly, focusOn, keepFocus, modal, shell } from "./ui.js";
 
 const NOTHING = { slackChannel: "", slackMention: "", teamsUrl: "", teamsLabel: "" };
 const s = { on: false, repo: "", loading: false, loadError: "", saved: null, typed: { ...NOTHING }, busy: "", error: "", note: "", tests: {}, replacing: false, visit: 0, from: "" };
@@ -222,7 +222,8 @@ function emailPart() {
   const proven = channels.some((c) => c.confirmedAt);
   return h("section", { class: "channel", "aria-labelledby": "email-title" },
     h("header", null, h("h3", { id: "email-title" }, "E-mail"), status("email", emailsSet, emailConfirmedAt, emailProblem)),
-    emailsSet ? null : banner("bad", h("p", null, "No alert e-mail is set. Ask your admin to add ALERT_EMAILS in project.env. It is what still reaches people when a channel stops working.")),
+    emailsSet ? null : banner("bad", h("p", null, "No alert e-mail is set. Ask your admin to add ALERT_EMAILS in project.env. It is what still reaches people when a channel stops working."),
+      askAbout({ place: "setup.email", question: "How do I set the alert e-mail?" })),
     h("label", { class: "switch" },
       h("input", { type: "checkbox", checked: alwaysEmail, disabled: alwaysEmail && !proven, "aria-disabled": s.busy ? "true" : null, "data-keep": "always-email", "aria-describedby": "always-about",
         onchange: (e) => (s.busy ? shell.render() : send({ alwaysEmail: e.target.checked })) }),
@@ -233,7 +234,7 @@ function emailPart() {
 
 export function render() {
   if (s.repo && !repoOf(s.repo)) { reset(); return null; }
-  return drawerBack(close, h("div", { class: "drawer frame owner-dialog channels-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "owner-title", "aria-busy": s.busy || s.loading ? "true" : null },
+  return drawerBack(close, h("div", { class: "drawer frame owner-dialog channels-dialog", role: "dialog", "aria-modal": modal(), "aria-labelledby": "owner-title", "aria-busy": s.busy || s.loading ? "true" : null },
     h("header", null, h("h2", { id: "owner-title" }, s.repo ? `Who should hear about ${s.repo}?` : "The default channel"),
       h("button", { class: "btn ghost small", type: "button", onclick: close }, "Close")),
     h("form", { class: "drawer-body", id: "channels-form", onsubmit: save, novalidate: true },
@@ -241,10 +242,10 @@ export function render() {
         ? "When something goes wrong with this project we post where your team already talks. You can use Slack, Teams or both. With neither, messages go to the default channel."
         : "Everything without a channel of its own comes here: alarms without a project, projects without a channel, and messages a project's channel refused."),
       s.loading ? h("p", { class: "hint", role: "status" }, "Looking up the channels…") : null,
-      s.loadError ? [h("p", { class: "error-text", role: "alert" }, s.loadError), h("div", null, h("button", { class: "btn small", type: "button", "data-keep": "channels-retry",
+      s.loadError ? [h("p", { class: "error-text", role: "alert" }, s.loadError), askAbout({ error: s.loadError }), h("div", null, h("button", { class: "btn small", type: "button", "data-keep": "channels-retry",
         onclick: async () => { const read = readDefault(); shell.render(); await read; keepFocus('[data-keep="channels-retry"]', '[data-keep="ch-slackChannel"]', ".channels-dialog header button"); } }, "Try again"))] : null,
       s.saved ? [slackPart(), teamsPart(), s.repo ? null : emailPart()] : null),
     s.saved ? h("footer", { class: "save-foot" },
-      s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : h("p", { class: s.note ? "notice" : "", role: "status" }, s.note),
+      s.error ? h("div", null, h("p", { class: "error-text", role: "alert" }, s.error), askAbout({ error: s.error })) : h("p", { class: s.note ? "notice" : "", role: "status" }, s.note),
       busyButton({ busy: s.busy === "save", kind: "go", label: "Save", busyLabel: "Saving…", "data-keep": "channels-save", type: "submit", form: "channels-form" })) : null));
 }

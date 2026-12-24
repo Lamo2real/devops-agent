@@ -13,7 +13,7 @@ import { ACTS, actsLabel, plain } from "./copy.js";
 import * as rules from "./rules.js";
 import { renderMarkdownLite } from "./markdown.js";
 import { callApi, config, session, borrowSession, cognito, joinTabs, sendResetCode, resetPassword, tellSignedOut } from "./auth.js";
-import { api, copyRow, drawerBack, keepFocus, keepFocusHere, refreshTimes, report, shell, stateCard, toast, touchScreen } from "./ui.js";
+import { api, askAbout, copyRow, drawerBack, keepFocus, keepFocusHere, modal, refreshTimes, report, shell, stateCard, toast, touchScreen } from "./ui.js";
 import * as cases from "./cases.js";
 import * as alarms from "./alarms.js";
 import * as setup from "./setup.js";
@@ -21,6 +21,7 @@ import * as history from "./history.js";
 import * as channels from "./channels.js";
 import * as policy from "./policy.js";
 import * as getapp from "./getapp.js";
+import * as help from "./help.js";
 
 const $app = document.getElementById("app");
 
@@ -43,7 +44,10 @@ function skeleton() {
 function showBootError(title, text, retry) {
   $app.replaceChildren(h("main", { class: "boot-error", id: "content" },
     stateCard({ title, text, eyes: "dizzy", tone: "bad", action: h("button", { class: "btn go", onclick: retry }, "Try again") })));
-  $app.querySelector(".boot-error .btn")?.focus();
+  const card = $app.querySelector(".boot-error .empty-state");
+  card.querySelector(".btn").focus();
+  // The board did not say whether Help is on, so it is asked by itself.
+  if (session.access) help.wake().then(() => { if (card.isConnected) card.append(askAbout({ error: text }) || ""); });
 }
 
 // On a touch screen a swipe scrolls the page, so agents are sent with a tap instead of dragged.
@@ -192,6 +196,7 @@ function renderStart() {
       h("div", { class: "start-corner" }, soundToggle(renderStart)),
       h("div", { class: "start-hero" }, hero, h("h1", null, "Crew Room"), h("p", null, "Your team of agents")),
       body,
+      s.step === "start" ? null : h("button", { class: "link-btn trouble", type: "button", onclick: () => help.openSignIn() }, "Trouble signing in?"),
     )));
   $app.querySelector("[autofocus]")?.focus();
 }
@@ -280,7 +285,8 @@ async function onMfa(form) {
   }));
 }
 
-function leaveRoom() {
+// `ended`: the session ran out by itself, so a question that was not sent yet waits for the same person.
+function leaveRoom({ ended = false } = {}) {
   finishRemovals();
   session.clear();
   composing = false;
@@ -289,6 +295,7 @@ function leaveRoom() {
   Object.assign(state, { board: null, selected: null, draft: null, drafts: {}, deploying: new Set(), recruiting: false, recruitName: "", stale: "", importOpen: false,
     chat: {}, confirm: null, removing: false, skillFilter: "", playbook: null });
   for (const part of [...Object.values(SCREENS), channels, policy, getapp]) part.reset();
+  help.reset({ ended });
 }
 
 async function signOut() {
@@ -329,7 +336,9 @@ Object.assign(shell, {
   state,
   render: () => renderRoom(),
   refreshBoard: () => refreshBoard(),
-  signedOut: (e) => { leaveRoom(); Object.assign(signin, { step: "signin", error: e.message }); renderStart(); },
+  signedOut: (e) => { leaveRoom({ ended: true }); Object.assign(signin, { step: "signin", error: e.message + (help.kept() ? " Your question is kept." : "") }); renderStart(); },
+  where,
+  closeDialogs,
 });
 
 const agentById = (id) => state.board?.agents.find((a) => a.id === id);
@@ -395,14 +404,31 @@ function openScreen() {
   return from;
 }
 
-window.addEventListener("hashchange", () => {
-  if (!state.board || !session.access) return;
-  if (location.hash === opened) return; // it changed while the room was loading, and the start opened it already
+// `drop`: the person already said that what is typed there may go.
+function closeDialogs({ drop = false } = {}) {
   for (const d of DIALOGS) if (d.isOpen()) d.close();
   if (state.confirm) closeConfirm();
   if (state.importOpen) closeImport();
   if (actionsState.open) closeActions();
+  if (state.playbook && drop && !state.playbook.busy) dropPlaybook();
   if (state.playbook) closePlaybook(); // asks first when something isn't saved
+}
+
+// What is open now, for Help: ids and names only, never what is typed.
+function where() {
+  if (!state.board) return { screen: "start", item: "", tab: "", dialog: "", label: "Start" };
+  const agent = state.view === "agents" && agentById(state.selected);
+  const dialog = $app.querySelector(".drawer");
+  const label = [NAV.find(([id]) => id === state.view)[1], agent ? agent.name : state.view === "setup" && arg === "servicenow" ? "ServiceNow"
+    : state.view === "cases" && arg ? "this case" : "", dialog?.querySelector("h2")?.textContent];
+  return { screen: state.view, item: agent ? agent.id : arg, tab: agent ? state.tab : "", label: label.filter(Boolean).join(", "),
+    dialog: (dialog?.getAttribute("aria-labelledby") || "").replace(/-title$/, "") };
+}
+
+window.addEventListener("hashchange", () => {
+  if (!state.board || !session.access) return;
+  if (location.hash === opened) return; // it changed while the room was loading, and the start opened it already
+  closeDialogs();
   const from = openScreen(); // the case that was open, when this goes back to the list
   renderRoom();
   scrollTo(0, 0);
@@ -431,10 +457,12 @@ async function startRoom({ wipe = false } = {}) {
     if (!e.signedOut) showBootError("We couldn't open your Crew Room", e.message, () => startRoom({ wipe }));
     return;
   }
+  help.turn(state.board.help);
   openScreen();
   // After sign-in the pixel wipe is the entrance; on a reload the room drops in.
   const show = () => { state.entering = !wipe && !fx.still(); renderRoom(); state.entering = false; };
   if (wipe) await fx.pixelWipe(show); else show();
+  help.comeBack();
   setTimeout(() => document.querySelector(".room.enter")?.classList.remove("enter"), 1400);
   startPolling();
 }
@@ -538,6 +566,7 @@ function renderRoom() {
   }
   const composer = document.getElementById("talk");
   if (composer?.value) fitComposer(composer);
+  shell.help.follow();
   if (focus) {
     const again = [...$app.querySelectorAll("button, input, select, textarea, a, summary, [tabindex]")].find((el) => focusKey(el) === focus);
     if (again) {
@@ -611,7 +640,7 @@ function renderBarracks() {
         h("div", { class: "foot-row" },
           h("button", { class: "btn go small", type: "submit" }, "Add"),
           h("button", { class: "btn ghost small", type: "button", onclick: () => { Object.assign(state, { recruiting: false, recruitName: "" }); renderRoom(); keepFocusHere(".recruit-slot", "#content"); } }, "Cancel")))
-    : agents.length < 12 && h("button", { class: "recruit-slot", onclick: () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); } },
+    : agents.length < 12 && h("button", { class: "recruit-slot", dataset: { place: "agents.add" }, onclick: () => { state.recruiting = true; renderRoom(); document.getElementById("recruit-name")?.focus(); } },
         agentSprite({ size: 56, ghost: true }), "Add an agent");
 
   return h("aside", { class: "barracks frame", "aria-label": "Your agents", dataset: { drop: "barracks" } },
@@ -705,8 +734,8 @@ function renderMap() {
       h("div", null, h("h2", null, "Your projects"),
         h("p", null, github.owner ? `Each project gets one agent. ${byHand("Drag an agent onto a project", "Tap an agent, then press Send here on a project")}, choose what it can do, then press Start.` : "Your admin needs to finish connecting GitHub before you can add projects.")),
       github.owner ? h("div", { class: "map-actions" },
-        h("button", { class: "btn ghost", dataset: { opens: "actions" }, onclick: openActions }, "Connect GitHub Actions"),
-        h("button", { class: "btn", dataset: { opens: "import" }, onclick: openImport }, svg(ICON.plus), "Add a project")) : null),
+        h("button", { class: "btn ghost", dataset: { opens: "actions", place: "agents.actions" }, onclick: openActions }, "Connect GitHub Actions"),
+        h("button", { class: "btn", dataset: { opens: "import", place: "agents.project" }, onclick: openImport }, svg(ICON.plus), "Add a project")) : null),
     github.connected ? null : h("div", { class: "banner", role: "note" },
       h("p", null, "GitHub isn't connected yet. Your agents can still answer questions about your cloud account, but they can only work on your projects once your admin finishes connecting GitHub.")),
     welcome ? renderWelcome() : null,
@@ -747,7 +776,7 @@ function renderSheet() {
       select(agent.id, tabs[(next + tabs.length) % tabs.length][0]);
       document.querySelector(".tab[aria-selected=true]")?.focus();
     } }, tabs.map(([id, label]) =>
-    h("button", { class: "tab", role: "tab", id: `tab-${id}`, "aria-controls": "sheet-panel", tabindex: state.tab === id ? 0 : -1,
+    h("button", { class: "tab", role: "tab", id: `tab-${id}`, "data-place": id === "talk" ? "agents.talk" : null, "aria-controls": "sheet-panel", tabindex: state.tab === id ? 0 : -1,
       "aria-selected": String(state.tab === id), onclick: () => select(agent.id, id) }, label)));
 
   return h("aside", { class: "sheet frame", "aria-label": `Agent ${agent.name}` },
@@ -820,7 +849,7 @@ const titleOf = (name) => skillByName(name)?.title || name;
 // recommended set one press away, and plain warnings about what was picked.
 function renderSkills(agent, draft) {
   const all = state.board.skills;
-  return h("section", { class: "section skills", "aria-labelledby": "skills-title" },
+  return h("section", { class: "section skills", "aria-labelledby": "skills-title", dataset: { place: "agents.playbooks" } },
     h("header", null, h("h3", { id: "skills-title" }, "What it can do"), h("span", { class: "label num", id: "skills-count" }, pickedWords(draft))),
     h("p", { class: "hint" }, "Each playbook tells the agent what to check and how to explain it. Agents look with read access and can't run commands on your servers; a person makes the changes they suggest."),
     h("div", { class: "skill-tools" },
@@ -958,7 +987,7 @@ function renderPlaybook() {
   const save = (e) => { e.preventDefault(); savePlaybook(); };
 
   return drawerBack(closePlaybook,
-    h("div", { class: "drawer frame playbook-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "playbook-title", "aria-busy": p.busy ? "true" : null },
+    h("div", { class: "drawer frame playbook-dialog", role: "dialog", "aria-modal": modal(), "aria-labelledby": "playbook-title", "aria-busy": p.busy ? "true" : null },
       h("header", null, h("h2", { id: "playbook-title" }, p.name ? `Edit “${skillByName(p.name)?.title || p.title}”` : "Add your own playbook"),
         h("button", { class: "btn ghost small", type: "button", onclick: closePlaybook }, "Close")),
       h("form", { class: "drawer-body", id: "playbook-form", onsubmit: save, novalidate: true },
@@ -973,7 +1002,7 @@ function renderPlaybook() {
         h("details", { class: "more preview", "data-keep": "pb-reads" }, h("summary", null, "What the agent reads"),
           h("pre", { class: "preview-text", id: "pb-preview" }, rules.playbookBody(fields)))),
       h("footer", null,
-        p.error ? h("p", { class: "error-text", role: "alert" }, p.error) : null,
+        p.error ? [h("p", { class: "error-text", role: "alert" }, p.error), askAbout({ error: p.error })] : null,
         p.confirmClose
           ? h("div", { class: "confirm-row", role: "alert" }, h("p", null, "Close without saving? What you wrote will be lost."),
               h("div", { class: "foot-row" },
@@ -1099,7 +1128,7 @@ function renderFoot(agent, c) {
       : unlinked ? unlinked
       : agent.status === "ready" ? "All saved. Nothing to do." : "Ready to start."),
     h("div", { class: "foot-row" },
-      h("button", { class: `btn go ${busy ? "loading" : ""}`, "data-keep": "save", "aria-disabled": idle ? "true" : null, onclick: () => { if (!idle) deploy(agent.id); } }, label),
+      h("button", { class: `btn go ${busy ? "loading" : ""}`, "data-keep": "save", "data-place": "agents.start", "aria-disabled": idle ? "true" : null, onclick: () => { if (!idle) deploy(agent.id); } }, label),
       !busy && rules.unsaved(state.drafts[agent.id])
         ? h("button", { class: "btn ghost", "aria-label": `Discard your changes to ${agent.name}`, onclick: () => discardEdit(agent.id) }, "Discard") : null,
       h("button", { class: "btn ghost danger", "aria-disabled": busy ? "true" : null,
@@ -1436,7 +1465,7 @@ function renderConfirm() {
   if (!agent) { state.confirm = null; return null; }
   const busy = state.removing;
   return drawerBack(closeConfirm,
-    h("div", { class: "drawer frame confirm-dialog", role: "alertdialog", "aria-modal": "true", "aria-busy": busy ? "true" : null,
+    h("div", { class: "drawer frame confirm-dialog", role: "alertdialog", "aria-modal": modal(), "aria-busy": busy ? "true" : null,
       "aria-labelledby": "confirm-title", "aria-describedby": "confirm-text" },
       h("div", { class: "drawer-body" },
         agentSprite({ size: 64, eyes: "hollow", seed: agent.id }),
@@ -1622,7 +1651,7 @@ function secretStep(s) {
   h("div", null, h("button", { class: `btn make-secret ${s.busy ? "loading" : ""}`, type: "button", "data-keep": "make-secret", "aria-disabled": s.busy ? "true" : null,
     onclick: s.configured ? () => askToReplace(true) : makeSecret },
   s.busy ? "Making it…" : s.configured ? "Replace secret" : "Create secret")),
-  s.saveError ? h("p", { class: "error-text", role: "alert" }, s.saveError) : null];
+  s.saveError ? [h("p", { class: "error-text", role: "alert" }, s.saveError), askAbout({ error: s.saveError, place: "agents.actions" })] : null];
 }
 
 const DELIVERY_CLASS = { quiet: "hint", good: "notice", bad: "error-text" };
@@ -1633,12 +1662,12 @@ function renderActions() {
   const last = rules.lastDelivery(s.last);
   // A click beside the dialog must not throw away a secret that is shown only once.
   return drawerBack(() => { if (!s.secret) closeActions(); },
-    h("div", { class: "drawer frame actions-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "actions-title" },
+    h("div", { class: "drawer frame actions-dialog", role: "dialog", "aria-modal": modal(), "aria-labelledby": "actions-title" },
       h("header", null, h("h2", { id: "actions-title" }, "Alerts from GitHub Actions"), h("button", { class: "btn ghost small", onclick: closeActions }, "Close")),
       h("div", { class: "drawer-body", "aria-busy": s.loading ? "true" : null },
         h("p", null, "When a workflow run fails on one of your projects, GitHub tells that project's agent, and it starts finding out what went wrong."),
         s.loading ? h("p", { class: "hint", role: "status" }, "Looking up the connection…") : null,
-        s.loadError ? h("p", { class: "error-text", role: "alert" }, s.loadError) : null,
+        s.loadError ? [h("p", { class: "error-text", role: "alert" }, s.loadError), askAbout({ error: s.loadError, place: "agents.actions" })] : null,
         ready ? h("div", { class: "steps" },
           h("div", null,
             h("strong", null, "1. Turn on your GitHub App's webhook"),
@@ -1686,12 +1715,12 @@ function renderImport() {
   if (!importState.repos && !importState.loading && !importState.error) loadImportable();
   const owner = state.board.github.owner;
   return drawerBack(closeImport,
-    h("div", { class: "drawer frame", role: "dialog", "aria-modal": "true", "aria-labelledby": "import-title" },
+    h("div", { class: "drawer frame", role: "dialog", "aria-modal": modal(), "aria-labelledby": "import-title" },
       h("header", null, h("h2", { id: "import-title" }, "Add a project"), h("button", { class: "btn ghost small", onclick: closeImport }, "Done")),
       h("div", { class: "drawer-body", "aria-busy": importState.loading ? "true" : null },
         importState.loading ? h("p", { class: "hint", role: "status" }, "Looking up your projects…") : null,
         importState.error ? h("div", { class: "banner bad", role: "alert" }, h("p", null, importState.error),
-          h("button", { class: "btn small", type: "button", onclick: openImport }, "Try again")) : null,
+          h("button", { class: "btn small", type: "button", onclick: openImport }, "Try again"), askAbout({ error: importState.error })) : null,
         (importState.repos?.length || 0) > FILTER_FROM
           ? h("input", { class: "input", type: "search", placeholder: "Find a project", "aria-label": "Find a project", value: importState.filter,
               "data-keep": "import-filter", oninput: (e) => { importState.filter = e.target.value; $app.querySelector(".repo-list")?.replaceWith(importRows()); } })
@@ -1787,7 +1816,8 @@ function errorBanner(agent) {
   const said = plain(agent.error);
   const detail = agent.errorDetail || (said !== agent.error ? agent.error : "");
   return h("div", { class: "banner bad", role: "alert" }, h("p", null, said),
-    detail ? h("details", { class: "why", "data-keep": `why-${agent.id}` }, h("summary", null, "Details"), h("code", null, detail)) : null);
+    detail ? h("details", { class: "why", "data-keep": `why-${agent.id}` }, h("summary", null, "Details"), h("code", null, detail)) : null,
+    askAbout({ error: said, item: agent.id, question: `Why does ${agent.name} need a hand, and what should I do?` }));
 }
 
 function renderTalk(agent) {
@@ -1962,6 +1992,7 @@ async function refreshBoard({ tell = true } = {}) {
     state.board = board;
     if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
     const moved = syncDrafts(tell);
+    help.turn(board.help);
     setStale("");
     // Nothing new to show: leave the page, and what is selected or open in it, alone.
     if (!drag && (moved || (!typing && JSON.stringify(board) !== shownBoard))) renderRoom();

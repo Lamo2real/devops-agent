@@ -159,6 +159,8 @@ class FakeDesk:
 
     def answer(self, method: str, path: str, query: dict, body: dict):
         who = {"by": ME, "at": int(time.time())}
+        if path == "/api/assistant":  # Help is off here; fake_help.py turns it on
+            return 200, {"state": "off"}
         if path == "/api/cases/summary":
             return 200, self.summary
         if path == "/api/cases":

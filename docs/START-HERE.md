@@ -1230,6 +1230,22 @@ To let the agent look at one after all, open its case and press **Investigate ag
 Open **History**. It shows who changed a setting, took a case (or took it over) or paused the agent. Lines are
 kept for 400 days.
 
+### Ask Help
+
+If your admin turned on **Help**, its button is at the top right of every screen. It knows this app;
+your agents know your projects. It changes nothing.
+
+1. Press **Help**, type your question and press **Send**. Next to an error you can press
+   **Ask about this** instead.
+2. To add a screenshot or a file, press **Add**, drop it on the panel, or paste it. Press **Cut or
+   cover** on a picture to take out what nobody should see.
+3. **Show me** in an answer points at the right button. You press it yourself. On a phone, Help
+   folds to a strip at the bottom; **Back to Help** opens it again.
+
+Don't send passwords or keys. **What is kept** in Help says who answers and how long things stay.
+**Setup** has a switch, **Help for everybody**, that turns it off for the whole team. Can't sign in?
+Press **Trouble signing in?** below the form.
+
 ### Updates
 
 Every weekday morning, your repository checks for a new version. When there is one, it
@@ -1374,6 +1390,10 @@ Find the message you see, then do what the right column says.
 | *We couldn't check your sign-in just now* | A short network or AWS problem. You stay signed in | Wait a moment and try again |
 | *This project is already here as …* | The project was renamed on GitHub | Take the agent off the old name and save, remove the old name, then add the new one and choose its Slack channel again |
 | *… is still linked to the old …* | The project was deleted and made again on GitHub (or its number was corrected) while an agent works on it | Take the agent off the project and save, add the project again, then put the agent back |
+| *Help is not turned on yet* | AWS has not turned the model on, or the crew room may not use it yet | Press **Copy for your admin** and send it to your admin |
+| *AWS is still turning this on* in **Help** | AWS needs some minutes after the model was turned on | Wait up to 15 minutes, then press **Try again** |
+| *Help has used today's … USD* | The daily limit for the whole team is reached | It works again at the time it shows. **Open the guide** still works. Your admin can raise the limit |
+| *This file has a password*, *This picture format can't be read* or *This kind of file can't be added* in **Help** | Help can't read this file | Save a copy without the password, or send a screenshot. Help reads pictures, PDF, Word, Excel, CSV and text files |
 | *Reload the page to see the latest* | Someone changed it in another window | Reload the page |
 | *Something went wrong on our side* | Something unexpected broke | Reload the page and try again. If it keeps happening, see [Still stuck](#still-stuck) |
 

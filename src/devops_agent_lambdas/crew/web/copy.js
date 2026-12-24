@@ -67,3 +67,64 @@ export function plain(message) {
   if (!rule) return m;
   return typeof rule[1] === "function" ? rule[1](m) : rule[1];
 }
+
+// ------------------------------------------------------------------- Help
+
+// What the assistant is called on the screen. Another name is this one line.
+export const HELP_NAME = "Help";
+
+// Every sentence Help says by itself. help.js picks the line by the state or code of the answer.
+export const HELP_SAYS = {
+  who: "Knows this app. Your agents know your projects.",
+  careful: "Don't send passwords or keys. Your questions are answered by Claude, through your company's AWS.",
+  "model-access": `${HELP_NAME} is not turned on yet. Ask your admin.`,
+  permission: `${HELP_NAME} is not turned on yet. Ask your admin.`,
+  starting: "AWS is still turning this on. It can take 15 minutes.",
+  busy: "AWS is busy. Try again in a minute.",
+  offline: "No connection. Your question is kept. Try again when you are online.",
+  refused: "I can't help with that one.",
+  stopped: "Stopped.",
+  failed: "That didn't work. Try again in a moment.",
+  cut: "This answer was cut off.",
+  queue: `${HELP_NAME} is answering others. Your question is sent as soon as it can.`,
+  answering: `${HELP_NAME} is still answering. Send your next question after that.`,
+  budget: (limit, time) => `${HELP_NAME} has used today's ${limit} USD. It works again at ${time}.`,
+  low: (left, limit) => `About ${left} of ${limit} USD left today.`,
+  confirm: (usd, limit) => `This is a long document. Reading it costs about ${usd} of today's ${limit} USD. Send it?`,
+  leave: "This closes the open window. Your text there is lost.",
+  notDrawn: (label) => `Press this when it appears: ${label}`,
+  hidden: `Take the picture with your phone's buttons. Then come back and add it here.`,
+  noScreen: `Hide ${HELP_NAME}, take a screenshot with your phone's buttons, then come back and add it here.`,
+  noPicture: "Asking about an error needs no picture. Press Ask about this next to it.",
+  noGuide: "The guide can't be shown right now. Ask your admin.",
+};
+
+// For the admin, when AWS does not let Help use its model.
+export const helpForAdmin = (model) => [
+  `${HELP_NAME} in the crew room can't use its model yet: ${model || "the Claude model chosen in ASSISTANT_MODEL"}.`,
+  "1. In project.env, check ASSISTANT_ENABLED=true and ASSISTANT_MODEL. Merge if you change them.",
+  "2. As the AWS administrator, run: make bootstrap",
+  "   Answer y when it asks to turn the models on. To run only that step: make bootstrap ONLY=help-models",
+  "3. Wait up to 15 minutes, then ask a question in the crew room again.",
+  "Does AWS still refuse after that? AWS gives some accounts access to these models separately. Contact AWS Sales.",
+].join("\n");
+
+// What a file card says. The codes are the server's, and the page uses the same ones for what it finds itself.
+export const FILE_SAYS = {
+  size: "This file is over 4.5 MB. Send a smaller part of it, or a picture of the page.",
+  together: "These files are over 14 MB together. Remove one, or send them in two messages.",
+  pictures: "20 pictures is the most for one message. Remove one, or send them in two messages.",
+  documents: "5 documents is the most for one message. Remove one, or send them in two messages.",
+  password: "This file has a password. Save a copy without it and add that.",
+  heic: "This picture format can't be read. Take a screenshot of it and add that.",
+  folder: "Add the files in it, not the folder.",
+  program: "This kind of file can't be added. Send a picture, a PDF or a text file.",
+  unreadable: "This file can't be read. Open it, save it again and add the new one.",
+  waiting: "Too many files are waiting. Remove some you don't need, then try again.",
+  lost: "The connection was lost.",
+  secret: "This looks like it has a password in it. Remove it, or send it anyway?",
+  long: `Long file. ${HELP_NAME} reads the start, the end and the lines around errors.`,
+  limits: "20 pictures. 5 documents, up to 4.5 MB each. 14 MB together.",
+  works: "Works: pictures, PDF, Word, Excel, CSV and text files.",
+  refused: "Doesn't work: zip files, programs, files with macros.",
+};
