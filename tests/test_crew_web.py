@@ -145,6 +145,21 @@ assert.deepEqual(rules.editNews(edit, "ANN"), news);
 
 
 @needs_node
+def test_the_choice_of_other_tools_is_edited_like_the_rest(tmp_path):
+    run_js(tmp_path, EDITS + """
+assert.deepEqual(rules.changes(ann, { ...ann, name: "ANN", tools: undefined }).addTools, []);  // an agent from before there were tools
+const uses = { ...ann, tools: [{ id: "t1", state: "ok" }, { id: "t2", state: "leaving" }] };
+const edit = rules.openEdit(uses, skills);
+assert.deepEqual([edit.draft.tools, rules.edits(edit)], [["t1"], {}]);
+edit.draft.tools = ["t3"];
+const c = rules.changes(uses, edit.draft);
+assert.deepEqual([c.addTools, c.dropTools, c.againTools, rules.edits(edit)], [["t3"], ["t1"], true, { tools: ["t3"] }]);
+rules.rebase(edit, { ...uses, tools: [], revision: 4 }, skills);
+assert.deepEqual([edit.draft.tools, rules.editNews(edit, "ANN").theirs], [["t3"], [["other tools", "none"]]]);
+""")
+
+
+@needs_node
 def test_our_own_save_coming_back_is_not_someone_elses(tmp_path):
     run_js(tmp_path, EDITS + """
 const edit = rules.openEdit(ann, skills);

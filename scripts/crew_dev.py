@@ -16,6 +16,9 @@ It starts with sample projects, and cases in every state (scripts/crew_samples.p
                                 a test alarm or ticket that goes through its life in seconds;
                                 without "ends", each press shows the next ending
     GET  /api/dev/messages      what Slack, Teams, e-mail and the tickets got, newest first
+
+For "Other tools" in Setup, https://docs.example.com/mcp and https://metrics.example.com/mcp are pretend
+tool servers. They take any key without "wrong" in it (tests/fake_tools.py).
 """
 
 from __future__ import annotations

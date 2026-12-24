@@ -1043,7 +1043,30 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
 .checks .ok .step-dot svg { filter: invert(1); }
 .checks strong { font-weight: 600; }
 
+/* other tools */
+.tools-step { display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); max-width: 760px; }
+.tool-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-3); grid-template-columns: minmax(0, 1fr); }
+.tool-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: var(--sp-3) var(--sp-4); align-items: center; padding: var(--sp-4); color: inherit; text-decoration: none; }
+.tool-icon { width: 40px; height: 40px; display: grid; place-items: center; border-radius: var(--r-md); background: var(--agent-wash); color: var(--agent-text); }
+.tool-about { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.tool-state { font-size: var(--t-sm); color: var(--dim); }
+.tool-state.ok { color: var(--go-ink); }
+.tool-state.bad { color: var(--bad-ink); }
+.tool-row .ask { grid-column: 1 / -1; }
+.tool-row .btn, .tool-wizard .btn { min-height: var(--control-h); }
+.tool-wizard { display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); padding: var(--sp-5); }
+.tool-wizard > header { display: flex; justify-content: space-between; align-items: baseline; gap: var(--sp-3); }
+.tool-wizard h3 { overflow-wrap: anywhere; min-width: 0; }
+.tool-wizard header .label { flex: none; }
+.tool-wizard .choice, .tool-tiles .cartridge { min-height: var(--control-h); }
+.tool-tiles .cartridge { align-items: center; }
+.tool-tiles .cartridge strong { margin-bottom: 0; }
+
 @media (max-width: 860px) {
+  .tool-row { grid-template-columns: 40px minmax(0, 1fr); }
+  .tool-row > .button-row { grid-column: 1 / -1; }
+  .tool-card > .tool-state { grid-column: 2; }
+  .tool-wizard { padding: var(--sp-4); }
   .page { padding: var(--sp-5) var(--sp-4) var(--sp-7); gap: var(--sp-4); }
   .nav { margin: 0 calc(-1 * var(--sp-4)); padding: 0 var(--sp-2); gap: 0; }
   .nav a { flex: 1 1 auto; padding: 0 var(--sp-2); font-size: var(--t-sm); gap: 5px; }

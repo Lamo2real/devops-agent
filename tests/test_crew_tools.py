@@ -178,6 +178,8 @@ def test_a_server_from_the_console_is_finished_with_its_key(d):  # noqa: F811
     (shown,) = get("/api/tools")["tools"]
     assert (shown["state"], shown["name"], shown["host"], shown["tools"]) == ("unfinished", "wiki", "docs.example.com", [])
     assert get("/api/board")["tools"] == []  # no agent can have it yet
+    status, body, _ = call("POST", "/api/tools/svc-console/look", {"auth": AUTH})
+    assert status == 200 and len(body["tools"]) == 3 and "/wiki" not in json.dumps(body) and not d["store"].list("TOOL")
     status, body, _ = call("PUT", "/api/tools/svc-console", {"auth": {"kind": "header", "header": "X-Key", "value": KEY}, "tools": ["read_page"]})
     assert status == 200 and body["tool"]["state"] == "ok" and body["later"] == []
     assert d["tool_servers"].calls[-1][0] == "https://docs.example.com/wiki"
@@ -190,6 +192,7 @@ def test_a_console_server_with_another_sign_in_is_not_supported(d, how):  # noqa
     assert (shown["state"], shown["problem"]) == ("unsupported", "Not supported here yet")
     status, body, _ = call("PUT", "/api/tools/svc-console", {"auth": AUTH, "tools": ["read_page"]})
     assert status == 409 and not d["tool_servers"].calls
+    assert call("POST", "/api/tools/svc-console/look", {"auth": AUTH})[0] == 409
     status, body, _ = call("DELETE", "/api/tools/svc-console")
     assert status == 409 and "AWS console" in body["error"] and "svc-console" in d["devops"].tool_servers
 
@@ -205,6 +208,7 @@ def test_a_finished_console_server_is_only_forgotten_here(d):  # noqa: F811
 def test_only_a_tool_server_can_be_changed_or_removed(d):  # noqa: F811
     for service in ("svc-slack", "svc-github", "nope"):
         assert call("PUT", f"/api/tools/{service}", {"auth": AUTH, "tools": READS})[0] == 404
+        assert call("POST", f"/api/tools/{service}/look", {"auth": AUTH})[0] == 404
         assert call("DELETE", f"/api/tools/{service}")[0] == 404
     assert "deregister_service" not in d["devops"].names()
 

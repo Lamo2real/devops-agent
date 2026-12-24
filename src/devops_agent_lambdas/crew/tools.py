@@ -5,6 +5,8 @@
     POST   /api/tools      {name, url, auth, tools: [name]}
     PUT    /api/tools/<id> {auth, tools: [name]}  another choice of tools; also finishes a server that
                                                   was added in the AWS console
+    POST   /api/tools/<id>/look {auth}            the same look at one that AWS already has: its address
+                                                  is never sent to the browser
     DELETE /api/tools/<id>                        off every agent, then out of AWS
 
 auth is {kind: "bearer", token} or {kind: "header", header, value}. AWS keeps the key; here it is only
@@ -167,8 +169,9 @@ def public_tool(service: str, row: dict[str, Any] | None, aws: dict[str, Any] | 
     """sure: AWS did answer, so a server it does not name is gone."""
     row = row or {}
     state, problem = "ok", row.get("problem", "")
+    gone = bool(row and sure and not aws)
     if row.get("tools"):
-        if sure and not aws:
+        if gone:
             problem = "This server was removed in the AWS console. Remove it here too."
         state = "problem" if problem else "ok"
     elif aws and aws["how"] not in KEYS:
@@ -177,7 +180,7 @@ def public_tool(service: str, row: dict[str, Any] | None, aws: dict[str, Any] | 
         state = "unfinished"
     return {"id": service, "name": row.get("name") or (aws or {}).get("name", ""), "host": row.get("host") or _host((aws or {}).get("endpoint", "")),
             "tools": row.get("tools", []), "leftOut": row.get("leftOut", 0), "agents": [a["id"] for a in _users(agents, service)],
-            "state": state, "problem": problem}
+            "state": state, "problem": problem, "gone": gone}
 
 
 def overview(req: Request) -> dict[str, Any]:
@@ -239,6 +242,22 @@ def get_tools(req: Request) -> dict[str, Any]:
 def look(req: Request) -> dict[str, Any]:
     data = req.body()
     found = _look(req, _address(data), _auth(data)[0])
+    return answer(200, {"tools": found.tools, "leftOut": found.left_out, "serverName": found.server})
+
+
+def _known(req: Request, service: str) -> dict[str, Any]:
+    """This server as AWS has it, when it is one that takes a key."""
+    there = _aws(req).get(service)
+    if not there:
+        raise refuse(404, GONE)
+    if there["how"] not in KEYS:
+        raise refuse(409, UNSUPPORTED)
+    return there
+
+
+def look_again(req: Request, service: str) -> dict[str, Any]:
+    headers = _auth(req.body())[0]
+    found = _look(req, _known(req, service)["endpoint"], headers)
     return answer(200, {"tools": found.tools, "leftOut": found.left_out, "serverName": found.server})
 
 
@@ -316,12 +335,8 @@ def change(req: Request, service: str) -> dict[str, Any]:
     data = req.body()
     (headers, _), names = _auth(data), _names(data)
     store = req.deps["store"]
-    there = _aws(req).get(service)
+    there = _known(req, service)
     row = store.get("TOOL", service) or {}
-    if not there:
-        raise refuse(404, GONE)
-    if there["how"] not in KEYS:
-        raise refuse(409, UNSUPPORTED)
     found = _look(req, there["endpoint"], headers)
     fields = {"tools": _chosen(found, names), "leftOut": found.left_out, "problem": ""}
     if not row:
@@ -425,4 +440,5 @@ ROUTES: list[tuple[str, dict[str, Callable[..., dict[str, Any]]]]] = [
     (r"/api/tools", {"GET": get_tools, "POST": add}),
     (r"/api/tools/look", {"POST": look}),
     (r"/api/tools/([A-Za-z0-9_-]{1,255})", {"PUT": change, "DELETE": remove}),
+    (r"/api/tools/([A-Za-z0-9_-]{1,255})/look", {"POST": look_again}),
 ]
