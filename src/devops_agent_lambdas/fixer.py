@@ -65,7 +65,7 @@ VERDICTS = {"FIX", "NO_CODE_FIX", "NEEDS_HUMAN"}
 # changed by a person.
 SAFE_TO_RAISE: dict[str, set[str]] = {
     "aws_ebs_volume": {"size", "iops", "throughput"},
-    "aws_instance": {"instance_type", "root_block_device.volume_size", "ebs_block_device.volume_size"},
+    "aws_instance": {"instance_type", "root_block_device.volume_size"},
     "aws_launch_template": {"instance_type", "block_device_mappings.ebs.volume_size"},
     "aws_lambda_function": {"memory_size", "timeout", "ephemeral_storage.size"},
     "aws_db_instance": {"allocated_storage", "max_allocated_storage", "instance_class", "iops"},
@@ -74,13 +74,28 @@ SAFE_TO_RAISE: dict[str, set[str]] = {
     "aws_ecs_service": {"desired_count"},
     "aws_autoscaling_group": {"max_size", "desired_capacity"},
     "aws_appautoscaling_target": {"max_capacity"},
-    "aws_elasticache_cluster": {"node_type", "num_cache_nodes"},
+    "aws_elasticache_cluster": {"num_cache_nodes"},
     "aws_elasticache_replication_group": {"node_type"},
     "aws_dynamodb_table": {"read_capacity", "write_capacity"},
     "aws_sqs_queue": {"visibility_timeout_seconds"},
     "aws_opensearch_domain": {"cluster_config.instance_type", "cluster_config.instance_count", "ebs_options.volume_size"},
-    "aws_eks_node_group": {"disk_size", "scaling_config.desired_size", "scaling_config.max_size"},
+    "aws_eks_node_group": {"scaling_config.desired_size", "scaling_config.max_size"},
     "aws_kinesis_stream": {"shard_count"},
+}
+# Raising these makes Terraform delete the resource and make a new one: (what happens, what to do instead).
+# Nobody is given the agent's own change for them, because making it by hand does the same.
+REBUILDS: dict[tuple[str, str], tuple[str, list[str]]] = {
+    ("aws_instance", "ebs_block_device.volume_size"): (
+        "Changing this size in the code makes Terraform replace the server and delete its disk.",
+        ["First make the volume bigger in AWS, and let the server use the new space.",
+         "Then set exactly that size in the code. Check that the plan replaces nothing before you merge."]),
+    ("aws_eks_node_group", "disk_size"): (
+        "Changing this size makes Terraform delete the node group with all its nodes, and make a new one.",
+        ["Add a second node group with bigger disks.", "Move the workloads to it, then remove the old node group."]),
+    ("aws_elasticache_cluster", "node_type"): (
+        "With Memcached, changing this makes Terraform delete the cache and make an empty new one.",
+        ["Look at the plan of this change first.",
+         "If it replaces the cluster, make a new one next to it and move your application over."]),
 }
 SIZE_KEYS = {"instance_type", "instance_class", "node_type"}
 SIZE_VALUE = re.compile(r'^"(?P<family>(db\.|cache\.)?[a-z][a-z0-9-]*)\.(?P<size>nano|micro|small|medium|large|(?P<n>\d*)xlarge)(?P<end>\.search)?"$')
@@ -90,8 +105,11 @@ SETTING = re.compile(r'^(?P<indent>[ \t]*)(?P<key>[a-z_][a-z0-9_]*)(?P<eq>[ \t]*
                      r'(?P<value>(?:(?!//)[^#\n])*?)(?P<tail>[ \t]*(#.*|//.*)?)$')
 RESOURCE = re.compile(r'^resource\s+"([a-z0-9_]+)"\s+"[^"]*"\s*\{$')
 # The settings that size the disk behind an alarm on a server.
-DISK_SIZES = {("aws_ebs_volume", "size"), ("aws_instance", "root_block_device.volume_size"),
-              ("aws_instance", "ebs_block_device.volume_size")}
+DISK_SIZES = {("aws_ebs_volume", "size"), ("aws_instance", "root_block_device.volume_size")}
+# Whether one of these is in REBUILDS shows only in the file, which is not always read.
+MAY_REBUILD = re.compile(r"\b(volume_size|disk_size|node_type)\b")
+CHECK_THE_PLAN = ("Look at the plan before you merge this. If it says \"must be replaced\", stop: "
+                  "Terraform would delete something and make it new.")
 NESTED = re.compile(r'^([a-z_][a-z0-9_]*)\s*\{$')
 HAND_FIX = ["Read the change the agent suggests in the investigation and make it by hand."]
 OPEN_IT = "Open the investigation in the AWS Ops Agent web app."
@@ -139,12 +157,13 @@ def settings() -> dict[str, Any]:
 
 class NoFix(Exception):
     """No pull request this time; the message is for a person, in plain words. code: why, one of
-    cases.REASONS."""
+    cases.REASONS. dangerous: nobody should make the agent's change by hand either."""
 
-    def __init__(self, message: str, todo: list[str] | None = None, code: str = "needs-human"):
+    def __init__(self, message: str, todo: list[str] | None = None, code: str = "needs-human", dangerous: bool = False):
         super().__init__(message)
         self.todo = todo or []
         self.code = code
+        self.dangerous = dangerous
 
 
 class Outdated(Exception):
@@ -231,6 +250,9 @@ def request(incident: dict[str, Any], full_repo: str, branch: str, summary: str,
         "person: answer NEEDS_HUMAN with the change.",
         *([f"- The disk behind this alarm is {disk_gib} GiB now, whatever the code says, and AWS cannot make it "
            f"smaller. If you change its size, set at least {disk_gib}."] if disk_gib else []),
+        "- Never change the volume_size of an ebs_block_device in an aws_instance, the disk_size of an aws_eks_node_group or the "
+        "node_type of an "
+        "aws_elasticache_cluster: Terraform would delete the resource and make a new one. Answer NEEDS_HUMAN and say so.",
         "- Never touch permissions (IAM), secrets, the CI pipeline (.github), CODEOWNERS, or anything that "
         "deletes data or resources.",
         "- If no code change in this repository fixes it (a one-off spike, a problem elsewhere, a decision "
@@ -359,6 +381,9 @@ def check_change(path: str, before: str, after: str, changes: list[str] | None =
                             HAND_FIX)
             key, blocks = was["key"], where[i]
             setting = ".".join(blocks[1:] + (key,)) if blocks else key
+            rebuild = REBUILDS.get((blocks[0], setting)) if blocks else None
+            if rebuild:
+                raise NoFix(f"the agent wanted to change {setting} in {path}. {rebuild[0]}", rebuild[1], dangerous=True)
             if not blocks or setting not in SAFE_TO_RAISE.get(blocks[0], set()):
                 raise NoFix(f"the change in {path} is to {setting} in {blocks[0] if blocks else 'a place we cannot read'}. "
                             "Only sizes, memory, timeouts and capacity of common resources are changed "
@@ -417,6 +442,8 @@ def apply_edits(proposal: dict[str, Any], read: Any, cfg: dict[str, Any],
             find, replace = edit.get("find"), edit.get("replace")
             if not isinstance(find, str) or not isinstance(replace, str) or not find or find == replace:
                 raise NoFix(f"one change in {path} is empty or changes nothing")
+            if "\r\n" in text:  # a file with Windows line endings keeps them
+                find, replace = (t.replace("\r\n", "\n").replace("\n", "\r\n") for t in (find, replace))
             count = text.count(find)
             if count != 1:
                 raise NoFix(f"the text to change in {path} was found {count} times instead of once "
@@ -648,14 +675,16 @@ def sentence(text: Any) -> str:
 
 
 def words_of(proposal: dict[str, Any]) -> list[str]:
-    """The change the agent suggests, for a person to make."""
+    """The change the agent suggests, for a person to make, and a warning when it could delete something."""
     change = str(proposal.get("change") or "").strip()
     lines = [f"The change the agent suggests: {change}"] if change else []
     for entry in proposal.get("files") if isinstance(proposal.get("files"), list) else []:
         edits = entry.get("edits") if isinstance(entry, dict) else None
         lines += [f"In {entry.get('path')}: change {str(e.get('find')).strip()} to {str(e.get('replace')).strip()}"
                   for e in (edits if isinstance(edits, list) else []) if isinstance(e, dict)]
-    return lines[:4]
+    edits = json.dumps(proposal.get("files") or "", ensure_ascii=False)
+    risky = MAY_REBUILD.search(f"{change} {edits}") or (proposal.get("files") and "=" not in edits)  # no name of a setting: unknown
+    return [*lines[:4], *([CHECK_THE_PLAN] if risky else [])]
 
 
 def propose_change(incident: dict[str, Any], full_repo: str, branch: str, summary: str, cfg: dict[str, Any],
@@ -814,7 +843,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
         try:
             files = apply_edits(proposal, read, cfg, disk_gib)
         except NoFix as exc:  # a broken rule says what to do instead; anything else is a change we cannot use
-            raise NoFix(sentence(exc), [*words_of(proposal), *(exc.todo or HAND_FIX)], "not-on-list" if exc.todo else "fix-failed") from None
+            raise NoFix(sentence(exc), [*([] if exc.dangerous else words_of(proposal)), *(exc.todo or HAND_FIX)], "not-on-list" if exc.todo else "fix-failed") from None
         stage = "propose"
         changes = proposal["_changes"]
         did = "; ".join(changes)

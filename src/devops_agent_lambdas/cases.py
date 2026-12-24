@@ -1218,7 +1218,7 @@ def restart(case_id: str, by: str, now: float | None = None) -> str:
             chosen = ((route or {}).get("decision") or {}).get("repo") or ""
         if chosen and chosen != case["repo"]:  # what a person chose since is shown at once, not only when the desk has run
             case.update(repo=chosen, how="operator", agentName="", links={k: v for k, v in case["links"].items() if k != "repo"})
-        case.update(attempt=case["attempt"] + 1, restartedAt=at, joinedTo="", taskId="", executionId="", found="", did="", todo=[],
+        case.update(attempt=case["attempt"] + 1, restartedAt=at, joinedTo="", taskId="", executionId="", found="", did="", todo=[], closedFrom="",
                     takenBy="", takenAt=0, delivery="", ticketDelivery="", okAt=0, mergedAt=0, holdUntil=0, againAt=0, flapping=False, autoMerge=False,
                     disk={}, links={k: v for k, v in case["links"].items() if k not in ("pr", "investigation")})
         _enter(case, NEW, at)
@@ -1262,7 +1262,10 @@ def done(case_id: str, by: str, now: float | None = None) -> str:
     def step(case: dict[str, Any]) -> tuple[str, list[Op] | None]:
         if case["state"] != HANDED_OVER:
             return "already" if case["state"] == SETTLED else "wrong-state", None
+        before = case["reason"]
         _enter(case, SETTLED, at, "closed-by-person")
+        if before != "again":  # an alarm that went off again after Done still has the question from before
+            case.update(closedFrom=before, closedFromAt=at)
         case.update(closedBy=by, closedAt=at)
         return "closed", [*_followers(case, at), log_op(by, f"closed: {case['title']}", "", "", at)]
     return _person(case_id, step, at)

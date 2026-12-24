@@ -486,10 +486,13 @@ gh repo clone your-org/devops-agent
 cd devops-agent
 ```
 
+**Did you do Part 3 on this computer?** Then you already have the folder: type `cd ~/devops-agent`
+instead of the lines above.
+
 **Do this:**
 
 ```bash
-git switch settings
+git fetch && git switch settings
 AWS_PROFILE=customer-admin make bootstrap
 ```
 
@@ -523,9 +526,13 @@ Ignore the *README.md* note: Part 7 does this for you.
 - `AccessDenied`: your AWS role isn't an administrator. Ask one to run this part.
 - `credentials are for account … but project.env says AWS_ACCOUNT_ID=…`: you are
   signed in to another account. Sign in to the right one, or fix `AWS_ACCOUNT_ID`.
-- `project.env not found. Run: cp project.env.example project.env`: run `git switch settings` first.
+- `project.env not found. Run: cp project.env.example project.env`: run `git fetch && git switch settings` first.
 
-It is safe to run this again at any time. It only changes what is missing.
+**Running this again after Part 9?** Don't use the `settings` branch, it is old by then. Use
+`git switch main && git pull`, then `AWS_PROFILE=customer-admin make bootstrap`. Is it for an open
+pull request (an upgrade, or a setting you change)? Use the branch of that pull request instead:
+`git fetch && git switch <branch name>`. On the right branch it is safe to run this again at any
+time. It only changes what is missing.
 
 ---
 
@@ -537,11 +544,13 @@ GitHub Actions is the robot in your repository that installs and updates everyth
 
 **Not the person who did Part 5?** Do Part 2 first, then get a copy:
 `cd ~ && gh repo clone your-org/devops-agent && cd devops-agent`.
+**Did you do Part 3 on this computer?** Then you already have the folder: type `cd ~/devops-agent`
+instead of the lines above.
 
 **Do this:**
 
 ```bash
-git switch settings
+git fetch && git switch settings
 make github-setup
 ```
 
@@ -550,7 +559,7 @@ repository's **Settings, Environments** now shows an environment with the name f
 `ENVIRONMENT`.
 
 **If not:**
-- `project.env not found. Run: cp project.env.example project.env`: you aren't on the settings branch. Run `git switch settings`.
+- `project.env not found. Run: cp project.env.example project.env`: you aren't on the settings branch. Run `git fetch && git switch settings`.
 - `HTTP 403` or `Resource not accessible`: you aren't an owner of the repository. Ask
   the GitHub owner to run it.
 - `Upgrade to GitHub Pro or make this repository public`: your organization is on the
@@ -988,6 +997,10 @@ git commit -am "Change the settings" && git push -u origin change-settings
 gh pr create --fill
 ```
 
+Is the setting not in your file? Then your file is from an older version. Add it as a new line at the
+end, like `SERVICENOW_MODE=read`. After `make config`, the file `.release/project.env.example`
+explains every setting.
+
 Next time, use another branch name than `change-settings`, like `change-settings-2`.
 
 ### 12.1 ServiceNow tickets (Preview)
@@ -1186,6 +1199,8 @@ The board, the chats, all cases and their history are deleted. Do it in this ord
    three need the crew room, so the plan stops when one of them is still on. The plan on the
    pull request and the deploy both warn once more, in yellow `warning:` lines, about what is
    deleted and what can stay behind.
+   **Is `GITHUB_REPOS=` empty, as in Part 5?** Then also set `GITHUB_MODE=off` in the same change, or
+   write the names of the projects the main agent may read after `GITHUB_REPOS=`.
 
 From then on only alarms whose name starts with `symptom-` are looked into, by the main
 agent.
@@ -1274,6 +1289,7 @@ Find the message you see, then do what the right column says.
 | *Your sign-in timed out* | You took more than 15 minutes. Sign in again with the same password |
 | *That code didn't match* or *That code has expired* | Type the newest code from the app. Still wrong: on your phone, set the date and time to **automatic** |
 | *Too many tries* | Wait a minute, then try again |
+| *Your password was reset* | Click **Forgot your password?** and choose a new one |
 | **Forgot the password** | On the sign-in page, click **Forgot your password?**. A code arrives by e-mail |
 | *Ask your admin to reset your sign-in code* (lost or new phone) | The AWS administrator removes you and invites you again (below). Then do Part 10 again |
 | *This account is turned off* | The AWS administrator invites you again (below) |
@@ -1310,7 +1326,7 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | You see | Do this |
 | --- | --- |
 | `make config` says a line is wrong | Fix that line in `project.env`. The message says what it expects |
-| `project.env not found. Run: cp project.env.example project.env` | Run `git switch settings` (before Part 9) or `git switch main && git pull` (after). In a repository made from v1.0.0, run `gh variable get PROJECT_ENV > project.env` |
+| `project.env not found. Run: cp project.env.example project.env` | Run `git fetch && git switch settings` (before Part 9) or `git switch main && git pull` (after). In a repository made from v1.0.0, run `gh variable get PROJECT_ENV > project.env` |
 | `SERVICENOW_MODE: read needs CREW_ENABLED=true` | Set `CREW_ENABLED=true`, or `SERVICENOW_MODE=off` |
 | `CREW_RESERVED_CONCURRENCY` is set, and the deploy fails with `ReservedConcurrentExecutions` | Your AWS account's limit is too low. Set it to `0` (Part 5, **One number to look up**) |
 | An e-mail about an alarm whose name ends in `-desk-errors` | A message about an alarm or ticket could not be sent, or ServiceNow could not be read for 15 minutes. Open **Cases** and look for *Nobody was reached*, then open **Setup** |

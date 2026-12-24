@@ -239,8 +239,9 @@ def _tag_line(candidates: list[str]) -> str:
     return f"{projects.tag_key()}={candidates[0] if len(candidates) == 1 else 'NAME-OF-YOUR-PROJECT'}"
 
 
-def _why_no_project(route: dict[str, Any], case: dict[str, Any] | None) -> str:
-    """Why this alarm needs a person to say whose it is, or '' when it does not."""
+def _why_no_project(route: dict[str, Any], case: dict[str, Any] | None, checked_at: int = 0) -> str:
+    """Why this alarm needs a person to say whose it is, or '' when it does not. checked_at: when a check of
+    all alarms last finished; it lists the alarms without a project itself."""
     if case and case["reason"] == "operator-ignore":
         return cases.REASONS["no-project"]  # the decision was taken back
     if not case or route.get("ignoredWhy"):
@@ -249,6 +250,9 @@ def _why_no_project(route: dict[str, Any], case: dict[str, Any] | None) -> str:
         return case["reasonText"]
     if case.get("settledFrom") in NEEDS_PROJECT and case["reason"] == "alarm-ok":
         return cases.REASONS[case["settledFrom"]]
+    if (case.get("closedFrom") in NEEDS_PROJECT and case["reason"] in ("closed-by-person", "again")
+            and checked_at < case["closedFromAt"]):  # Done is no answer to it
+        return cases.REASONS[case["closedFrom"]]
     if case.get("agentSpaceId") and not case["repo"]:
         return f"{cases.REASONS['no-project']} The main agent looks at it."
     return ""
@@ -267,7 +271,8 @@ def last_check(now: int, routes: dict[str, dict[str, Any]], known: set[str]) -> 
     decided = {arn: r["decision"] for arn, r in routes.items() if _stands(r.get("decision") or {}, known)}
     unplaced = row.get("unplaced") or []
     since = [decided[a["arn"]] for a in unplaced if a["arn"] in decided]
-    left = [{**a, "why": " ".join(t for t in (cases.REASONS.get(a["code"], ""), a["detail"]) if t), "tag": _tag_line(a["candidates"])}
+    fired = lambda arn: {k: routes[arn][k] for k in ("lastFiredAt", "firedCount", "caseId")} if arn in routes else {}  # noqa: E731
+    left = [{**a, **fired(a["arn"]), "why": " ".join(t for t in (cases.REASONS.get(a["code"], ""), a["detail"]) if t), "tag": _tag_line(a["candidates"])}
             for a in unplaced if a["arn"] not in decided]
     state = "failed" if row["state"] == "running" and row["at"] <= now - CHECK_SECONDS else row["state"]
     return {"at": row["at"], "state": state, "unplaced": left,
@@ -306,7 +311,7 @@ def list_alarms(req: Request) -> dict[str, Any]:
         if decision.get("ignore"):
             ignored.append({**seen, "why": cases.REASONS["operator-ignore"], "byPerson": True})
             continue
-        why = _why_no_project(route, case)
+        why = _why_no_project(route, case, check["at"] if check and check["state"] == "done" else 0)
         code = route.get("ignoredWhy") or ("tag-ignore" if case and case["reason"] == "tag-ignore" else "")
         if why:
             candidates = guesses.get(route["sk"]) or ([case["repo"]] if case and case["repo"] else [])
@@ -327,10 +332,13 @@ def decide(req: Request) -> dict[str, Any]:
         raise refuse(400, "give one of repo, ignore and undo")
     if repo and not req.deps["store"].get("REPO", repo):
         raise refuse(400, f"{repo} is not a project in the crew room. Add it first.")
-    ignored = not choice[1] and bool((cases.route_of(arn).get("decision") or {}).get("ignore"))
+    before = cases.route_of(arn).get("decision") or {}
+    ignored = not choice[1] and bool(before.get("ignore"))
     cases.decide(arn, req.user, repo=repo, ignore=choice[1], undo=choice[2], name=name)
     if ignored:
         _ours_again(req, arn)
+    if choice[2] and before:
+        _unplace_again(req, arn, before)
     forget_numbers()
     return app.respond(200, alarm_row(cases.route_of(arn)))
 
@@ -353,6 +361,34 @@ def _ours_again(req: Request, arn: str) -> None:
         cases.open_alarm({**alarm, "timestamp": datetime.fromtimestamp(req.now, timezone.utc).isoformat()}, 0)
     elif alarm["state"] == alarms.OK and live and case["state"] == cases.HANDED_OVER and case["reason"] in cases.SETTLES:
         cases.alarm_ok(arn, None, case["sk"])
+
+
+def _to_place(d: dict[str, Any], alarm: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The verdict about this alarm, and what the Alarms screen needs when no project is found."""
+    found = d["decide_alarm"](alarm)
+    if found.verdict != "unknown":
+        return found.verdict, {}
+    return found.verdict, {"arn": alarm["arn"], "name": alarm["name"], "code": found.code,
+                           "detail": notify.clip(found.detail, 300), "candidates": list(found.candidates)[:5]}
+
+
+def _unplace_again(req: Request, arn: str, before: dict[str, Any]) -> None:
+    """A decision was taken back. The last check counted the alarm by that decision, so without this it
+    would be in no list, and nobody could choose another project."""
+    row = cases.setting("alarm-check")
+    unplaced = row.get("unplaced") or []
+    if row.get("state") != "done" or arn in {a["arn"] for a in unplaced}:
+        return
+    try:
+        alarm = next(iter(req.deps["read_alarms"]([arn])), None)
+        verdict, entry = _to_place(req.deps, alarm) if alarm else ("", {})
+    except (ClientError, BotoCoreError):
+        LOG.warning("could not look up the project of an alarm that was taken back", exc_info=True)
+        verdict, entry = "unknown", {"arn": arn, "name": cases.route_of(arn)["name"], "code": "lookup-failed", "detail": "", "candidates": []}
+    if verdict != "unknown":
+        return
+    counted = bool(before.get("repo")) and before.get("at", 0) <= row["at"]
+    _store_check(unplaced=[entry, *unplaced][:CHECK_KEPT], placed=row["placed"] - counted, total=row["total"] + (not counted))
 
 
 def check_alarms(req: Request) -> dict[str, Any]:
@@ -380,7 +416,7 @@ def alarm_check_task(d: dict[str, Any]) -> None:
         placed, unplaced, errors = 0, [], 0
         for alarm in d["alarms"]():
             try:
-                found = d["decide_alarm"](alarm)
+                verdict, entry = _to_place(d, alarm)
                 errors = 0
             except (ClientError, BotoCoreError):
                 errors += 1
@@ -389,11 +425,10 @@ def alarm_check_task(d: dict[str, Any]) -> None:
                 LOG.warning("no answer about the project of an alarm", exc_info=True)
                 unplaced.append({"arn": alarm["arn"], "name": alarm["name"], "code": "lookup-failed", "detail": "", "candidates": []})
                 continue
-            if found.verdict == "ours":
+            if verdict == "ours":
                 placed += 1
-            elif found.verdict == "unknown":
-                unplaced.append({"arn": alarm["arn"], "name": alarm["name"], "code": found.code,
-                                 "detail": notify.clip(found.detail, 300), "candidates": list(found.candidates)[:5]})
+            elif verdict == "unknown":
+                unplaced.append(entry)
         _store_check(state="done", at=int(time.time()), total=placed + len(unplaced), placed=placed, unplaced=unplaced[:CHECK_KEPT])
     except Exception:  # noqa: BLE001 - shown in the crew room; raising would only make AWS run it again
         LOG.exception("the check of all alarms failed")

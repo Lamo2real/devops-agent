@@ -1082,3 +1082,65 @@ def test_the_demo_refuses_what_it_does_not_know(d):
     assert crew_dev.dev_route(desk, "POST", "/api/dev/alarm", "{")[0] == 400
     assert crew_dev.dev_route(desk, "GET", "/api/dev/alarm", "")[0] == 404
     assert call("POST", "/api/dev/alarm", {})[0] == 404  # not in the Lambda
+
+
+# --- questions about a project that stay until they are answered -----------------------------
+
+def shown_alarm(name):
+    body = get("/api/alarms")
+    rows = [*body["needsProject"], *[a for a in (body["lastCheck"] or {}).get("unplaced", []) if a["arn"] not in {n["arn"] for n in body["needsProject"]}]]
+    return next((a for a in rows if a["name"] == name), None)
+
+
+def test_done_is_no_answer_to_which_project_an_alarm_belongs_to(full):
+    cid = shown_alarm("legacy-ftp-cpu")["caseId"]
+    assert call("POST", f"/api/cases/{cid}/done")[0] == 200
+    row = shown_alarm("legacy-ftp-cpu")  # also before a check
+    assert row["caseId"] == cid and row["lastFiredAt"]
+    call("POST", "/api/alarms/check")
+    row = shown_alarm("legacy-ftp-cpu")
+    assert row["caseId"] == cid and row["lastFiredAt"] and row["why"].startswith(cases.REASONS["no-project"])
+    went_off = {**alarm("legacy-ftp-cpu", now()), "arn": arn_of("legacy-ftp-cpu")}
+    case, answer = cases.open_alarm(went_off, 60)
+    assert (case["sk"], answer) == (cid, "again")  # still told, as after any Done
+    assert shown_alarm("legacy-ftp-cpu")["caseId"] == cid
+
+
+def test_a_tag_added_before_done_is_an_answer(full):
+    cid = shown_alarm("legacy-ftp-cpu")["caseId"]
+    call("POST", f"/api/cases/{cid}/done")
+    decide_alarm = full["decide_alarm"]
+    full["decide_alarm"] = lambda a: SimpleNamespace(verdict="ours") if a["name"] == "legacy-ftp-cpu" else decide_alarm(a)
+    call("POST", "/api/alarms/check")
+    assert shown_alarm("legacy-ftp-cpu") is None
+    cases.open_alarm({**alarm("legacy-ftp-cpu", now()), "arn": arn_of("legacy-ftp-cpu")}, 60)
+    assert cases.get(cid)["reason"] == "again" and shown_alarm("legacy-ftp-cpu") is None
+
+
+@pytest.mark.parametrize("name", ["legacy-ftp-cpu", "orders-dead-letters"])
+def test_a_project_taken_back_after_a_check_can_be_chosen_again(full, name):
+    if name == "legacy-ftp-cpu":  # its case is past the question
+        call("POST", f"/api/cases/{shown_alarm(name)['caseId']}/done")
+        cases.update(cases.route_of(arn_of(name))["caseId"], {"closedFrom": "needs-human"})
+    full["read_alarms"] = lambda arns: [a for a in full["alarms"]() if a["arn"] in arns]
+    call("POST", "/api/alarms/decide", {"arn": arn_of(name), "name": name, "repo": GAME})
+    call("POST", "/api/alarms/check")
+    before = get("/api/alarms")["lastCheck"]
+    assert shown_alarm(name) is None
+    call("POST", "/api/alarms/decide", {"arn": arn_of(name), "undo": True})
+    after = get("/api/alarms")["lastCheck"]
+    row = shown_alarm(name)
+    assert row and bool(row.get("lastFiredAt")) == (name == "legacy-ftp-cpu")
+    assert (after["placed"], after["total"]) == (before["placed"] - 1, before["total"])
+
+
+def test_an_alarm_its_tag_places_is_not_asked_about_after_undo(full):
+    full["read_alarms"] = lambda arns: [a for a in full["alarms"]() if a["arn"] in arns]
+    call("POST", "/api/alarms/check")
+    before = get("/api/alarms")["lastCheck"]
+    asked = {a["arn"] for a in before["unplaced"]}
+    placed = next(a for a in full["alarms"]() if a["arn"] not in asked and full["decide_alarm"](a).verdict == "ours")
+    call("POST", "/api/alarms/decide", {"arn": placed["arn"], "name": placed["name"], "repo": GAME})
+    call("POST", "/api/alarms/decide", {"arn": placed["arn"], "undo": True})
+    after = get("/api/alarms")["lastCheck"]
+    assert (after["placed"], after["total"], len(after["unplaced"])) == (before["placed"], before["total"], len(before["unplaced"]))

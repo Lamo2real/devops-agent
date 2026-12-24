@@ -37,7 +37,7 @@ deploy: $(STAMP) ## Plan and apply the main stack
 	scripts/deploy.sh
 
 smoke-test: $(STAMP) ## Fire the test alarm and check an investigation starts (costs one short investigation)
-	$(PY) scripts/smoke_test.py
+	bash -c 'source scripts/lib.sh; check_aws_account; exec "$$PY" "$$ROOT/scripts/smoke_test.py"'
 
 destroy: $(STAMP) ## Delete the main stack (keeps the bootstrap stack)
 	scripts/destroy.sh

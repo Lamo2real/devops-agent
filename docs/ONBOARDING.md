@@ -475,19 +475,25 @@ value (never from 0), or set a bigger instance size of the same kind (at most 4 
 | Resource | Settings |
 |---|---|
 | `aws_ebs_volume` | `size`, `iops`, `throughput` |
-| `aws_instance` | `instance_type`, `root_block_device.volume_size`, `ebs_block_device.volume_size` |
+| `aws_instance` | `instance_type`, `root_block_device.volume_size` |
 | `aws_launch_template` | `instance_type`, `block_device_mappings.ebs.volume_size` |
 | `aws_lambda_function` | `memory_size`, `timeout`, `ephemeral_storage.size` |
 | `aws_db_instance` | `allocated_storage`, `max_allocated_storage`, `instance_class`, `iops` |
 | `aws_rds_cluster_instance` | `instance_class` |
 | `aws_ecs_task_definition` / `aws_ecs_service` | `cpu`, `memory` / `desired_count` |
 | `aws_autoscaling_group` / `aws_appautoscaling_target` | `max_size`, `desired_capacity` / `max_capacity` |
-| `aws_elasticache_cluster` / `_replication_group` | `node_type`, `num_cache_nodes` / `node_type` |
+| `aws_elasticache_cluster` / `_replication_group` | `num_cache_nodes` / `node_type` |
 | `aws_dynamodb_table` | `read_capacity`, `write_capacity` |
 | `aws_sqs_queue` | `visibility_timeout_seconds` |
 | `aws_opensearch_domain` | `cluster_config.instance_type`, `cluster_config.instance_count`, `ebs_options.volume_size` |
-| `aws_eks_node_group` | `disk_size`, `scaling_config.desired_size`, `scaling_config.max_size` |
+| `aws_eks_node_group` | `scaling_config.desired_size`, `scaling_config.max_size` |
 | `aws_kinesis_stream` | `shard_count` |
+
+Changes that make Terraform delete a resource and make a new one are left out: the size of an
+`ebs_block_device` (it replaces the server and deletes the disk), the `disk_size` of an EKS node
+group, and the `node_type` of an `aws_elasticache_cluster`. For these your team hears what to do instead.
+One exception: for `cpu` and `memory` of an ECS task definition the plan says "must be replaced". That
+is normal: it makes a new version of the task definition and deletes no data.
 
 It cannot add or remove a line, and never changes variables, locals, maps, scripts,
 alarm thresholds, permissions, network rules, code or the pipeline, because the fix
