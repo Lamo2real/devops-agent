@@ -47,9 +47,10 @@ async function run(busy, fn) {
   return ok;
 }
 
+const slackWorks = () => Boolean(all.data?.channels.some((c) => c.kind === "slack" && c.confirmedAt));
+
 function start(kind) {
-  const works = kind === "slack" && all.data?.channels.some((c) => c.kind === "slack" && c.confirmedAt);
-  Object.assign(s, { ...EMPTY, adding: s.adding, kind, sub: works ? "invite" : SUBS[kind][0] });
+  Object.assign(s, { ...EMPTY, adding: s.adding, kind, sub: kind === "slack" && slackWorks() ? "invite" : SUBS[kind][0] });
   draw();
   focusOn(".connect h3");
 }
@@ -58,7 +59,7 @@ function to(sub) { set({ sub, causes: null }); focusOn(sub === "paste" ? ".conne
 
 function back() {
   const subs = SUBS[s.kind], before = subs[subs.indexOf(s.sub) - 1];
-  if (before && s.sub !== "arrived") to(before);
+  if (before && !(before === "connect" && slackWorks()) && s.sub !== "arrived") to(before);
   else if (s.sub === "arrived" && s.kind !== "email") to("paste");
   else start0();
 }
@@ -183,6 +184,7 @@ export function step({ repo = "", adminText = "", done = null } = {}) {
     return h("div", { class: "connect" }, h("p", null, "Pick one. You can add more later."),
       h("div", { class: "pick-cards" }, Object.keys(SUBS).map((kind) => h("button", { class: "pick-card", type: "button", "data-keep": `pick-${kind}`, onclick: () => start(kind) }, svg(PICTURE[kind]), h("strong", null, NAMES[kind])))));
   }
+  if (s.sub === "connect" && slackWorks()) s.sub = "invite"; // the list came after the press
   const subs = SUBS[s.kind];
   const [title, ...rest] = s.sub === "arrived" ? drawArrived(done) : SCREENS[`${s.kind}/${s.sub}`]({ repo, adminText, done });
   return h("div", { class: "connect", "aria-busy": s.busy ? "true" : null },
@@ -196,7 +198,7 @@ export function step({ repo = "", adminText = "", done = null } = {}) {
 const usedBy = (c) => { const places = placesOf(c).map((p) => p || "every project without its own"); return places.length ? `Used by ${places.join(", ")}.` : "Nobody uses it yet."; };
 
 function sheet(c) {
-  const wide = (label, busy, onclick, more = {}) => busyButton({ kind: "small", busy: s.busy === busy, label, busyLabel: "Working…", "data-keep": `sheet-${busy}`, onclick, ...more });
+  const wide = (label, busy, onclick, more = {}) => busyButton({ kind: "small", busy: s.busy === busy, label, busyLabel: "Working…", "aria-disabled": Boolean(s.busy), "data-keep": `sheet-${busy}`, onclick, ...more });
   const places = placesOf(c), tagged = [...new Set(Object.values(c.mentions))];
   return h("div", { class: "channel-sheet" },
     h("p", null, usedBy(c)),

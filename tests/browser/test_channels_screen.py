@@ -39,7 +39,6 @@ def test_a_slack_channel_is_connected_one_small_step_at_a_time(page, draw):
     alone = draw("step")
     expect(alone.locator(".pick-card")).to_have_count(3)
     expect(alone).to_contain_text("Pick one. You can add more later.")
-    page.wait_for_function("async () => (await import('/messages.js')).list()")
     press(page, "Slack")
     expect(alone.locator("h3")).to_have_text("Invite Amazon Q to the channel.")  # Slack works already: nothing to connect to AWS
     expect(alone).to_contain_text("/invite @Amazon Q")
@@ -72,12 +71,13 @@ def test_the_cards_rename_and_remove_a_channel(page, draw):
     press(page, "Rename")
     page.get_by_label("Name of the channel").fill("#shop")
     press(page, "Save")
-    card = alone.locator(".channel-card", has_text="#shop")
+    card = alone.locator(".channel-card", has=page.get_by_text("#shop", exact=True))
+    expect(card).to_have_count(1)
     press(page, "Remove")
     expect(card.get_by_role("alert")).to_contain_text("No messages go here any more.")
     fits(page)
     press(page, "Remove it")
-    expect(alone.locator(".channel-card", has_text="#shop")).to_have_count(0)
+    expect(card).to_have_count(0, timeout=20_000)  # its agent is taken off Slack too
     press(page, "Add another")
     expect(alone.locator(".pick-card")).to_have_count(3)
 
