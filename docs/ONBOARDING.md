@@ -402,6 +402,22 @@ alarm. A closed ticket ends its case, and one that is opened again goes to a per
 
 While the agent is [paused](START-HERE.md#pause-the-agent), notes wait and are written after it.
 
+## Get the app
+
+*Get the app* in the crew room offers the desktop app, and installing from the browser. For the
+desktop app, the crew room asks GitHub, at most about once an hour and without a credential, for
+the newest release of the repository the product came from (`repository=` in `VERSION`), and links
+to its installers: `Crew-Room.dmg`, `Crew-Room-Setup.exe`, `Crew-Room.deb` and
+`Crew-Room.AppImage`.
+
+- **From another place:** set `CREW_APP_REPOSITORY=owner/repo` in `project.env`. It has to be a
+  public GitHub repository. The bootstrap is not run again.
+- **Private repository, no installers, or no answer from GitHub:** people install from their
+  browser. Nothing else depends on it.
+- **Not signed yet:** the installers have no Apple or Microsoft certificate, so a computer asks its
+  user to confirm the app once. If your company blocks such apps, use the browser install. Smart App
+  Control in Windows allows no exceptions; leave it on.
+
 ## GitHub Actions failures
 
 With the crew room on, a failed workflow run goes to the agent on its repository, which

@@ -292,6 +292,16 @@ variable "crew_admin_emails" {
   }
 }
 
+variable "crew_app_repository" {
+  type        = string
+  default     = ""
+  description = "Public GitHub repository (owner/repo) whose newest release holds the desktop app that the crew room offers. Empty = the crew room offers installing from the browser only."
+  validation {
+    condition     = can(regex("^([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)?$", var.crew_app_repository))
+    error_message = "crew_app_repository: owner/repo, or empty."
+  }
+}
+
 variable "slack_team_id" {
   type        = string
   default     = ""

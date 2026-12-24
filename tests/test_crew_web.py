@@ -12,7 +12,7 @@ import pytest
 from devops_agent_lambdas.crew import app
 
 WEB = Path(app.__file__).parent / "web"
-PURE = ("rules.js", "copy.js", "auth.js")  # no DOM and no imports, so Node runs them as they are
+PURE = ("rules.js", "copy.js", "auth.js", "device.js")  # no DOM and no imports, so Node runs them as they are
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
@@ -368,6 +368,34 @@ assert.deepEqual(ids(withPage(list("cba"), list("", "g"))), ["cba", ""]);       
 assert.deepEqual(ids(withPage(list("ihg"), list("h"))), ["h", ""]);                           // all there is
 assert.ok(inFilter("all", "Fixed") && inFilter("done", "Fixed") && inFilter("waiting", "Waiting for you"));
 assert.ok(!inFilter("waiting", "Closed") && !inFilter("done", "Working on it") && !inFilter("working", "Closed"));
+""")
+
+
+@needs_node
+def test_the_device_and_browser_are_told_apart(tmp_path):
+    run_js(tmp_path, """
+import { browserOf, desktopApp, deviceOf, megabytes } from "./device.mjs";
+const kit = "AppleWebKit/605.1.15 (KHTML, like Gecko)", blink = "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0";
+const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)";
+const windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", linux = "Mozilla/5.0 (X11; Linux x86_64)";
+for (const [ua, device, browser, more] of [
+  [`${iphone} ${kit} Version/26.0 Mobile/15E148 Safari/604.1`, "iphone", "safari", { touch: 5, coarse: true }],
+  [`${iphone} ${kit} CriOS/148.0.0.0 Mobile/15E148 Safari/604.1`, "iphone", "chrome"],
+  [`${iphone} ${kit} FxiOS/140.0 Mobile/15E148 Safari/604.1`, "iphone", "firefox"],
+  [`${iphone} ${kit} Version/18.0 EdgiOS/148.0.0.0 Mobile/15E148 Safari/604.1`, "iphone", "edge"],
+  [`${mac} ${kit} Version/26.0 Safari/605.1.15`, "ipad", "safari", { touch: 5, coarse: true }],  // an iPad says it is a Mac
+  [`${mac} ${kit} Version/26.0 Safari/605.1.15`, "mac", "safari"],
+  [`${mac} ${blink} Safari/537.36`, "mac", "chrome"],
+  [`Mozilla/5.0 (Linux; Android 10; K) ${blink} Mobile Safari/537.36`, "android", "chrome", { touch: 5, coarse: true }],
+  [`Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/29.0 Chrome/136.0.0.0 Mobile Safari/537.36`, "android", "other"],
+  [`${linux} ${blink} Safari/537.36`, "android", "chrome", { touch: 5, coarse: true }],          // asks for the desktop site
+  [`${windows} ${blink} Safari/537.36 Edg/148.0.0.0`, "windows", "edge", { touch: 10 }],         // a laptop with a touch screen
+  [`${windows.slice(0, -1)}; rv:140.0) Gecko/20100101 Firefox/140.0`, "windows", "firefox"],
+  [`Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) ${blink} Safari/537.36`, "chromebook", "chrome"],
+  [`${linux} ${blink} Safari/537.36`, "linux", "chrome"],
+]) assert.deepEqual([deviceOf({ ua, ...more }), browserOf(ua)], [device, browser], ua);
+assert.ok(desktopApp(`${mac} ${kit} CrewRoomApp/1.3.0`) && !desktopApp(`${mac} ${kit}`));
+assert.deepEqual([80, 9_300_000, 84_000_000].map(megabytes), ["1 MB", "9 MB", "84 MB"]);
 """)
 
 
