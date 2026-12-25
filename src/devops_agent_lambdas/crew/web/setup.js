@@ -201,7 +201,7 @@ export function pauseBanner() {
   const { on, by, at } = paused();
   if (!on) return null;
   return h("div", { class: "banner paused", role: "note" },
-    h("p", null, h("strong", null, "The agent is paused. "), "Alarms and tickets still reach your team, but nothing is investigated or changed. ",
+    h("p", null, h("strong", null, "The agent is paused. "), "Alarms and tickets still reach your team, but no new investigation starts and no fix is made. ",
       by ? h("span", null, by === session.email ? "You paused it " : `${by} paused it `, when(at), ".") : null),
     busyButton({ busy: s.busy, label: "Resume", busyLabel: "Resuming…", kind: "small", "data-keep": "resume", onclick: () => setPause(false) }));
 }

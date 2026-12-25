@@ -317,6 +317,7 @@ run "crew_room" {
     crew_enabled        = true
     crew_admin_emails   = ["ops@acme.se", "lead@acme.se"]
     crew_app_repository = "acme-ab/mirror"
+    github_code_review  = false
     github_mode         = "app"
     github_owner        = "acme-ab"
     github_service_id   = "svc-existing"
@@ -353,6 +354,10 @@ run "crew_room" {
   assert {
     condition     = aws_lambda_function.crew[0].environment[0].variables.APP_REPOSITORY == "acme-ab/mirror"
     error_message = "Get the app looks for the desktop app where the settings say."
+  }
+  assert {
+    condition     = aws_lambda_function.crew[0].environment[0].variables.CODE_REVIEW == "false"
+    error_message = "New agents of the crew room follow github_code_review."
   }
   assert {
     condition     = aws_cognito_user_pool.crew[0].mfa_configuration == "ON" && aws_cognito_user_pool.crew[0].admin_create_user_config[0].allow_admin_create_user_only

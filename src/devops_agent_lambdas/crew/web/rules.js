@@ -17,7 +17,8 @@ const RESET_ERRORS = {
 // Where a failed sign-in step leaves the person, and what it tells them.
 export function signInFailure(step, error) {
   if (CHALLENGE_STEPS.includes(step) && error.type === "NotAuthorizedException") {
-    return { step: "signin", error: "Your sign-in timed out. Please enter your email and password again." };
+    const kept = /turned off|^Too many tries/.test(error.message);
+    return { step: "signin", error: kept ? error.message : "Your sign-in timed out. Please enter your email and password again." };
   }
   return { step, error: (step === "reset" && RESET_ERRORS[error.type]) || error.message };
 }
@@ -27,15 +28,19 @@ export const GITHUB_FIRST = "Projects can't be linked until your admin connects 
 // Adding a project by name. `privateVisible`: the server reads GitHub with the key for
 // code fixes, so private projects are listed and found by name too. Without it GitHub
 // shows public projects only, and a private one is added with its number. Null until
-// the list has come.
-export function addByNameHint(privateVisible) {
+// the list has come. `keyRefused`: there is a key, but GitHub does not take it.
+const KEY_REFUSED = "GitHub refused the key for code fixes, so private projects are not listed. Ask your admin to put in a new key.";
+
+export function addByNameHint(privateVisible, keyRefused = false) {
+  if (keyRefused) return KEY_REFUSED;
   if (privateVisible == null) return "Type the project's name and press Add.";
   return privateVisible
     ? "Private projects are listed too. Type a project's name and press Add."
     : "Private projects are not listed. Type the name.";
 }
 
-export function noProjectsText(privateVisible) {
+export function noProjectsText(privateVisible, keyRefused = false) {
+  if (keyRefused) return `We didn't find any public projects. ${KEY_REFUSED}`;
   return privateVisible
     ? "We didn't find any projects. Type a project's name below and press Add."
     : "We didn't find any public projects. Private ones are not listed: type the name and press Add.";
@@ -51,10 +56,11 @@ export function numberCommand(owner, name) {
   return `gh api repos/${owner}/${name.trim() || "PROJECT-NAME"} --jq .id`;
 }
 
-// One agent per project: the other agent that wants or still holds this project.
+// One agent per project: the other agent that wants or still holds this project. What is saved
+// counts like what runs, as on the server: a project taken off is free only after Save changes.
 // `wants` gives an agent's projects as the map draws them (with any unsaved draft).
 export function holderOf(agents, repo, exceptId, wants) {
-  return agents.find((a) => a.id !== exceptId && (wants(a).includes(repo) || a.deployedRepos.includes(repo)));
+  return agents.find((a) => a.id !== exceptId && (wants(a).includes(repo) || a.repos.includes(repo) || a.deployedRepos.includes(repo)));
 }
 
 export function takenMessage(holder, repo, wants) {
@@ -62,6 +68,11 @@ export function takenMessage(holder, repo, wants) {
     ? `${repo} already has ${holder.name}, and each project has one agent. To swap, open ${holder.name}, take it off this project and press Save changes.`
     : `${holder.name} is still moving away from ${repo}. Open ${holder.name}, press Save changes, then try again.`;
 }
+
+// Why this project can't be removed yet.
+export const removeFirst = (holder, repo, wants) => (wants(holder).includes(repo)
+  ? `Open ${holder.name}, take it off ${repo} and press Save changes. Then you can remove ${repo}.`
+  : `${holder.name} is still moving away from ${repo}. Open ${holder.name} and press Save changes first.`);
 
 // Why this agent can't go to this project right now (a stamp for the map and a sentence
 // for a toast), or null when it can.
@@ -81,6 +92,7 @@ export function changes(agent, draft) {
     addSkills: draft.skills.filter((s) => !deployedSkills.has(s)),
     dropSkills: agent.deployedSkills.filter((s) => !draft.skills.includes(s)),
     updateSkills: agent.staleSkills.filter((s) => draft.skills.includes(s)),
+    updateOrders: Boolean(agent.staleOrders),
     orders: draft.orders !== agent.orders,
     review: draft.codeReview !== agent.codeReview,
     name: draft.name.trim() !== agent.name,
@@ -93,11 +105,26 @@ export function changes(agent, draft) {
     againTools: (agent.tools || []).some((t) => t.state === "problem" || t.state === "leaving"),
   };
   c.any = agent.status !== "ready" || Boolean(c.addRepos.length || c.dropRepos.length || c.addSkills.length
-    || c.dropSkills.length || c.updateSkills.length || c.orders || c.review || c.name
+    || c.dropSkills.length || c.updateSkills.length || c.updateOrders || c.orders || c.review || c.name
     || c.addTools.length || c.dropTools.length || c.againTools
     || c.addAccounts.length || c.dropAccounts.length || c.againAccounts || c.hears);
   return c;
 }
+
+// The project whose alarms still go to an agent that shows a problem, "" for none.
+export const stillWatches = (agent) => (/workspace of this agent was deleted/.test(agent.error) ? "" : agent.repos.find((r) => agent.deployedRepos.includes(r)) || "");
+
+// The first free name for an agent: "Pixel", "Pixel 2", "Pixel 3". The server takes a name once.
+export function freeName(name, agents) {
+  const taken = new Set(agents.map((a) => a.name.toLowerCase()));
+  for (let n = 1; ; n++) {
+    const next = n === 1 ? name : `${name} ${n}`;
+    if (!taken.has(next.toLowerCase())) return next;
+  }
+}
+
+// How much of the daily limit is gone; "" when the server does not say.
+export const usedToday = (today) => (today ? `${today.used} of ${today.limit} investigations used today` : "");
 
 // ------------------------------------------------------------------ editing together
 
@@ -350,7 +377,7 @@ export function lastDelivery(last, now = Date.now()) {
 export const ALLOWANCES = [
   ["monthlyAccountOnDemandHours", "Chat", "Time agents spend answering you in chat"],
   ["monthlyAccountInvestigationHours", "Investigations", "Time agents spend finding out what went wrong after an alarm"],
-  ["monthlyAccountEvaluationHours", "Prevention", "Time agents spend checking changes and your setup for problems before they happen"],
+  ["monthlyAccountEvaluationHours", "Prevention", "Time agents spend looking for ways to prevent the next problem"],
   ["monthlyAccountSystemLearningHours", "Learning", "Time agents spend learning how your apps and services fit together"],
 ];
 
@@ -389,6 +416,11 @@ export function ms(at) {
   const time = Date.parse(String(at).replace(/([+-]\d\d)(\d\d)$/, "$1:$2")); // CloudWatch writes +0000
   return Number.isNaN(time) ? 0 : time;
 }
+
+// "14:32" today, with the date on every other day.
+const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const DAY_AND_CLOCK = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+export const shortTime = (at, now = Date.now()) => (new Date(ms(at)).toDateString() === new Date(now).toDateString() ? CLOCK : DAY_AND_CLOCK).format(ms(at));
 
 // "14 min", "2 h 5 min", "3 days".
 export function howLong(minutes) {
@@ -453,11 +485,14 @@ export const placedSince = (c) => (c.state === "HANDED_OVER" && c.decidedRepo) |
 // Why a case is where it is, in one sentence. Open cases have no reason of their own yet.
 const OPEN_WORDS = { NEW: "The agent starts in a moment.", INVESTIGATING: "The agent is finding out what is wrong.",
   PR_OPEN: "A fix is ready. Review it and merge it.", MERGED: "The fix is merged. Now the alarm has to calm down." };
-export const whyOf = (c) => (placedSince(c) ? `It belongs to ${placedSince(c)} now. Press Investigate again to have it looked at.` : "") || c.reasonText || (c.state === "PR_OPEN" && c.autoMerge ? "A fix is ready. It is merged when your checks pass." : OPEN_WORDS[c.state] || "");
+// A muted alarm, or one that another alarm holds back, is looked at later.
+const heldWords = (c, now) => (c.state === "NEW" && c.holdUntil * 1000 > now
+  ? `This alarm is muted or held back in CloudWatch. The agent looks at ${shortTime(c.holdUntil, now)} if it is still on.` : "");
+export const whyOf = (c, now = Date.now()) => (placedSince(c) ? `It belongs to ${placedSince(c)} now. Press Investigate again to have it looked at.` : "") || c.reasonText || heldWords(c, now) || (c.state === "PR_OPEN" && c.autoMerge ? "A fix is ready. It is merged when your checks pass." : OPEN_WORDS[c.state] || "");
 
 // The case misses a project, which is chosen on the Alarms screen.
 export const wantsProject = (c) => c.source === "alarm" && c.state === "HANDED_OVER" && !c.decidedRepo
-  && ["no-project", "conflict", "not-on-board"].includes(c.reason);
+  && ["no-project", "conflict", "not-on-board", "lookup-failed"].includes(c.reason);
 
 // Where the missing project of a case is chosen. "" = it has one, or it has to be added first.
 export const placeToChoose = (c) => (wantsProject(c) ? "#alarms"
@@ -469,6 +504,7 @@ export function caseMarks(c, me = "") {
     c.firedCount > 1 ? { text: `Went off ${c.firedCount} times` } : null,
     c.state === "HANDED_OVER" && c.takenBy ? { text: c.takenBy === me ? "You have it" : `${c.takenBy} has it` } : null,
     c.delivery === "failed" ? { text: "Nobody was reached", bad: true } : null,
+    c.ticketDelivery === "failed" ? { text: "Note on the ticket not sent", bad: true } : null,
   ].filter(Boolean);
 }
 
@@ -486,9 +522,19 @@ export function needsProject(data) {
 export function checkWords(check) {
   if (!check?.state) return { tone: "quiet", text: "Your alarms have not been checked yet." };
   if (check.state === "running") return { tone: "busy", text: "Checking your alarms. This can take a few minutes." };
-  if (check.state === "failed") return { tone: "bad", text: "The last check did not finish. Try again." };
+  if (check.state === "failed") return { tone: "bad", text: "The last check did not finish. Try again. If it happens again, ask your admin to look at the log of the crew room." };
+  const alone = check.ignored || 0;
+  if (!check.total && alone) return { tone: "quiet", text: `No alarm here needs a project. ${alone} ${alone === 1 ? "is" : "are"} left alone.` };
   if (!check.total) return { tone: "quiet", text: "There are no alarms in this account and Region yet." };
-  return { tone: check.placed === check.total ? "good" : "quiet", text: `${check.placed} of ${plural(check.total, "alarm")} ${check.total === 1 ? "has" : "have"} a project.` };
+  return { tone: check.placed === check.total && !check.noAgent?.length ? "good" : "quiet",
+    text: `${check.placed} of ${plural(check.total, "alarm")} ${check.total === 1 ? "has" : "have"} a project.${alone ? ` ${alone} more ${alone === 1 ? "is" : "are"} left alone.` : ""}` };
+}
+
+// Alarms with a project nobody would look at: it has no started agent. "" when there are none.
+export function noAgentWords(check) {
+  const without = check?.state === "done" ? check.noAgent || [] : [];
+  const n = without.reduce((sum, x) => sum + x.count, 0);
+  return n ? `${n} ${n === 1 ? "alarm belongs" : "alarms belong"} to a project without an agent at work: ${without.map((x) => x.name).join(", ")}. Start one on Agents.` : "";
 }
 
 // The projects to choose from, the likely ones first.
@@ -624,7 +670,7 @@ export const routeFor = (routes, kind, sysId) => routes.find((r) => r.kind === k
 
 // ------------------------------------------------------------------ history
 
-const FIELDS = { name: "Name", host: "Address", tools: "Tools", teamId: "Slack workspace", id: "Account", slackChannel: "Slack channel", slackMention: "Person to tag", teamsLabel: "Teams channel", policy: "What the agent may do",
+const FIELDS = { name: "Name", skills: "Playbooks", repos: "Project", codeReview: "Check every change", orders: "Special instructions", host: "Address", tools: "Tools", teamId: "Slack workspace", id: "Account", slackChannel: "Slack channel", slackMention: "Person to tag", teamsLabel: "Teams channel", policy: "What the agent may do",
   alwaysEmail: "Always e-mail", repo: "Project", minPriority: "Lowest priority", groups: "Ticket groups", routes: "Which project",
   instanceUrl: "Address", channelsConfirmedAt: "Messages arrive", emailConfirmedAt: "E-mail arrives", ignore: "Not ours", site: "Address", jira: "Jira tickets" };
 const HIDDEN = ["by", "at", "on", "state", "enabledAt", "doneAt", "connectedAt", "problem", "problemAt", "addedAt", "addedBy", "leftOut"]; // said by the line itself, or only for our code
@@ -647,6 +693,17 @@ export function historyChanges(line) {
   if (!old && !now) return line.old || line.new ? [["", line.old || "nothing", line.new || "nothing"]] : [];
   return [...new Set([...Object.keys(old || {}), ...Object.keys(now || {})])].filter((k) => !HIDDEN.includes(k))
     .map((k) => [FIELDS[k] || k, sayValue(k, old?.[k]), sayValue(k, now?.[k])]).filter(([, a, b]) => a !== b);
+}
+
+// ------------------------------------------------------------------- chat
+
+export const MESSAGE_MAX = 8000;
+
+// Said near the end of the box, before it stops taking what is typed or pasted.
+export function roomLeft(text) {
+  const left = MESSAGE_MAX - text.length;
+  if (left <= 0) return "This is the most for one message.";
+  return left < 500 ? `${left} character${left === 1 ? "" : "s"} left` : "";
 }
 
 // ------------------------------------------------------------------- more AWS accounts
