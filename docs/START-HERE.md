@@ -1885,7 +1885,7 @@ Find the message you see, then do what the right column says.
 | *Your admin has to change a setting first: …* | What you want is not allowed by `project.env` | Set the line it names in `project.env` and merge (Part 12) |
 | *This needs a quick change by your admin* | Mostly a setting in `project.env` is missing. It can also be a right in AWS | Open **Details** if there is one. It names a setting: fix it and merge (Part 12). It says `AccessDenied` or *not authorized*: the AWS administrator does Part 6 again |
 | *This crew room is not allowed to set up Slack yet* | The setup may not make Slack channels yet | The AWS administrator runs Part 6 again, then re-runs the last deploy |
-| *We also need the workspace ID of your Slack* | The link doesn't name the workspace, and nobody typed it before | Copy the ID that starts with `T` from the page where Slack was connected to AWS ([Part 11.2](#slack)) |
+| *We also need the workspace ID of your Slack* | The link doesn't name the workspace, and nobody typed it before | Copy the ID that starts with `T` from the page where Slack was connected to AWS ([Part 11.2](#connect-slack)) |
 | *This is an old Teams link* or *… is not one of Microsoft Teams* | The link isn't from a Teams workflow | Make a new link (Part 11.2) |
 | *Microsoft Teams refused the message* | The workflow in Teams is most likely turned off or deleted | Turn it on in Teams under **Workflows**, or make a new link (Part 11.2). Then send a test |
 | *The Teams link is missing* | The stored link is gone from AWS | Make a new link in Teams and save it with **Use another link** (Part 11.2) |
@@ -1978,7 +1978,7 @@ Find the message you see, then do what the right column says.
 | *Your sign-in timed out* | You took more than 15 minutes. Sign in again. Did you already choose your own password? Use that one. If it is refused, use the temporary password from the e-mail |
 | *That code didn't match* or *That code has expired* | Type the newest code from the app. Still wrong: on your phone, set the date and time to **automatic** |
 | *The sign-in service has a problem just now* | AWS has a fault. Your password and code are not the reason. Try again in a few minutes |
-| *We couldn't reach the sign-in service* | Check your internet connection. On a company network, ask whether `cognito-idp` in your region is blocked |
+| *We couldn't reach the sign-in service* | Check your internet connection. On a company network, ask whether the sign-in service is blocked (below) |
 | *This is a new picture* | You started over. Delete the older Crew Room entry in your authenticator app, then scan the new picture |
 | *Too many tries* | Wait 15 minutes, then try once. After many password resets, wait an hour. Trying again sooner can make it longer |
 | *Your password was reset* | Click **Forgot your password?** and choose a new one |
@@ -1989,7 +1989,9 @@ Find the message you see, then do what the right column says.
 | *This account is turned off* | An AWS administrator turned it off. Ask why first. Then the administrator turns it on again in the AWS console (**Amazon Cognito**, the user pool, **Users**, the person, **Enable user access**) |
 | **I lost the crew room address** | Ask the person who did Part 9. It is also at the top of every green **deploy** run in the repository's **Actions** tab, in the **Deployed** box |
 
-**For the AWS administrator.** Change `acme-ops-prod` to your `PROJECT_NAME` and
+**For the AWS administrator.** If the company network blocks sign-in, check access to `cognito-idp` in your Region.
+
+Change `acme-ops-prod` to your `PROJECT_NAME` and
 `ENVIRONMENT` with a `-` between them, `eu-north-1` to your region, and `ana@acme.com`
 to the person's e-mail. First, find the user pool:
 

@@ -175,7 +175,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 | `CODE_FIXES_ENABLED` | `false` | The most the agent may do is suggest a fix. Off: it only looks and tells |
 | `CODE_FIX_AUTO_MERGE` | `false` | On: a fix merges by itself on every project where nobody chose less |
 | `DISK_REMEDIATION_ENABLED` | `false` | Disks tagged `devops-agent-disk-auto-grow=true` are made bigger, after a snapshot |
-| `ASSISTANT_ENABLED` | `false` | Help in the crew room: Claude, through Amazon Bedrock, answers questions about the app. Turning it on accepts Anthropic's terms in AWS and adds cost ([how](START-HERE.md#122-turn-on-help)) |
+| `ASSISTANT_ENABLED` | `false` | Help in the crew room: Claude, through Amazon Bedrock, answers questions about the app. Turning it on accepts Anthropic's terms in AWS and adds cost ([how](START-HERE.md#125-turn-on-help)) |
 | `ASSISTANT_MODEL` | `sonnet` | `opus` costs about twice as much, `haiku` much less. The AWS administrator turns each model on separately |
 | `ASSISTANT_GLOBAL` | `false` | `true` allows AWS's global routing where a model has nothing else: data can then be processed in any Region. Not needed in the EU |
 | `ASSISTANT_DAILY_USD` | `5` | 1 to 1000, for the whole team, a day is UTC. At least 2 with `sonnet` and 3 with `opus`. See [Limits](#limits) |
