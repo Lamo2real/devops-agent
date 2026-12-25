@@ -1486,7 +1486,7 @@ use it. In **Chat**, ask the agent something that only that tool knows.
   written by others. A project that lets fixes go live by themselves says so on its card, and goes back
   to that when the agent uses no other tools any more.
 - AWS keeps the key. The crew room never shows it again. To use a new key, remove the server and
-  connect it again.
+  connect it again. The key of a server that was added in the AWS console can only be changed there.
 
 **If not:**
 
@@ -1500,8 +1500,10 @@ use it. In **Chat**, ask the agent something that only that tool knows.
 | *Not finished yet* | Somebody added it in the AWS console. Press **Finish** and type its key once |
 | *Not supported here yet* | Somebody added it in the AWS console with another kind of sign-in. Only the console can remove it |
 | *AWS could not link this one* on the agent | Press **Save changes** on that agent again |
+| *… still has the old list* | The agent was busy when you changed the tools. Wait a moment, press **Change** and save it again |
 
-**To change its tools:** press **Change** and type the key again. **To stop:** press **Remove**, twice.
+**To change its tools:** press **Change** and type the key again. It is only used to look at the tools:
+agents go on with the key that AWS already has. **To stop:** press **Remove**, twice.
 It is taken off every agent first, then out of AWS with its key. If that stops half way, press
 **Remove** again.
 
@@ -2019,6 +2021,7 @@ Find the message you see, then do what the right column says.
 | *… couldn't be started or changed*, or the agent shows **Needs a hand** | AWS refused the start or your last change. When the message says the agent still looks into the alarms, only that change is missing | Open the agent, **What it does**, and press **Details** in the red box. It shows what AWS said. *Your AWS account has reached a limit*: ask AWS Support to raise the limit that **Details** names. *AWS cannot see … on GitHub*: was the project added with a number? First check its name and number: remove it, and add it again. Otherwise the GitHub owner adds the project to the **AWS DevOps Agent** app (on GitHub: the organization's **Settings**, **Installed GitHub Apps**, **Configure**, **Repository access**), then press **Try again**. `AccessDenied`: run Part 6 again. `ServiceQuotaExceeded` or `LimitExceeded`: your AWS account has a limit; ask AWS Support to raise it. Anything else: press **Try again** after a minute |
 | *The workspace of this agent was deleted in AWS* | Somebody deleted the agent's space in the AWS console | Remove the agent (Part 13, **Move or remove an agent or a project**), then add a new one and give it the project. The chat and the settings of the old one are gone |
 | *GitHub refused the key for code fixes* or *GitHub refuses the key for code fixes* | The key is wrong or has expired, or the GitHub app is not installed any more | Your admin checks the GitHub app and puts in a new key ([Code fixes](ONBOARDING.md#code-fixes)) |
+| An agent is ready, but it cannot read the code or check pull requests any more | GitHub was removed and registered again in AWS, or its owner has a new name | Correct `GITHUB_OWNER`, and `GITHUB_SERVICE_ID` if it is set, in `project.env`. Run the deploy again, also when nothing changed there. Then press **Save changes** on each agent. Is that button grey? Switch **Check every change**, save, then switch it back and save again |
 | *Open …, take it off …* or *… is still moving away from …* | The agent was not taken off, or that was not saved | Open the agent, press the **x** next to the project, then **Save changes** |
 | *This is taking longer than usual* | The work goes on in AWS | Wait a few minutes. The page shows it when it is done |
 | *Starting up was interrupted* | The start stopped half way | Open the agent and press **Try again**. It goes on where it stopped |

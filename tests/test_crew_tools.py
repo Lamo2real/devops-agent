@@ -9,6 +9,7 @@ from test_crew import call, d, recruit  # noqa: F401
 
 import crew_dev
 from devops_agent_lambdas import accounts, cases
+from devops_agent_lambdas.crew import tools
 
 GAME = "devops-agent-demo-app"
 URL = "https://docs.example.com/mcp/team-a-3f9c"
@@ -56,7 +57,7 @@ def test_connecting_registers_the_server_with_its_key_and_our_tag(d):  # noqa: F
     status, body = connect()
     assert status == 201
     tool = body["tool"]
-    assert (tool["name"], tool["host"], tool["leftOut"], tool["state"], tool["agents"]) == ("Team docs", "docs.example.com", 4, "ok", [])
+    assert (tool["name"], tool["host"], tool["leftOut"], tool["state"], tool["agents"], tool["here"]) == ("Team docs", "docs.example.com", 4, "ok", [], True)
     made = next(kw for name, kw in d["devops"].calls if name == "register_service")
     assert made == {"service": "mcpserver", "tags": {"devops-agent-crew": "acme-pilot"}, "serviceDetails": {"mcpserver": {
         "name": "Team-docs", "endpoint": URL, "authorizationConfig": {"bearerToken": {"tokenName": "crew-room", "tokenValue": KEY}}}}}
@@ -182,6 +183,7 @@ def test_a_server_from_the_console_is_finished_with_its_key(d):  # noqa: F811
     assert status == 200 and len(body["tools"]) == 3 and "/wiki" not in json.dumps(body) and not d["store"].list("TOOL")
     status, body, _ = call("PUT", "/api/tools/svc-console", {"auth": {"kind": "header", "header": "X-Key", "value": KEY}, "tools": ["read_page"]})
     assert status == 200 and body["tool"]["state"] == "ok" and body["later"] == []
+    assert shown["here"] is False and body["tool"]["here"] is False  # its key can only be changed in the console
     assert d["tool_servers"].calls[-1][0] == "https://docs.example.com/wiki"
 
 
@@ -280,7 +282,8 @@ def test_another_choice_of_tools_reaches_the_agents_that_use_them(d):  # noqa: F
     assert len([a for a in d["devops"].associations if a["serviceId"] == service]) == 1
 
 
-def test_an_agent_that_is_starting_picks_the_change_up_itself(d):  # noqa: F811
+def test_an_agent_that_is_starting_picks_the_change_up_itself(d, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tools, "BUSY_WAIT", 0)
     service = connect()[1]["tool"]["id"]
     agent = ready(service)
     d["store"].set_fields("AGENT", agent["id"], {"applying": d["now_ms"]()})
@@ -290,6 +293,46 @@ def test_an_agent_that_is_starting_picks_the_change_up_itself(d):  # noqa: F811
     d["store"].release("AGENT", agent["id"], "applying")
     call("PUT", f"/api/agents/{agent['id']}", {})
     assert links(d)[service]["tools"] == ["read_page"]
+
+
+@pytest.mark.parametrize("by", ["the tool", "the agent"])
+def test_an_agent_that_was_busy_shows_the_old_list_until_it_has_the_new_one(d, monkeypatch, by):  # noqa: F811
+    monkeypatch.setattr(tools, "BUSY_WAIT", 0)
+    service = connect()[1]["tool"]["id"]
+    agent = ready(service)
+    d["store"].set_fields("AGENT", agent["id"], {"applying": d["now_ms"]()})
+    status, body, _ = call("PUT", f"/api/tools/{service}", {"auth": AUTH, "tools": ["read_page"]})
+    assert status == 200 and body["later"] == ["Pixel"] and body["tool"]["state"] == "problem"
+    d["store"].release("AGENT", agent["id"], "applying")
+    step = lambda: next(s for s in get("/api/setup")["steps"] if s["id"] == "tools")  # noqa: E731
+    (shown,) = get("/api/tools")["tools"]
+    assert links(d)[service]["tools"] == READS and shown["state"] == "problem"
+    assert shown["problem"] == "Pixel still has the old list. Press Change and save it again."
+    assert step()["state"] == "problem" and "Pixel still has the old list" in step()["help"]
+    if by == "the tool":
+        assert call("PUT", f"/api/tools/{service}", {"auth": AUTH, "tools": ["read_page"]})[1]["later"] == []
+    else:
+        assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
+    assert links(d)[service]["tools"] == ["read_page"]
+    assert get("/api/tools")["tools"][0]["state"] == "ok" and step()["state"] == "done"
+
+
+def test_an_agent_that_starts_for_the_first_time_has_no_old_list(d, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tools, "BUSY_WAIT", 0)
+    service = connect()[1]["tool"]["id"]
+    agent = recruit("Pixel")
+    d["store"].set_fields("AGENT", agent["id"], {"tools": [service], "applying": d["now_ms"]()})
+    body = call("PUT", f"/api/tools/{service}", {"auth": AUTH, "tools": ["read_page"]})[1]
+    assert body["later"] == [] and body["tool"]["state"] == "ok"
+
+
+def test_a_change_waits_for_an_agent_that_is_busy_for_a_moment(d, monkeypatch):  # noqa: F811
+    service = connect()[1]["tool"]["id"]
+    agent = ready(service)
+    d["store"].set_fields("AGENT", agent["id"], {"applying": d["now_ms"]()})
+    monkeypatch.setattr(tools.time, "sleep", lambda seconds: d["store"].release("AGENT", agent["id"], "applying"))
+    body = call("PUT", f"/api/tools/{service}", {"auth": AUTH, "tools": ["read_page"]})[1]
+    assert body["later"] == [] and body["tool"]["state"] == "ok" and links(d)[service]["tools"] == ["read_page"]
 
 
 # --- removing -------------------------------------------------------------------------------------
@@ -351,7 +394,6 @@ def test_when_we_cannot_tell_fixes_wait(d, monkeypatch):  # noqa: F811
 # --- Setup ----------------------------------------------------------------------------------------
 
 def test_the_step_in_setup(d):  # noqa: F811
-    from devops_agent_lambdas.crew import tools
     def step():
         return next(s for s in get("/api/setup")["steps"] if s["id"] == "tools")
     assert (step()["state"], step()["data"]) == ("todo", {"names": []})

@@ -78,6 +78,16 @@ def test_the_reading_stops_at_our_answer_and_skips_what_is_not_ours():
     assert events.found["result"] == {"ok": 1}
 
 
+@pytest.mark.parametrize("mark", ["\u2028", "\u2029", "\x85"])
+def test_a_line_mark_inside_a_text_does_not_break_an_event(mark):
+    message = {"id": 1, "result": {"tools": [{"name": "x", "description": f"one{mark}two"}]}}
+    events = mcp._Events(1)
+    assert events(b"data: " + json.dumps(message, ensure_ascii=False).encode() + b"\n\n") and events.found == message
+    head, tail = json.dumps(message, ensure_ascii=False).split(', "result"')
+    events = mcp._Events(1)
+    assert events(f'event: message\r\ndata: {head},\r\ndata: "result"{tail}\r\n\r\n'.encode()) and events.found == message
+
+
 @pytest.mark.parametrize("count,per_page", [(201, 100), (22, 2)])
 def test_too_many_tools_or_pages_are_refused(servers, count, per_page):
     servers.tools["docs.example.com"] = [tool(f"t{i}", readOnlyHint=True) for i in range(count)]
