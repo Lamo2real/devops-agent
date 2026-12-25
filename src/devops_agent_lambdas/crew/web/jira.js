@@ -74,7 +74,7 @@ async function connect(event) {
   s.error = "";
   const ok = await run("connect", async (mine) => {
     put(info, await api("PUT", "/api/jira", Object.fromEntries(Object.entries(mine.form).map(([k, v]) => [k, v.trim()]))));
-    mine.form = { ...EMPTY }; // the secret is not kept in the page
+    Object.assign(mine, { form: { ...EMPTY }, steps: null, made: null, checkError: "" }); // the secret is not kept in the page, and the old check was of the old sign-in
   }, (text, e) => { s.error = text; s.needsId ||= e.code === "need-cloud-id"; });
   if (!ok && s.needsId) focusOn("[name=cloudId]");
   if (ok) { toast("Signed in to Jira.", "good"); to(chosen(info.data).length ? "try" : "where"); }
@@ -89,20 +89,21 @@ async function disconnect() {
 }
 
 function signIn(d) {
+  if (d.connected && s.leaving) {
+    return h("div", { class: "ask", role: "group", "aria-labelledby": "jira-leave-text" },
+      h("p", { id: "jira-leave-text" }, "Disconnect Jira? The sign-in and the chosen Jira projects are removed. Tickets that exist stay as they are, and get no more comments."),
+      h("div", { class: "button-row" },
+        h("button", { class: "btn small", type: "button", "data-keep": "jira-stay", onclick: () => { s.leaving = false; shell.render(); focusOn('[data-keep="jira-leave"]'); } }, "Stay connected"),
+        busyButton({ busy: s.busy === "disconnect", label: "Disconnect", busyLabel: "Disconnecting…", kind: "small danger", "data-keep": "jira-leave-now", onclick: disconnect })));
+  }
+  const leave = () => h("button", { class: "btn ghost", type: "button", "data-keep": "jira-leave", onclick: () => { s.leaving = true; shell.render(); focusOn('[data-keep="jira-stay"]'); } }, "Disconnect");
   if (d.connected && !d.problem && !s.editing) {
-    if (s.leaving) {
-      return h("div", { class: "ask", role: "group", "aria-labelledby": "jira-leave-text" },
-        h("p", { id: "jira-leave-text" }, "Disconnect Jira? The sign-in and the chosen Jira projects are removed. Tickets that exist stay as they are, and get no more comments."),
-        h("div", { class: "button-row" },
-          h("button", { class: "btn small", type: "button", "data-keep": "jira-stay", onclick: () => { s.leaving = false; shell.render(); focusOn('[data-keep="jira-leave"]'); } }, "Stay connected"),
-          busyButton({ busy: s.busy === "disconnect", label: "Disconnect", busyLabel: "Disconnecting…", kind: "small danger", "data-keep": "jira-leave-now", onclick: disconnect })));
-    }
     return [
       h("p", { class: "notice" }, h("span", null, "Signed in to ", h("b", null, d.site))),
       h("div", { class: "step-actions" },
         h("button", { class: "btn go main", type: "button", "data-keep": "jira-next", onclick: () => to("where") }, "Next"),
         h("button", { class: "btn ghost", type: "button", "data-keep": "jira-edit", onclick: () => { Object.assign(s, { editing: true, form: { ...EMPTY, site: d.site } }); shell.render(); focusOn("[name=clientId]"); } }, "Change sign-in"),
-        h("button", { class: "btn ghost", type: "button", "data-keep": "jira-leave", onclick: () => { s.leaving = true; shell.render(); focusOn('[data-keep="jira-stay"]'); } }, "Disconnect")),
+        leave()),
     ];
   }
   return h("form", { class: "guide-form", onsubmit: connect, novalidate: true },
@@ -114,7 +115,7 @@ function signIn(d) {
     who("You, 1 minute. We try the sign-in before anything is stored."),
     h("div", { class: "step-actions" },
       busyButton({ busy: s.busy === "connect", type: "submit", kind: "go main", label: "Sign in", busyLabel: "Signing in…", "data-keep": "jira-connect" }),
-      s.editing ? h("button", { class: "btn ghost", type: "button", onclick: () => { Object.assign(s, { editing: false, error: "", form: { ...EMPTY } }); shell.render(); focusOn('[data-keep="jira-edit"]'); } }, "Cancel") : null));
+      s.editing ? h("button", { class: "btn ghost", type: "button", onclick: () => { Object.assign(s, { editing: false, error: "", form: { ...EMPTY } }); shell.render(); focusOn('[data-keep="jira-edit"]'); } }, "Cancel") : d.connected && d.problem ? leave() : null));
 }
 
 // ------------------------------------------------------------------- 3. where the tickets go
@@ -218,7 +219,10 @@ const tried = (d) => chosen(d).find((r) => r.repo === s.tryRepo) || chosen(d)[0]
 
 const check = (repo) => {
   Object.assign(s, { steps: null, checkError: "", made: null });
-  return run("check", async (mine) => { mine.steps = (await api("POST", "/api/jira/check", { repo })).steps; }, (text) => { s.checkError = text; });
+  return run("check", async (mine) => {
+    mine.steps = (await api("POST", "/api/jira/check", { repo })).steps;
+    if (info.data.problem && mine.steps.every((x) => x.ok)) await refresh(); // the server has forgotten the problem
+  }, (text) => { s.checkError = text; });
 };
 const makeOne = (repo) => {
   Object.assign(s, { checkError: "", made: null });
