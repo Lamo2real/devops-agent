@@ -1125,13 +1125,14 @@ Each extra is optional. Do them in any order, at any time later.
 | --- | --- | --- |
 | **ServiceNow tickets** (Preview) | The agent looks into new tickets of the groups you choose | Part 12.1, below |
 | **Help** | People ask how this app works, or what an error means, and Claude answers from this guide | Part 12.2, below |
+| **A model for each agent** | You choose which model an agent chats and writes fixes with, like one from Anthropic, OpenAI, Amazon or Mistral AI. AWS's agent still investigates | Part 12.3, below |
 | **Failed GitHub Actions runs** | A failed build or deploy goes to the project's agent, which finds out why | [GitHub Actions failures](ONBOARDING.md#github-actions-failures) |
 | **Code fixes** | The agent opens a pull request that fixes the cause, like a bigger disk, for a person to merge | [Code fixes](ONBOARDING.md#code-fixes) |
 | **Full-disk fix** | A full disk is made bigger on its own, after a snapshot | Set `DISK_REMEDIATION_ENABLED=true` and `FIRST_CONTACT_EMAILS` (see the lines in `project.env`). Tag each volume that may grow `devops-agent-disk-auto-grow=true`. You make the alarm yourself, and its name must start with one of your `ALARM_NAME_PREFIXES`. [Full disks](../README.md#full-disks-fixed-or-escalated) has the alarm, what the server needs, how far a disk may grow, and what to change in Terraform afterwards. Each time a snapshot is kept, which costs money: delete the old ones |
 
 **Before you merge an extra**, look it up in
-[this table](ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again). The full-disk fix and
-Help always need Part 6 run again first, on the branch with the change. The others need it only
+[this table](ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again). The full-disk fix,
+Help and a model for each agent always need Part 6 run again first, on the branch with the change. The others need it only
 when Part 6 was last run with an older version than the table says.
 
 If a button or setting in this guide isn't in your crew room yet, your version is
@@ -1335,6 +1336,113 @@ each model on separately.
 **To turn Help off:** set `ASSISTANT_ENABLED=false` and merge. After the deploy, the AWS
 administrator runs Part 6 again on `main`. That deletes the files people sent.
 
+### 12.3 Choose a model for an agent
+
+Every agent starts with **AWS chooses**: AWS picks the model and keeps it up to date. That model is
+made by AWS for this work. Stay with it if you are not sure. With this extra you can also choose a named
+model for each agent, like Claude Sonnet 5.5. It runs on Amazon Bedrock, in your own AWS account.
+
+| Work | AWS chooses | A model you choose |
+| --- | --- | --- |
+| Chat with the agent | AWS's agent | The model |
+| Investigate alarms and tickets | AWS's agent | AWS's agent |
+| Write a fix, with [code fixes](ONBOARDING.md#code-fixes) on | AWS's agent | The model. A person always merges it, also where fixes merge by themselves |
+| Check pull requests and failed GitHub Actions runs | AWS's agent | AWS's agent |
+
+We have not tested these models for finding causes, so none of them investigates. A model can only
+read. Fixes follow the same fixed rules, whoever writes them.
+
+**What you agree to.** Some makers have terms that count from the first use of their model in your
+account. The question, what the model reads in your AWS account, and the project's code go to
+Amazon Bedrock ([what is sent and where](ONBOARDING.md#models-on-amazon-bedrock)). AWS bills it by the
+amount of text, on top of AWS's agent ([what it costs](#what-a-model-costs)).
+
+**Turn it on**, in this order:
+
+1. On a new branch, set `MODEL_CHOICE_ENABLED=true` in `project.env`, as shown at the top of Part 12.
+   Open the pull request, but **don't merge it yet**.
+2. The **AWS administrator** does Part 6 again, on that pull request's branch.
+3. Wait for the green tick on the pull request, and merge.
+
+**Choose a model:**
+
+1. On the page **Agents**, press the agent and open **What it does**. The first part is **Model**.
+   Is the list empty? Press **Look for new models** and wait a moment.
+2. Press a company, like **Anthropic**, to see only its models. A card says where the model runs, what
+   we know about its price, and if it works in your account.
+3. Press **Check** on the card. It asks the model one tiny question. **You should see** *Works*.
+   Another message? Find it in the table below.
+4. Press the model. When we don't know its price, the page asks *Use it anyway?*
+5. Press **Save changes**. It counts from the next message and the next fix.
+
+**You should see**, on the agent: *Claude Sonnet 5.5 chats and writes fixes. A person merges them. AWS's
+agent investigates.* Each answer in the chat says which model wrote it.
+
+**Back to AWS:** press **AWS chooses**, then **Save changes**. That always works.
+
+**Is a model missing?** Open **Not available here** at the end of the list. It gives the reason. Some models
+run only with worldwide processing. Your admin can allow that with `MODELS_ALLOW_GLOBAL=true`: chats, code and
+settings can then be processed in any AWS Region of the world.
+
+#### What a model costs
+
+- AWS bills each model by the text it reads and writes, in *tokens*. A card shows a price only when we have
+  checked it on AWS's page. *We do not know the price* means just that: look it up on
+  [AWS's price page](https://aws.amazon.com/bedrock/pricing/) first.
+- `MODEL_TOKENS_PER_DAY` limits a day for all agents together. The default is 5 million counted tokens. Output
+  counts five times and repeated text one tenth. Chat can use at most half, so fixes still get
+  their turn. A day ends at midnight UTC.
+- The limit counts tokens, not money, and it can go over a little. Also set a budget alert in AWS
+  (**Billing and Cost Management**, **Budgets**).
+- When a model gives no usable fix, AWS's agent is asked once. Then you pay for both.
+
+#### What the page can say
+
+On a card, on the agent, or in the chat:
+
+| You see | Do this |
+| --- | --- |
+| *Not checked yet* | Press **Check**. A good check counts for 7 days for choosing a model |
+| *Checking…* | Wait. It takes up to a minute or two |
+| *Your AWS administrator must update the permissions* | The AWS administrator does Part 6 again. Then press **Check again** |
+| *Your AWS administrator must turn this model on once* | The administrator opens the model in the Amazon Bedrock console and sends it one message ([steps](ONBOARDING.md#models-on-amazon-bedrock)). Then press **Check again** |
+| *AWS is turning this model on* | Wait up to 15 minutes, then press **Check again** |
+| *AWS wants a short form before this model can be used* | The administrator fills it in on the model's page in Amazon Bedrock. AWS asks for it for older Claude models |
+| *The model's maker requires that AWS may keep what is sent for up to 30 days, and people at AWS may read some of it* | Your organization decides if that is fine. Only the AWS administrator can allow it ([steps](ONBOARDING.md#models-that-aws-may-review)). If not, choose another model |
+| *AWS does not let this account use the model yet* | The administrator asks AWS for access, or you choose another model |
+| *AWS does not offer this model in this Region* | Choose another model |
+| *This model cannot use the tools an agent needs* | Choose another model |
+| *The model is busy* | Try again in a few minutes |
+| *This model is stopped, because it did not work* or *… is stopped* | The model failed three times in a row, or AWS refused it. Your team gets one message. Until you act, AWS's agent writes the fixes. Press **Check again**, or choose another model |
+| *This model is no longer offered* | Choose another model |
+| *… stops on 30 March. Choose another model for …* or *AWS is retiring …* | AWS takes the model away. Choose another one before that day. We never change it for you |
+| *The limit for models today is reached* | It starts again at midnight UTC. In the chat, **Use AWS's agent** still works. Your admin can raise `MODEL_TOKENS_PER_DAY` |
+| *The model took too long*, *The model used up its limit for one answer* | Ask a smaller question |
+| *The model did not want to answer this* | Ask in another way |
+| *The model did not answer*, *Something went wrong while asking the model* | Try again |
+| *The agent is paused* | No fixes are written during a pause. Chat goes on. Press **Resume** when it is safe |
+| *This agent has no model of its own* | Nothing is wrong: AWS chooses its model |
+| *Models are switched off* | Your admin set `MODEL_CHOICE_ENABLED=false`. AWS's agent does all the work |
+| *Cannot read your code yet* | [Code fixes](ONBOARDING.md#code-fixes) are off, or the GitHub key is missing. The model can still look at AWS |
+| *We could not get the list of models* | Press **Check again** after a minute |
+
+When you press **Save changes**:
+
+| You see | Do this |
+| --- | --- |
+| *Check this model first* | Press **Check** on its card, then save again |
+| *This model cannot be used now. Press Check again* | Press **Check again**. Its card says what is wrong |
+| *We do not know the price* | Press the model again and answer **Use it anyway**, or choose another one |
+| *AWS is retiring this model. Choose another one* | Choose another model |
+| *This model is not in the list* | Press **Look for new models**, then choose again |
+
+Under a failed answer in the chat, **Use AWS's agent** asks AWS's agent that one question. The model you
+chose stays.
+
+**To turn it off:** set `MODEL_CHOICE_ENABLED=false` and merge. Every agent is on **AWS chooses** again. After the
+deploy, the AWS administrator does Part 6 again on `main`. Turn it on later, and each agent has its model
+back.
+
 ---
 
 ## Part 13. Everyday life
@@ -1383,6 +1491,9 @@ AWS raises the limit. `ALERT_EMAILS` gets an e-mail at 80 % of it, and when a mo
 `MONTHLY_INVESTIGATION_HOURS_ALERT` or `MONTHLY_AGENT_HOURS_ALERT` in `project.env`. These e-mails
 only warn: they stop nothing. Reviews of pull requests are not in these hours, so also set a
 budget alert in AWS (**Billing and Cost Management**, **Budgets**).
+
+Does an agent have a model of its own? AWS bills that model by the token, on top of the agent hours
+([What a model costs](#what-a-model-costs)).
 
 ### See who changed what
 
@@ -1496,14 +1607,15 @@ The board, the chats, all cases and their history are deleted. Do it in this ord
    - Remove every agent. While agents are left, the deploy stops and says so: without the
      crew room, nobody could manage them, and they would keep costing money.
 2. In `project.env`, set `SERVICENOW_MODE=off`, `CODE_FIXES_ENABLED=false`, `ASSISTANT_ENABLED=false`,
-   `CREW_CDN_ENABLED=false` and `CREW_ENABLED=false` in the same change, and merge. The first
-   four need the crew room, so the plan stops when one of them is still on. The plan on the
+   `MODEL_CHOICE_ENABLED=false`, `CREW_CDN_ENABLED=false` and `CREW_ENABLED=false` in the same change, and merge. The first
+   five need the crew room, so the plan stops when one of them is still on. The plan on the
    pull request and the deploy both warn once more, in yellow `warning:` lines, about what is
    deleted and what can stay behind.
    **Is `GITHUB_REPOS=` empty, as in Part 5?** Then also set `GITHUB_MODE=off` in the same change, or
    write the names of the projects the main agent may read after `GITHUB_REPOS=`.
-3. **Was Help on?** After the deploy, the AWS administrator runs Part 6 again on `main`. That
-   deletes the files people sent to Help, and takes back the permission to use the Claude models.
+3. **Was Help on, or could agents have a model of their own?** After the deploy, the AWS administrator
+   runs Part 6 again on `main`. That deletes the files people sent to Help, and takes back the
+   permission to use the models.
 
 From then on only alarms whose name starts with `symptom-` are looked into, by the main
 agent.
@@ -1601,6 +1713,7 @@ Find the message you see, then do what the right column says.
 | *We couldn't check your sign-in just now* | A short network or AWS problem. You stay signed in | Wait a moment and try again |
 | *This project is already here as …* | The project was renamed on GitHub | Take the agent off the old name and save, remove the old name, then add the new one. Choose its channel and what the agent may do again. Change the tag `devops-agent-repo` to the new name, and check its choices on **Alarms** and on the ServiceNow page |
 | *… is still linked to the old …* | The project was deleted and made again on GitHub (or its number was corrected) while an agent works on it | Take the agent off the project and save, add the project again, then put the agent back |
+| A message about a **model**, like *… is stopped* or *The limit for models today is reached* | The model you chose for an agent can't be used now | See the table in [Part 12.3](#what-the-page-can-say) |
 | *Help is not turned on yet* | AWS has not turned the model on, or the crew room may not use it yet | Press **Copy for your admin** and send it to your admin |
 | *AWS is still turning this on* in **Help** | AWS needs some minutes after the model was turned on | Wait up to 15 minutes, then press **Try again** |
 | *Help has used today's … USD* | The daily limit for the whole team is reached | It works again at the time it shows. **Open the guide** still works. Your admin can raise the limit |
@@ -1673,11 +1786,16 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | `SERVICENOW_MODE: read needs CREW_ENABLED=true` | Set `CREW_ENABLED=true`, or `SERVICENOW_MODE=off` |
 | `ASSISTANT_ENABLED: needs CREW_ENABLED=true` | Set `CREW_ENABLED=true`, or `ASSISTANT_ENABLED=false` |
 | `ASSISTANT_GLOBAL: in … the model … runs only through AWS's global routing` | In your region, Help works only when its questions and files may be processed in any AWS region of the world. Set `ASSISTANT_GLOBAL=true` if that is fine. If not, choose another `ASSISTANT_MODEL` when the message offers it, or leave Help off |
+| `MODEL_CHOICE_ENABLED: needs CREW_ENABLED=true` | Set `CREW_ENABLED=true`, or `MODEL_CHOICE_ENABLED=false` |
+| `MODEL_TOKENS_PER_DAY: between 1000000 and 1000000000` | Write a whole number between these two, without spaces or commas |
+| `MODEL_REVIEW_PROJECT_ID: like proj_abc123, or empty` | Copy the ID of the Bedrock project, or leave it empty ([what it is for](ONBOARDING.md#models-that-aws-may-review)) |
 | `Help cannot answer yet. The rest is done` after `make bootstrap` | The models of Help are not on yet. The lines above it say why; see *If not* in Part 12.2 |
 | `CREW_RESERVED_CONCURRENCY` is set, and the deploy fails with `ReservedConcurrentExecutions` | Your AWS account's limit is too low. Set it to `0` (Part 5, **One number to look up**) |
 | An e-mail about an alarm whose name ends in `-desk-errors` | A message about an alarm or ticket could not be sent, or ServiceNow could not be read for 15 minutes. Open **Cases** and look for *Nobody was reached* or *could not be sent*, then open **Setup**. When only one of several places failed, the cases can look fine |
 | An e-mail about an alarm whose name ends in `-alerts-not-sent` | An alert e-mail could not be sent. Open **Setup**, press **E-mail** on the card **Channels**, and send a test |
 | An e-mail about an alarm whose name ends in `-investigation-hours`, `-agent-hours` or `-usage-limit` | The month used more hours than you set, or 80 % of AWS's limit. See **What it costs** in Part 13 |
+| An e-mail about an alarm whose name ends in `-model-tokens` | The chosen models used 80 % of `MODEL_TOKENS_PER_DAY`. At the limit they stop until midnight UTC, and AWS's agent writes the fixes |
+| An e-mail about an alarm whose name ends in `-model-failures` | A chosen model failed three times or more within an hour. Open the agent: its **Model** says what is wrong (Part 12.3) |
 | An e-mail about another alarm of this setup, whose name ends in `-errors` or `-failures` | A part of the setup failed. Look at **Cases** and **Setup** for what is missing. The AWS administrator reads the text in the e-mail, and the log of the function it names in CloudWatch |
 | An e-mail about an alarm whose name ends in `-desk-silent` | The part that starts investigations and sends messages has not run for 30 minutes. Until it runs again, look at your alarms in AWS CloudWatch yourself. The AWS administrator reads the text in the e-mail: it says what to check |
 | `GITHUB_MODE=app: no GitHub registration for owner …` | Part 4 isn't done, or was done in another region. Do it in the region of `AWS_REGION` |
@@ -1737,6 +1855,7 @@ Delete only the file that ends in `.tflock`, nothing else in that bucket.
 | **Channel** | Where your team hears about alarms: in Slack or in Microsoft Teams |
 | **Crew room** | The web page where you manage and chat with your agents |
 | **Deploy** | Installing or updating everything in your AWS account. Merging to `main` does it |
+| **Model** | The AI that reads and writes for an agent. AWS chooses it, or you do (Part 12.3) |
 | **Playbook** | A job an agent knows how to do, like "find out why the disk is full" |
 | **Project** | One of your GitHub repositories, with one agent on it |
 | **Pull request** | A proposed change on GitHub that people can check before it is merged |
@@ -1746,5 +1865,5 @@ Delete only the file that ends in `.tflock`, nothing else in that bucket.
 | **State bucket** | Where the setup keeps its records in AWS. Part 6 makes it |
 | **Tag** | A small label on something in AWS. `devops-agent-repo` says which project it belongs to |
 | **Terminal** | The app where you type commands |
-| **Token** | A long password for a program, not a person |
+| **Token** | A long password for a program, not a person. For a model: a piece of text, about a short word long, by which AWS bills |
 | **Work note** | A note on a ServiceNow ticket for the people who work on it, not for the person who opened it |

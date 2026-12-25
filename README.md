@@ -81,6 +81,7 @@ Every hour ──► Lambda usage-guard ──► alarms about hours and limits 
 | | `<prefix>-fn-slack` role for Amazon Q Developer in chat; the app creates one SNS topic and channel configuration per Slack channel | Messages in Slack (`CREW_ENABLED`) |
 | | `disk-remediation` Lambda, two SSM documents, owners SNS topic, EventBridge rule | Full-disk fix (`DISK_REMEDIATION_ENABLED`) |
 | | `fixer` Lambda and EventBridge rules (`CREW_ENABLED`); Secrets Manager secret `<prefix>-github-fixer` (`CODE_FIXES_ENABLED`) | The end of every investigation, the time limits of cases, and code fixes as pull requests |
+| | `model` Lambda with its daily run, a read-only role and four alarms; with code fixes on also the `code-reader` Lambda | A named model for an agent: chat and fix drafts (`MODEL_CHOICE_ENABLED`) |
 | `terraform/modules/secondary-account-role` | Read-only role in another account | Multi-account monitoring |
 
 ## Quick start
@@ -163,6 +164,7 @@ The most important settings:
 | `DEDUP_WINDOW_MINUTES` | `60` | An alarm that goes off again within this time gets no second investigation, unless it was fixed. Crew room off: only while the first one is still open. |
 | `ALERT_EMAILS` | empty | E-mail for costs and failures, and with the crew room on for everything a person has to act on. |
 | `MAX_INVESTIGATIONS_PER_DAY` | `20` | Crew room on. An investigation of 8 minutes costs about USD 4, so 20 a day, every day, is about USD 2,400 a month. Longer ones cost more; chats and pull request reviews are extra. For a pilot, 5 a day is about USD 600 a month. |
+| `MODEL_CHOICE_ENABLED` | `false` | Choose a named model for each agent. AWS bills it by the token, on top of AWS's agent; `MODEL_TOKENS_PER_DAY` limits a day. |
 | `SERVICENOW_MODE` | `off` | `read` or `notes` ([ServiceNow, Preview](docs/ONBOARDING.md#servicenow-preview)). |
 | `MONTHLY_INVESTIGATION_HOURS_ALERT` | `20` | About USD 600 at USD 30 per agent hour. |
 
@@ -228,6 +230,9 @@ repositories without a token, write entries as `name:id`
 | `<prefix>-fn-slack` | Amazon Q Developer in chat | None: it only posts notifications | main, `CREW_ENABLED` |
 | `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic; with the crew room on, read the tags of alarms and of what they watch, the crew table and calling the desk | main, `DISK_REMEDIATION_ENABLED` |
 | `<prefix>-fn-fixer` | Lambda | Read findings of and chat with crew agents, read findings in the main Agent Space; the crew table; call the desk; describe alarms; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
+| `<prefix>-fn-model` | Lambda | List and call models on Amazon Bedrock, without worldwide routes unless `MODELS_ALLOW_GLOBAL`; use the reader role below; the crew table; call the desk and the code reader. No secrets | main, `MODEL_CHOICE_ENABLED` |
+| `<prefix>-fn-code-reader` | Lambda | Read the `<prefix>-github-fixer` secret and single items of the crew table. No model runs in it | main, `MODEL_CHOICE_ENABLED` and `CODE_FIXES_ENABLED` |
+| `DevOpsAgentRole-Reader-<prefix>` | Only `<prefix>-fn-model` | Read alarms, metrics, logs, CloudTrail events and the settings of some resources | main, `MODEL_CHOICE_ENABLED` |
 | `<prefix>-github-deploy` | GitHub OIDC, only jobs in the GitHub environment `ENVIRONMENT` of your fork (limited to `DEPLOY_GITHUB_BRANCH`) | Scoped deploy permissions, see below | bootstrap |
 | `<prefix>-github-plan` | GitHub OIDC, only pull requests of your fork | Read-only refresh of the stack's own resources, and settings (never conversations or findings) of the account's agents, CloudFront addresses, log groups and alarms; state lock | bootstrap |
 
@@ -413,6 +418,10 @@ address. Its design is described in [docs/design](docs/design/README.md).
 - **Playbooks** are what an agent knows: the built-in ones in `knowledge/skills` and the team's
   own, written in the app. Each says how far it goes: *looks only*, *suggests changes* or *fixes
   automatically* (only full disks). No playbook lets an agent run commands on servers.
+- **A model for each agent**, optional (`MODEL_CHOICE_ENABLED`). An agent is on *AWS chooses* until somebody
+  picks a named model on Amazon Bedrock. That model then chats and writes fixes, and can only read. A person merges its
+  fixes, and AWS's agent still investigates
+  ([how](docs/START-HERE.md#123-choose-a-model-for-an-agent)).
 - **Failed GitHub Actions runs** go to the agent of their project
   ([setup](docs/ONBOARDING.md#github-actions-failures)). GitHub sends them, signed, to the app's
   public `POST /hooks/github`. Runs from forks are ignored. They count for the daily limit.
@@ -426,7 +435,7 @@ address. Its design is described in [docs/design](docs/design/README.md).
   only shows your crew room, so a new version of the product needs no new app. Where the
   downloads come from: [docs/ONBOARDING.md](docs/ONBOARDING.md#get-the-app).
 - **Try it without AWS:** `make crew-dev` runs the app on http://localhost:8787 against a
-  simulated AWS, Slack, Teams and ServiceNow.
+  simulated AWS, Slack, Teams and ServiceNow. `CREW_DEV_MODELS=1 make crew-dev` adds the choice of a model.
 
 ### Whose alarm is it?
 
@@ -547,6 +556,7 @@ scripts/config.py          validates project.env, renders Terraform inputs
 scripts/*.sh               build, bootstrap, deploy, destroy, github-setup
 scripts/smoke_test.py      end-to-end test against a deployed stack
 scripts/crew_dev.py        the crew room on localhost against a simulated AWS
+scripts/crew_models.py     the simulated models of Amazon Bedrock for it
 scripts/package_release.py release bundle, checksum and starter archive
 src/devops_agent_lambdas/  alarm_trigger, desk, fixer, disk_remediation, usage_guard (one
                            module each); crew/ (the crew room app and its web/ files); shared
@@ -569,6 +579,8 @@ docs/                      START-HERE.md, ONBOARDING.md; design/ (the crew room'
 - One AWS account and one Region. `SOURCE_ACCOUNT_ROLE_ARNS` lets the main agent read other
   accounts, but alarms from there are not picked up.
 - ServiceNow and Microsoft Teams are in Preview.
+- Named models are not tested by us for finding causes, so they do not investigate. Their real
+  use and cost are not measured yet.
 - The daily limit counts investigations, not minutes or money. Set an AWS Budgets alert too.
 - GitHub App registration (`GITHUB_MODE=app`) is a one-time browser step per AWS account;
   AWS does not offer it through an API. Token mode is fully automated.

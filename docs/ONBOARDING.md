@@ -176,6 +176,10 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 | `ASSISTANT_GLOBAL` | `false` | `true` allows AWS's global routing where a model has nothing else: data can then be processed in any Region. Not needed in the EU |
 | `ASSISTANT_DAILY_USD` | `5` | 1 to 1000, for the whole team, a day is UTC. At least 2 with `sonnet` and 3 with `opus`. See [Limits](#limits) |
 | `ASSISTANT_VOICE_REGION` | empty | Where AWS turns speech into text and back: `eu-central-1`, `eu-west-1` or `eu-west-2`. Empty: no voice |
+| `MODEL_CHOICE_ENABLED` | `false` | People can choose a named model on Amazon Bedrock for each agent. It chats and writes fixes; a person merges them, and AWS's agent investigates. Adds cost ([how](START-HERE.md#123-choose-a-model-for-an-agent)) |
+| `MODELS_ALLOW_GLOBAL` | `false` | `true` also offers models that run only with worldwide processing: data can then be processed in any Region |
+| `MODEL_TOKENS_PER_DAY` | `5000000` | 1000000 to 1000000000 counted tokens in a day (UTC), for all chosen models together. See [Limits](#limits) |
+| `MODEL_REVIEW_PROJECT_ID` | empty | Only for models whose maker requires a review by AWS ([below](#models-that-aws-may-review)) |
 | `CREW_RESERVED_CONCURRENCY` | `0` | How many copies of the crew room may run at once. `0` is no limit: a flood of visits to its public address can then slow down the other Lambdas of the account in that Region. Set `20` when the account's limit is 120 or more |
 
 People choose the rest in the crew room: channels, whose alarm it is, what the agent may do on
@@ -200,6 +204,9 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | GitHub does not answer | Three tries, about half an hour apart. Then a person gets the case |
 | Messages | Tried 8 times. After three failures in a project's channel, the default channel gets it too; after three in a default channel, `ALERT_EMAILS` does, unless another default channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a default channel or the alert e-mail failed |
 | Cost of Help | `ASSISTANT_DAILY_USD` in a day (UTC). The app estimates each question before it asks, so a day can end slightly above; at the default that is at most about USD 150 a month. A simple question costs about USD 0.03 to 0.14, more with long documents (estimates, not yet measured). A long document can need more than the limit; Help then says so and does not read it. For voice the limit relies on the page: it says when it stopped listening. For a hard stop, make an AWS Budget. Pausing the agent does not stop Help |
+| Chosen models | `MODEL_TOKENS_PER_DAY` counted tokens in a day (UTC), for all agents together: new input and text written to the cache count once, input read from the cache one tenth, output five times. Chat can use at most half. At 80 % `ALERT_EMAILS` gets an alarm. At the limit, chat says so and AWS's agent writes the fixes. A day can end slightly above. It limits tokens, not money: make an AWS Budget |
+| One answer of a chosen model | Chat: 20 steps, 10 minutes, 600,000 counted tokens. A fix: 20 steps, 6 minutes, 1,000,000. At most 5 log searches over 24 hours, stopped at about 10 GB for one answer. These numbers can change after we have measured real use |
+| A chosen model that fails | Three times in a row, or once when AWS refuses it: it is stopped, and the default channel gets one message. AWS's agent writes the fixes until a check works. The app never chooses another model by itself |
 | ServiceNow | At most 50 groups. New tickets are read every minute |
 
 Not covered: other AWS accounts and Regions, scaling alarms that AWS makes itself, and the
@@ -224,6 +231,7 @@ alarms of this setup (those go straight to `ALERT_EMAILS`).
 | Agents (AWS Ops Agent) | Read the AWS account and the one repository they work on; comment on pull requests when reviews are on | Change AWS resources (also with `DIRECTED_ACTIONS_ENABLED` on: this template gives the agent no role that may), run commands on servers, read secrets or stored data such as S3 objects and table rows |
 | Fixer | Open a pull request that raises [a setting on the list](#code-fixes), on a branch `devops-agent/fix-…` | Write to the default branch, or change anything else |
 | Disk fix | Take a snapshot of and enlarge disks with the tag | Touch any other disk, or delete or shrink anything |
+| A chosen model | Read alarms, metrics, logs, CloudTrail events and the settings of some resources, and with code fixes on the one repository of its agent; suggest a fix to the fixer, which checks it like any other | Investigate a case, change anything, read secrets or stored data, hold the GitHub key, or have its fix merged without a person |
 | Help | Read what every operator can see in the crew room, the two guides, and what the person sends with a question | Change anything, read the projects' code or your AWS account, or show a stored secret |
 | Desk (the part that sends messages) | Start investigations, send messages, read tickets, and with `notes` add work notes | Close or change tickets, or write comments. Limit it on the ServiceNow side as well: the rights of its user decide |
 
@@ -243,19 +251,21 @@ from the vendor is the release, from GitHub.
 | **ServiceNow** | The same as a work note on the ticket | Only with `SERVICENOW_MODE=notes` |
 | **GitHub** | A pull request with the changed setting and why. For a ticket only the change, the ticket number and its link: no text from the ticket and nothing the agent wrote about it | With code fixes on |
 | **Amazon Bedrock** (Claude models) | The question, the pictures and files sent with it, the last questions and answers, and what the crew room shows about it. From an EU Region it is processed in Frankfurt, Stockholm, Milan, Spain, Ireland and Paris; in London, in London only; with `ASSISTANT_GLOBAL=true`, possibly in any Region | With `ASSISTANT_ENABLED=true`, when somebody asks Help |
+| **Amazon Bedrock** (a model you chose for an agent) | The question and the last lines of the chat, what the model looks up in your AWS account, and the project's code. Where: on the model's card ([more](#models-on-amazon-bedrock)) | With `MODEL_CHOICE_ENABLED=true`, when somebody chats with such an agent or it writes a fix. A check sends one fixed sentence |
 | **Amazon Transcribe** and **Amazon Polly**, in `ASSISTANT_VOICE_REGION` | The sound while somebody dictates or talks, and the text that is read aloud. AWS may use it to improve its services unless your organization has an AI services opt-out policy | Only with a voice Region |
 
 Slack, Microsoft, ServiceNow and GitHub keep what they get by their own rules.
 
 Does your organization block AWS Regions? Then it must allow the ones Bedrock uses: Claude is
 refused when one of them is blocked. Did it turn on Amazon Bedrock's logging of model calls? Then
-that log has a copy of every question to Help.
+that log has a copy of every question to Help, and of all that a chosen model reads and writes.
 
 | Kept in your AWS account | How long |
 | --- | --- |
 | Cases: the title, what was found and done, and who took or closed it | 90 days after the last change |
 | History: who changed what (with their e-mail address) | 400 days |
 | Chat lines of the crew room | 30 days |
+| Which model an agent has, and who chose it | Until the agent is removed. The change is in the history |
 | Questions to Help and the answers | 30 days |
 | Pictures and files sent to Help | Usable for 24 hours, then deleted by S3, usually within two days. In a private bucket, `<prefix>-help-<account>` |
 | Logs of the Lambda functions | 90 days |
@@ -270,6 +280,65 @@ be brought back by an AWS administrator for that long.
 Before a message is sent or stored, text that looks like a password, key or token is taken
 out. That catches the usual forms, not every one: keep passwords out of logs and tickets. It
 does not take out personal details. Mask those in your application logs.
+
+### Models on Amazon Bedrock
+
+Only with `MODEL_CHOICE_ENABLED=true`, and only for agents where a person chose a named model. AWS's own agent
+still investigates every case, reviews pull requests and looks into failed GitHub Actions runs.
+
+**What a chosen model gets:** the question and the last 20 lines of the chat; the agent's instructions and playbooks;
+what it looks up itself (alarms, metrics, logs, CloudTrail events, settings of resources) through a read-only role; and with
+code fixes on, files of the agent's one project. For a fix it also gets what AWS's agent found. Values of environment variables
+are taken out, and so is text that looks like a password or key. `.env` files, Terraform state and key files are never read.
+AWS does not share this with the maker of the model
+([AWS's page](https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html)).
+
+**Where it runs** is on each card, from AWS's own list:
+
+| The card says | Processed in |
+| --- | --- |
+| *Stays in this Region* | The Region of `AWS_REGION` |
+| *Stays in the EU*, *the US* and so on | Several AWS Regions of that area |
+| *May run anywhere in the world* | Any AWS Region. Only offered with `MODELS_ALLOW_GLOBAL=true`. Without it the model's role is refused such calls too |
+
+Does your organization block AWS Regions? Then a model that runs in several Regions is refused when one of them is
+blocked. The route is saved with the choice. If AWS takes it away, the model stops and a person chooses again; it never
+moves to other Regions by itself.
+
+**Turn a model on (AWS administrator, once for each model).** The app has no rights in AWS Marketplace, so it cannot do this. Models of
+Amazon, DeepSeek, Mistral AI, Qwen and some others are not sold through AWS Marketplace and need no such step.
+
+1. Sign in with a role that has `aws-marketplace:Subscribe`, `aws-marketplace:Unsubscribe` and
+   `aws-marketplace:ViewSubscriptions`. The account needs a valid payment method.
+2. Open the Amazon Bedrock console in the Region of `AWS_REGION`. Choose **Model catalog**, then the model, and open it in the playground.
+3. For Claude models before Claude Opus 4.7, AWS first asks for a short form about how you use it. It is needed once for the
+   account, or once for the whole organization.
+4. Send one message. **The first use accepts the maker's terms.** It can take up to 15 minutes.
+5. In the crew room, press **Check again** on the model's card.
+
+It still says that AWS does not let this account use the model? AWS gives some accounts access separately: ask
+[AWS Sales](https://aws.amazon.com/contact-us/sales-support/). More is in
+[AWS's guide](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html).
+
+#### Models that AWS may review
+
+For Claude Fable 5, 5.1 and 5.2 and Claude Opus 5.6, the maker requires that AWS keeps what is sent and answered for up to 30 days, and
+that people at AWS may read some of it. It stays inside AWS. Without your permission AWS refuses these models. Check with
+whoever is responsible for data protection first: logs and code can hold personal data. The app never gives this permission.
+
+The AWS administrator gives it for one Bedrock project, so that nothing else in the account changes. AWS has no page in the
+console for it. In the Region of `AWS_REGION`, with a current AWS CLI:
+
+```bash
+aws bedrock create-project --name crew-room-review --data-retention mode=aws_review
+```
+
+Put the `id` in the answer, like `proj_abc123`, after `MODEL_REVIEW_PROJECT_ID=` in `project.env`, and merge. Then press **Check again**. Only these
+models are called through that project. Some models may not work in a project: then the check fails, and the other way is the whole account in
+this Region, `aws bedrock put-account-data-retention --mode aws_review`. Other programs in the account can then use such models too.
+
+To take it back: `aws bedrock update-project --project-identifier proj_abc123 --data-retention mode=none`. What AWS already keeps stays
+for up to 30 days.
 
 ### Text of a ticket
 
