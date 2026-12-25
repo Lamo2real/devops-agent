@@ -154,3 +154,58 @@ def test_what_waits_for_an_admin_can_be_handed_to_them(page):
     tree = page.locator("body").aria_snapshot()
     assert not re.search(r"^\s*- (button|link|combobox|textbox|checkbox)(:| \[|$)", tree, re.M), tree
     assert "!" not in page.locator("#content").inner_text()
+
+
+def test_a_save_sends_only_what_was_changed_and_a_new_key_waits(page):
+    base = page.url.split("#")[0]
+    agent = next(a for a in page.request.get(base + "api/board").json()["agents"] if a["status"] == "ready")
+    assert page.request.post(base + "api/accounts", data={"id": OTHER, "name": "Production", "repo": "", "agents": [agent["id"]]}).ok
+    dev(page, "paste")
+    dev(page, "link")
+    visit(page, "setup/accounts")
+    row = page.locator(".acc-row")
+    expect(row).to_contain_text(f"{agent['name']} is linked to Production.")
+
+    def save():
+        with page.expect_request(lambda r: r.method == "PUT" and "/api/accounts/" in r.url) as sent:
+            button(page, "Save changes").click()
+        return sent.value.post_data_json
+    button(page, "Change: Production").click()
+    page.locator("[name=acc-name]").fill("Live")
+    assert save() == {"name": "Live", "repo": ""}
+    expect(row).to_contain_text("Live")
+
+    # Until the new text was run, nothing says that all is done.
+    button(page, "New key: Live").click()
+    live = page.locator(".acc-live")
+    expect(live).to_contain_text("The new key is not in use yet (waiting)")
+    button(page, "Next").click()
+    button(page, "Next").click()
+    expect(page.get_by_role("heading", name="Now we wait for the signals.")).to_be_visible()
+    button(page, "Finish later").click()
+    expect(row).to_contain_text("A new key waits.")
+    button(page, "New key: Live").click()
+    dev(page, "paste")
+    button(page, "Look again").click()
+    expect(live).to_contain_text("The new key is in use (done)")
+    button(page, "Next").click()
+    button(page, "Next").click()
+    expect(page.get_by_role("heading", name="Live is connected.")).to_be_visible()
+    button(page, "Done").click()
+    expect(row).not_to_contain_text("A new key waits.")
+
+    # An agent whose tick was taken off, while AWS did not take its access away.
+    def still_linked(route):
+        answer = route.fetch()
+        body = answer.json()
+        for one in body["accounts"][0]["agents"]:
+            one["chosen"] = False
+        route.fulfill(response=answer, json=body)
+    page.route("**/api/accounts", still_linked)
+    page.reload()
+    expect(row).to_contain_text("An agent can still read it")
+    button(page, "Change: Live").click()
+    expect(page.locator(".acc-page .cartridge").first).to_be_visible()
+    expect(page.locator(".acc-page .cartridge:has(:checked)")).to_have_count(0)
+    page.locator(".acc-page .cartridge", has_text=agent["name"]).click()
+    assert save() == {"name": "Live", "repo": "", "agents": [agent["id"]], "was": []}

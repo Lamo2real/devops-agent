@@ -692,6 +692,9 @@ assert.deepEqual(says(account([pixel("waiting-admin")])), ["Waiting for your AWS
 assert.deepEqual(says(account([pixel("waiting-admin", { started: false })])), ["Alarms reach us", "ok"]);
 assert.deepEqual(says(account([pixel("waiting-admin")], { state: "new", seenAt: 0 })), ["Waits for the first signal", "wait"]);
 assert.deepEqual(says(account([pixel("failed")])), ["An agent cannot read it", "warn"]);
+assert.deepEqual(says(account([pixel("failed", { chosen: false })])), ["An agent can still read it", "warn"]);
+assert.deepEqual(says(account([pixel("linked", { chosen: false })])), ["An agent can still read it", "warn"]);
+assert.deepEqual(says(account([pixel("linked", { chosen: true })])), ["Alarms reach us", "ok"]);
 assert.deepEqual(says(account([pixel("failed")], { state: "removing" })), ["Not fully removed", "warn"]);
 const before = { accounts: [account([pixel("waiting-admin")])] }, now = { accounts: [account([pixel("linked")])] };
 assert.deepEqual(r.newLinks(before, now), ["Pixel is linked to Production."]);

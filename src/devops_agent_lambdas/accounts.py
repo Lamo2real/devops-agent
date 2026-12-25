@@ -5,8 +5,9 @@ one text there, which makes a role that only AWS Ops Agent can use and a rule th
 to POST /hooks/alarms. An admin of the main account pastes a second text, which links the agents: the crew
 room may not do that itself, because AWS then asks for the right to pass every role of the main account.
 
-    ACCOUNT  <12 digits>   {name, repo: "" = ask a person, roleArn, keyHash, nextKeyHash, nextKeyAt, seenAt,
-                            lastAlarmAt, state, addedAt, by}. Only the SHA-256 of a key is stored.
+    ACCOUNT  <12 digits>   {name, repo: "" = ask a person, roleArn, keyHash, nextKeys, seenAt, lastAlarmAt,
+                            state, addedAt, by}. Only the SHA-256 of a key is stored. nextKeys: those of new
+                            keys nobody used yet, oldest first.
     AGENT    <id>          accounts: [id] what an operator ticked; applied.accounts {id: {associationId, state,
                             problem}} what AWS answered. Ticked and not applied: an admin still has to link it.
                             applied.outsideUntil: when a link to another tool or account was last taken away.

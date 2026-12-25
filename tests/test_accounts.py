@@ -108,8 +108,8 @@ def test_a_new_account_waits_for_its_first_signal(d):  # noqa: F811
     agent = agent_on()
     body = connect(id_spaces := OTHER, repo=APP, agents=[agent["id"]])
     assert body["account"] | {"addedAt": 0} == {
-        "id": id_spaces, "name": "Production", "repo": APP, "state": "new", "seenAt": 0, "lastAlarmAt": 0, "addedAt": 0,
-        "agents": [{"id": agent["id"], "name": "Pixel", "started": True, "state": "waiting-admin", "problem": ""}]}
+        "id": id_spaces, "name": "Production", "repo": APP, "state": "new", "seenAt": 0, "lastAlarmAt": 0, "addedAt": 0, "keyWaits": False,
+        "agents": [{"id": agent["id"], "name": "Pixel", "started": True, "state": "waiting-admin", "problem": "", "chosen": True}]}
     assert body["adminPaste"] == ""  # its role may not be there yet
     key = key_in(body["paste"])
     stored = row()
@@ -155,7 +155,7 @@ def test_rename_and_choose_the_project(d):  # noqa: F811
     connect()
     assert call("PUT", f"/api/accounts/{OTHER}", {"name": "Live", "repo": APP})[1]["account"]["name"] == "Live"
     assert call("PUT", f"/api/accounts/{OTHER}", {"repo": ""})[1]["account"] | {"addedAt": 0} == {
-        "id": OTHER, "name": "Live", "repo": "", "state": "new", "seenAt": 0, "lastAlarmAt": 0, "addedAt": 0, "agents": []}
+        "id": OTHER, "name": "Live", "repo": "", "state": "new", "seenAt": 0, "lastAlarmAt": 0, "addedAt": 0, "keyWaits": False, "agents": []}
     assert call("PUT", f"/api/accounts/{THIRD}", {"name": "x"})[0] == 404
     assert call("PUT", f"/api/accounts/{OTHER}", {"repo": "gone"})[0] == 400
 
@@ -215,7 +215,68 @@ def test_the_old_key_works_until_the_new_one_is_used(connected):
     assert status == 200 and headers["Cache-Control"] == "no-store" and new != old
     assert hook(old, check()) == 200 and hook(new, check()) == 200
     assert hook(old, check()) == 401 and hook(new, check()) == 200
-    assert row()["keyHash"] == hashlib.sha256(new.encode()).hexdigest() and row()["nextKeyHash"] == ""
+    assert row()["keyHash"] == hashlib.sha256(new.encode()).hexdigest() and row()["nextKeys"] == []
+
+
+def new_key():
+    status, body, _ = call("POST", f"/api/accounts/{OTHER}/paste", {}, headers=HOST)
+    assert status == 200
+    return key_in(body["paste"])
+
+
+def key_waits():
+    return call("GET", "/api/accounts")[1]["accounts"][0]["keyWaits"]
+
+
+def test_every_text_that_was_sent_works_until_a_newer_one_is_used(connected):
+    _, _, old = connected
+    first, second = new_key(), new_key()
+    assert hook(old, check()) == 200
+    assert hook(first, check()) == 200 and hook(old, check()) == 401
+    assert hook(second, check()) == 200 and hook(first, check()) == 401 and hook(second, check()) == 200
+
+
+def test_the_newest_text_ends_all_older_ones(connected):
+    _, _, old = connected
+    first, second = new_key(), new_key()
+    assert hook(second, check()) == 200
+    assert [hook(k, check()) for k in (old, first)] == [401, 401]
+
+
+def test_only_the_last_five_new_keys_wait(connected):
+    keys = [new_key() for _ in range(6)]
+    assert len(row()["nextKeys"]) == 5
+    assert hook(keys[0], check()) == 401 and hook(keys[1], check()) == 200
+
+
+def test_a_new_key_made_while_another_is_first_used_is_kept(connected):
+    first = new_key()
+    made = []
+    cases.db().before_write.append(lambda: made.append(new_key()))
+    assert hook(first, check()) == 200
+    assert hook(made[0], check()) == 200 and hook(first, check()) == 401
+
+
+def test_a_new_key_from_before_the_list_still_works(connected):
+    d, _, old = connected  # noqa: F811
+    stored = row()
+    del stored["nextKeys"]
+    before = "B" * 43
+    d["store"].put("ACCOUNT", OTHER, {**stored, "nextKeyHash": hashlib.sha256(before.encode()).hexdigest()})
+    account_routes.forget()
+    assert key_waits()
+    after = new_key()
+    assert hook(before, check()) == 200 and hook(old, check()) == 401
+    assert hook(after, check()) == 200 and hook(before, check()) == 401 and not key_waits()
+
+
+def test_the_page_hears_that_a_new_key_waits(connected):
+    _, _, old = connected
+    assert key_waits() is False
+    new = new_key()
+    assert key_waits() is True
+    assert hook(old, check()) == 200 and key_waits() is True
+    assert hook(new, check()) == 200 and key_waits() is False
 
 
 def test_an_event_goes_to_the_lambda_that_handles_it_and_says_whose_it_is(connected):
@@ -603,6 +664,32 @@ def test_when_aws_does_not_answer_the_list_still_comes(connected):
     d["devops"].fail_on = "list_associations"
     body = look()
     assert body["problem"] == "We could not look just now. Try again." and body["accounts"][0]["agents"][0]["state"] == "waiting-admin"
+
+
+def test_an_agent_that_could_not_be_unlinked_is_shown_as_not_chosen(connected):
+    d, agent, _ = connected  # noqa: F811
+    link(d, agent)
+    assert look()["accounts"][0]["agents"][0]["chosen"] is True
+    d["devops"].fail_on = "disassociate_service"
+    status, body, _ = call("PUT", f"/api/accounts/{OTHER}", {"agents": []})
+    shown, = body["account"]["agents"]
+    assert status == 200 and shown["chosen"] is False and "can still read" in shown["problem"]
+
+
+def test_a_save_changes_only_the_ticks_that_were_changed(connected):
+    _, pixel, _ = connected
+    bolt = agent_on(ORDERS, "Bolt")
+    path = f"/api/accounts/{OTHER}"
+    readers = lambda: {a["name"] for a in (pixel, bolt) if OTHER in accounts.wanted(get_agent(a))}  # noqa: E731
+    call("PUT", f"/api/agents/{bolt['id']}", {"accounts": [OTHER]})  # a colleague, while the form was open
+    assert call("PUT", path, {"name": "Live", "was": [pixel["id"]], "agents": [pixel["id"]]})[0] == 200 and readers() == {"Pixel", "Bolt"}
+    assert call("PUT", path, {"was": [pixel["id"]], "agents": []})[0] == 200 and readers() == {"Bolt"}
+    assert call("PUT", path, {"was": [pixel["id"], bolt["id"]], "agents": [bolt["id"], pixel["id"]]})[0] == 200 and readers() == {"Bolt"}
+    assert call("PUT", path, {"was": [], "agents": [pixel["id"]]})[0] == 200 and readers() == {"Pixel", "Bolt"}
+    assert call("PUT", path, {"agents": [pixel["id"]]})[0] == 200 and readers() == {"Pixel"}  # without was: exactly these
+    for wrong in ("all", [7], None):
+        assert call("PUT", path, {"was": wrong, "agents": []})[0] == 400
+    assert readers() == {"Pixel"}
 
 
 # --- removal ---------------------------------------------------------------------------------

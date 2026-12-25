@@ -18,7 +18,7 @@ export const FIXES_WAIT = "While an agent reads other AWS accounts, its fixes al
 const list = box();
 const EMPTY = { id: "", name: "", repo: "", agents: null }; // agents: null until a person ticks, then theirs
 const FRESH = () => ({ guide: null, form: { ...EMPTY }, edit: null, leaving: "", busy: "", error: "", copied: "", timer: null, until: 0 });
-const s = FRESH(); // guide: {at: 1 to 4, id, paste}. A text with a key lives here only, and goes when its step is left.
+const s = FRESH(); // guide: {at: 1 to 4, id, paste, renew: a new key for an account that is connected}. A text with a key lives here only, and goes when its step is left.
 
 const board = () => shell.state.board;
 export const all = () => list.data?.accounts || [];
@@ -113,7 +113,8 @@ function afterChange() { look(); shell.changes++; shell.refreshBoard(); }
 
 const textAgain = (a) => run(`paste-${a.id}`, async () => {
   const { paste } = await api("POST", `/api/accounts/${a.id}/paste`);
-  Object.assign(s, { guide: { at: 2, id: a.id, paste }, copied: "" });
+  Object.assign(s, { guide: { at: 2, id: a.id, paste, renew: a.state === "connected" }, copied: "" });
+  if (list.data) put(list, { ...list.data, accounts: all().map((x) => (x.id === a.id ? { ...x, keyWaits: true } : x)) });
   wait();
 }).then((ok) => ok && focusOn("#acc-step"));
 
@@ -127,7 +128,9 @@ async function save(event) {
   const e = s.edit, a = find(e.id);
   if (!e.name.trim()) { s.error = "Give the account a name, for example Production."; shell.render(); focusOn("[name=acc-name]"); return; }
   const ok = await run("save", async () => {
-    await api("PUT", `/api/accounts/${a.id}`, { name: e.name.trim(), repo: e.repo, agents: e.agents });
+    // Only the ticks this person changed: a colleague may have changed others since.
+    const same = e.agents.length === e.was.length && e.agents.every((id) => e.was.includes(id));
+    await api("PUT", `/api/accounts/${a.id}`, { name: e.name.trim(), repo: e.repo, ...(same ? {} : { agents: e.agents, was: e.was }) });
   }, (text) => { s.error = text; });
   afterChange();
   if (ok) { s.edit = null; toast("Saved.", "good"); shell.render(); focusOn(`[data-keep="acc-change-${a.id}"]`); }
@@ -203,9 +206,13 @@ function pasteBox({ name, text, where, main = true }) {
 const line = (ok, text) => h("li", { class: ok ? "ok" : "waits" }, h("span", { class: "step-dot", "aria-hidden": "true" }, ok ? svg(ICON.check) : "…"),
   h("strong", null, text, h("span", { class: "sr" }, ok ? " (done)" : " (waiting)")));
 
+const keyWaits = (a) => Boolean(s.guide?.renew && a.keyWaits);
+const heard = (a) => a.seenAt > 0 && !keyWaits(a);
+
 function waiting(a, everything) {
-  const lines = [line(a.seenAt > 0, "Alarms reach us"), everything ? a.agents.map((x) => line(x.state === "linked", x.state === "linked" ? `${x.name} is linked` : `${x.name} is not linked yet`)) : null];
-  const all = a.seenAt > 0 && (!everything || a.agents.every((x) => x.state === "linked"));
+  const lines = [line(a.seenAt > 0, "Alarms reach us"),
+    s.guide.renew ? line(!keyWaits(a), keyWaits(a) ? "The new key is not in use yet" : "The new key is in use") : null, everything ? a.agents.map((x) => line(x.state === "linked", x.state === "linked" ? `${x.name} is linked` : `${x.name} is not linked yet`)) : null];
+  const all = heard(a) && (!everything || a.agents.every((x) => x.state === "linked"));
   return h("div", { class: `acc-live ${all ? "" : "acc-waits"}` }, h("ul", { class: "checks", role: "status" }, lines),
     all ? null : h("div", { class: "button-row" }, h("span", { class: "hint" }, s.timer ? "We look every few seconds." : "We stopped looking."), lookAgain()));
 }
@@ -225,7 +232,7 @@ function guide() {
     1: () => ["Which account?", form()],
     2: () => ["Run this in that account.",
       h("p", null, `An admin of ${a.name} does this. It lets your agents look, and sends the alarms of that account to us. The text holds a key: give it to that admin only.`),
-      pasteBox({ name: "connect", text: g.paste, where: `Open account ${a.id} in AWS.` }), waiting(a, false), row(s.copied === "connect" || a.seenAt > 0)],
+      pasteBox({ name: "connect", text: g.paste, where: `Open account ${a.id} in AWS.` }), waiting(a, false), row(s.copied === "connect" || heard(a))],
     3: () => ["One more paste, in your main account.",
       h("p", null, `Your AWS admin does this. It links every agent that waits${covered().length > 1 ? `, for ${rules.listed(covered().map((x) => x.name))}` : ""}.`),
       covers ? pasteBox({ name: "link", text: adminPaste(), where: `Open your main account, ${list.data?.main.id}, in AWS.` })
@@ -239,7 +246,7 @@ function guide() {
 
 function finished(a) {
   const bad = a.agents.filter((x) => x.state === "failed");
-  const all = a.seenAt > 0 && a.agents.every((x) => x.state === "linked");
+  const all = heard(a) && a.agents.every((x) => x.state === "linked");
   return [all ? `${a.name} is connected.` : "Now we wait for the signals.", waiting(a, true), bad.map((x) => banner("bad", h("p", null, `${x.name}: ${x.problem}`))),
     h("div", { class: "step-actions" }, h("button", { class: `btn main ${all ? "go" : ""}`, type: "button", "data-keep": "acc-done", onclick: close }, all ? "Done" : "Finish later"))];
 }
@@ -258,11 +265,12 @@ function drawAccount(a) {
   return h("li", { class: `acc-row frame ${words.tone}`, "aria-label": a.name },
     h("header", null, h("div", null, h("h3", null, a.name), h("p", { class: "hint mono" }, a.id)), h("p", { class: words.tone === "ok" ? "notice" : "unproven" }, words.text)),
     h("p", { class: "hint" }, a.repo ? `Alarms from there belong to ${a.repo}.` : "We ask which project an alarm from there belongs to.", a.lastAlarmAt ? [" The last one came ", when(a.lastAlarmAt), "."] : null),
+    a.keyWaits && a.state === "connected" ? h("p", { class: "hint" }, "A new key waits. The old one works until the new text has been run.") : null,
     a.agents.length ? h("ul", { class: "acc-links" }, a.agents.map((x) => agentLine(a, x))) : null,
     open ? editForm(a) : s.leaving === a.id ? leaveAsk(a) : h("div", { class: "button-row" },
       a.state === "removing" ? busyButton({ busy: s.busy === `remove-${a.id}`, label: "Try again", busyLabel: "Removing…", kind: "small", "aria-label": `Try again: ${a.name}`, "data-keep": `acc-again-${a.id}`, onclick: () => remove(a) }) : [
         a.state === "new" ? act("Show the text again", "text", () => textAgain(a)) : act("Check", "check", () => check(a)),
-        act("Change", "change", () => { Object.assign(s, { edit: { id: a.id, name: a.name, repo: a.repo, agents: a.agents.map((x) => x.id) }, leaving: "", error: "" }); shell.render(); focusOn("[name=acc-name]"); }),
+        act("Change", "change", () => { const was = a.agents.filter((x) => x.chosen !== false).map((x) => x.id); Object.assign(s, { edit: { id: a.id, name: a.name, repo: a.repo, agents: was, was }, leaving: "", error: "" }); shell.render(); focusOn("[name=acc-name]"); }),
         a.state === "connected" ? act("New key", "text", () => textAgain(a), "small ghost") : null,
         act("Remove", "leave", () => { Object.assign(s, { leaving: a.id, edit: null }); shell.render(); focusOn(`[data-keep="acc-stay-${a.id}"]`); }, "small ghost")]));
 }
