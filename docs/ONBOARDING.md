@@ -641,9 +641,10 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | Switches the bootstrap knows | Changing `DISK_REMEDIATION_ENABLED` or `CREW_CDN_ENABLED`, before that change is merged | v1.2.0 |
 | GitHub token mode | Changing `GITHUB_MODE` to or from `token`. To `token`: run the bootstrap **before** that change is merged, so pull requests cannot read the token in the Terraform state. Away from `token`: revoke the old token on GitHub first, then run the bootstrap on the branch of that change, re-run its checks and merge. (Without the bootstrap its plan fails with AccessDenied, and `Verify release` with it. Between the two the main agent cannot read GitHub) | v1.0.0 |
 | Alarms on Auto Scaling groups | Reading the project tag of an Auto Scaling group. Until the bootstrap is run, such an alarm finds no project unless the alarm itself has the tag; the message says so | v1.2.0 |
-| The upgrade to this release | Everyone, once, before the upgrade is merged. The bootstrap learned to set Help up. While `ASSISTANT_ENABLED=false` it changes no permission and creates nothing | next release |
+| The upgrade to this release | Everyone, once, before the upgrade is merged. The bootstrap learned to set Help and the model per agent up, never deletes GitHub's sign-in entry (the OIDC provider), and shows what AWS says when a sign-in fails. While `ASSISTANT_ENABLED` and `MODEL_CHOICE_ENABLED` are `false` it changes no permission and creates nothing | next release |
 | Help in the crew room | `ASSISTANT_ENABLED=true` (the Claude models, a private bucket for files people send, voice), before that change is merged. Turning it off: merge and deploy first, **then** run the bootstrap, which deletes the bucket. Choosing a voice Region later needs nothing | next release |
 | Another model for Help | Changing `ASSISTANT_MODEL`, or a release that changes the default model (its notes say so): only `make bootstrap ONLY=help-models` | next release |
+| Model per agent | `MODEL_CHOICE_ENABLED=true` (calling models on Amazon Bedrock and one read-only role), before that change is merged. Turning it off: merge and deploy first, **then** run the bootstrap. The other `MODEL` settings need nothing | next release |
 
 Cases, channels in Slack and Teams, ServiceNow, the daily limit and the pause need nothing new
 from the bootstrap. Upgrading to v1.2.0 needs it once, for the rows marked v1.2.0.
@@ -657,7 +658,8 @@ v1.0.0 to v1.1.0 run the bootstrap again before merging the upgrade (it is label
 new feature, which may then be half created. Run the bootstrap, then re-run the failed
 deploy job in GitHub Actions; it finishes the rest. The full-disk fix is the exception: the
 deploy is green, but no disk is grown (the owner gets "automatic fix failed") until the
-bootstrap is run. Help is another: the deploy is green, but Help cannot answer until then.
+bootstrap is run. Help is another: the deploy is green, but Help cannot answer until then. The same goes for the
+model per agent: no model can be used until then, and AWS's agent keeps working.
 
 ### Bootstrap without GitHub access
 

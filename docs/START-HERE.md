@@ -447,8 +447,9 @@ and set `CREATE_GITHUB_OIDC_PROVIDER=false`. If it doesn't, leave it as `true`. 
 get `AccessDenied`, or you have no `customer-admin` profile, ask the AWS administrator
 to run this one line and tell you the answer.
 
-**Leave this setting alone after Part 6.** Changing it from `true` to `false` later makes the
-next Part 6 delete GitHub's sign-in entry in AWS, also for other repositories that use it.
+**Leave this setting alone after Part 6.** After a change from `true` to `false`, the
+next Part 6 stops: it would delete GitHub's sign-in entry in AWS, also for other repositories that
+use it. Set it back to `true`.
 
 **Then check your settings:**
 
@@ -526,20 +527,21 @@ Bootstrap done.
   AWS_PLAN_ROLE_ARN   = arn:aws:iam::123456789012:role/...
 
 Next: connect GitHub Actions in your-org/devops-agent:
-  make github-setup      (uses the gh CLI; or follow README.md by hand)
+  make github-setup      (uses the gh CLI; Part 7 of docs/START-HERE.md)
 ```
 
-Ignore the *README.md* note: Part 7 does this for you.
-
 **If not:**
-- `cannot get credentials for profile` or `Token has expired`: sign in again with
+- `cannot get credentials for profile` or `Token has expired`: the line that starts with
+  *AWS says* gives the reason. Sign in again with
   `aws sso login --profile customer-admin`, then run the command again. Still the same
   after signing in: update the AWS CLI (Part 2).
 - `cannot ask GitHub for the OIDC subject format`: `gh` isn't signed in on this computer,
   or can't see the repository. Run `gh auth login`, press **Grant** for your organization
   (Part 2.1), then run the command again. No GitHub account? Set
   `DEPLOY_GITHUB_OIDC_SUB_PREFIX` by hand ([how](ONBOARDING.md#bootstrap-without-github-access)).
-- `github_oidc_sub_prefix must look like …`: `gh` can't see the repository. Do the same.
+- `GitHub answered, but did not say how it names …`: do what the lines below it say.
+- `CREATE_GITHUB_OIDC_PROVIDER is false, but this bootstrap made GitHub's sign-in entry`: nothing
+  was changed. Set it back to `true` in `project.env`, and run the command again.
 - `AccessDenied`: your AWS role isn't an administrator. Ask one to run this part.
 - `credentials are for account … but project.env says AWS_ACCOUNT_ID=…`: you are
   signed in to another account. Sign in to the right one, or fix `AWS_ACCOUNT_ID`.
@@ -1681,7 +1683,7 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | `GITHUB_MODE=app: no GitHub registration for owner …` | Part 4 isn't done, or was done in another region. Do it in the region of `AWS_REGION` |
 | `state bucket … not found. Run: make bootstrap` | Do Part 6. Was everything installed before? Then somebody changed `PROJECT_NAME`, `AWS_ACCOUNT_ID` or `TF_STATE_BUCKET`: put the old value back instead |
 | `cannot check the state bucket …` | The rest of the line is AWS's own answer. With `(403)`: check `AWS_ACCOUNT_ID` and `TF_STATE_BUCKET`, then do Part 6 again |
-| `no valid AWS credentials` | On a computer: sign in with `aws sso login --profile customer-admin`, and start the command with `AWS_PROFILE=customer-admin` |
+| `no valid AWS credentials` | The line that starts with *AWS says* gives the reason. On a computer: sign in with `aws sso login --profile customer-admin`, and start the command with `AWS_PROFILE=customer-admin` |
 | `the credentials are for another account than the AWS_ACCOUNT_ID in project.env` | Correct `AWS_ACCOUNT_ID`, or run `make github-setup` again (Part 7) |
 | `several registrations for …` | GitHub is registered more than once in AWS. Write one of the numbers in the message after `GITHUB_SERVICE_ID=` in `project.env` |
 | `sha256 … does not match` | The download is not the version your repository expects. Nothing is installed. Run it again. Still the same: don't change `VERSION` to get past it, ask whoever gave you this product |

@@ -164,6 +164,10 @@ resource "aws_iam_openid_connect_provider" "github" {
   # AWS validates GitHub's certificate with its own trust store; the
   # thumbprint is only kept for compatibility.
   thumbprint_list = ["6938fd4d98bab03faadb97b34396831e3780aea1"]
+  # An account has one, so other repositories may sign in with it too. No plan may ever delete it.
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 data "aws_iam_openid_connect_provider" "github" {
@@ -357,6 +361,27 @@ data "aws_iam_policy_document" "lambda_boundary" {
       sid       = "CrewHelpFiles"
       actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
       resources = ["${local.help_bucket_arn}/*"]
+    }
+  }
+  # A model for each agent (terraform/main/models.tf). The main stack narrows the routes, and only its
+  # model Lambda gets these rights.
+  dynamic "statement" {
+    for_each = var.model_choice_enabled ? [1] : []
+    content {
+      sid = "CrewModelsUse"
+      actions = [
+        "bedrock:GetFoundationModelAvailability", "bedrock:GetInferenceProfile", "bedrock:InvokeModel",
+        "bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles",
+      ]
+      resources = ["*"]
+    }
+  }
+  dynamic "statement" {
+    for_each = var.model_choice_enabled ? [1] : []
+    content {
+      sid       = "CrewModelsReader"
+      actions   = ["sts:AssumeRole"]
+      resources = ["${local.iam}:role/DevOpsAgentRole-Reader-${local.name_prefix}"]
     }
   }
 }

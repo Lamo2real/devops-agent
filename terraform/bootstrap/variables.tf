@@ -82,6 +82,12 @@ variable "assistant_enabled" {
   default     = false
 }
 
+variable "model_choice_enabled" {
+  type        = bool
+  description = "MODEL_CHOICE_ENABLED: the crew room's agents may use the models on Amazon Bedrock that people choose, and one read-only role."
+  default     = false
+}
+
 variable "tags" {
   type        = map(string)
   description = "Tags applied to every resource."
