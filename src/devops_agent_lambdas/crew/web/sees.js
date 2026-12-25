@@ -9,6 +9,7 @@ import * as accounts from "./accounts.js";
 import * as channels from "./channels.js";
 import { channelRow, tiles } from "./picker.js";
 import { picture } from "./icons.js";
+import { TEXT_FOR_THEM } from "./path.js";
 
 export const TOOLS_WAIT = "While an agent uses other tools, its fixes always wait for a person.";
 
@@ -32,7 +33,7 @@ function accountRow(agent, draft, set) {
     const note = link?.state === "failed" ? link.problem : waiting ? (agent.agentSpaceId ? rules.linkWords(a, { started: true }) : "Your AWS admin links it after the start")
       : on && link ? "The agent can look there" : on ? "Your AWS admin links it after you save" : "Not chosen";
     return { id: a.id, title: a.name, note, on, bad: link?.state === "failed", picture: picture("cloud", 32),
-      action: waiting && accounts.adminPaste() ? { label: "Copy the text for them", run: () => copy(accounts.adminPaste()) } : null };
+      action: waiting && accounts.adminPaste() ? { label: TEXT_FOR_THEM, run: () => copy(accounts.adminPaste()) } : null };
   });
   return tiles({ label: "AWS accounts", toggle: (id, on) => set({ accounts: swap(draft.accounts, id, on) }),
     items: [{ id: "main", title: "Main", note: "Always", on: true, locked: true, picture: picture("cloud", 32) }, ...items] });

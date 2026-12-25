@@ -93,7 +93,7 @@ def _write(name: str, step: Callable[[list[str], dict[str, str]], Lists], by: st
             proven, have = any(rows[i].get("confirmedAt") for i in ids if i in rows), row.get("alwaysEmail") is not False
             want = have if always_email is None else always_email
             if always_email is False and not proven:
-                raise refuse(409, "First confirm that a test message arrived in the default channel.")
+                raise refuse(409, "First confirm that a test message arrived in a channel for every project.")
             if (want or not proven) != have:
                 new["alwaysEmail"] = want or not proven
         if not new:

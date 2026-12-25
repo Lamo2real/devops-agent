@@ -998,6 +998,7 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
 .pick.on { border-color: var(--go); }
 .guide { display: grid; gap: var(--sp-3); grid-template-columns: minmax(0, 1fr); padding: var(--sp-4); background: var(--night-2); border: 1px solid var(--stone); border-radius: var(--r-md); }
 .guide-head { display: flex; align-items: center; gap: var(--sp-3); }
+.guide-head .btn { min-height: var(--control-h); }
 .guide h4 { font-size: var(--t-lg); }
 .guide-form { display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); }
 .causes { margin: 0; padding-left: 22px; display: grid; gap: var(--sp-2); }

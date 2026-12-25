@@ -25,7 +25,7 @@ def one_main_button(page):
 
 
 def tall_enough(page):
-    small = page.evaluate("""() => [...document.querySelectorAll(".acc-page .btn:not(.small), .acc-page .input, .acc-page .acc-tile")]
+    small = page.evaluate("""() => [...document.querySelectorAll(".acc-page .btn:not(.small), .acc-page .input, .acc-page .cartridge")]
       .filter((el) => el.getBoundingClientRect().height < 44).map((el) => el.textContent || el.name)""")
     assert small == []
 
@@ -35,9 +35,8 @@ def test_an_account_is_connected_step_by_step_and_removed(page):
         page.set_viewport_size({"width": 375, "height": 812})
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     visit(page, "setup")
-    row = page.locator('[data-place="setup.accounts"]')
-    expect(row).to_contain_text("Optional.")
-    row.get_by_role("button", name="Set up: More AWS accounts").click()
+    expect(page.locator(".conn", has=page.locator('[data-place="setup.accounts"]'))).to_contain_text("Main account")
+    button(page, "Add another: AWS accounts").click()
     one_main_button(page)
     button(page, "Connect an account").click()
     expect(page.locator("[name=account]")).to_be_focused()
@@ -49,13 +48,13 @@ def test_an_account_is_connected_step_by_step_and_removed(page):
     page.locator("[name=account]").fill("2109 8765 4321")
     page.locator("[name=name]").fill("Production")
     page.get_by_role("combobox", name="Alarms from there belong to").select_option("web-storefront")
-    ticked = page.locator(".acc-tile.on")
+    ticked = page.locator(".acc-page .cartridge:has(:checked)")
     expect(ticked).to_have_count(1)  # the agent of that project
-    agent = ticked.locator("b").inner_text()
+    agent = ticked.locator("strong").inner_text()
     button(page, "Next").click()
 
     expect(page.get_by_role("heading", name="Run this in that account.")).to_be_focused()
-    expect(page.locator(".acc-how li")).to_have_count(3)
+    expect(page.locator(".acc-page .pictures li")).to_have_count(3)
     one_main_button(page)
     button(page, "Copy").click()
     text = page.evaluate("navigator.clipboard.readText()")
@@ -116,7 +115,7 @@ def test_what_waits_for_an_admin_can_be_handed_to_them(page):
     button(page, "Change: Production").click()
     expect(page.locator("[name=acc-name]")).to_be_focused()
     page.locator("[name=acc-name]").fill("Live")
-    page.locator(".acc-tile.on input").click()
+    page.locator(".acc-page .cartridge:has(:checked)").click()
     button(page, "Save changes").click()
     row = page.locator(".acc-row")
     expect(row).to_contain_text("Live")

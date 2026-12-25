@@ -185,7 +185,7 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | What | Limit |
 | --- | --- |
 | Agents | 12, one for each project |
-| Investigations | `MAX_INVESTIGATIONS_PER_DAY` in a day (UTC). Tickets use at most half. Failed GitHub Actions runs count too. An investigation that AWS did not start is not counted. At 80 % the default channel is told. Above the limit nothing is investigated: a person gets the alarm or ticket, in the same channel as always |
+| Investigations | `MAX_INVESTIGATIONS_PER_DAY` in a day (UTC). Tickets use at most half. Failed GitHub Actions runs count too. An investigation that AWS did not start is not counted. At 80 % the channels for every project are told. Above the limit nothing is investigated: a person gets the alarm or ticket, in the same channel as always |
 | Cost at that limit | 20 a day of 8 minutes, every day, is about USD 2,400 a month; 5 a day about USD 600. Longer ones cost more. Chats and pull request reviews are extra and are not limited here |
 | Start | If an investigation cannot start, people hear it after about 10 minutes, and a person gets the case after about 30 |
 | Length | After 45 minutes people hear that the agent is still looking. After 2 hours a person gets the case; findings that come later are sent as an update |
@@ -197,7 +197,7 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | A merged fix | The alarm goes off again, or is still on after 2 hours: a person gets the case. When it goes off after that, a new case goes on from there |
 | The same alarm again | Within `DEDUP_WINDOW_MINUTES` it stays in its case. After that it gets a new one. When nobody had looked into the old case, that one is closed |
 | GitHub does not answer | Three tries, about half an hour apart. Then a person gets the case |
-| Messages | Tried 8 times. Each channel is tried on its own. After three failures in a project's channel, the default channels the project does not already use get it too, once; after three in a default channel, `ALERT_EMAILS` does, unless another channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a default channel or the alert e-mail failed |
+| Messages | Tried 8 times. Each channel is tried on its own. After three failures in a project's channel, the channels for every project that it does not already use get it too, once; after three in one of those, `ALERT_EMAILS` does, unless another channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a channel or the alert e-mail failed |
 | ServiceNow | At most 50 groups. New tickets are read every minute |
 | Jira | One site. At most 20 new tickets a day for each project (a day ends at midnight UTC). Above that the case says so, and the project's channel is told once a day |
 
@@ -343,7 +343,7 @@ they say what a person should do, or propose a change for a person to approve.
 
 ## Slack
 
-Slack can be used for the default channel, for a project's own channel, or both. The channel
+A Slack channel can be for every project, for the projects you choose, or both. The channel
 hears, in plain words, when an alarm goes off ("We're on it"), when it is fixed ("Fixed"),
 when a fix is ready to check, and when a person has to act ("Not fixed yet: you need to act").
 Messages of one case are grouped in one thread when the channel allows it; if they are not,
@@ -366,13 +366,13 @@ The Slack workspace admin does this once, with an AWS administrator:
    agent's app for your region: type `/invite @AWS Ops Agent` and pick the one with your
    region in its name, like *AWS Ops Agent - EU (Frankfurt)*.
 
-Then an operator chooses the channels in the crew room: the default one in **Setup** (*Where
-your team hears it*, or *Add another* on the card *Channels*), and a project's own on its card
-(**Choose**, or **Change** once one is set). They paste the link of the channel. When it does not
+Then an operator connects each channel once in the crew room, in **Setup** (*Where your team hears
+it*, or *Add another* on the card *Channels*), and ticks it on the agents that use it. *For every
+project* on that card is for the projects without a channel of their own. They paste the link of the channel. When it does not
 name the workspace, the crew room asks for the ID of step 1 and keeps it. One crew room works
 with one workspace. A `SLACK_TEAM_ID` in `project.env` from before keeps working.
 [START-HERE, Part 11.2](START-HERE.md#112-choose-where-your-team-hears-about-alarms-10-minutes)
-has every click. Saving sends a test message and asks whether it arrived. A wrong workspace ID can be
+has every click. A test message is sent, and the page asks whether it arrived. A wrong workspace ID can be
 corrected there until a channel works. AWS cannot move a channel configuration to another workspace, so
 the crew room makes a new one, whose name ends in the workspace ID. The old one, with the same name without
 that ending, can be deleted in *Amazon Q Developer in chat applications*.
@@ -385,12 +385,12 @@ If step 2 was done, AWS also posts an **AWS Ops Agent authorization request** in
 Check that it shows your AWS account number and press **Authorize**. Until someone does, the
 agent's own findings do not appear there; the plain messages do.
 
-With several Slack channels on a project, the agent asks for a link to each. AWS may keep only
+With several Slack channels on a project, the crew room links the agent to each. AWS may keep only
 one per agent: then the agent posts its own findings in the first channel only. The crew
 room's messages still reach all of them.
 
 A project's channel hears about alarms that belong to the project
-([how it is found](../README.md#whose-alarm-is-it)). All others go to the default channel.
+([how it is found](../README.md#whose-alarm-is-it)). All others go to the channels for every project.
 
 When Slack set-up fails, the crew room tells the operator who to ask:
 

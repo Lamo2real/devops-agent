@@ -33,7 +33,7 @@ def choose(page):
 def test_the_whole_path_from_the_admin_to_a_test_ticket(page):
     visit(page, "setup")
     expect(page.locator('[data-place="setup.jira"]')).to_have_count(1)
-    button(page, "Open Jira: Jira").click()
+    page.locator('[data-place="setup.jira"]').get_by_role("button").click()
     expect(heading(page, "Ask your Atlassian admin")).to_be_visible()
     expect(page.locator('[data-place="setup.jira"]')).to_contain_text("1 of 4")
     page.get_by_text("Read the message").click()
@@ -63,7 +63,7 @@ def test_the_whole_path_from_the_admin_to_a_test_ticket(page):
     expect(page.get_by_role("alert")).to_contain_text("less than a minute ago")
     assert fits(page)
     button(page, "Finish").click()
-    expect(page.locator('[data-place="setup.jira"]')).to_contain_text("Done")
+    expect(page.locator('[data-place="setup.jira"]')).to_contain_text(f"{repo} to Web shop")
     visit(page, "history")
     expect(page.locator(".history")).to_contain_text(f"Jira tickets of {repo}")
     expect(page.locator(".history")).to_contain_text("Web shop, Task")

@@ -523,7 +523,7 @@ export function channelLine(repo, everyone = []) {
   const untested = have.some((c) => !c.confirmedAt);
   const names = [...new Set(have.map(shortName))];
   const text = names.length > 3 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(" and ");
-  return { missing: false, text: `${own.length ? "" : "As every project: "}${text}${untested ? ", not confirmed" : ""}` };
+  return { missing: false, text: `${text}${own.length ? "" : ", as for every project"}${untested ? ", not confirmed" : ""}` };
 }
 
 const SLACK_ID = /^[CG][A-Z0-9]{8,12}$/;

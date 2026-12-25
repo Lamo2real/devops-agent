@@ -39,9 +39,11 @@ def tall_enough(page):
 def test_connecting_a_server_one_small_step_at_a_time(page):
     page.expected.append("400")
     visit(page, "setup")
-    line = page.locator('[data-place="setup.tools"]')
-    expect(line).to_contain_text("Let agents read more places")
-    line.get_by_role("button").click()
+    button(page, "Show the optional steps").click()
+    step = page.locator('[data-place="setup.tools"]')
+    step.get_by_role("button").first.click()
+    expect(step).to_contain_text("Let agents read more places")
+    button(page, "Connect a tool").click()
     expect(page.get_by_role("heading", level=2, name="Other tools")).to_be_visible()
     expect(page.get_by_text("Servers that open a sign-in window are not supported yet.")).to_be_visible()  # before anything is typed
     expect(page.get_by_text("1 of 3")).to_be_visible()
@@ -56,7 +58,7 @@ def test_connecting_a_server_one_small_step_at_a_time(page):
     expect(field(page, "tools-key")).to_have_value("wrong-key")  # what was typed stays
     field(page, "tools-key").fill(KEY)
     button(page, "Look at its tools").click()
-    tiles = page.locator(".tool-tiles input")
+    tiles = page.locator(".tools-step .cartridge input")
     expect(tiles).to_have_count(3)
     assert all(tiles.nth(i).is_checked() for i in range(3))
     expect(page.get_by_text("4 tools were left out because they can change things or do not say.")).to_be_visible()
@@ -70,7 +72,7 @@ def test_connecting_a_server_one_small_step_at_a_time(page):
     assert KEY not in page.content() and KEY not in page.url
     assert KEY not in page.evaluate("JSON.stringify([{...localStorage}, {...sessionStorage}])")
     visit(page, "setup")
-    expect(page.locator('[data-place="setup.tools"]')).to_contain_text("Done")
+    expect(page.locator('[data-place="setup.tools"]')).to_contain_text("Agents can read Team docs")
 
 
 def test_a_server_with_nothing_to_read_and_one_with_a_sign_in_window(page):
@@ -89,7 +91,7 @@ def test_a_server_with_nothing_to_read_and_one_with_a_sign_in_window(page):
     expect(page.get_by_role("alert")).to_contain_text("sign-in window")
 
 
-def test_an_agent_uses_it_and_its_project_says_that_fixes_wait(page):
+def test_an_agent_uses_it(page):
     connect(page)
     visit(page, "agents")
     add_agent(page)
@@ -98,13 +100,13 @@ def test_an_agent_uses_it_and_its_project_says_that_fixes_wait(page):
     button(page, "Send Scout here").click()
     sheet = page.locator(".sheet")
     expect(sheet.get_by_text("3 tools from docs.example.com")).to_be_visible()
-    sheet.locator(".tool-tiles .cartridge").click()
+    sheet.locator(".sees .cartridge", has_text="Team docs").click()
     expect(sheet.locator("#sheet-foot")).to_contain_text("will read Team docs")
     assert fits(page)
     button(page, "Start agent").click()
     expect(page.get_by_text("Scout is ready to help", exact=False)).to_be_visible(timeout=15000)
     board = get(page, "api/board")
-    assert board["agents"][0]["tools"][0]["state"] == "ok" and board["repos"][0]["waitsForPerson"]
+    assert board["agents"][0]["tools"][0]["state"] == "ok" and not board["repos"][0]["waitsForPerson"]  # no fix goes live by itself here
     visit(page, "setup/tools")
     expect(page.locator(".tool-row")).to_contain_text("used by Scout")
 

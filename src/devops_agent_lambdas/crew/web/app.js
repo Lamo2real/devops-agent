@@ -1415,6 +1415,7 @@ async function deploy(agentId) {
     document.querySelectorAll(`[data-agent="${CSS.escape(agentId)}"] .agent-sprite${shown}`).forEach((el) => el.classList.add("cheer"));
     celebrateDeploy(updated);
     if (state.view === "setup") setup.refresh();
+    if ("tools" in body) refreshBoard(); // the fixes of its project wait for a person now, or no longer
   } catch (e) {
     state.deploying.delete(agentId);
     report(e);

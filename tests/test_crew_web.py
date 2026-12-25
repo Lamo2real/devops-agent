@@ -466,7 +466,7 @@ edit.draft.repos = ["blog"];  // another project has channels of its own
 assert.deepEqual(hearsOf(edit.draft, repos), { channels: [], mentions: {} });
 const everyone = [{ kind: "slack", name: "#all", confirmedAt: 5 }];
 assert.deepEqual(channelLine({ channels: [] }), { missing: true, text: "No channel chosen" });
-assert.deepEqual(channelLine({ channels: [] }, everyone), { missing: false, text: "As every project: #all" });
+assert.deepEqual(channelLine({ channels: [] }, everyone), { missing: false, text: "#all, as for every project" });
 assert.equal(channelLine({ channels: [{ kind: "slack", confirmedAt: 5 }, { kind: "teams", confirmedAt: 0 }] }, everyone).text, "Slack and Teams, not confirmed");
 """)
 

@@ -758,8 +758,10 @@ def test_the_template_gives_no_more_than_it_should():
 
 
 def test_the_guide_has_every_button_and_the_words_of_the_page():
-    page = (ROOT / "src/devops_agent_lambdas/crew/web/accounts.js").read_text()
-    guide = (ROOT / "docs/START-HERE.md").read_text().split("### 12.2 More AWS accounts")[1].split("## Part 13")[0]
+    web = ROOT / "src/devops_agent_lambdas/crew/web"
+    assert 'export const TEXT_FOR_THEM = "Copy the text for them";' in (web / "path.js").read_text()
+    page = (web / "accounts.js").read_text().replace("TEXT_FOR_THEM)", '"Copy the text for them")')
+    guide = (ROOT / "docs/START-HERE.md").read_text().split("### 12.4 More AWS accounts")[1].split("## Part 13")[0]
     for name in ("Connect an account", "Add another", "Next", "Copy", "Ask me each time", "Look again", "Copy the text for them", "Show the text again",
                  "Check", "Change", "New key", "Remove", "Remove the account", "Try again", "Done", "Finish later", "Alarms reach us"):
         assert f'"{name}"' in page, name

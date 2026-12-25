@@ -53,6 +53,8 @@ make crew-dev      # the crew room on http://localhost:8787 against a simulated 
   only work notes are written, and only with `SERVICENOW_MODE=notes`; a person closes tickets.
 - Other tools (MCP): only tools the server marks as read-only, with a key that can only read; fixes of
   such an agent are never merged automatically.
+- AWS accounts, channels and other tools are connected once in Setup, then ticked on each agent. Optional
+  setup steps never stand in the way of the first seven.
 - Jira tickets are created and commented, never edited or closed; the desk does it, not the agent.
 - Nothing may depend on a service run by the vendor.
 - In the crew room, say "agent" (not "helper") and "project" for a repository. Short, plain

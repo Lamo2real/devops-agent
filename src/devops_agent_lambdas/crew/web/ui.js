@@ -175,7 +175,7 @@ export function show(b, retry, draw, { rows = 4 } = {}) {
     return b.error
       ? stateCard({ wide: true, tone: "bad", eyes: "dizzy", title: "We couldn't load this", text: b.error,
           action: h("button", { class: "btn go", type: "button", "data-keep": "retry",
-            onclick: async () => { await retry(); keepFocus('[data-keep="retry"]', "#content h2"); } }, "Try again") })
+            onclick: async () => { await retry(); keepFocus('[data-keep="retry"]', ".drawer header button", "#content h2"); } }, "Try again") })
       : bones(rows);
   }
   return [b.error ? h("p", { class: "error-text", role: "status" }, `This may be out of date. ${b.error}`) : null, draw(b.data)];
