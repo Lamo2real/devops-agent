@@ -1,0 +1,30 @@
+"""The guides as text: what a merge can break without anybody seeing it."""
+
+import re
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+GUIDES = ("README.md", "docs/START-HERE.md", "docs/ONBOARDING.md")
+
+
+def anchor(heading):
+    return re.sub(r"[^\w\- ]", "", heading.lower()).strip().replace(" ", "-")
+
+
+@pytest.mark.parametrize("name", [*GUIDES, "CLAUDE.md"])
+def test_no_table_has_a_row_twice_and_no_heading_is_glued_to_the_text_above(name):
+    text = re.sub(r"^ *```.*?^ *```$", "", (ROOT / name).read_text(), flags=re.M | re.S)
+    for table in re.findall(r"(?:^ *\|.*\n)+", text, re.M):
+        rows = [row for row in table.splitlines() if not re.fullmatch(r"[ |:-]+", row)]
+        assert len(rows) == len(set(rows)), [row for row in rows if rows.count(row) > 1]
+    assert re.findall(r"[^\n]\n(#{2,5} .*)", text) == []
+
+
+@pytest.mark.parametrize("name", GUIDES)
+def test_every_link_to_a_heading_finds_it(name):
+    known = {guide: {anchor(h) for h in re.findall(r"^#{1,5} (.*)", (ROOT / guide).read_text(), re.M)} for guide in GUIDES}
+    for path, wanted in re.findall(r"\]\(([\w./-]*)#([\w-]+)\)", (ROOT / name).read_text()):
+        guide = str(((ROOT / name).parent / path).resolve().relative_to(ROOT)) if path else name
+        assert guide not in known or wanted in known[guide], f"{path}#{wanted}"

@@ -55,6 +55,7 @@ You need two kinds of access. One person can have both.
 | **GitHub owner**: an owner of your company's GitHub organization | Parts 3, 4, 7 and 8 | Once |
 | **Slack administrator**, only if your team uses Slack | A few minutes in Part 11.2 | Once |
 | **ServiceNow administrator**, only if you want tickets looked into | Part 12.1 | Once |
+| **Atlassian administrator**, only if you want Jira tickets | 10 minutes in Part 12.2 | Once |
 
 If you are not both, book **one hour together** for Parts 4 to 9.1.
 
@@ -801,13 +802,15 @@ to act on it. It shows that the way from a case to your team works. That AWS sen
 real alarms is a different thing: the finished step says when the last real one was seen. After a
 test that worked, you can start another one 10 minutes later. One that failed can be tried again at once.
 
-Under the path is **Optional, whenever you like**: ServiceNow tickets and fixes as pull
-requests. Press **Show** to see them. **Skip for now** puts one away until you press **Set up**.
+Under the path is **Optional, whenever you like**: ServiceNow tickets, Jira tickets, other
+tools, more AWS accounts and fixes as pull requests ([Part 12](#part-12-extras-only-what-you-need)).
+Press **Show** to see them. **Skip for now** puts one away until you press **Set up**.
 
 **You should see:** *You are ready. The rest is optional.* From then on, **Setup** shows cards
 with **What is connected**. A card with an orange edge needs a look. It comes first, says
 what is wrong, and has one button. To add something, press the button on its card, like
-**Add a project** or **Add another**. Press a channel or an agent to open it. **Go through the
+**Add a project** or **Add another**. You connect an AWS account, a channel or a tool once here,
+and then choose on each agent which ones it uses. Press a channel or an agent to open it. **Go through the
 steps again** shows the path once more.
 
 **If not:**
@@ -879,14 +882,16 @@ The alert e-mail is what still reaches you when a Slack or Teams channel stops w
 
 Who: anyone who can sign in to the crew room.
 
-Two kinds of channels exist. You can use Slack, Microsoft Teams, or both.
+You connect a channel once, in **Setup**. Then you choose who uses it. You can connect up to 50
+channels: Slack, Microsoft Teams, or both.
 
-- **The default channel** gets everything without a channel of its own: alarms without a
-  project, projects without a channel, and messages a project's channel refused.
-- **A project's channel** gets the messages about that project.
+- **For every project:** these channels get everything about projects without a channel of their
+  own, and alarms without a project. The first channel you connect is one of them.
+- **A project's own channels** get the messages about that project. A project can have up to 10,
+  and each of them gets every message.
 
-Set the default channel first: it is step 5 of **Setup**, **Where your team hears it**. Without
-any channel, everything goes to the alert e-mail.
+The first channel is step 5 of **Setup**, **Where your team hears it**. Without any channel,
+everything goes to the alert e-mail.
 
 #### Slack
 
@@ -905,8 +910,8 @@ Press **Slack** in **Setup**. It takes you through four small steps:
    calls the channel, like `#shop-oncall`. Did you leave the workspace ID empty in step 1, and the
    link doesn't name the workspace? Then the page asks for it here. Press **Send a test message**.
 4. **Did it arrive?** Answer **Yes, it arrived** or **No**. After **No** the page lists what
-   usually stops it. **Paste another link** also lets you correct the workspace ID. **Do not use
-   this channel** takes it away again, for example to use e-mail instead.
+   usually stops it. **Paste another link** puts another channel in the place of this one, and also lets you correct
+   the workspace ID. **Do not use this channel** takes it away again, for example to use e-mail instead.
 
 Then the page asks who Slack should tag when a person is needed. Without a name, no phone
 rings. In Slack, open the person's profile, press **⋮**, then **Copy member ID**.
@@ -915,7 +920,11 @@ Nothing has to be set in `project.env`, and no Slack password or key is stored a
 posts the messages. One crew room works with one Slack workspace. A direct message can't be the
 channel, and answers typed in Slack are not read.
 
-**E-mail instead of a channel?** While a default channel is saved, messages go there and not by e-mail,
+**Is there already a channel that nobody confirmed?** Then **Slack** or **Microsoft Teams** opens that one,
+or asks **Which channel?** when there are more. Press **Connect another channel** for a new one. The
+others stay as they are.
+
+**E-mail instead of a channel?** While a channel for every project is saved, messages go there and not by e-mail,
 also when nobody can read them there. So when you confirm the e-mail and the channel was never
 confirmed, the page asks if you want to stop using that channel.
 
@@ -939,16 +948,34 @@ Teams. Keep the alert e-mail on.* Teams needs no setting in `project.env`.
 The link works like a password: anyone who has it can post in the channel. Don't share it.
 The crew room stores it in AWS and never shows it again.
 
-#### A channel for one project
+#### Add another channel
 
-On the **Agents** page, find the project's card. It says **No channel chosen**. Press
-**Choose** and fill in the same things as above. To change it later, press **Change**.
+1. Open **Setup**. On the card **Channels**, press **Add another**, and pick **Slack** or
+   **Microsoft Teams**.
+2. Follow the same small steps. Send the test message, and answer **Did it arrive?**.
+3. Press **Choose who uses it**, and tick the channel on the agents whose news should go there.
 
-**You should see:** the channel on the card **Channels** on the **Setup** page, and on the
-project's card.
+#### Choose who uses a channel
 
-**To change, rename or stop a channel**, press it on the card **Channels**. **Stop using … here**
-asks first.
+- **For one project:** open **Agents**, press the agent, and look at **What it can see and who
+  hears it**. Tick its channels, press **Tag someone** if a phone should ring, and press **Save
+  changes**. A project without an agent has the button **Choose** or **Change** on its card.
+- **For every project:** on the card **Channels**, press **For every project**, tick the
+  channels and press **Save**.
+
+**You should see:** the channel on the project's card. *As for every project* there means that
+the project has no channel of its own.
+
+#### Change or remove a channel
+
+Press the channel on the card **Channels**. It shows who uses it and when a message was last sent
+there. The buttons are **Send a test**, **Tag someone** (Slack), **Rename**, **Use another
+link** (Teams) and **Remove**. **Remove** first says who loses the channel. A project that had no
+other one then uses the channels for every project, and without any of those, the alert e-mail.
+Is no alert e-mail set or confirmed either? Then **Setup** says that nobody hears it.
+
+**It says that the channel is not fully removed?** An agent was busy, or AWS did not answer. The channel stays
+in the list. Press **Remove** again in a moment.
 
 **If not:**
 - *This is not a Slack channel*: copy the link of the channel, not of the workspace or a file.
@@ -961,14 +988,15 @@ asks first.
   turned on. If it was deleted, make a new one and press **Use another link**.
 
 **Which messages come by e-mail?** Everything a person has to act on is also sent to
-`ALERT_EMAILS`. Once a default channel is confirmed, you can turn that off with **Always
-e-mail what needs a person**. When a project's channel fails three times, the message also
-goes to the default channel. When a default channel fails three times, and no other default
-channel got the message, it goes to `ALERT_EMAILS`.
+`ALERT_EMAILS`. Once a channel for every project is confirmed, you can turn that off under **For
+every project**, with **Always e-mail what needs a person**. When a project's channel fails three
+times, the message also goes to the channels for every project that the project does not already
+use. When one of those fails three times, and no other one got the message, it goes to
+`ALERT_EMAILS`. The other channels are not held up.
 
-**A default channel or the alert e-mail stops working?** When a message there could not be
-sent, the card **Channels** on the **Setup** page comes first and shows why. Press **Fix this**, send
-a new test message, and answer that it arrived.
+**A channel or the alert e-mail stops working?** When a message could not be sent, the card
+**Channels** on the **Setup** page comes first and shows why. Press **Fix this**, send a new
+test message, and answer that it arrived.
 
 **Good to know:**
 - *Sent* means that AWS or Teams accepted the message. Only the question **Did it arrive?** proves
@@ -1032,13 +1060,14 @@ Should the agent never look at an alarm? Press **Not ours**, or give the alarm t
   Put the tag on the alarm itself, or choose the project here.
 - *Your team gave it to …, which is not in the crew room any more*: the project was removed.
   Choose another project, or add that one again.
-- **An alarm is not in the list:** only alarms in this AWS account and this region are read.
+- **An alarm is not in the list:** the check reads the alarms in your main AWS account and this
+  region only. An alarm of another account you connected (Part 12.4) comes in when it goes off.
 
 **What happens to an alarm without a project?** It is not lost. Your team gets a message
 that says so, at most once a day for the same alarm. After ten such alarms in a day, one
 message says that there are more, and the crew room shows them all. When the alarm's name
 starts with `symptom-`, the main agent looks into it anyway. The main agent works for the
-whole setup, not for one project.
+whole setup, not for one project. It never looks into an alarm of another account.
 
 ### 11.4 Decide what the agent may do (2 minutes for each project)
 
@@ -1128,6 +1157,9 @@ Each extra is optional. Do them in any order, at any time later.
 | Extra | What it does | How |
 | --- | --- | --- |
 | **ServiceNow tickets** (Preview) | The agent looks into new tickets of the groups you choose | Part 12.1, below |
+| **Jira tickets** (Preview) | You get a Jira ticket when a person has to act | Part 12.2, below |
+| **Other tools** (Preview) | Agents can also read your docs, your monitoring or your tickets, through a tool server (MCP) that takes a key | Part 12.3, below |
+| **More AWS accounts** (Preview) | Alarms of your other AWS accounts become cases too, and the agents you choose can look there | Part 12.4, below |
 | **Failed GitHub Actions runs** | A failed build or deploy goes to the project's agent, which finds out why | [GitHub Actions failures](ONBOARDING.md#github-actions-failures) |
 | **Code fixes** | The agent opens a pull request that fixes the cause, like a bigger disk, for a person to merge | [Code fixes](ONBOARDING.md#code-fixes) |
 | **Full-disk fix** | A full disk is made bigger on its own, after a snapshot | Set `DISK_REMEDIATION_ENABLED=true` and `FIRST_CONTACT_EMAILS` (see the lines in `project.env`). Tag each volume that may grow `devops-agent-disk-auto-grow=true`. You make the alarm yourself, and its name must start with one of your `ALARM_NAME_PREFIXES`. [Full disks](../README.md#full-disks-fixed-or-escalated) has the alarm, what the server needs, how far a disk may grow, and what to change in Terraform afterwards. Each time a snapshot is kept, which costs money: delete the old ones |
@@ -1287,6 +1319,183 @@ still wait are not sent any more. To stop for a short time only, pause the agent
 the notes wait. To turn
 it off for good, press **Disconnect** first, then set `SERVICENOW_MODE=off`.
 
+### 12.2 Jira tickets (Preview)
+
+*Preview: tested against a copy of Jira's interface that we made ourselves, not yet against a
+real company's Jira. Start with one project.*
+
+When a person has to act on a case, the crew room makes a ticket in Jira. **A person closes the
+ticket.** The crew room only makes tickets and adds comments. You need Jira Cloud, with an address
+like `yourcompany.atlassian.net`. Nothing changes in `project.env`.
+
+Who: anyone who can sign in to the crew room, and an **Atlassian administrator** for 10 minutes.
+
+1. Open **Setup**. On the card **Jira**, press **Set up**.
+2. **Ask your Atlassian admin:** press **Copy the message** and send it to them. **Read the
+   message** shows what it says. They make a sign-in only for the crew room, and give you a client
+   ID and a client secret. The secret is a password: use your password manager, not a chat or an
+   e-mail. When you have both, press **I have the client ID and secret**.
+3. **Sign in to Jira:** fill in **Site address**, **Client ID** and **Client secret**, and press
+   **Sign in**. When Jira refuses it, nothing is stored.
+4. **Which Jira project?** Press **Choose** next to a project. Choose the **Jira project**, then the
+   **Type of ticket**, and press **Save**. *No tickets* means that this project makes none. Then
+   press **Next**.
+5. **Try it:** press **Check it**. It makes nothing in Jira. Want to see a real ticket? Press
+   **Make one test ticket**, and close it in Jira afterwards. Then press **Finish**.
+
+**You should see:** four ticks under **Try it**. In **Setup**, the card **Jira** shows which project
+makes tickets where.
+
+**If not:**
+
+| You see | Do this |
+| --- | --- |
+| *Jira refused the sign-in* | Check the client ID and the client secret. Ask the Atlassian administrator for a new secret if it still fails |
+| *Atlassian does not tell us the Cloud ID of …* | The field **Cloud ID** appears. The Atlassian administrator finds it on `admin.atlassian.com`: **Apps**, **Sites**, the site. It is the part of the page's address after `/s/`. Paste it and press **Sign in** again |
+| *This sign-in has no access to …* | Check the site address. The Atlassian administrator gives the service account access to that site |
+| Your Jira project is not in the list | The service account cannot see it, or it is a project for customer service. Those are left out, because customers can read comments there |
+| *… cannot be used. It needs a field we do not fill in* | Choose another type of ticket, or ask who manages the Jira project to make that field optional |
+| *The service account may not make tickets …* | The Atlassian administrator gives it that right in the Jira project |
+
+**What happens with a case**
+
+- Your team is asked in its channel at once, as always. About 10 minutes later the ticket is made.
+  Is the problem over by then? Then there is no ticket.
+- Each case has one ticket. What happens later becomes a comment on it. The case shows a link to it.
+- The same alarm goes off again within 7 days, and its ticket is still open: it gets a comment.
+- Did somebody close the ticket, and the case needs a person again? Then the case gets a new ticket.
+- At most 20 new tickets a day are made for each project. Your channel hears it when that is reached.
+- A Jira ticket does not count as a person who was told. So keep a Slack or Teams channel.
+
+**To stop for one project:** press **Change** next to it, choose *No tickets*, and press **Save**.
+**To stop for all:** press **Back** until you see **Sign in to Jira**, then press **Disconnect**. The
+sign-in and your choices are removed. Tickets that exist stay as they are. **Change sign-in** is for
+a new client secret or another site.
+
+### 12.3 Other tools (Preview)
+
+*Preview: tested against imitations, not yet with a real tool server. Begin with one agent.*
+
+Who: **you**, with a key that can only read. The AWS administrator has nothing to do.
+
+An agent can read more places than AWS and your code, like your docs or your monitoring. The other
+side needs an MCP server on the internet that takes a key. Servers that open a sign-in window are not
+supported yet.
+
+**Before you begin:** ask the maker of the tool for the address of its MCP server, and make a key that
+**can only read**. For Jira and Confluence, your Atlassian admin allows API tokens for its MCP server
+and makes a key for a service account that can only read.
+
+**Do this:**
+
+1. Open **Setup**. On the card **Other tools**, press **Set up**. Later the button is
+   called **Add another**.
+2. Type the **Address** and a **Name**. Press **Next**.
+3. Choose **A token** or, when the maker gives you the name of a header, **A key with a name of its
+   own**. Paste the key and press **Look at its tools**.
+4. **This server says these tools only read** shows what agents may read. Untick what they do not
+   need. Press **Connect**.
+5. Open **Agents** and the agent that may use it. Under **What it can see and who hears it**, tick
+   it. Press **Save changes**.
+
+**You should see:** in **Setup**, the server on the card **Other tools**. Press it to see which agents
+use it. In **Chat**, ask the agent something that only that tool knows.
+
+**Good to know**
+
+- Only tools that the server itself marks as reading are offered. The others are counted and left out.
+  That mark is the server's own word, so the key must not be able to change anything either.
+- AWS takes names of tools up to 64 characters, and 500 tools for one agent. A tool with a longer name
+  is left out, and the page says so.
+- **While an agent uses other tools, its fixes always wait for a person.** Text in those tools is
+  written by others. A project that lets fixes go live by themselves says so on its card, and goes back
+  to that when the agent uses no other tools any more.
+- AWS keeps the key. The crew room never shows it again. To use a new key, remove the server and
+  connect it again.
+
+**If not:**
+
+| You see | Do this |
+| --- | --- |
+| *The server did not accept this key* | Copy the key again. Check that it is still valid, and that you chose the right kind |
+| *We found no tool server at this address* | Ask the maker for the address of the MCP server. It is often not the address of the website |
+| *This server opens a sign-in window* | It cannot be used yet. Ask the maker for one that takes a key |
+| *This address is not on the public internet* | Only servers that AWS can reach over the internet can be used |
+| *None of its tools can be used here* | The server marks none of them as reading. Ask the maker to do that |
+| *Not finished yet* | Somebody added it in the AWS console. Press **Finish** and type its key once |
+| *Not supported here yet* | Somebody added it in the AWS console with another kind of sign-in. Only the console can remove it |
+| *AWS could not link this one* on the agent | Press **Save changes** on that agent again |
+
+**To change its tools:** press **Change** and type the key again. **To stop:** press **Remove**, twice.
+It is taken off every agent first, then out of AWS with its key. If that stops half way, press
+**Remove** again.
+
+### 12.4 More AWS accounts (Preview)
+
+*Preview: tested against an imitation of AWS, not yet with a real second account. Begin with one
+account that is not production.*
+
+Who: you, in the crew room. An **admin of the other account** pastes one text there. Your **AWS
+administrator** pastes one text in your main account.
+
+Your main AWS account is the one from Part 5. Do your systems also run in other accounts, like one for
+production and one for tests? Connect them. Their alarms become cases, and the agents you choose can
+look there. They can only look: nothing in that account is changed.
+
+**Do this:**
+
+1. In the crew room, open **Setup**. On the card **AWS accounts**, press **Add another**, then
+   **Connect an account**. Later this second button is also called **Add another**.
+2. Type the account number and a name, like *Production*. Choose which project the alarms from there
+   belong to, or leave it at **Ask me each time**. Tick the agents that may read the account. Press
+   **Next**.
+3. *Run this in that account.* Press **Copy**. An admin of that account signs in to it in AWS, presses the
+   CloudShell icon at the top of the page (`>_`), pastes the text and presses Enter. It takes about
+   two minutes. The text holds a key, so give it only to that admin, in a private message.
+   When **Alarms reach us** has a green tick, press **Next**.
+4. *One more paste, in your main account.* Press **Copy**. Your AWS administrator pastes this text the
+   same way, but in the **main** account. It links all agents that wait. (No agent ticked? Then this
+   step is not shown.)
+5. Wait for the green ticks and press **Done**. You don't have to wait there: press **Finish later**
+   and come back.
+
+**You should see:** *… is linked to …* for each agent.
+
+**Is your AWS administrator somebody else?** Press the account on the card **AWS accounts** later, and press **Copy the text
+for them** under *Waiting for your AWS admin*. When they are done, press **Look again**.
+
+**Good to know:**
+
+- Only alarms in the same region as your crew room are sent.
+- A fix for an alarm of another account always waits for a person, whatever you chose in Part 11.4.
+- **While an agent reads other AWS accounts, all its fixes wait for a person.** People outside your main
+  account can write what the agent reads there.
+- **Kubernetes (EKS) in that account?** To look inside a cluster, the agent needs one more thing: an
+  admin of that account adds an access entry to the cluster for the role `DevOpsAgentRole-CrewAccount-` followed
+  by your `PROJECT_NAME`-`ENVIRONMENT`, with the policy `AmazonAIOpsAssistantPolicy`
+  ([AWS shows how](https://docs.aws.amazon.com/devopsagent/latest/userguide/configuring-integrations-and-knowledge-aws-eks-access-setup.html)).
+- We cannot look up tags in that account. A tag `devops-agent-repo` counts only when AWS sends it along
+  with the alarm. So choose the project for the account, or for one alarm under **Alarms**.
+- **Check** looks again. **Change** is for the name, the project and the agents. One more
+  agent? You can also tick the account on the agent itself, under **What it can see and who hears
+  it**. Then your AWS administrator pastes the text for the main account again.
+- **New key** makes a new text for that account, for when the old one got into the wrong hands. The old key
+  works until the new text has been run.
+- You can connect up to 20 accounts, and one agent can read up to 10.
+
+**To take an account away:** press **Remove**, then **Remove the account**. Your agents lose their access at
+once. Then an admin of that account pastes the last text there, so that nothing is left. It deletes the
+CloudFormation stack `acme-ops-prod-crew-account` (with your own names). The text stays on the page for 30 days,
+or until you press **Done**. Cases that are open stay.
+
+**If not:**
+
+- *Nothing was changed. This is account …*: the text was pasted in the wrong account. Open the right
+  one and paste it again.
+- **The window was closed before you copied the text:** press **Show the text again**.
+- **The green tick doesn't come:** read what the CloudShell window says. An error with
+  `AccessDenied` means the person is not an admin there. The text can be pasted again safely.
+
 ---
 
 ## Part 13. Everyday life
@@ -1399,8 +1608,14 @@ The board, the chats, all cases and their history are deleted. Do it in this ord
 
 1. In the crew room, while everything is still on:
    - **ServiceNow in use?** Open **Setup**, press the button on the card **ServiceNow**, and press **Disconnect**.
-   - **Teams in use?** Press **Stop using Teams here** for the default channel and for each
-     project that has a Teams channel.
+   - **Teams in use?** In **Setup**, on the card **Channels**, press each Teams channel and then
+     **Remove**.
+   - **Jira in use?** Open **Setup**, press the button on the card **Jira**, go **Back** to **Sign in to Jira**, and
+     press **Disconnect**.
+   - **Other tools in use?** In **Setup**, on the card **Other tools**, press **Remove** on each server. Otherwise it
+     stays in AWS with its key.
+   - **More AWS accounts?** On the card **AWS accounts**, remove each one. Give the text that comes to an
+     admin of that account, who runs it there. After the crew room is off, nobody can see that text.
    - Remove every agent. While agents are left, the deploy stops and says so: without the
      crew room, nobody could manage them, and they would keep costing money.
 2. In `project.env`, set `SERVICENOW_MODE=off`, `CODE_FIXES_ENABLED=false`,
@@ -1418,7 +1633,9 @@ agent.
 **Secrets Manager**, the secrets whose names start with your `PROJECT_NAME`-`ENVIRONMENT` and
 then `-crew-`, like `acme-ops-prod-crew-servicenow`. Was Slack in use? Then also delete, in
 **Amazon Q Developer in chat applications**, the channel configurations, and in **Amazon SNS** the
-topics, whose names start with the same two words and then `-slack-`.
+topics, whose names start with the same two words and then `-slack-`. Were other tools in use? Remove their servers in the **AWS Ops Agent** console. Were more
+AWS accounts connected? An admin of each deletes the CloudFormation stack with the same words and then `-crew-account`,
+like `acme-ops-prod-crew-account`, in that account.
 
 ### Add or remove a crew room user
 
@@ -1447,12 +1664,15 @@ AWS_PROFILE=customer-admin make destroy
 ```
 
 It first lists, in yellow `warning:` lines, what it will delete: the agents, the secrets the
-crew room made (webhooks, Teams links and the ServiceNow sign-in) and the Slack setup. Then it asks **Destroy all of this? (yes/no)**.
+crew room made (webhooks, Teams links, and the ServiceNow and Jira sign-ins), the tool servers it connected
+and the Slack setup. Then it asks **Destroy all of this? (yes/no)**.
 Type `yes`. Anything else stops it, and nothing is deleted.
 
 **This is for good.** All cases, their history, the chats and the crew room's users are gone, and the
 secrets can't be brought back. Snapshots of disks that were made bigger stay and cost money: delete
 them in the AWS console. GitHub also stays registered in AWS (Part 4).
+Did you connect more AWS accounts (Part 12.4)? Remove them in the crew room first. Otherwise the last
+warning names the accounts where an admin still has to delete one CloudFormation stack.
 
 **You should see:** it ends without an `error:` line. The agents, the crew room and the
 alarms setup are gone. The permissions from Part 6 and the state bucket stay, so you
@@ -1498,6 +1718,14 @@ Find the message you see, then do what the right column says.
 | *This agent is still working on your last message* | An agent answers one message at a time | Wait for the answer. It can take up to 15 minutes |
 | *That agent is still starting up* | Starting takes a minute or two | Wait, then try again |
 | *You can have up to … projects* | The most projects you can have | Remove one you don't use |
+| *Waiting for your AWS admin* under **More AWS accounts** | An agent may not read that account yet | Press **Copy the text for them**. Your AWS administrator pastes it in CloudShell, in the main account (Part 12.4) |
+| *The agent cannot read … yet* on a case | The alarm is from another AWS account, and the agent has no access there. It said what it could without looking | Finish the link (Part 12.4), then press **Investigate again** |
+| *This alarm is in …. Which project is it?* | The alarm is from another AWS account that has no project | Open **Alarms** and choose the project. To choose one for the whole account: **Setup**, press the account, **Change** |
+| *Not fully removed* | AWS did not take the access of an agent away | Press **Try again** next to that account |
+| *The Jira ticket of this case could not be made or updated* | Jira refused it or did not answer. The last lines of the case say why | Open **Setup**, then **Jira**, and press **Check it** (Part 12.2) |
+| *We could not tell whether the Jira ticket was made* on a case | Jira did not answer twice | Look in Jira for a ticket with the title of the case |
+| *The Jira ticket is gone* on a case | Somebody deleted it, or the service account may not see it any more | Nothing. This case gets no new ticket |
+| *No Jira ticket: 20 were made today* on a case | The limit for one project and one day | Read the case in the crew room. If it happens often, first fix the alarm that goes off all the time |
 | *Others are changing this right now* | Two people or programs changed the same thing | Try again in a moment |
 | *Check that @Amazon Q is in the channel* | The Slack channel can't receive messages | In that channel, type `/invite @Amazon Q` |
 | *Code fixes are off* | The agent suggests changes, but doesn't open pull requests | Do the code fixes extra (Part 12), or make the changes by hand |
@@ -1573,7 +1801,7 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | `SERVICENOW_MODE: read needs CREW_ENABLED=true` | Set `CREW_ENABLED=true`, or `SERVICENOW_MODE=off` |
 | `CREW_RESERVED_CONCURRENCY` is set, and the deploy fails with `ReservedConcurrentExecutions` | Your AWS account's limit is too low. Set it to `0` (Part 5, **One number to look up**) |
 | An e-mail about an alarm whose name ends in `-desk-errors` | A message about an alarm or ticket could not be sent, or ServiceNow could not be read for 15 minutes. Open **Cases** and look for *Nobody was reached* or *could not be sent*, then open **Setup**. When only one of several places failed, the cases can look fine |
-| An e-mail about an alarm whose name ends in `-alerts-not-sent` | An alert e-mail could not be sent. Open **Setup** and send a test on the line **Alert e-mail** |
+| An e-mail about an alarm whose name ends in `-alerts-not-sent` | An alert e-mail could not be sent. Open **Setup** and send a test under **E-mail**, on the card **Channels** |
 | An e-mail about an alarm whose name ends in `-investigation-hours`, `-agent-hours` or `-usage-limit` | The month used more hours than you set, or 80 % of AWS's limit. See **What it costs** in Part 13 |
 | An e-mail about another alarm of this setup, whose name ends in `-errors` or `-failures` | A part of the setup failed. Look at **Cases** and **Setup** for what is missing. The AWS administrator reads the text in the e-mail, and the log of the function it names in CloudWatch |
 | An e-mail about an alarm whose name ends in `-desk-silent` | The part that starts investigations and sends messages has not run for 30 minutes. Until it runs again, look at your alarms in AWS CloudWatch yourself. The AWS administrator reads the text in the e-mail: it says what to check |
@@ -1634,6 +1862,7 @@ Delete only the file that ends in `.tflock`, nothing else in that bucket.
 | **Channel** | Where your team hears about alarms: in Slack or in Microsoft Teams |
 | **Crew room** | The web page where you manage and chat with your agents |
 | **Deploy** | Installing or updating everything in your AWS account. Merging to `main` does it |
+| **Jira ticket** | A task in your company's Jira. The crew room makes one when a person has to act |
 | **Playbook** | A job an agent knows how to do, like "find out why the disk is full" |
 | **Project** | One of your GitHub repositories, with one agent on it |
 | **Pull request** | A proposed change on GitHub that people can check before it is merged |

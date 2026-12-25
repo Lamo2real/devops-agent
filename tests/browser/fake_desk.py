@@ -70,12 +70,17 @@ def setup_steps() -> list[dict]:
         step("project", ["you"], "orders-service", {"name": "orders-service", "privateVisible": True}),
         step("agent", ["you"], "Scout works on orders-service", {"id": "a1", "name": "Scout", "repo": "orders-service"}),
         step("messages", ["you"], "#shop-oncall", {"slackTeamId": ""}, adminText=[{"who": "slack-admin", "text": "Hi. Please connect our Slack workspace to AWS, once."}],
-             details=[{"id": "slack", "ok": True, "plain": ""}, {"id": "email", "ok": None, "plain": "Send a test e-mail and say if it arrived."},
+             details=[{"id": "slack-C0SHOPOPS1", "ok": True, "plain": "#shop-oncall works."}, {"id": "email", "ok": None, "plain": "Send a test e-mail and say if it arrived."},
                       {"id": "slack-agent", "ok": None, "plain": "Not set up", "state": "off"}]),
         step("alarms", ["you"], "41 of 41 have a project", {"total": 41, "placed": 41, "unplaced": 0}),
         step("try", ["you"], "The test went all the way to your team", {"caseId": "", "seen": False, "looked": False, "told": False, "lost": "", "lastRealAlarmAt": NOW - 3 * HOUR}),
         step("servicenow", ["servicenow-admin", "you"], "Tickets of 2 groups", optional=True,
              details=[{"id": name, "ok": True, "plain": ""} for name in ("sign-in", "groups", "projects", "read")]),
+        step("jira", ["atlassian-admin", "you"], "", {"site": "", "routes": []}, optional=True, state="todo",
+             details=[{"id": "sign-in", "ok": None, "plain": "Not signed in yet."}, {"id": "projects", "ok": None, "plain": "0 of 1 projects make Jira tickets."}],
+             adminText=[{"who": "atlassian-admin", "text": "Hi. Please make a sign-in for our crew room."}]),
+        step("tools", ["you"], "", {"names": []}, optional=True, state="todo"),
+        step("accounts", ["account-admin", "aws-admin"], "", {"main": {"id": "123456789012", "region": "eu-north-1"}, "accounts": []}, optional=True, state="todo"),
         step("code-fixes", ["admin"], "", optional=True, state="todo", help="Your admin has to turn this on first.",
              adminText=[{"who": "admin", "text": "Hi. Please set this line in project.env: CODE_FIXES_ENABLED=true"}]),
     ]
@@ -98,11 +103,12 @@ class FakeDesk:
         self.check = {"state": "done", "at": NOW - 3 * HOUR, "total": 41, "placed": 38, "unplaced": [
             {"arn": ARN + "mail-bounces", "name": "mail-bounces", "code": "no-project", "detail": "", "candidates": [],
              "why": "We do not know which project this belongs to.", "tag": "devops-agent-repo=NAME-OF-YOUR-PROJECT"}]}
-        self.owner: dict[str, dict] = {}
+        self.rows: list[dict] = []  # GET /api/channels
+        self.defaults: list[str] = []
+        self.email = {"set": True, "confirmedAt": 0, "problem": "", "always": True}
         self.policy: dict[str, str] = {}
         self.ceiling = "suggest"
         self.pause = {"on": False, "by": "", "at": 0}
-        self.notify = {"slackChannel": "", "slackMention": "", "channels": [], "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True, "emailProblem": ""}
         self.sn = {"mode": "notes", "connected": True, "instanceUrl": "https://example.service-now.com", "minPriority": 3, "lastGoodPoll": NOW - 40, "lastError": "",
                    "groups": [{"sysId": "g1", "name": "E-commerce operations"}, {"sysId": "g2", "name": "Platform"}],
                    "routes": [{"kind": "group", "sysId": "g2", "name": "Platform", "repo": "platform-infra"}, {"kind": "service", "sysId": "s1", "name": "Checkout", "repo": "web-storefront"}]}
@@ -113,7 +119,7 @@ class FakeDesk:
         self.lines = [
             {"id": "4", "at": NOW - 20 * MINUTE, "by": ME, "what": "what the agent may do on orders-service", "old": '{"policy": ""}', "new": '{"policy": "look"}'},
             {"id": "3", "at": NOW - DAY, "by": COLLEAGUE, "what": "took: checkout-5xx", "old": "", "new": ""},
-            {"id": "2", "at": NOW - 2 * DAY, "by": COLLEAGUE, "what": "default channel", "old": '{"slackChannel": null}', "new": '{"slackChannel": "C0123ABCD"}'},
+            {"id": "2", "at": NOW - 2 * DAY, "by": COLLEAGUE, "what": "who hears about projects without a channel", "old": '{"Channels": [], "People to tag": ""}', "new": '{"Channels": ["#shop-oncall"], "People to tag": ""}'},
             {"id": "1", "at": NOW - 3 * DAY, "by": ME, "what": "pause", "old": "{}", "new": '{"on": true, "by": "operator@example.com", "at": 1}'},
         ]
         self.causes = ["@Amazon Q is not in the channel.", "The channel ID belongs to another channel."]
@@ -162,12 +168,20 @@ class FakeDesk:
 
     def board(self, board: dict) -> dict:
         repos = [self.repo(r["name"], r) for r in board["repos"]]
-        return {**board, "repos": repos, "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "waiting": sum(c["shown"] == "Waiting for you" for c in self.cases)}
+        return {**board, "repos": repos, "channels": [{k: c[k] for k in ("id", "kind", "name", "confirmedAt")} for c in self.rows if c["default"]], "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "waiting": sum(c["shown"] == "Waiting for you" for c in self.cases)}
 
     def repo(self, name: str, base: dict | None = None) -> dict:
-        own = self.owner.get(name, {})
-        return {**(base or {"name": name}), "slackChannel": own.get("slackChannel", ""), "slackMention": own.get("slackMention", ""), "teamsLabel": own.get("teamsLabel", ""),
-                "channels": own.get("channels", []), "policy": self.policy.get(name, "")}
+        mine = [c for c in self.rows if name in c["usedBy"]]
+        return {**(base or {"name": name}), "channels": [{k: c[k] for k in ("id", "kind", "name", "confirmedAt")} for c in mine],
+                "mentions": {c["id"]: c["mentions"][name] for c in mine if name in c["mentions"]}, "policy": self.policy.get(name, "")}
+
+    def channel(self, name: str, kind: str = "slack", default: bool = True, repos: tuple = (), confirmed: int = 1766480000, problem: str = "", ident: str = "") -> dict:
+        """One more connected channel."""
+        ident = ident or f"{kind}-{len(self.rows) + 1:010d}"
+        row = {"id": ident, "kind": kind, "name": name, "confirmedAt": confirmed, "lastOkAt": 0, "problem": problem, "usedBy": sorted(repos), "default": default, "mentions": {}, "agentPosts": "off"}
+        self.rows.append(row)
+        self.defaults += [ident] if default else []
+        return row
 
     # --- the answers ---
 
@@ -199,10 +213,24 @@ class FakeDesk:
         if match := re.fullmatch(r"/api/repos/([^/]+)/policy", path):
             self.policy[match[1]] = body["policy"]
             return 200, {"policy": body["policy"]}
-        if match := re.fullmatch(r"/api/repos/([^/]+)/owner(/\w+)?", path):
-            return self.channels(self.owner.setdefault(match[1], {"channels": []}), match[2], body, lambda: {**self.repo(match[1]), "agentSlack": "none"})
+        if path == "/api/channels" and method == "GET":
+            return 200, self.listing()
+        if path == "/api/channels":
+            return self.connect(body)
+        if match := re.fullmatch(r"/api/channels/([^/]+)(?:/(\w+))?", path):
+            return self.one(method, next((c for c in self.rows if c["id"] == match[1]), None), match[2], body)
+        if match := re.fullmatch(r"/api/repos/([^/]+)/owner", path):
+            self.choose(match[1], body)
+            return 200, {**self.repo(match[1]), "agentSlack": "none"}
         if match := re.fullmatch(r"/api/settings/notify(/\w+)?", path):
-            return self.channels(self.notify, match[1], body, lambda: self.notify)
+            if match[1] == "/test":
+                return 200, {"sent": True}
+            if match[1] == "/confirm":
+                self.email.update(confirmedAt=NOW if body["arrived"] else 0, problem="")
+                return 200, self.notify() if body["arrived"] else {"causes": self.causes}
+            self.choose("", body)
+            self.email["always"] = body.get("alwaysEmail", self.email["always"])
+            return 200, self.notify()
         if path == "/api/pause":
             if method == "PUT":
                 self.pause = {"on": body["on"], **who}
@@ -288,33 +316,52 @@ class FakeDesk:
             self.needs.append(full)
         return 200, full
 
-    def channels(self, row: dict, action: str | None, body: dict, answer):
-        now = int(time.time())
-        others = lambda kind: [c for c in row["channels"] if c["kind"] != kind]  # noqa: E731
-        if action == "/test":
-            return 200, {"sent": True, "setAt": {c["kind"]: c["setAt"] for c in row["channels"] if c["kind"] == body.get("kind") and c.get("setAt")}}
-        if action == "/confirm":
-            if any(c["kind"] == body["kind"] and c.get("setAt", 0) != body.get("setAt", 0) for c in row["channels"]):
-                return 409, {"error": "The channel was changed meanwhile. Send a new test message."}
-            if body["kind"] == "email":
-                row.update(emailConfirmedAt=now if body["arrived"] else 0, emailProblem="")
-            for channel in row["channels"]:
-                if channel["kind"] == body["kind"]:
-                    channel.update(confirmedAt=now if body["arrived"] else 0, problem="")
-            return 200, answer() if body["arrived"] else {"causes": self.causes}
-        if body.get("teamsUrl") and ".api.powerplatform.com" not in body["teamsUrl"]:
+    # --- channels ---
+
+    def listing(self) -> dict:
+        return {"channels": self.rows, "defaults": self.defaults, "slackTeamId": "", "email": self.email}
+
+    def notify(self) -> dict:
+        return {"channels": [{k: c[k] for k in ("id", "kind", "name", "confirmedAt", "problem")} for i in self.defaults for c in self.rows if c["id"] == i],
+                "alwaysEmail": self.email["always"], "emailConfirmedAt": self.email["confirmedAt"], "emailsSet": self.email["set"], "emailProblem": self.email["problem"]}
+
+    def choose(self, place: str, body: dict) -> None:
+        """place: a project, or "" for every project without its own."""
+        for c in self.rows if "channels" in body else ():
+            on = c["id"] in body["channels"]
+            if place:
+                c["usedBy"] = sorted({*c["usedBy"], place} if on else {*c["usedBy"]} - {place})
+            else:
+                c["default"] = on
+        if not place:
+            self.defaults = body.get("channels", self.defaults)
+        for c in self.rows if "mentions" in body else ():
+            c["mentions"] = {k: v for k, v in {**c["mentions"], place: body["mentions"].get(c["id"], "")}.items() if v}
+
+    def connect(self, body: dict):
+        address = body["address"]
+        if body["kind"] == "teams" and ".api.powerplatform.com" not in address:
             return 400, {"error": "That is not a link from Teams: hooks.example.com is not one of its addresses."}
-        if "slackChannel" in body:
-            if self.need_team and not body.get("slackTeamId"):
-                return 400, {"error": "We also need the workspace ID of your Slack. It starts with T.", "code": "need-team"}
-            channel = body["slackChannel"].split("/")[-1]  # the server keeps the ID of a link
-            before = next((c["confirmedAt"] for c in row["channels"] if c["kind"] == "slack"), 0) if channel == row.get("slackChannel") else 0
-            row["channels"] = ([{"kind": "slack", "label": body.get("slackLabel") or channel, "confirmedAt": before, "problem": ""}] if channel else []) + others("slack")
-            row["slackChannel"] = channel
-        if "teamsUrl" in body:
-            row["channels"] = others("teams") + ([{"kind": "teams", "label": body["teamsLabel"], "confirmedAt": 0, "problem": ""}] if body["teamsUrl"] else [])
-        elif body.get("teamsLabel"):
-            for channel in row["channels"]:
-                channel.update({"label": body["teamsLabel"]} if channel["kind"] == "teams" else {})
-        row.update({k: v for k, v in body.items() if k in ("slackMention", "alwaysEmail")})
-        return 200, answer()
+        if self.need_team and body["kind"] == "slack" and not body.get("slackTeamId"):
+            return 400, {"error": "We also need the workspace ID of your Slack. It starts with T.", "code": "need-team"}
+        ident = f"slack-{address.split('/')[-1]}" if body["kind"] == "slack" else ""
+        row = next((c for c in self.rows if c["id"] == ident), None)
+        if row:
+            row["name"] = body.get("name") or row["name"]
+        new = row or self.channel(body.get("name") or address, body["kind"], default=bool(body.get("default")) or not self.rows, confirmed=0, ident=ident)
+        return 200 if row else 201, {"channel": new, "tested": True, "problem": ""}
+
+    def one(self, method: str, row: dict | None, action: str | None, body: dict):
+        if not row:
+            return 404, {"error": "This channel is not connected any more. Reload the page to see the latest."}
+        if action == "test":
+            return 200, {"sent": True, "problem": ""}
+        if action == "confirm":
+            row.update(confirmedAt=int(time.time()) if body["arrived"] else 0, problem="")
+            return 200, {"channel": row, **({} if body["arrived"] else {"causes": self.causes})}
+        if method == "DELETE":
+            self.rows.remove(row)
+            self.defaults = [i for i in self.defaults if i != row["id"]]
+            return 200, {"ok": True}
+        row.update({"name": body["name"]} if body.get("name") else {}, **({"confirmedAt": 0} if body.get("address") else {}))
+        return 200, {"channel": row}
