@@ -7,6 +7,9 @@ The App asks GitHub for a token limited to the one repository and to contents an
 pull requests. Every write goes to a branch named devops-agent/fix-*; a write to any
 other ref, the default branch above all, raises before it reaches GitHub.
 
+With read_only=True (code_reader.py) the App asks for contents: read alone, and nothing
+but GET is ever sent, also with a stored token that could do more.
+
 No third-party packages: the App's JWT is signed with RS256 in plain Python.
 """
 
@@ -32,6 +35,7 @@ REPO = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
 
 
 SYMLINK = "120000"  # the mode git gives one
+FILE_MODES = ("100644", "100755")
 
 
 class GitHubError(Exception):
@@ -161,6 +165,14 @@ def http(method: str, url: str, token: str, body: Any = None, auth: str = "Beare
         raise GitHubError("the GitHub key in the secret has a line break or another character that cannot be sent")
 
 
+def _only_get(call: Any) -> Any:
+    def get(method: str, *args: Any) -> Any:
+        if method != "GET":
+            raise GitHubError("this key may only read")
+        return call(method, *args)
+    return get
+
+
 # --- the repository ------------------------------------------------------------------------
 
 class Repo:
@@ -168,19 +180,19 @@ class Repo:
 
     refused = False  # did GitHub say no to the last change of auto-merge? Not when it was only busy
 
-    def __init__(self, full_name: str, token: str, call: Any = None):
+    def __init__(self, full_name: str, token: str, call: Any = None, read_only: bool = False):
         if not REPO.match(full_name):
             raise GitHubError(f"not a repository name: {full_name!r}")
         self.full_name = full_name
         self.token = token
-        self._call = call or http
+        self._call = _only_get(call or http) if read_only else call or http
         self.base = f"{API}/repos/{full_name}"
 
     @classmethod
-    def connect(cls, full_name: str, secret: dict[str, Any], call: Any = None) -> "Repo":
+    def connect(cls, full_name: str, secret: dict[str, Any], call: Any = None, read_only: bool = False) -> "Repo":
         call = call or http
         if secret.get("token"):
-            return cls(full_name, str(secret["token"]).strip(), call)
+            return cls(full_name, str(secret["token"]).strip(), call, read_only)
         if not (secret.get("app_id") and secret.get("private_key")):
             raise GitHubError("the GitHub secret has neither app_id and private_key nor token")
         jwt = app_jwt(str(secret["app_id"]), str(secret["private_key"]))
@@ -189,9 +201,9 @@ class Repo:
         name = full_name.split("/", 1)[1]
         token = call("POST", f"{API}/app/installations/{installation}/access_tokens", jwt, {
             "repositories": [name],
-            "permissions": {"contents": "write", "pull_requests": "write"},
+            "permissions": {"contents": "read"} if read_only else {"contents": "write", "pull_requests": "write"},
         })["token"]
-        return cls(full_name, token, call)
+        return cls(full_name, token, call, read_only)
 
     def api(self, method: str, path: str, body: Any = None) -> Any:
         return self._call(method, f"{self.base}{path}", self.token, body)
@@ -222,6 +234,11 @@ class Repo:
         if mode == SYMLINK:  # GitHub shows the text of the file it points to; writing it here would replace the link
             raise GitHubError(f"{path} is a link to another file")
         return text, mode
+
+    def paths(self, commit: str) -> tuple[list[str], bool]:
+        """(every file at a commit, did GitHub leave some out). Without links and submodules."""
+        tree = self.api("GET", f"/git/trees/{commit}?recursive=1")
+        return [e["path"] for e in tree.get("tree", []) if e.get("mode") in FILE_MODES], bool(tree.get("truncated"))
 
     def _mode(self, path: str, ref: str) -> str:
         tree = self.api("GET", f"/git/commits/{ref}")["tree"]["sha"]
