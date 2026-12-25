@@ -7,7 +7,7 @@ import { h } from "./dom.js";
 import { agentSprite } from "./sprite.js";
 import { plain } from "./copy.js";
 import { ago, ms } from "./rules.js";
-import { callApi } from "./auth.js";
+import { callApi, session } from "./auth.js";
 
 // app.js fills these in: the screens draw through them and never import app.js.
 export const shell = {
@@ -36,10 +36,11 @@ export const failures = [];
 const UNASKED = /^\/api\/assistant\/(files|listen|clean|speech)/;
 
 export async function api(method, path, body, more) {
+  const mine = session.refresh;
   try {
     return await callApi(method, path, body, more);
   } catch (e) {
-    if (e.signedOut) shell.signedOut(e);
+    if (e.signedOut && session.access && session.refresh === mine) shell.signedOut(e); // once, and never for somebody who signed in since
     const server = e.status ? e.message : "";
     if (e.status) e.message = plain(e.message);
     if (method !== "GET" && !e.signedOut && !UNASKED.test(path)) ClickSounds.fail();

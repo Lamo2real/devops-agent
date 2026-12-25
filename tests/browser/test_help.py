@@ -87,6 +87,20 @@ def drag(page, selector, kind, names=("a.txt",)):
       document.querySelector(selector).dispatchEvent(new DragEvent(kind, { bubbles: true, cancelable: true, dataTransfer: data })); }""", [selector, kind, list(names)])
 
 
+def with_sign_in(page):
+    """This crew room asks for an e-mail address and a password, and takes any."""
+    page.context.route("**/api/config", lambda route: route.fulfill(json={**route.fetch().json(), "dev": False}))
+    page.context.route("https://cognito-idp.*/**", lambda route: route.fulfill(json={"AuthenticationResult": {"AccessToken": "again", "RefreshToken": "r2"}}))
+    page.reload()
+
+
+def sign_in(page, email):
+    page.locator("input[type=email]").fill(email)
+    page.locator("input[type=password]").fill("made-up-for-this-test")
+    page.keyboard.press("Enter")
+    expect(button(page, "Help").or_(panel(page)).first).to_be_visible(timeout=10000)
+
+
 # ------------------------------------------------------------------ the panel
 
 
@@ -291,6 +305,7 @@ def test_show_me_asks_before_a_window_with_typed_text_closes(page, helper):
     expect(page.locator('[data-place="setup.servicenow"]')).to_have_css("outline-width", "4px")
 
 
+
 # ------------------------------------------------------------- ask about this
 
 
@@ -316,6 +331,7 @@ def test_an_error_waits_for_a_question_and_help_offers_the_last_one(page, helper
     error = helper.asked[0]["about"]["error"]
     assert (error["shown"], error["method"], error["path"], error["status"]) == (shown, "PUT", "/api/pause", 500)
     assert helper.asked[0]["recent"][-1]["path"] == "/api/pause"
+
 
 
 def test_a_failed_screen_and_an_open_step_can_be_asked_about(page, helper, desk):
@@ -415,6 +431,10 @@ def test_no_connection_keeps_the_question(page, helper):
     expect(panel(page).get_by_text("Here is the answer.")).to_be_visible()
     expect(box(page)).to_have_value("")
     assert len([m for m in helper.state()["messages"] if m["role"] == "person"]) == 1
+
+
+
+
 
 
 @pytest.mark.parametrize("code,words", [("busy", "AWS is busy. Try again in a minute."), ("refused", "I can't help with that one."), ("failed", "That didn't work. Try again in a moment.")])
@@ -626,16 +646,7 @@ def test_a_file_that_is_gone_goes_up_again(page, helper):
 
 def test_a_session_that_ends_keeps_the_question_only_for_the_same_person(page, helper, desk):
     page.expected.append("401")
-    page.context.route("**/api/config", lambda route: route.fulfill(json={**route.fetch().json(), "dev": False}))
-    page.context.route("https://cognito-idp.*/**", lambda route: route.fulfill(json={"AuthenticationResult": {"AccessToken": "again", "RefreshToken": "r2"}}))
-    page.reload()
-
-    def sign_in(email):
-        page.locator("input[type=email]").fill(email)
-        page.locator("input[type=password]").fill("made-up-for-this-test")
-        page.keyboard.press("Enter")
-        expect(button(page, "Help").or_(panel(page)).first).to_be_visible(timeout=10000)
-
+    with_sign_in(page)
     for who, kept in ((ME.upper(), True), ("somebody.else@example.com", False)):
         if not panel(page).is_visible():
             open_help(page)
@@ -647,13 +658,31 @@ def test_a_session_that_ends_keeps_the_question_only_for_the_same_person(page, h
         expect(panel(page)).to_be_hidden()
         assert "My half question" not in page.content()
         helper.well("/api/assistant/messages")
-        sign_in(who)
+        sign_in(page, who)
         if kept:
             expect(box(page)).to_have_value("My half question")
         else:
             expect(button(page, "Help")).to_be_visible()
             open_help(page)
             expect(box(page)).to_have_value("")
+
+
+def test_a_session_that_ends_for_two_requests_at_once_keeps_the_question(page, helper, desk):
+    page.expected.append("401")
+    with_sign_in(page)
+    poll_quickly(page)
+    visit(page, "cases")
+    expect(page.locator(".case-row").first).to_be_visible()
+    open_help(page)
+    box(page).fill("My half question")
+    page.evaluate("sessionStorage.removeItem('crew.refresh')")
+    desk.fail.update({"GET /api/board": (401, "sign in"), "GET /api/cases": (401, "sign in")})
+    expect(page.get_by_text("Your session ended. Sign in again.")).to_be_visible(timeout=10000)
+    page.wait_for_timeout(300)  # the second refusal
+    expect(page.get_by_text("Your session ended. Sign in again. Your question is kept.")).to_be_visible()
+    desk.fail.clear()
+    sign_in(page, ME)
+    expect(box(page)).to_have_value("My half question")
 
 
 def test_signing_out_leaves_nothing_on_the_page(page, helper):
@@ -673,6 +702,7 @@ def test_signing_out_leaves_nothing_on_the_page(page, helper):
     assert "private" not in page.content() and "notes.txt" not in page.content()
     assert page.evaluate("document.querySelector('#help-text').value") == ""
     expect(button(page, "Help")).to_be_hidden()
+
 
 
 def test_a_new_conversation_and_what_is_kept(page, helper):
@@ -788,6 +818,7 @@ def test_a_likely_password_is_asked_about_before_it_leaves(page, helper):
     expect(button(page, "Send")).to_have_attribute("aria-disabled", "true")
     button(page, "Send it anyway").click()
     until(page, lambda: helper.in_bucket() == 1)
+
 
 
 def test_very_long_text_becomes_a_file_and_a_pasted_picture_a_card(page, helper):

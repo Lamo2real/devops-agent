@@ -36,6 +36,7 @@ const voice = createVoice({ config: () => settings.voice, api,
   onstate: (s) => seen.states.push({ mode: s.mode, name: s.name, text: s.text, unsent: s.unsent, error: String(s.error || "") }),
   onwords: (w) => seen.words.push(w), onlevel: (l) => seen.levels.push(l) });
 shell.signedOut = () => voice.reset();
+sessionStorage.setItem("crew.access", "made-up");
 Object.assign(window, { voice, putWords, seen, settings, ready: true });
 """
 # A microphone that makes a tone when told to, and a clock that can be moved.
@@ -463,6 +464,7 @@ def test_its_own_voice_twice_switches_to_tapping(aws):
     page.wait_for_timeout(1600)
     assert page.evaluate("seen.asked.length") == 1  # the echo never became a question
     assert page.evaluate("seen.stops") == 1
+
 
 
 def test_a_language_without_a_voice_and_speech_that_fails(aws):
