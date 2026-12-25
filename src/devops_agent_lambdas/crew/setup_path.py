@@ -237,8 +237,8 @@ def _proven(repo: str, at: int) -> set[str]:
 
 
 def _progress(case: dict[str, Any] | None) -> dict[str, Any]:
-    """How far a test case is: over (it ended well), told, went (all the way), and lost: where its messages went
-    when nobody hears them there, "messages" (the default channels) or "agents" (a channel of the project)."""
+    """How far a test case is: over (it ended well), told, went (all the way), and lost ("messages"):
+    it went where nobody hears it."""
     if not case:
         return {"going": False, "over": False, "told": False, "went": False, "lost": ""}
     sent = case.get("sentTo") or {}
@@ -246,8 +246,7 @@ def _progress(case: dict[str, Any] | None) -> dict[str, Any]:
     last = set(sent.get(cases.TEST_END) or ())
     over = case["reason"] == "test-done"
     went = over and bool(last & proven)
-    own = [t for t in last if notify.kind_of(t) in (notify.SLACK, notify.TEAMS) and not notify.is_default(t)]
-    lost = "messages" if case.get("delivery") == "failed" else ("agents" if own else "messages") if over and last and not went else ""
+    lost = "messages" if case.get("delivery") == "failed" or over and last and not went else ""
     return {"going": case["state"] in (cases.NEW, cases.INVESTIGATING), "over": over, "went": went, "lost": lost,
             "told": went or bool(set(sent.get(cases.TEST_START) or ()) & proven)}
 
@@ -268,8 +267,7 @@ def _try(req: Any, row: Step) -> Step:
     if case.get("delivery") == "failed":
         return _step("problem", ["you"], help="We could not reach your team. Send a test message under Where your team hears it. Then try again.", data=data)
     if far["lost"]:
-        where = f"on the card of {case['repo']} under Agents" if far["lost"] == "agents" else "under Where your team hears it"
-        return _step("problem", ["you"], help=f"The test is over, but nobody has said that messages arrive where it went. Send a test message {where}, and say if it arrived.", data=data)
+        return _step("problem", ["you"], help="The test is over, but nobody has said that messages arrive where it went. Send a test message under Where your team hears it, and say if it arrived.", data=data)
     if not far["going"] and not far["over"]:
         return _step("problem", ["you"], help=f"The test stopped. {case.get('reasonText') or ''}".strip(), data=data)
     return _step("waiting", ["you"], data=data, help="The agent is done. The last message is on its way." if far["over"] else

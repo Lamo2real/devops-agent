@@ -757,6 +757,7 @@ function renderLoadout(agent, draft) {
                 : h("button", { "data-keep": `chip-${name}`, "aria-label": `Keep ${agent.name} on ${name}`, onclick: () => assign(agent.id, name) }, "Undo"));
           }))
         : h("p", { class: "hint" }, `${agent.name} isn't on a project yet. ${byHand("Drag them onto one, or press", "Press")} “Send ${agent.name} here” on a project.`)),
+    sees.render(agent, draft),
     h("section", { class: "section" },
       h("label", { class: "switch" },
         h("input", { type: "checkbox", checked: draft.codeReview, onchange: (e) => { draft.codeReview = e.target.checked; refreshFoot(); } }),
@@ -769,7 +770,6 @@ function renderLoadout(agent, draft) {
         h("textarea", { class: "textarea", maxlength: 4000, "data-keep": "orders", value: draft.orders,
           placeholder: "For example: you look after our checkout. Tell me before anything changes there.",
           oninput: (e) => { draft.orders = e.target.value; refreshFoot(); } }))),
-    sees.render(agent, draft),
     agent.consoleUrl ? h("details", { class: "more", "data-keep": `tech-${agent.id}` }, h("summary", null, "Technical details"), h("a", { href: agent.consoleUrl, target: "_blank", rel: "noopener noreferrer" }, "Open in the AWS console")) : null,
   );
 }

@@ -2,7 +2,7 @@
 // monitoring. They are ticked on an agent (sees.js).
 
 import { h, svg, ICON } from "./dom.js";
-import { titleOf } from "./path.js";
+import { backButton, part, titleOf } from "./path.js";
 import { tiles } from "./picker.js";
 import { picture } from "./icons.js";
 import { TOOLS_WAIT } from "./sees.js";
@@ -95,12 +95,12 @@ async function save(event) {
     name = done.tool.name;
     later = done.later || [];
     s.auth = { ...NEW }; // AWS has it now
+    shell.changes++;
+    await Promise.all([refresh(), shell.refreshBoard()]); // before the form goes: a list without a tool opens a new one
   });
   if (!ok) return;
   s.reset();
-  shell.changes++;
   toast(later.length ? `Saved. ${later.join(" and ")} gets it at the next start.` : fresh ? `${name} is connected. Now tick it on an agent.` : `${name} is saved.`, "good");
-  await Promise.all([refresh(), shell.refreshBoard()]);
   shell.render();
   keepFocus('[data-keep="tools-agents"]', '[data-keep="tools-add"]', "#content h2");
 }
@@ -136,7 +136,7 @@ export function render() {
   return [
     h("a", { class: "back", href: "#setup", "data-keep": "back" }, "Setup"),
     h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, titleOf("tools")), h("p", null, "Let agents read more places, like your docs or your monitoring."))),
-    h("div", { class: "tools-step", "data-place": "setup.tools" }, show(list, () => load(list, get), draw, { rows: 2 })),
+    h("div", { class: "path tools-step", "data-place": "setup.tools" }, show(list, () => load(list, get), draw, { rows: 2 })),
   ];
 }
 
@@ -146,8 +146,8 @@ function draw({ tools, problem }) {
   const used = tools.some((t) => t.agents.length);
   return [
     problem ? h("p", { class: "error-text", role: "status" }, problem) : null,
-    tools.length ? h("ul", { class: "tool-list" }, tools.map((t) => (t.id === s.form ? h("li", { class: "frame" }, wizard(t)) : row(t)))) : null,
-    form === "new" ? h("section", { class: "frame tool-form", "aria-label": "Connect a tool server" }, wizard(null)) : null,
+    tools.length ? h("ul", { class: "tool-list" }, tools.map((t) => (t.id === s.form ? h("li", null, wizard(t)) : row(t)))) : null,
+    form === "new" ? wizard(null) : null,
     tools.length && !form ? h("div", { class: "button-row" },
       used || !tools.some((t) => t.state === "ok") ? null : h("a", { class: "btn go", href: "#agents", "data-keep": "tools-agents" }, "Choose who uses it"),
       h("button", { class: "btn", type: "button", "data-keep": "tools-add", onclick: () => start("new") }, svg(ICON.plus), "Add another")) : null,
@@ -190,14 +190,12 @@ function wizard(tool) {
     : ["What agents may read", save, found(), ["save", fresh ? "Connect" : "Save", fresh ? "Connecting…" : "Saving…"]];
   const [busy, label, busyLabel] = button;
   const none = s.at === 3 && !s.found.tools.length;
-  return h("form", { class: "tool-wizard", onsubmit: submit, novalidate: true },
-    h("header", null, h("h3", null, tool ? `${tool.name}: ${heading.toLowerCase()}` : heading), h("span", { class: "label num" }, `${at} of ${of}`)),
-    parts,
-    s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,
-    h("div", { class: "button-row" },
-      none ? null : busyButton({ busy: s.busy === busy, type: "submit", kind: "go", label, busyLabel, "data-keep": "tools-go" }),
-      at > 1 ? h("button", { class: `btn ${none ? "" : "ghost"}`, type: "button", "data-keep": "tools-back", onclick: () => !s.busy && back() }, "Back") : null,
-      tool || list.data.tools.length ? h("button", { class: "btn ghost", type: "button", "data-keep": "tools-cancel", onclick: () => !s.busy && cancel() }, "Cancel") : null));
+  return part({ id: "tools-part", pic: "plug", title: tool ? `${tool.name}: ${heading.toLowerCase()}` : heading, at, of, back: at > 1 ? backButton("tools-back", back, Boolean(s.busy)) : null },
+    h("form", { class: "guide-form", onsubmit: submit, novalidate: true }, parts,
+      s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,
+      h("div", { class: "step-actions" },
+        none ? null : busyButton({ busy: s.busy === busy, type: "submit", kind: "go main", label, busyLabel, "data-keep": "tools-go" }),
+        tool || list.data.tools.length ? h("button", { class: "btn ghost", type: "button", "data-keep": "tools-cancel", onclick: () => !s.busy && cancel() }, "Cancel") : null)));
 }
 
 const address = () => [

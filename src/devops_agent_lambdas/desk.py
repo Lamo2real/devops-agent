@@ -142,6 +142,7 @@ def say(job: dict[str, Any]) -> bool:
             notify.send(case or {}, job["note"], target)
     except notify.ChannelGone as exc:
         cases.gave_up(job, str(exc), gone=True)
+        return True
     except notify.NotYet as exc:
         cases.postpone_job(job, exc.seconds)
         return True

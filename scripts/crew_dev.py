@@ -722,6 +722,8 @@ def other_account(account: str, step: str) -> tuple[int, Any]:
                                                               "reason": "Threshold Crossed: 12 errors in 5 minutes."}}})
     result = account_routes.alarm_hook({"headers": {"x-crew-key": key}, "body": json.dumps(event)}, app._DEPS)
     return 200, {"answer": result["statusCode"]}
+
+
 def pretend_jira(deps: dict[str, Any]) -> None:
     """The desk's jira.py uses the pretend site too. Sign in with test-client and test-value."""
     from devops_agent_lambdas import jira

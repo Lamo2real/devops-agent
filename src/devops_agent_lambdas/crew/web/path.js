@@ -111,6 +111,15 @@ export function forThem(texts, { main = false, room = null, key = "setup", label
 
 export const pictures = (list) => h("ol", { class: `pictures ${list.length > 3 ? "many" : ""}` }, list.map(([pic, text]) => h("li", null, h("span", { class: "shot" }, picture(pic, 48)), h("span", null, text))));
 
+// One small step of a page of its own, drawn like the open step of the path. at, of: "2 of 4".
+export const backButton = (keep, onclick, busy = false) => h("button", { class: "btn ghost small", type: "button", "data-keep": keep, "aria-disabled": busy ? "true" : null, onclick: () => { if (!busy) onclick(); } }, "Back");
+export function part({ id, pic, title, at = 0, of = 0, back = null, name = "" }, ...children) {
+  return h("section", { class: `path-step open part ${name}`, "aria-labelledby": id },
+    h("div", { class: "step-picture" }, picture(pic, 72)),
+    h("div", { class: "step-main" }, at ? h("div", { class: "guide-head" }, back, h("span", { class: "hint" }, `${at} of ${of}`)) : null,
+      h("h3", { id, tabindex: "-1" }, title), children));
+}
+
 function lookAgain(step, room) {
   return busyButton({ busy: s.busy === "look", label: "Look again", busyLabel: "Looking…", kind: "ghost", "data-keep": "setup-look",
     onclick: () => run("look", () => room.look(true)) });
@@ -180,7 +189,7 @@ const BODY = {
           h("span", { class: "step-dot", "aria-hidden": "true" }, ok ? svg(ICON.check) : null), text, h("span", { class: "sr" }, ok ? " (done)" : " (not yet)")))) : null;
     if (step.state === "waiting") return [lines, working(help(step)), actions(openCase)];
     // The message was lost, so the way to the team comes first.
-    const repair = !lost ? null : lost === "agents" ? quietButton("Open Agents", () => go("agents"), "setup-repair") : quietButton("Send a test message", () => room.open("messages"), "setup-repair");
+    const repair = !lost ? null : quietButton("Send a test message", () => room.open("messages"), "setup-repair");
     if (step.state === "done") return [lines, realAlarms(step), actions(openCase, busyButton({ busy: s.busy === "try", label: "Start another test case", busyLabel: "Starting…", kind: "ghost", "data-keep": "setup-more", onclick: start }))];
     return [lines, actions(repo ? mainButton(step.state === "problem" ? "Try again" : "Start a test case", start, { busy: s.busy === "try", busyLabel: "Starting…" })
       : mainButton("Pick a project first", () => room.open("project")), repair, openCase)];

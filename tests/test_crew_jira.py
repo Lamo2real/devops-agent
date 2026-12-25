@@ -31,7 +31,7 @@ def choose(repo=SHOP, project="SHOP", kind="10001"):
 
 
 def step():
-    return jira_routes.setup_step(desk_routes.Request({}, ME, app.deps()))
+    return next(s for s in get("/api/setup")["steps"] if s["id"] == "jira")
 
 
 def test_before_the_sign_in(site):
@@ -164,7 +164,7 @@ def test_the_setup_step_follows(site):
     connect()
     assert step()["state"] == steps()["jira"]["state"] == "todo"
     choose()
-    assert (step()["state"], step()["proof"], steps()["jira"]["state"]) == ("done", "Tickets go to Web shop.", "ok")
+    assert (step()["state"], step()["proof"], steps()["jira"]["state"]) == ("done", "Tickets go to Web shop", "ok")
     cases.db().transact([{"update": ("SETTING", "jira"), "set": {"problem": "Jira refused the sign-in."}}])
     assert step()["state"] == "problem" and steps()["jira"]["state"] == "warn" and get("/api/jira")["problem"]
 

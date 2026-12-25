@@ -956,20 +956,33 @@ def test_unverified_email_is_not_an_identity(d):
     assert d["store"].get("AGENT", agent["id"])["createdBy"] == "sub-123"
 
 
-# --- owner in Slack, per repository (step 2) -----------------------------------------------
+# --- who hears about a project in Slack ------------------------------------------------------
+
+DEMO = "devops-agent-demo-app"
+
+
+def heard_in(*channels, **more):
+    """Connect these Slack channels and choose them for the project. The answer of the save."""
+    for channel in channels:
+        assert call("POST", "/api/channels", {"kind": "slack", "address": channel})[0] in (200, 201)
+    status, body, _ = call("PUT", f"/api/repos/{DEMO}/owner", {"channels": [f"slack-{c}" for c in channels], **more})
+    assert status == 200, body
+    return body
+
 
 def test_owner_channel_is_checked_and_saved(d):
     recruit()
-    path = "/api/repos/devops-agent-demo-app/owner"
-    assert call("PUT", path, {"slackChannel": "#ops"})[0] == 400
-    assert call("PUT", path, {"slackChannel": "C0123ABCD9", "slackMention": "bob"})[0] == 400
-    assert call("PUT", path, {"slackMention": "U0456EFGH7"})[0] == 400  # a person needs a channel
-    status, repo, _ = call("PUT", path, {"slackChannel": "c0123abcd9", "slackMention": "u0456efgh7"})
-    assert status == 200 and repo["slackChannel"] == "C0123ABCD9" and repo["slackMention"] == "U0456EFGH7"
-    assert d["devops"].slack_channels == ["C0123ABCD9"]
+    path = f"/api/repos/{DEMO}/owner"
+    assert call("POST", "/api/channels", {"kind": "slack", "address": "#ops"})[0] == 400
+    assert call("POST", "/api/channels", {"kind": "slack", "address": "c0123abcd9"})[1]["channel"]["id"] == "slack-C0123ABCD9"
+    assert call("PUT", path, {"channels": ["slack-C0123ABCD9"], "mentions": {"slack-C0123ABCD9": "bob"}})[0] == 400
+    assert call("PUT", path, {"mentions": {"slack-C0999ZZZZ9": "U0456EFGH7"}})[0] == 400  # a person needs a channel
+    repo = heard_in("C0123ABCD9", mentions={"slack-C0123ABCD9": "u0456efgh7"})
+    assert [c["name"] for c in repo["channels"]] == ["C0123ABCD9"] and repo["mentions"] == {"slack-C0123ABCD9": "U0456EFGH7"}
+    assert set(d["devops"].slack_channels) == {"C0123ABCD9"}
     board = call("GET", "/api/board")[1]
-    assert board["slack"]["connected"] and board["repos"][0]["slackChannel"] == "C0123ABCD9"
-    assert call("PUT", "/api/repos/nope/owner", {"slackChannel": "C0123ABCD9"})[0] == 404
+    assert board["slack"]["connected"] and board["repos"][0]["channels"][0]["id"] == "slack-C0123ABCD9"
+    assert call("PUT", "/api/repos/nope/owner", {"channels": []})[0] == 404
 
 
 def test_owner_setup_failure_is_explained(d):
@@ -979,48 +992,46 @@ def test_owner_setup_failure_is_explained(d):
     def refuse(channel, team):
         raise slack_mod.SlackSetupError("Slack is not connected yet.")
     d["slack_setup"] = refuse
-    status, body, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    status, body, _ = call("POST", "/api/channels", {"kind": "slack", "address": "C0123ABCD9", "repo": DEMO})
     assert status == 409 and body["error"] == "Slack is not connected yet."
     assert not call("GET", "/api/board")[1]["repos"][0]["channels"] and not d["store"].list("CHANNEL")
 
 
 def test_test_message_goes_to_the_owner_channel(d):
     recruit()
-    assert call("POST", "/api/repos/devops-agent-demo-app/owner/test")[0] == 409  # no owner yet
-    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7"})
-    assert call("POST", "/api/repos/devops-agent-demo-app/owner/test")[0] == 200
-    channel, body = d["devops"].slack_messages[0]
-    assert channel == "C0123ABCD9" and "Test: this is how a message looks" in body["content"]["description"]
+    status, body, _ = call("POST", "/api/channels", {"kind": "slack", "address": "C0123ABCD9", "repo": DEMO})
+    assert status == 201 and body["tested"]
+    channel, message = d["devops"].slack_messages[0]
+    assert channel == "C0123ABCD9" and "Test: this is how a message looks" in message["content"]["description"]
 
 
 def test_owner_can_be_removed_and_survives_reimport(d):
     recruit()
-    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
-    call("POST", "/api/repos", {"name": "devops-agent-demo-app"})
-    assert d["store"].get("REPO", "devops-agent-demo-app")["channels"] == ["slack-C0123ABCD9"]
-    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": ""})
-    assert status == 200 and repo["slackChannel"] == ""
+    heard_in("C0123ABCD9")
+    call("POST", "/api/repos", {"name": DEMO})
+    assert d["store"].get("REPO", DEMO)["channels"] == ["slack-C0123ABCD9"]
+    assert heard_in()["channels"] == []
 
 
 def test_agent_posts_its_findings_in_its_repos_owner_channel(d):
     agent = recruit()
-    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": [DEMO]})
     fake = d["devops"]
     fake.calls.clear()
-    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    heard_in("C0123ABCD9")
     linked = [c for n, c in fake.calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
     assert linked and linked[0]["configuration"]["slack"] == {
         "workspaceId": "T0DEVTEAM1", "workspaceName": "Acme",
         "transmissionTarget": {"opsOncallTarget": {"channelId": "C0123ABCD9"}}}
 
     fake.calls.clear()  # a new channel moves the same link
-    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0999ZZZZ9"})
+    heard_in("C0999ZZZZ9")
     moved = [c for n, c in fake.calls if n == "update_association"]
     assert moved and moved[0]["configuration"]["slack"]["transmissionTarget"]["opsOncallTarget"]["channelId"] == "C0999ZZZZ9"
     assert "associate_service" not in fake.names()
 
     fake.calls.clear()  # no owner: the link goes
-    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": ""})
+    heard_in()
     assert "disassociate_service" in fake.names()
     assert "slack" not in d["store"].get("AGENT", agent["id"])["applied"]
 
@@ -1028,9 +1039,9 @@ def test_agent_posts_its_findings_in_its_repos_owner_channel(d):
 def test_without_slack_in_devops_agent_the_owner_still_gets_plain_messages(d):
     d["devops"].slack_registered = False
     agent = recruit()
-    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
-    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
-    assert status == 200 and not [c for n, c in d["devops"].calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": [DEMO]})
+    repo = heard_in("C0123ABCD9")
+    assert not [c for n, c in d["devops"].calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
     assert repo["agentSlack"] == "unavailable"  # the agent itself cannot post there
     assert call("GET", "/api/board")[1]["agents"][0]["slackChannel"] == ""
 
@@ -1038,50 +1049,48 @@ def test_without_slack_in_devops_agent_the_owner_still_gets_plain_messages(d):
 def test_slack_for_agents_that_is_not_set_up_is_said_until_it_is(d):
     agent = recruit()
     shown = lambda: call("GET", "/api/board")[1]["agents"][0]  # noqa: E731
-    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": [DEMO]})
     assert shown()["slackOff"] is False
     d["devops"].slack_registered = False
-    path = "/api/repos/devops-agent-demo-app/owner"
-    call("PUT", path, {"slackChannel": "C0123ABCD9"})
+    heard_in("C0123ABCD9")
     assert shown()["slackOff"] is True and shown()["slackLinked"] == ""
     d["devops"].slack_registered = True
-    assert call("PUT", path, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "linked"  # saved again, nothing else changed
+    assert heard_in("C0123ABCD9")["agentSlack"] == "linked"  # saved again, nothing else changed
     assert shown()["slackOff"] is False and shown()["slackLinked"] == "C0123ABCD9"
 
 
 def test_a_slack_link_aws_calls_invalid_is_made_again(d):
     agent = recruit()
-    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": [DEMO]})
     d["devops"].slack_status = "invalid"
-    path = "/api/repos/devops-agent-demo-app/owner"
-    assert call("PUT", path, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "unavailable"
+    assert heard_in("C0123ABCD9")["agentSlack"] == "unavailable"
     d["devops"].slack_status = "valid"
     d["devops"].calls.clear()
-    assert call("PUT", path, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "linked"
+    again = lambda: call("PUT", f"/api/repos/{DEMO}/owner", {"channels": ["slack-C0123ABCD9"]})[1]["agentSlack"]  # noqa: E731
+    assert again() == "linked"
     assert [n for n in d["devops"].names() if n in ("disassociate_service", "associate_service")] == ["disassociate_service", "associate_service"]
     d["devops"].calls.clear()
-    call("PUT", path, {"slackChannel": "C0123ABCD9"})  # a working one is left alone
+    again()  # a working one is left alone
     assert not {"disassociate_service", "associate_service", "update_association"} & set(d["devops"].names())
 
 
 def test_the_board_says_where_the_agent_itself_posts(d):
     agent = recruit()
-    path = "/api/repos/devops-agent-demo-app/owner"
-    assert call("PUT", path, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "none"  # not started yet
-    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
-    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
-    assert status == 200 and repo["agentSlack"] == "linked"
+    assert heard_in("C0123ABCD9")["agentSlack"] == "none"  # not started yet
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": [DEMO]})
+    repo = heard_in("C0123ABCD9")
+    assert repo["agentSlack"] == "linked"
     assert call("GET", "/api/board")[1]["agents"][0]["slackChannel"] == "C0123ABCD9"
-    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": ""})
+    repo = heard_in()
     assert repo["agentSlack"] == "linked" and call("GET", "/api/board")[1]["agents"][0]["slackChannel"] == ""
 
     d["store"].claim("AGENT", agent["id"], "applying", int(time.time() * 1000), app.APPLY_STALE_MS)
-    assert call("PUT", path, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "later"  # being deployed
+    assert heard_in("C0123ABCD9")["agentSlack"] == "later"  # being deployed
 
 
 def test_a_slack_problem_never_fails_the_agents_deploy(d):
     agent = recruit()
-    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": [DEMO]})
     fake = d["devops"]
     real = fake.associate_service
 
@@ -1090,19 +1099,19 @@ def test_a_slack_problem_never_fails_the_agents_deploy(d):
             raise ClientError({"Error": {"Code": "ValidationException", "Message": "channel not found"}}, "AssociateService")
         return real(**kw)
     fake.associate_service = refuse_slack
-    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
-    assert status == 200 and repo["agentSlack"] == "failed"
+    repo = heard_in("C0123ABCD9")
+    assert repo["agentSlack"] == "failed"
     saved = d["store"].get("AGENT", agent["id"])
     assert saved["status"] == "ready" and "slack" not in saved["applied"]
 
 
 def test_moving_the_slack_link_leaves_the_rest_of_the_deploy_alone(d, monkeypatch):
     agent = recruit()
-    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": [DEMO]})
     monkeypatch.setitem(d["crew"].env, "GITHUB_SERVICE_ID", "")  # a full deploy would now fail
     d["devops"].calls.clear()
-    status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
-    assert status == 200 and repo["agentSlack"] == "linked"
+    repo = heard_in("C0123ABCD9")
+    assert repo["agentSlack"] == "linked"
     assert d["store"].get("AGENT", agent["id"])["status"] == "ready"
     assert set(d["devops"].names()) <= {"list_services", "list_associations", "associate_service"}
 
@@ -1110,24 +1119,24 @@ def test_moving_the_slack_link_leaves_the_rest_of_the_deploy_alone(d, monkeypatc
 def test_slack_registered_later_is_found_without_a_restart(d):
     d["devops"].slack_registered = False
     agent = recruit()
-    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
-    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": [DEMO]})
+    heard_in("C0123ABCD9")
     d["devops"].slack_registered = True
-    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0999ZZZZ9"})
+    heard_in("C0999ZZZZ9")
     assert d["store"].get("AGENT", agent["id"])["applied"]["slackLinks"].keys() == {"C0999ZZZZ9"}
 
 
 def test_slack_link_removed_outside_the_app_is_made_again(d):
     agent = recruit()
-    call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
-    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
+    call("PUT", f"/api/agents/{agent['id']}", {"repos": [DEMO]})
+    heard_in("C0123ABCD9")
     fake = d["devops"]
 
     def gone(**kw):
         raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "no such association"}}, "UpdateAssociation")
     fake.update_association = gone
     fake.calls.clear()
-    call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0999ZZZZ9"})
+    heard_in("C0999ZZZZ9")
     assert [c for n, c in fake.calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
     assert d["store"].get("AGENT", agent["id"])["applied"]["slackLinks"].keys() == {"C0999ZZZZ9"}
 

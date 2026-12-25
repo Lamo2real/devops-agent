@@ -88,7 +88,7 @@ def set_jira(req: Any) -> dict[str, Any]:
         raise desk.refuse(502, exc.plain) from exc
     if cases.setting("jira").get("site") not in (None, "", site):
         _forget_choices(req)  # projects of another site
-    desk._saved_secret(req, _name(), json.dumps(secret))
+    desk.save_secret(req, _name(), json.dumps(secret))
     cases.save("SETTING", "jira", {"site": site, "connectedAt": req.now, "by": req.user, "problem": "", "problemAt": 0}, req.user, "the Jira sign-in")
     return app.respond(200, view(req))
 

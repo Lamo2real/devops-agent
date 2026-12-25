@@ -108,8 +108,9 @@ def test_the_workspace_is_asked_for_once(d, monkeypatch):  # noqa: F811
     connect(link, slackTeamId="t0devteam1")
     assert get("/api/channels")["slackTeamId"] == "T0DEVTEAM1" and get("/api/board")["slack"]["connected"]
     connect(B)
+    assert call("POST", f"/api/channels/{SA}/confirm", {"arrived": True})[0] == 200  # from now on the workspace is right
     status, body, _ = call("POST", "/api/channels", {"kind": "slack", "address": f"https://app.slack.com/client/T0OTHER001/{C}"})
-    assert status == 400 and "One crew room works with one workspace" in body["error"]
+    assert status == 409 and "One crew room works with one workspace" in body["error"]
 
 
 def test_a_test_that_fails_says_why_and_leaves_the_channel_unconfirmed(d):  # noqa: F811

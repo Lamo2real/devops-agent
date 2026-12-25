@@ -2,8 +2,7 @@
 // Atlassian admin, sign in, choose where the tickets go, try it.
 
 import { h, svg, ICON } from "./dom.js";
-import { titleOf } from "./path.js";
-import { picture } from "./icons.js";
+import { backButton, part, titleOf } from "./path.js";
 import { api, banner, box, busyButton, clear, copy, focusOn, go, load, put, report, shell, show, toast } from "./ui.js";
 
 const info = box();
@@ -52,8 +51,8 @@ function askAdmin(d) {
     h("p", null, "An Atlassian admin makes a sign-in only for the crew room. Send them this message. They give you back a client ID and a client secret."),
     h("details", { class: "jira-message" }, h("summary", { "data-keep": "jira-message" }, "Read the message"), h("p", null, d.adminText)),
     who("Your Atlassian admin, about 10 minutes."),
-    h("div", { class: "button-row jira-main" },
-      h("button", { class: "btn go", type: "button", "data-keep": "jira-copy", onclick: () => copy(d.adminText) }, "Copy the message"),
+    h("div", { class: "step-actions" },
+      h("button", { class: "btn go main", type: "button", "data-keep": "jira-copy", onclick: () => copy(d.adminText) }, "Copy the message"),
       h("button", { class: "btn ghost", type: "button", "data-keep": "jira-have", onclick: () => to("sign-in") }, "I have the client ID and secret")),
   ];
 }
@@ -97,21 +96,21 @@ function signIn(d) {
     }
     return [
       h("p", { class: "notice" }, h("span", null, "Signed in to ", h("b", null, d.site))),
-      h("div", { class: "button-row jira-main" },
-        h("button", { class: "btn go", type: "button", "data-keep": "jira-next", onclick: () => to("where") }, "Next"),
+      h("div", { class: "step-actions" },
+        h("button", { class: "btn go main", type: "button", "data-keep": "jira-next", onclick: () => to("where") }, "Next"),
         h("button", { class: "btn ghost", type: "button", "data-keep": "jira-edit", onclick: () => { Object.assign(s, { editing: true, form: { ...EMPTY, site: d.site } }); shell.render(); focusOn("[name=clientId]"); } }, "Change sign-in"),
         h("button", { class: "btn ghost", type: "button", "data-keep": "jira-leave", onclick: () => { s.leaving = true; shell.render(); focusOn('[data-keep="jira-stay"]'); } }, "Disconnect")),
     ];
   }
-  return h("form", { class: "sn-form", onsubmit: connect, novalidate: true },
+  return h("form", { class: "guide-form", onsubmit: connect, novalidate: true },
     d.problem ? h("p", { class: "error-text", role: "status" }, `${d.problem} Ask your Atlassian admin for a new client secret.`) : null,
     FORM.map(([name, label, hint, attrs]) => h("label", { class: "field" }, h("strong", null, label), h("span", { class: "hint" }, hint),
       h("input", { class: "input", name, value: s.form[name], "data-keep": `jira-${name}`, autocomplete: "off", spellcheck: "false", maxlength: 500, ...attrs, oninput: (e) => { s.form[name] = e.target.value; } }))),
     s.editing && chosen(d).length ? h("p", { class: "hint" }, "Another site address removes the Jira projects you chose.") : null,
     s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,
     who("You, 1 minute. We try the sign-in before anything is stored."),
-    h("div", { class: "button-row jira-main" },
-      busyButton({ busy: s.busy === "connect", type: "submit", kind: "go", label: "Sign in", busyLabel: "Signing in…", "data-keep": "jira-connect" }),
+    h("div", { class: "step-actions" },
+      busyButton({ busy: s.busy === "connect", type: "submit", kind: "go main", label: "Sign in", busyLabel: "Signing in…", "data-keep": "jira-connect" }),
       s.editing ? h("button", { class: "btn ghost", type: "button", onclick: () => { Object.assign(s, { editing: false, error: "", form: { ...EMPTY } }); shell.render(); focusOn('[data-keep="jira-edit"]'); } }, "Cancel") : null));
 }
 
@@ -176,7 +175,7 @@ function chooser(r) {
   const list = [...(p.projects || [])];
   if (p.projectKey && !list.some((x) => x.key === p.projectKey)) list.unshift({ key: p.projectKey, name: r.projectKey === p.projectKey ? r.projectName : p.projectKey });
   const barred = (p.types || []).filter((t) => !t.usable);
-  return h("form", { class: "sn-form jira-choice", onsubmit: saveChoice },
+  return h("form", { class: "guide-form jira-choice", onsubmit: saveChoice },
     p.more ? h("label", { class: "field" }, h("strong", null, "Find a Jira project"),
       h("input", { class: "input", type: "search", value: p.q, "data-keep": "jira-find", placeholder: "Type part of the name", autocomplete: "off",
         onkeydown: (e) => { if (e.key === "Enter") e.preventDefault(); },
@@ -191,13 +190,13 @@ function chooser(r) {
         p.types.map((t) => h("option", { value: t.id, selected: t.id === p.typeId, disabled: !t.usable }, t.name)))) : null,
     barred.length ? h("ul", { class: "hint jira-barred" }, barred.map((t) => h("li", null, h("b", null, t.name), " cannot be used. ", t.why))) : null,
     h("p", { class: p.error ? "error-text" : "hint", role: "status" }, p.error || (p.loading ? "Looking in Jira…" : p.projects && !p.projects.length ? "No Jira project found." : "")),
-    h("div", { class: "button-row jira-main" },
-      busyButton({ busy: s.busy === "save", type: "submit", kind: "go", label: "Save", busyLabel: "Saving…", "data-keep": "jira-save" }),
+    h("div", { class: "step-actions" },
+      busyButton({ busy: s.busy === "save", type: "submit", kind: "go main", label: "Save", busyLabel: "Saving…", "data-keep": "jira-save" }),
       h("button", { class: "btn ghost", type: "button", onclick: () => { s.pick = { ...NONE }; seq++; shell.render(); focusOn(`[data-keep="jira-change-${CSS.escape(r.repo)}"]`); } }, "Cancel")));
 }
 
 function where(d) {
-  if (!d.routes.length) return [h("p", null, "Add a project to the crew room first."), h("div", { class: "button-row jira-main" }, h("a", { class: "btn go", href: "#agents" }, "Open Agents"))];
+  if (!d.routes.length) return [h("p", null, "Add a project to the crew room first."), h("div", { class: "step-actions" }, h("a", { class: "btn go main", href: "#agents" }, "Open Agents"))];
   return [
     h("p", null, "Choose for each of your projects which Jira project gets its tickets. Jira projects for customer service are not in the list, because customers can read comments there."),
     h("ul", { class: "jira-routes" }, d.routes.map((r) => h("li", null, s.pick.repo === r.repo ? [h("strong", null, r.repo), chooser(r)] : h("div", { class: "jira-route" },
@@ -205,7 +204,7 @@ function where(d) {
       h("button", { class: `btn ${!s.pick.repo && !chosen(d).length && r === d.routes[0] ? "go" : ""}`, type: "button", "data-keep": `jira-change-${r.repo}`, "aria-label": `${r.projectKey ? "Change" : "Choose"} the Jira project of ${r.repo}`,
         "aria-disabled": s.busy ? "true" : null, onclick: () => { if (!s.busy) edit(r); } }, r.projectKey ? "Change" : "Choose"))))),
     s.pick.repo ? null : who("You, 1 minute."),
-    !s.pick.repo && chosen(d).length ? h("div", { class: "button-row jira-main" }, h("button", { class: "btn go", type: "button", "data-keep": "jira-next", onclick: () => to("try") }, "Next")) : null,
+    !s.pick.repo && chosen(d).length ? h("div", { class: "step-actions" }, h("button", { class: "btn go main", type: "button", "data-keep": "jira-next", onclick: () => to("try") }, "Next")) : null,
   ];
 }
 
@@ -225,7 +224,7 @@ const makeOne = (repo) => {
 
 function tryIt(d) {
   const r = tried(d);
-  if (!r) return [h("p", null, "Choose a Jira project first."), h("div", { class: "button-row jira-main" }, h("button", { class: "btn go", type: "button", onclick: () => to("where") }, "Choose a Jira project"))];
+  if (!r) return [h("p", null, "Choose a Jira project first."), h("div", { class: "step-actions" }, h("button", { class: "btn go main", type: "button", onclick: () => to("where") }, "Choose a Jira project"))];
   const green = s.steps?.length === 4 && s.steps.every((x) => x.ok);
   return [
     h("p", null, "The check looks if everything is in place. It makes nothing in Jira."),
@@ -238,9 +237,9 @@ function tryIt(d) {
     s.checkError ? h("p", { class: "error-text", role: "alert" }, s.checkError) : null,
     s.made ? h("p", { class: "notice", role: "status" }, h("span", null, "The test ticket is there: ", h("a", { href: s.made.url, target: "_blank", rel: "noopener noreferrer" }, s.made.key), ". You can close it in Jira.")) : null,
     green ? h("p", null, "It works. A case that needs a person gets a ticket about 10 minutes after we asked. A person closes it. The agent only adds comments.") : who("You, 1 minute."),
-    h("div", { class: "button-row jira-main" },
-      green ? h("button", { class: "btn go", type: "button", "data-keep": "jira-finish", onclick: () => go("setup") }, "Finish") : null,
-      busyButton({ busy: s.busy === "check", label: s.steps ? "Check again" : "Check it", busyLabel: "Checking…", kind: green ? "" : "go", "data-keep": "jira-check", onclick: () => check(r.repo) }),
+    h("div", { class: "step-actions" },
+      green ? h("button", { class: "btn go main", type: "button", "data-keep": "jira-finish", onclick: () => go("setup") }, "Finish") : null,
+      busyButton({ busy: s.busy === "check", label: s.steps ? "Check again" : "Check it", busyLabel: "Checking…", kind: green ? "" : "go main", "data-keep": "jira-check", onclick: () => check(r.repo) }),
       green ? busyButton({ busy: s.busy === "test", label: "Make one test ticket", busyLabel: "Making it…", kind: "ghost", "data-keep": "jira-test", onclick: () => makeOne(r.repo) }) : null),
     green && !s.made ? h("p", { class: "hint" }, "The test ticket is a real ticket in your Jira.") : null,
   ];
@@ -248,20 +247,16 @@ function tryIt(d) {
 
 // ------------------------------------------------------------------- drawing
 
-const who = (text) => h("p", { class: "hint jira-who" }, text);
+const who = (text) => h("p", { class: "step-who" }, text);
 
 const HEADS = { ask: ["Ask your Atlassian admin", askAdmin], "sign-in": ["Sign in to Jira", signIn], where: ["Which Jira project?", where], try: ["Try it", tryIt] };
 
 function draw(d) {
-  const part = here(d), n = PARTS.indexOf(part), [heading, body] = HEADS[part];
-  return h("section", { class: "sn-block frame jira-step", "aria-labelledby": "jira-part", "data-place": "setup.jira" },
-    picture("board", 72),
-    h("div", { class: "jira-where" },
-      n ? h("button", { class: "btn ghost", type: "button", "data-keep": "jira-back", "aria-disabled": s.busy ? "true" : null, onclick: () => { if (!s.busy) to(PARTS[n - 1]); } }, "Back") : null,
-      h("span", { class: "hint" }, `${n + 1} of ${PARTS.length}`)),
-    h("h3", { id: "jira-part", tabindex: "-1" }, heading),
-    d.problem && part !== "sign-in" ? banner("bad", h("p", null, d.problem, " ", h("button", { class: "link-btn", type: "button", onclick: () => to("sign-in") }, "Sign in again"))) : null,
-    body(d));
+  const at = here(d), n = PARTS.indexOf(at), [title, body] = HEADS[at];
+  return h("div", { class: "path", "data-place": "setup.jira" }, part({ id: "jira-part", pic: "board", name: "jira-step", title, at: n + 1, of: PARTS.length,
+    back: n ? backButton("jira-back", () => to(PARTS[n - 1]), Boolean(s.busy)) : null },
+  d.problem && at !== "sign-in" ? banner("bad", h("p", null, d.problem, " ", h("button", { class: "link-btn", type: "button", onclick: () => to("sign-in") }, "Sign in again"))) : null,
+  body(d)));
 }
 
 export const render = () => [

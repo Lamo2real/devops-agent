@@ -7,7 +7,7 @@
 import { h, svg, ICON } from "./dom.js";
 import * as rules from "./rules.js";
 import { agentSprite } from "./sprite.js";
-import { TEXT_FOR_THEM, pictures, titleOf } from "./path.js";
+import { TEXT_FOR_THEM, backButton, part, pictures, titleOf } from "./path.js";
 import { tiles } from "./picker.js";
 import { picture } from "./icons.js";
 import { api, banner, box, busyButton, clear, copy, focusOn, keepFocus, load, put, report, shell, show, toast, when } from "./ui.js";
@@ -130,7 +130,7 @@ async function save(event) {
     const had = a.agents.map((x) => x.id);
     // Only this account changes, so it is added to what each agent has now, not to what this page last saw.
     for (const agent of (await api("GET", "/api/board")).agents.filter((x) => had.includes(x.id) !== e.agents.includes(x.id))) {
-      const now = agent.accounts.map((x) => x.id).filter((x) => x !== a.id);
+      const now = agent.accounts.filter((x) => x.chosen && x.id !== a.id).map((x) => x.id);
       await api("PUT", `/api/agents/${agent.id}`, { accounts: e.agents.includes(agent.id) ? [...now, a.id] : now, revision: agent.revision });
     }
   }, (text) => { s.error = text; });
@@ -175,13 +175,13 @@ function form() {
   const f = s.form;
   const field = (name, label, hint, attrs, oninput) => h("label", { class: "field" }, h("strong", null, label), h("span", { class: "hint" }, hint),
     h("input", { class: "input", name, "data-keep": `acc-${name}`, autocomplete: "off", spellcheck: "false", ...attrs, oninput }));
-  return h("form", { class: "acc-form", onsubmit: connect, novalidate: true },
+  return h("form", { class: "guide-form", onsubmit: connect, novalidate: true },
     field("account", "Account number", "12 digits. AWS shows it at the top right, under your name.", { class: "input mono", value: f.id, inputmode: "numeric", maxlength: 20, placeholder: "1234 5678 9012" }, (e) => { f.id = e.target.value; }),
     field("name", "What do you call it?", "For example Production.", { value: f.name, maxlength: 40 }, (e) => { f.name = e.target.value; }),
     projectField(f.repo, (repo) => { f.repo = repo; shell.render(); }),
     whoReads(ticked(), (id) => { f.agents = toggle(ticked(), id); shell.render(); }),
     s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,
-    h("div", { class: "button-row" }, busyButton({ busy: s.busy === "connect", type: "submit", kind: "go", label: "Next", busyLabel: "Making the text…", "data-keep": "acc-next" }),
+    h("div", { class: "step-actions" }, busyButton({ busy: s.busy === "connect", type: "submit", kind: "go main", label: "Next", busyLabel: "Making the text…", "data-keep": "acc-next" }),
       h("button", { class: "btn ghost", type: "button", "data-keep": "acc-cancel", onclick: close }, "Cancel")));
 }
 
@@ -191,7 +191,7 @@ function pasteBox({ name, text, where, main = true }) {
   return [
     pictures([["cloud", where], ["shell", "Press the CloudShell icon at the top of the page. It looks like this: >_"], ["paste", "Paste the text and press Enter. Let the window stay open until it says Done."]]),
     h("pre", { class: "command acc-text", tabindex: "0", role: "region", "aria-label": "The text to paste" }, text),
-    h("div", { class: "button-row" }, h("button", { class: `btn ${main && !done ? "go" : ""}`, type: "button", "data-keep": `acc-copy-${name}`, onclick: () => copyText(name, text) }, done ? "Copy again" : "Copy")),
+    h("div", { class: "step-actions" }, h("button", { class: `btn main ${main && !done ? "go" : ""}`, type: "button", "data-keep": `acc-copy-${name}`, onclick: () => copyText(name, text) }, done ? "Copy again" : "Copy")),
   ];
 }
 
@@ -212,9 +212,7 @@ function guide() {
   const g = s.guide, a = find(g.id) || { id: g.id, name: s.form.name, agents: [], seenAt: 0 };
   const any = g.at === 1 ? ticked().length > 0 : a.agents.length > 0;
   const steps = any ? [1, 2, 3, 4] : [1, 2, 4], n = steps.indexOf(g.at) + 1, next = steps[n], back = steps[n - 2];
-  const row = (main) => h("div", { class: "button-row" },
-    h("button", { class: `btn ${main ? "go" : ""}`, type: "button", "data-keep": "acc-next", onclick: () => to(next) }, "Next"),
-    back > 1 && (back > 2 || g.paste) ? h("button", { class: "btn ghost", type: "button", "data-keep": "acc-back", onclick: () => to(back) }, "Back") : null);
+  const row = (main) => h("div", { class: "step-actions" }, h("button", { class: `btn main ${main ? "go" : ""}`, type: "button", "data-keep": "acc-next", onclick: () => to(next) }, "Next"));
   const body = {
     1: () => ["Which account?", form()],
     2: () => ["Run this in that account.",
@@ -227,15 +225,15 @@ function guide() {
       row(s.copied === "link" || !adminPaste())],
     4: () => finished(a),
   }[g.at]();
-  return h("section", { class: "acc-guide frame", "aria-labelledby": "acc-step" },
-    h("p", { class: "hint" }, `${n} of ${steps.length}`), h("h3", { id: "acc-step", tabindex: "-1" }, body[0]), body.slice(1));
+  const [title, ...rest] = body;
+  return part({ id: "acc-step", pic: "clouds", title, at: n, of: steps.length, back: back > 1 && (back > 2 || g.paste) ? backButton("acc-back", () => to(back)) : null }, rest);
 }
 
 function finished(a) {
   const bad = a.agents.filter((x) => x.state === "failed");
   const all = a.seenAt > 0 && a.agents.every((x) => x.state === "linked");
   return [all ? `${a.name} is connected.` : "Now we wait for the signals.", waiting(a, true), bad.map((x) => banner("bad", h("p", null, `${x.name}: ${x.problem}`))),
-    h("div", { class: "button-row" }, h("button", { class: `btn ${all ? "go" : ""}`, type: "button", "data-keep": "acc-done", onclick: close }, all ? "Done" : "Finish later"))];
+    h("div", { class: "step-actions" }, h("button", { class: `btn main ${all ? "go" : ""}`, type: "button", "data-keep": "acc-done", onclick: close }, all ? "Done" : "Finish later"))];
 }
 
 // ------------------------------------------------------------------- the accounts
@@ -263,7 +261,7 @@ function drawAccount(a) {
 
 function editForm(a) {
   const e = s.edit;
-  return h("form", { class: "acc-form", onsubmit: save, novalidate: true },
+  return h("form", { class: "guide-form", onsubmit: save, novalidate: true },
     h("label", { class: "field" }, h("strong", null, "What do you call it?"), h("input", { class: "input", name: "acc-name", value: e.name, maxlength: 40, autocomplete: "off", "data-keep": "acc-name-edit", oninput: (x) => { e.name = x.target.value; } })),
     projectField(e.repo, (repo) => { e.repo = repo; shell.render(); }),
     whoReads(e.agents, (id) => { e.agents = toggle(e.agents, id); shell.render(); }),
@@ -281,20 +279,19 @@ function leaveAsk(a) {
 }
 
 function gonePaste() {
-  return h("section", { class: "acc-guide frame", "aria-labelledby": "acc-gone" },
-    h("h3", { id: "acc-gone", tabindex: "-1" }, `${s.gone.name} is removed.`),
-    h("p", null, "Run this in that account, so that nothing is left there."),
+  return part({ id: "acc-gone", pic: "clouds", title: `${s.gone.name} is removed.` }, h("p", null, "Run this in that account, so that nothing is left there."),
     pasteBox({ name: "gone", text: s.gone.paste, where: `Open ${s.gone.name} in AWS.` }),
-    h("div", { class: "button-row" }, h("button", { class: `btn ${s.copied === "gone" ? "go" : ""}`, type: "button", "data-keep": "acc-gone-done", onclick: () => { s.gone = null; shell.render(); focusOn('[data-keep="acc-add"]'); } }, "Done")));
+    h("div", { class: "step-actions" }, h("button", { class: `btn ${s.copied === "gone" ? "go" : ""}`, type: "button", "data-keep": "acc-gone-done", onclick: () => { s.gone = null; shell.render(); focusOn('[data-keep="acc-add"]'); } }, "Done")));
 }
 
 function adminCard() {
   if (!adminPaste()) return null;
-  return h("section", { class: "acc-guide frame acc-waits", "aria-labelledby": "acc-admin" },
-    h("h3", { id: "acc-admin" }, "Waiting for your AWS admin"),
+  return part({ id: "acc-admin", pic: "clouds", name: "acc-waits", title: "Waiting for your AWS admin" },
     h("p", null, "Agents read a new account when an admin has run one text in your main account."),
-    h("div", { class: "button-row" }, h("button", { class: "btn", type: "button", "data-keep": "acc-copy-admin", onclick: () => copyText("admin", adminPaste()) }, TEXT_FOR_THEM), lookAgain()));
+    h("div", { class: "step-actions" }, h("button", { class: "btn go main", type: "button", "data-keep": "acc-copy-admin", onclick: () => copyText("admin", adminPaste()) }, TEXT_FOR_THEM), lookAgain()));
 }
+
+const add = (kind, label) => h("button", { class: `btn ${kind}`, type: "button", "data-keep": "acc-add", onclick: start }, label);
 
 function draw(data) {
   if (s.guide) return [data.problem ? h("p", { class: "error-text", role: "status" }, data.problem) : null, guide()];
@@ -303,10 +300,12 @@ function draw(data) {
     data.problem ? h("p", { class: "error-text", role: "status" }, data.problem) : null,
     s.gone ? gonePaste() : null,
     adminCard(),
-    first ? h("section", { class: "acc-first frame" }, picture("clouds", 72), h("div", null, h("h3", null, "Do you use more than one AWS account?"),
+    first && !s.gone ? part({ id: "acc-first", pic: "clouds", title: "Do you use more than one AWS account?" },
       h("p", null, "Connect it once. Its alarms become cases here, and the agents you choose can look there. They cannot change anything in it."),
-      h("p", { class: "hint" }, "About 5 minutes. An AWS admin runs one or two texts."))) : h("ul", { class: "acc-list" }, data.accounts.map(drawAccount)),
-    h("div", { class: "button-row" }, h("button", { class: `btn ${s.gone || s.edit ? "" : "go"}`, type: "button", "data-keep": "acc-add", onclick: start }, first ? "Connect an account" : "Add another")),
+      h("p", { class: "step-who" }, "About 5 minutes. An AWS admin runs one or two texts."),
+      h("div", { class: "step-actions" }, add("go main", "Connect an account"))) : null,
+    first ? null : h("ul", { class: "acc-list" }, data.accounts.map(drawAccount)),
+    first && !s.gone ? null : h("div", { class: "step-actions" }, add(adminPaste() || s.gone || s.edit ? "" : "go", first ? "Connect an account" : "Add another")),
     h("p", { class: "hint" }, `Your main account ${data.main.id} is connected already. Only alarms in the Region ${data.main.region} are sent. A fix for an alarm of another account always waits for a person.`),
   ];
 }
@@ -315,6 +314,6 @@ export function render() {
   return [
     h("a", { class: "back", href: "#setup", "data-keep": "back" }, "Setup"),
     h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, titleOf("accounts")), h("p", null, "Your agents can look at other AWS accounts, and take their alarms."))),
-    h("div", { class: "acc-page", "data-place": PLACE }, show(list, () => look(false), draw, { rows: 3 })),
+    h("div", { class: "path acc-page", "data-place": PLACE }, show(list, () => look(false), draw, { rows: 3 })),
   ];
 }

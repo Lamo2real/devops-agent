@@ -118,7 +118,7 @@ def test_a_new_account_waits_for_its_first_signal(d):  # noqa: F811
 @pytest.mark.parametrize("body,words", [
     ({"id": MAIN, "name": "x"}, "main account"), ({"id": "12", "name": "x"}, "12 digits"), ({"id": OTHER, "name": " "}, "Give the account a name"),
     ({"id": OTHER, "name": "x", "repo": "gone"}, "not a project"), ({"id": OTHER, "name": "x", "agents": ["gone"]}, "agents is not there"),
-    ({"id": OTHER, "name": "x", "agents": "all"}, "agents is not there"), ({"id": f"{OTHER}\n'; rm", "name": "x"}, "id: one line")])
+    ({"id": OTHER, "name": "x", "agents": "all"}, "agents is not there"), ({"id": f"{OTHER}\n'; rm", "name": "x"}, "id can be one line")])
 def test_what_cannot_be_connected_is_refused(d, body, words):  # noqa: F811
     status, answer, _ = call("POST", "/api/accounts", body, headers=HOST)
     assert status == 400 and words in answer["error"] and not row()
@@ -454,7 +454,7 @@ def test_the_admins_text_has_exactly_the_links_that_wait(connected):
     pairs = re.findall(r"^link '([^']+)' '([^']+)' '([^']+)'$", text, re.M)
     assert [(s, a) for s, a, _ in pairs] == [(space, OTHER)]
     crew_dev.check_shape("AssociateService", {"agentSpaceId": pairs[0][0], "serviceId": "aws", "configuration": json.loads(pairs[0][2])})
-    assert call("PUT", f"/api/agents/{second['id']}", {"accounts": [OTHER]})[1]["accounts"] == [{"id": OTHER, "state": "waiting-admin", "problem": ""}]
+    assert call("PUT", f"/api/agents/{second['id']}", {"accounts": [OTHER]})[1]["accounts"] == [{"id": OTHER, "state": "waiting-admin", "problem": "", "chosen": True}]
     assert len(re.findall(r"^link '", look()["adminPaste"], re.M)) == 2
     d["store"].set_fields("AGENT", second["id"], {"applied": {**get_agent(second)["applied"], "agentSpaceId": "space-main"}})
     assert "space-main" not in account_routes.admin_text(d["store"].list("ACCOUNT"), d["store"].list("AGENT"))

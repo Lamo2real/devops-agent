@@ -123,6 +123,8 @@ def _ids(row: Row, name: str) -> list[str]:
 def of_agent(data: Row) -> Row:
     """channels and mentions as the page sends them, checked. {} when it sends neither."""
     out: Row = {}
+    if {*channels.OLD_FIELDS, "teamsUrl"} & set(data):  # a page from before there could be several
+        raise refuse(400, "This page is from an older version. Reload it to see the latest.")
     if not {"channels", "mentions"} & set(data):
         return out
     rows = channels.adopt()
@@ -336,7 +338,7 @@ def _rename(req: Any, i: str, name: str) -> None:
 def _changed(req: Any, i: str, new: Row, what: str) -> None:
     """The channel is another one now, so an answer to an older test does not count."""
     row = db().get("CHANNEL", i) or {}
-    new = {**new, "setAt": max(req.deps["now_ms"](), row.get("setAt", 0) + 1), "confirmedAt": 0, "problem": "", "problemAt": 0}
+    new = {**new, "setAt": max(req.deps["now_ms"](), row.get("setAt", 0) + 1), "confirmedAt": 0, "testedAt": 0, "problem": "", "problemAt": 0}
     if not db().transact([{"update": ("CHANNEL", i), "set": new, "if": [("pk", "exists")]}, cases.log_op(req.user, what, "", "")]):
         raise refuse(404, NOT_THERE)
     _email_too(req.user)
@@ -467,7 +469,7 @@ def _email_too(by: str) -> None:
 def confirm(req: Any, channel_id: str) -> dict[str, Any]:
     row, data = _row(channel_id), req.body()
     arrived = desk_routes._flag(data, "arrived") if "arrived" in data else True
-    if not row["testedAt"] or row["testedAt"] < row["setAt"]:
+    if not row["testedAt"]:
         raise refuse(409, "Send a test message first.")
     _answer(req, row, arrived, f"test message to {channels.in_words(row['kind'], row['name'])}")
     return app.respond(200, {"channel": _shown(req, channel_id), **({} if arrived else {"causes": CAUSES[row["kind"]]})})
