@@ -4,6 +4,9 @@
      aws.aidevops; a sweep every 15 minutes catches missed events).
   2. The fixer reads the investigation's summary and asks the same agent, in a chat,
      for the smallest change in its repository that fixes the cause, as exact edits.
+     An agent with a model of its own writes this draft with that model (model_lambda.py),
+     and AWS's agent is asked once when the model gives no usable answer. A person merges
+     what an untested model wrote.
   3. The edits are checked against fixed rules (files that exist, few lines, nothing
      about permissions, secrets or the pipeline itself) and committed on a new branch
      devops-agent/fix-<task>. A pull request to the default branch is opened; the
@@ -54,6 +57,9 @@ CLOSED_FOR = 7 * DAY  # how long a fix that was closed is still looked at: peopl
 # How long a fix that merges by itself may take before a person hears that it is stuck.
 AUTO_MERGE_SECONDS = 2 * 3600
 ANSWER_RESERVE = 60  # seconds of a run kept for what comes after the agent's answer
+MODEL_SECONDS = 360  # the most one question to a named model may take
+MODEL_LEAST = 60  # with less time than this a named model is not asked
+AWS_LEAST = 240  # AWS's agent gets its one second chance only with this much time left
 SETTLE_SECONDS = 5 * 60  # the sweep leaves an investigation that ended just now to its event
 TERMINAL = {"COMPLETED", *NOT_FINISHED}
 VERDICTS = {"FIX", "NO_CODE_FIX", "NEEDS_HUMAN"}
@@ -122,6 +128,8 @@ CHECK_AND_MERGE = ["Open the pull request and check that the change makes sense.
                    "Press Merge on GitHub. Your pipeline puts it live."]
 LOOK_AT_CHECKS = ["Open the pull request and look at its checks. Is one red? Then do not merge it: find out why first.",
                   "When every check is green and the change makes sense, press Merge."]
+WRONG_FORM = "That was not one JSON object in a ```json block. Answer again with only that block, in the format I gave."
+PAUSED_TODO = "Read what the agent found, or turn the agent on again and press Investigate again."
 NOT_BY_ITSELF = ("It may go live by itself here, but GitHub did not allow that. The repository has to allow auto-merge, and its default "
                  "branch needs a rule with required checks (onboarding guide, 'Code fixes').")
 
@@ -147,6 +155,13 @@ def client(name: str) -> Any:
             cfg = Config(retries={"mode": "adaptive", "max_attempts": 6}, connect_timeout=5, read_timeout=30)
             _CLIENTS[name] = boto3.client("devops-agent" if name == "devops" else name, config=cfg)
     return _CLIENTS[name]
+
+
+def model_client(seconds: int) -> Any:
+    """For one question to a named model: one try, and a little more patience than the model Lambda has,
+    so that Lambda ends first. keepalive: nothing is sent while the model works."""
+    return boto3.client("lambda", config=Config(retries={"mode": "standard", "total_max_attempts": 1}, connect_timeout=10,
+                                                read_timeout=seconds + 15, tcp_keepalive=True))
 
 
 def settings() -> dict[str, Any]:
@@ -236,6 +251,54 @@ def ask(space: str, text: str, execution: str = "") -> tuple[str, str]:
     except ChatFailed as exc:
         raise NoFix(f"The agent could not answer ({exc}).", [OPEN_IT]) from exc
     return answer.text(), execution
+
+
+def model_of(incident: dict[str, Any]) -> str:
+    """The named model this agent has now. '' when AWS chooses, or when models are switched off."""
+    if not os.environ.get("MODEL_FUNCTION_NAME") or not incident.get("agentId"):
+        return ""
+    return str((cases.db().get("AGENT", incident["agentId"]) or {}).get("model") or "")
+
+
+def ask_model(incident: dict[str, Any], text: str, history: list[dict[str, str]], commit: str) -> dict[str, Any]:
+    """One question to the agent's named model: {ok: True, text, model, modelName, tested} or {ok: False, code}.
+    It never raises for a model that does not answer: then AWS's agent is asked."""
+    seconds = int(min(MODEL_SECONDS, _ANSWER_BY[0] - time.monotonic()))
+    if seconds < MODEL_LEAST:
+        return {"ok": False, "code": "too-slow"}
+    question = {"agent_id": incident["agentId"], "text": text, "history": history, "commit": commit, "seconds": seconds}
+    try:
+        response = model_client(seconds).invoke(FunctionName=os.environ["MODEL_FUNCTION_NAME"], InvocationType="RequestResponse",
+                                                Payload=json.dumps({"ask": question}).encode())
+        answer = json.loads(response["Payload"].read())
+        if response.get("FunctionError") or not isinstance(answer, dict):
+            raise ValueError("the model Lambda failed")
+    except (ClientError, BotoCoreError, ValueError) as exc:
+        LOG.warning("no answer from the model for %s: %s", incident["sk"], type(exc).__name__)
+        return {"ok": False, "code": "no-answer"}
+    if answer.get("ok") is True and isinstance(answer.get("text"), str) and answer["text"].strip():
+        return answer
+    return {"ok": False, "code": str(answer.get("code") or "no-answer")}
+
+
+def set_writer(incident: dict[str, Any], by: dict[str, Any]) -> None:
+    """Who wrote this fix, on the record and in the incident at hand. by: an answer of ask_model, the record
+    of another investigation, or {} for AWS's agent. No writer on a record means AWS's agent too."""
+    model = str(by.get("model") or "")
+    if by.get("writer", "model") != "model" or not model:
+        fields = {"writer": "aws", "model": "", "modelName": "", "writerTested": False}
+        if incident.get("writer", "aws") == "aws":
+            return
+    else:
+        tested = by.get("writerTested") if "writer" in by else by.get("tested")
+        fields = {"writer": "model", "model": model, "modelName": notify.clip(str(by.get("modelName") or model), 100), "writerTested": tested is True}
+    incidents.update(incident["sk"], fields)
+    incident.update(fields)
+
+
+def by_model(incident: dict[str, Any]) -> str:
+    """'Claude Sonnet 5.5 on Amazon Bedrock' when a named model wrote the draft; '' for AWS's agent."""
+    return f"{incident.get('modelName') or incident.get('model')} on Amazon Bedrock" if incident.get("writer") == "model" else ""
 
 
 def request(incident: dict[str, Any], full_repo: str, branch: str, summary: str, cfg: dict[str, Any],
@@ -479,6 +542,14 @@ def quiet(text: Any) -> str:
             .replace("<", "&lt;").replace(">", "&gt;"))
 
 
+def written_by(incident: dict[str, Any]) -> list[str]:
+    """The lines of a pull request that name the model. None for AWS's agent."""
+    if not by_model(incident):
+        return []
+    person = "" if incident.get("writerTested") is True else " A person has to check and merge it."
+    return [f"Written by {quiet(by_model(incident))}.{person}", ""]
+
+
 def pr_body(incident: dict[str, Any], proposal: dict[str, Any], summary: str, alarm_url: str) -> str:
     excerpt = quiet(summary)[:6000]
     return "\n".join([
@@ -486,6 +557,7 @@ def pr_body(incident: dict[str, Any], proposal: dict[str, Any], summary: str, al
         "",
         *[f"- `{c}`" for c in proposal.get("_changes", [])],
         "",
+        *written_by(incident),
         f"**Why (in the agent's words):** {quiet(proposal.get('reason'))}",
         "",
         f"**Alarm:** [{incident['alarmName']}]({alarm_url}) went off at {incident.get('since', '?')}.",
@@ -511,6 +583,7 @@ def ticket_pr_body(incident: dict[str, Any], changes: list[str], url: str) -> st
         "",
         *[f"- `{c}`" for c in changes],
         "",
+        *written_by(incident),
         f"**Ticket:** [{quiet(incident['subject'])}]({url})" if url.startswith("https://") else f"**Ticket:** {quiet(incident['subject'])}",
         "",
         "Merging this deploys it through this repository's own pipeline. Check the plan first: "
@@ -625,10 +698,12 @@ def temporary(exc: Exception) -> bool:
 
 
 def policy_of(incident: dict[str, Any], source: str) -> str:
-    """What the agent may do in this project now: 'look', 'suggest' or 'auto'."""
+    """What the agent may do in this project now: 'look', 'suggest' or 'auto'. Never 'auto' for a fix of a
+    named model that had not passed our test when it wrote it."""
     cfg = settings()
-    return cases.effective_policy(cases.db().get("REPO", incident["repo"]) if incident.get("repo") else None,
-                                  cfg["fixes"], cfg["auto_merge"], source)
+    policy = cases.effective_policy(cases.db().get("REPO", incident["repo"]) if incident.get("repo") else None,
+                                    cfg["fixes"], cfg["auto_merge"], source)
+    return "suggest" if policy == "auto" and incident.get("writer") == "model" and incident.get("writerTested") is not True else policy
 
 
 def branch_of(incident: dict[str, Any]) -> str:
@@ -722,22 +797,57 @@ def words_of(proposal: dict[str, Any]) -> list[str]:
 
 
 def propose_change(incident: dict[str, Any], full_repo: str, branch: str, summary: str, cfg: dict[str, Any],
-                   disk_gib: int) -> dict[str, Any]:
-    """The agent's answer as a dict with a verdict. It gets one more chance to use the right form."""
+                   disk_gib: int, commit: str = "") -> dict[str, Any]:
+    """The agent's answer as a dict with a verdict. It gets one more chance to use the right form. The answer of
+    a named model in the right form is final. Without one, AWS's agent is asked once."""
     useless = NoFix("The agent did not describe a change we could use.", [OPEN_IT])
+    text, model = request(incident, full_repo, branch, summary, cfg, disk_gib), model_of(incident)
+    if model:
+        proposal = model_proposal(incident, text, commit)
+        if proposal:
+            return proposal
+        if _ANSWER_BY[0] - time.monotonic() < AWS_LEAST:
+            raise NoFix("The model did not describe a change we could use, and there was no time left to ask AWS's agent.", [OPEN_IT])
     started = time.monotonic()
-    answer, chat = ask(incident["agentSpaceId"], request(incident, full_repo, branch, summary, cfg, disk_gib))
+    answer, chat = ask(incident["agentSpaceId"], text)
     try:
-        return parse(answer)
+        proposal = parse(answer)
     except ValueError:
-        if time.monotonic() - started > 240:  # no time left in this run to ask again
+        if model or time.monotonic() - started > 240:  # it was the second chance, or no time is left to ask again
             raise useless from None
-    answer, _ = ask(incident["agentSpaceId"], "That was not one JSON object in a ```json block. "
-                    "Answer again with only that block, in the format I gave.", chat)
-    try:
-        return parse(answer)
-    except ValueError:
-        raise useless from None
+        answer, _ = ask(incident["agentSpaceId"], WRONG_FORM, chat)
+        try:
+            proposal = parse(answer)
+        except ValueError:
+            raise useless from None
+    set_writer(incident, {})
+    return proposal
+
+
+def model_proposal(incident: dict[str, Any], text: str, commit: str) -> dict[str, Any] | None:
+    """What the agent's named model proposes, or None when it did not answer in the right form."""
+    started, question, history = time.monotonic(), text, []
+    for _ in range(2):
+        answer = ask_model(incident, question, history, commit)
+        # The model Lambda says it, or people paused the agent while the model failed: nobody else is asked either.
+        if answer.get("code") == "paused" or (not answer["ok"] and cases.paused()):
+            raise NoFix("", [PAUSED_TODO], "paused")
+        if not answer["ok"]:
+            LOG.info(json.dumps({"msg": "no draft from the model", "task": incident["sk"], "code": answer["code"]}))
+            return None
+        try:
+            proposal = parse(answer["text"])
+        except ValueError:
+            if time.monotonic() - started > 240:  # keep the time for AWS's agent
+                break
+            history = [{"role": "person", "text": text}, {"role": "agent", "text": answer["text"]}]
+            question = WRONG_FORM
+            continue
+        set_writer(incident, answer)
+        return proposal
+    if cases.paused():
+        raise NoFix("", [PAUSED_TODO], "paused")
+    return None
 
 
 def open_fix(repo: github_app.Repo, incident: dict[str, Any], pointer: dict[str, Any]) -> dict[str, Any] | None:
@@ -755,12 +865,15 @@ def open_fix(repo: github_app.Repo, incident: dict[str, Any], pointer: dict[str,
     return None
 
 
-def follow_other(incident: dict[str, Any], case: dict[str, Any], repo: github_app.Repo, pointer: dict[str, Any], policy: str,
+def follow_other(incident: dict[str, Any], case: dict[str, Any], repo: github_app.Repo, pointer: dict[str, Any],
                  found: str) -> dict[str, Any] | None:
     """When another fix for the same alarm or ticket is open, this case waits for that one."""
     pull = open_fix(repo, incident, pointer)
-    return opened(incident, case, pull, policy == "auto" and ours(incident, pull), {}, found,
-                  headline="A fix for this is already waiting to be merged. A person needs to check it and press Merge.") if pull else None
+    if not pull:
+        return None
+    set_writer(incident, incidents.get(pointer["openTask"]) or {})  # who wrote that fix decides if it may merge by itself
+    return opened(incident, case, pull, policy_of(incident, case["source"]) == "auto" and ours(incident, pull), {}, found,
+                  headline="A fix for this is already waiting to be merged. A person needs to check it and press Merge.")
 
 
 def findings_key(execution: str) -> str:
@@ -841,7 +954,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
         repo, branch, base_sha, tried = None, "", "", []
         if policy != "look" and not cases.paused():
             repo = connect(incident)
-            other = follow_other(incident, case, repo, pointer, policy, found)
+            other = follow_other(incident, case, repo, pointer, found)
             if other:
                 return other
             tried = lately(pointer, now)
@@ -851,9 +964,12 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
             stage = "read"
             branch, base_sha = repo.default_branch()
 
-        proposal = propose_change(incident, full_repo, branch, summary, cfg, disk_gib)
+        proposal = propose_change(incident, full_repo, branch, summary, cfg, disk_gib, base_sha)
         reason = notify.clip(notify.redact(proposal.get("reason")), 600)
         found = notify.clip(notify.redact(proposal.get("found")), 1200) or reason or found
+        said = found
+        if by_model(incident) and (reason or proposal.get("found")):  # people see on the case who wrote this
+            found = f"{sentence(found)} (Written by {by_model(incident)}.)"
         # Asking took minutes: what people did meanwhile counts.
         case = cases.get(case["sk"]) or case
         if case["attempt"] != incident["attempt"]:
@@ -865,7 +981,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
             raw_todo = proposal.get("todo")
             raw_todo = [raw_todo] if isinstance(raw_todo, str) else raw_todo if isinstance(raw_todo, list) else []
             todo = [str(t)[:350] for t in raw_todo if isinstance(t, (str, int, float)) and str(t).strip()][:8]
-            raise NoFix(reason if reason != found else "", todo or ["Read what the agent found and decide what to do."],
+            raise NoFix(reason if reason != said else "", todo or ["Read what the agent found and decide what to do."],
                         "no-code-fix" if proposal["verdict"] == "NO_CODE_FIX" else "needs-human")
         check_decision(incident, proposal)
         if policy == "look":
@@ -878,7 +994,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
             raise NoFix("", words_of(proposal))
         pointer = incidents.alarm_state(incident["fixKey"])
         disk_gib = int(pointer.get("diskGib") or 0)
-        other = follow_other(incident, case, repo, pointer, policy, found)
+        other = follow_other(incident, case, repo, pointer, found)
         if other:
             return other
 
@@ -896,20 +1012,20 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
             raise NoFix(sentence(exc), [*([] if exc.dangerous else words_of(proposal)), *(exc.todo or HAND_FIX)], "not-on-list" if exc.todo else "fix-failed") from None
         stage = "propose"
         changes = proposal["_changes"]
-        did = "; ".join(changes)
-        incidents.update(task, {"reason": reason or found, "did": did})  # for a run that has to finish this one
+        did = "; ".join(changes) + (f". Written by {by_model(incident)}." if by_model(incident) else "")
+        incidents.update(task, {"reason": reason or said, "did": did})  # for a run that has to finish this one
         if case["source"] == "ticket":
             title = quiet(f"Fix for {incident['subject']}")[:200]
             message, body = title, ticket_pr_body(incident, changes, case["links"].get("ticket") or "")
         else:
             title = quiet(proposal.get("title") or f"Fix {incident['alarmName']}")[:200]
             message = (f"{title}\n\nProposed by {incident.get('agentName') or 'the agent'} "
-                       f"(AWS DevOps Agent) after alarm {incident['alarmName']}.")
+                       f"({by_model(incident) or 'AWS DevOps Agent'}) after alarm {incident['alarmName']}.")
             body = pr_body(incident, proposal, summary, alarms.console_url(incident["alarmArn"]))
         pull = repo.propose(branch_of(incident), branch, base_sha, files, message=message, title=title, body=body)
         may = may_merge(incident, case["source"])
         merging = may and start_auto_merge(repo, incident, pull)
-        return opened(incident, case, pull, merging, {"fixTimes": tried + [now]}, reason or found, did,
+        return opened(incident, case, pull, merging, {"fixTimes": tried + [now]}, reason or said, did,
                       why=not_by_itself(repo, may, merging))
     except Outdated:
         left_behind(incident)
