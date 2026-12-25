@@ -764,6 +764,9 @@ in again the next time.
 computer that others use too, press **Sign out** before you close it. **Change address** in its menu
 signs you out as well. To make the text larger, use **Larger text** in its menu.
 
+**Sounds:** every press makes a soft tap, and something that does not work makes a low double buzz.
+To turn all sounds off or on, press the loudspeaker at the top. The browser or app remembers it.
+
 **If you download it:** the app has no paid certificate from Apple or Microsoft yet, so your
 computer asks you to confirm it, once:
 

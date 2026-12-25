@@ -2,6 +2,7 @@
 // done; path.js draws the path, guide.js the way to a channel, connected.js the cards. The switches for
 // Help and for pausing the agent are here, too.
 
+import { ClickSounds } from "./clicks.js";
 import { h } from "./dom.js";
 import { session } from "./auth.js";
 import * as rules from "./rules.js";
@@ -178,6 +179,7 @@ async function checkHelp() {
   shell.render();
   try {
     const { ok, code } = await api("POST", "/api/assistant/check", {});
+    if (!ok) ClickSounds.fail();
     toast(ok ? `${HELP_NAME} works.` : HELP_SAYS[code] || HELP_SAYS["model-access"], ok ? "good" : "bad");
   } catch (e) { report(e); }
   s.checking = false;
