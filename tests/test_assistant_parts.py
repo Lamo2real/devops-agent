@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 
 from crew_help import aws_error  # noqa: E402
-from devops_agent_lambdas import notify  # noqa: E402
+from devops_agent_lambdas import notify, table  # noqa: E402
 from devops_agent_lambdas.crew import assistant, assistant_files as files, assistant_model as model, assistant_places as places, assistant_voice as voice  # noqa: E402
 from test_assistant import CONTRACT, KEY, MARK, NOW, bot, call, d, used  # noqa: E402, F401
 
@@ -238,6 +238,16 @@ def test_the_signed_address(d, language):  # noqa: F811
     assert all(o in allowed for o in options) and len({o.split("-")[0] for o in options}) == len(options)
     assert ("language-code" in query) != ("identify-multiple-languages" in query)
     assert (got["sampleRate"], got["maxSeconds"], got["expiresAt"]) == (16000, 300, NOW + 30_000)
+
+
+def test_the_team_hears_it_when_listening_used_most_of_the_money(d):  # noqa: F811
+    least = voice.listen_cost(voice.ADDRESS_SECONDS)
+    table.db().transact([{"update": ("COUNT", assistant._count_key(NOW)), "add": {"n": 4_000_000 - least}}])
+    talk = call("POST", "/api/assistant/listen", {"language": "sv"})[1]["id"]
+    assert not table.db().jobs()  # booked is not spent
+    call("POST", f"/api/assistant/listen/{talk}/end")
+    call("POST", f"/api/assistant/listen/{talk}/end")
+    assert used() == 4_000_000 and [j["note"]["key"] for j in table.db().jobs()] == ["help-80"] * len(notify.default_targets()) != []
 
 
 def test_listening_is_booked_and_given_back(d):  # noqa: F811

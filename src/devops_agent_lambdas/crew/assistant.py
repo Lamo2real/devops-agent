@@ -694,6 +694,8 @@ def _end_listening(row: dict[str, Any], now_ms: int) -> None:
     spent = min(row["booked"], voice.listen_cost(max(voice.ADDRESS_SECONDS, (now_ms - row["at"]) / 1000)))
     back = [{"update": ("COUNT", row["bookedOn"]), "add": {"n": spent - row["booked"]}}] if spent != row["booked"] else []
     db().transact([{"update": (row["pk"], row["sk"]), "set": {"ended": now_ms}, "if": [("ended", "=", 0)]}, *back])
+    if row["bookedOn"] == _count_key(now_ms):
+        Purse(now_ms).settle(0)  # nothing more to count, but listening can be what used most of today's money
 
 
 def end_listening(req: desk_routes.Request, sub: str, talk: str) -> dict[str, Any]:
