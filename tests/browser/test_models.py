@@ -263,6 +263,40 @@ def test_a_check_ends_by_itself_and_then_the_model_can_be_chosen(page, room):
     expect(page.locator(".model-card :focus, .model-card:focus")).to_have_count(1)
 
 
+def test_a_check_goes_on_after_the_section_was_left(page, room):
+    add_agent(page)
+    button(page, "Check: gpt-oss-120b").click()
+    expect(card(page, "gpt-oss-120b")).to_contain_text(SAYS["status"]["checking"])
+    page.get_by_role("tab", name="Chat").click()
+    expect(section(page)).to_have_count(0)
+    page.wait_for_timeout(3000)  # the page asks every 2 seconds, so one turn passes while the section is away
+    room.set("openai.gpt-oss-120b-1:0", status="ready", checkedAt=int(time.time() * 1000))
+    page.get_by_role("tab", name="What it does").click()
+    expect(radio(page, "gpt-oss-120b")).to_be_enabled()
+    expect(card(page, "gpt-oss-120b")).to_contain_text(SAYS["status"]["ready"])
+
+
+def test_two_models_can_be_checked_at_once(page, room):
+    room.set("eu.amazon.nova-pro-v1:0", status="unchecked", checkedAt=0)
+    held, asked = [], []
+
+    def hold_the_first(route):
+        asked.append(route.request.post_data_json["id"])
+        if held:
+            return route.fallback()
+        held.append(route)
+
+    page.route("**/api/models/check", hold_the_first)
+    add_agent(page)
+    button(page, "Check: gpt-oss-120b").click()
+    button(page, "Check: Nova Pro").click()
+    expect(card(page, "Nova Pro").locator(".model-state")).to_have_class(re.compile("is-checking"))
+    held[0].fallback()
+    for name in ("gpt-oss-120b", "Nova Pro"):
+        expect(card(page, name).locator(".model-state")).to_have_class(re.compile("is-checking"))
+    assert asked == ["openai.gpt-oss-120b-1:0", "eu.amazon.nova-pro-v1:0"]
+
+
 def test_an_old_check_does_not_count(page, room):
     room.set("eu.amazon.nova-pro-v1:0", checkedAt=int(time.time() * 1000) - 8 * 24 * 3600 * 1000)
     add_agent(page)
