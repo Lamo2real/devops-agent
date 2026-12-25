@@ -487,6 +487,7 @@ p { margin: 0; }
 .bubble.dots i:nth-of-type(2) { animation-delay: 0.15s; }
 .bubble.dots i:nth-of-type(3) { animation-delay: 0.3s; }
 .line.system { justify-content: center; margin: var(--sp-3) 0; }
+.dialog > .older { text-align: center; }
 .notice-line { max-width: 85%; text-align: center; font-size: var(--t-sm); line-height: 1.45; color: var(--bad-ink); background: var(--bad-wash); padding: 8px 12px; border-radius: 12px; }
 
 .composer { flex: none; display: grid; gap: var(--sp-2); padding: var(--sp-3) var(--s2) var(--s2); border-top: 1px solid var(--stone); background: var(--night-2); }

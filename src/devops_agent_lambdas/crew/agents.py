@@ -549,8 +549,10 @@ class Crew:
 
     # --- chat --------------------------------------------------------------------
 
-    def chat_turn(self, agent: dict[str, Any], text: str, write: Callable[[str, bool], None]) -> None:
-        """Send one operator message and stream the answer through write(text, done)."""
+    def chat_turn(self, agent: dict[str, Any], text: str, write: Callable[[str, bool], None],
+                  forgot: Callable[[], None] = lambda: None) -> None:
+        """Send one operator message and stream the answer through write(text, done). forgot() is called
+        when the conversation had ended at AWS, so the agent does not know the earlier messages."""
         applied = agent.get("applied") or {}
         space = applied.get("agentSpaceId")
         if not space:
@@ -566,6 +568,7 @@ class Crew:
             # so it is safe to send once more in a new one.
             LOG.info("agent %s: conversation %s is gone (%s), starting a new one", agent["id"], stored, _error(exc))
             execution = self._open_chat(space)
+            forgot()
             response = self.chat_client.send_message(agentSpaceId=space, executionId=execution, content=text)
         if execution != stored:
             self.store.set_fields("AGENT", agent["id"], {"chatExecutionId": execution})

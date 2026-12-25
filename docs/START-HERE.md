@@ -1493,6 +1493,13 @@ Find the message you see, then do what the right column says.
 | *The note on the ServiceNow ticket could not be sent* | ServiceNow refused the note. It was tried 8 times, and is not sent again | Add the note by hand if you need it. Open **Setup**, press the button on the card **ServiceNow**, and press **Check connection** with that ticket's number (Part 12.1) |
 | *No tickets were read in the last 15 minutes* | ServiceNow doesn't answer, or the sign-in changed | The same: **Check connection** says which step fails |
 | *This agent is still working on your last message* | An agent answers one message at a time | Wait for the answer. It can take up to 15 minutes |
+| *… did not get this message* | Your message was saved, but the agent never started on it | Send it again |
+| *This reply was cut off* | The answer stopped halfway. What came is still there | Ask again, or ask for a shorter answer |
+| *The conversation had ended at AWS* | AWS closed the old conversation, so the agent no longer knows it | Repeat what it needs to know |
+| *… is not allowed to answer* | A right is missing in AWS | The AWS administrator does Part 6 again |
+| *The limit of your AWS account for agents is reached* | AWS limits how much your agents may do at once or in a month | Try again later, or ask AWS Support to raise the limit |
+| *This message is too long for …* | AWS takes no message of this length | Send a shorter one |
+| *This answer was too long to keep in full* | The crew room keeps the first 60,000 characters of an answer | Ask for a shorter answer |
 | *That agent is still starting up* | Starting takes a minute or two | Wait, then try again |
 | *You can have up to … projects* | The most projects you can have | Remove one you don't use |
 | *Others are changing this right now* | Two people or programs changed the same thing | Try again in a moment |

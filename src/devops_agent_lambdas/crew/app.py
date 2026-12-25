@@ -90,6 +90,15 @@ GITHUB_RETRY = 30
 DEPLOY_INTERRUPTED = "Starting up was interrupted. Press Try again."
 DEPLOY_BROKE = "Something went wrong while starting up. Please try again."
 REPLY_CUT_OFF = "This reply was cut off. Please ask again."
+CHAT_LINES = 200           # the newest lines the chat opens with
+ANSWER_LIMIT = 60_000      # characters of one answer that are kept
+ANSWER_CUT = "This answer was too long to keep in full."
+# What AWS says when sending the message again cannot help.
+CHAT_REFUSED = {
+    "AccessDeniedException": "{name} is not allowed to answer. Ask your admin to check the app's permissions.",
+    "ServiceQuotaExceededException": "The limit of your AWS account for agents is reached. Ask your admin.",
+    "ContentSizeExceededException": "This message is too long for {name}. Send a shorter one.",
+}
 
 
 def security_headers() -> dict[str, str]:
@@ -280,8 +289,11 @@ def posts_in(applied: dict[str, Any]) -> str:
 
 def settle(line: dict[str, Any], live: str | None) -> dict[str, Any]:
     """An unfinished answer that is not the turn running now was cut off (its
-    Lambda timed out or stopped): show it as a failed line, not as typing."""
+    Lambda timed out or stopped): show what there is of it with a note, or a failed
+    line, and not as typing."""
     if line["role"] == "agent" and not line.get("done") and line["key"] != live:
+        if line["text"]:
+            return {**line, "done": True, "note": REPLY_CUT_OFF}
         return {**line, "role": "system", "text": REPLY_CUT_OFF, "done": True}
     return line
 
@@ -845,17 +857,27 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         after = (event.get("queryStringParameters") or {}).get("after") or None
         if after and not re.fullmatch(r"\d{13}-\d{1,6}", after):
             after = None
-        pk = f"CHAT#{agent['id']}"
+        pk, older = f"CHAT#{agent['id']}", False
         if after:
             # The line at `after` may still be growing while the agent streams, so it is
             # sent again; the browser merges by key.
             lines = store.list(pk, since=after, limit=200)
         else:
-            lines = list(reversed(store.list(pk, limit=200, newest_first=True)))
+            newest = store.list(pk, limit=CHAT_LINES + 1, newest_first=True)
+            older = len(newest) > CHAT_LINES
+            lines = list(reversed(newest[:CHAT_LINES]))
         busy = _held(agent, "chatting", CHAT_STALE_MS)
+        lost = not busy and bool(lines) and lines[-1]["role"] == "operator"
+        if lost:  # look again: it may have been sent just after the agent was read
+            agent = get_agent(agent["id"])
+            busy = _held(agent, "chatting", CHAT_STALE_MS)
         live = f"{agent['chatting']:013d}-1" if busy else None
         lines = [settle(_clean(m) | {"key": m["sk"]}, live) for m in lines]
-        return respond(200, {"messages": lines, "busy": busy})
+        if lost and not busy:  # its background run never started
+            asked = lines[-1]
+            lines.append({"key": f"{asked['key'][:13]}-1", "role": "system", "done": True, "at": asked["at"],
+                          "text": f"{agent['name']} did not get this message. Please send it again."})
+        return respond(200, {"messages": lines, "busy": busy, "older": older})
 
     if match and method == "DELETE":
         agent = get_agent(match.group(1))
@@ -878,13 +900,18 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         now = d["now_ms"]()
         if not store.claim("AGENT", agent["id"], "chatting", now, CHAT_STALE_MS):
             raise HttpError(409, f"{agent['name']} is still answering")
+        pk, key = f"CHAT#{agent['id']}", f"{now:013d}-0"
         try:
-            key = f"{now:013d}-0"
-            store.put(f"CHAT#{agent['id']}", key, {"role": "operator", "text": text, "by": user, "at": now,
+            if agent.get("chatExecutionId") and not store.list(pk, limit=1):
+                store.set_fields("AGENT", agent["id"], {"chatExecutionId": ""})  # an empty chat is a new conversation
+            store.put(pk, key, {"role": "operator", "text": text, "by": user, "at": now,
                                                    "expires_at": now // 1000 + CHAT_TTL_SECONDS})
             d["invoke"]({"crew_task": "chat", "agent_id": agent["id"], "text": text, "at": now})
         except Exception:
-            store.release("AGENT", agent["id"], "chatting")
+            try:
+                store.delete(pk, key)  # nobody answers it, and the page still has the text
+            finally:
+                store.release("AGENT", agent["id"], "chatting")
             raise
         return respond(202, {"key": key})
 
@@ -1034,14 +1061,23 @@ def chat_task(event: dict[str, Any]) -> None:
     started = int(event.get("at") or d["now_ms"]())
     key = f"{started:013d}-1"
     pk = f"CHAT#{agent_id}"
+    shown = ""  # what the reader has seen of the answer
+
+    def put(role: str, text: str, done: bool, at: str = key, **more: Any) -> None:
+        store.put(pk, at, {"role": role, "text": text, "done": done, "at": d["now_ms"](),
+                           "expires_at": started // 1000 + CHAT_TTL_SECONDS, **more})
 
     def write(text: str, done: bool) -> None:
-        store.put(pk, key, {"role": "agent", "text": text[:60000], "done": done, "at": d["now_ms"](),
-                            "expires_at": started // 1000 + CHAT_TTL_SECONDS})
+        nonlocal shown
+        shown = text if len(text) <= ANSWER_LIMIT else f"{text[:ANSWER_LIMIT]}\n\n{ANSWER_CUT}"
+        put("agent", shown, done)
+
+    def forgot() -> None:  # the key sorts it between the question and the answer
+        put("system", f"The conversation had ended at AWS. {agent['name']} starts fresh, without your earlier messages.", True, f"{started:013d}-01")
 
     try:
         write("", False)
-        d["crew"].chat_turn(agent, event["text"], write)
+        d["crew"].chat_turn(agent, event["text"], write, forgot)
     except Exception as exc:  # report every failure in the chat, never retry a turn
         LOG.exception("chat turn failed for %s", agent_id)
         if isinstance(exc, ApplyError):
@@ -1049,9 +1085,12 @@ def chat_task(event: dict[str, Any]) -> None:
         elif isinstance(exc, ChatFailed):
             message = f"{agent['name']} couldn't answer that. Please try again."
         else:
-            message = f"{agent['name']} couldn't be reached. Please try again in a moment."
-        store.put(pk, key, {"role": "system", "text": message, "done": True, "at": d["now_ms"](),
-                            "expires_at": started // 1000 + CHAT_TTL_SECONDS})
+            code = exc.response["Error"]["Code"] if isinstance(exc, ClientError) else ""
+            message = CHAT_REFUSED.get(code, "{name} couldn't be reached. Please try again in a moment.").format(name=agent["name"])
+        if shown:  # half an answer can still help
+            put("agent", shown, True, note=message)
+        else:
+            put("system", message, True)
     finally:
         store.release("AGENT", agent_id, "chatting")
 

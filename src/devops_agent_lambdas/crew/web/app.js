@@ -1821,6 +1821,7 @@ function renderTalk(agent) {
 
   const runs = lines.map((line, i) => ({ first: lines[i - 1]?.role !== line.role, last: lines[i + 1]?.role !== line.role }));
   const dialog = h("div", { class: "dialog", id: "dialog" },
+    chat.older && lines.length ? h("p", { class: "hint older" }, "Older messages are not shown.") : null,
     lines.length ? lines.map((line, i) => renderLine(agent, line, chat, runs[i])) : h("div", { class: "empty-talk" },
       agentSprite({ size: 72, eyes: deployed ? "square" : "hollow", seed: agent.id }),
       h("p", null, deployed ? `${agent.name} is ready to chat. Ask anything: how things are going, what went wrong, what to do next.` : `Start ${agent.name} first (under What it does), then you can chat.`)));
@@ -1873,7 +1874,7 @@ function renderLine(agent, line, chat, run) {
   const bubble = line.text
     ? h("div", { class: `bubble ${working ? "typing" : ""}` }, h("span", { class: "sr" }, `${agent.name}: `), renderMarkdownLite(line.text))
     : h("div", { class: "bubble dots", role: "status" }, h("span", { class: "sr" }, `${agent.name} is working on it`), h("i"), h("i"), h("i"));
-  return h("div", base, face, h("div", { class: "col" }, run.first ? h("div", { class: "who-tag", "aria-hidden": "true" }, agent.name) : null, bubble, time));
+  return h("div", base, face, h("div", { class: "col" }, run.first ? h("div", { class: "who-tag", "aria-hidden": "true" }, agent.name) : null, bubble, line.note ? h("p", { class: "notice-line", role: "note" }, line.note) : null, time));
 }
 
 let chatTimer = null;
@@ -1886,8 +1887,9 @@ async function loadChat(agentId) {
     if (chat.clearing) return; // these are the lines being cleared
     const lines = new Map(data.messages.map((m) => [m.key, m]));
     let changed = lines.size !== chat.lines.size
-      || data.messages.some((m) => { const old = chat.lines.get(m.key); return !old || old.text !== m.text || old.done !== m.done || old.role !== m.role; });
+      || data.messages.some((m) => { const old = chat.lines.get(m.key); return !old || old.text !== m.text || old.done !== m.done || old.role !== m.role || old.note !== m.note; });
     chat.lines = lines;
+    chat.older = Boolean(data.older);
     const agent = agentById(agentId);
     if (agent && agent.busy !== data.busy) { agent.busy = data.busy; changed = true; }
     if (changed && state.selected === agentId && state.tab === "talk") renderRoom();
