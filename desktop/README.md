@@ -63,6 +63,9 @@ happens, the system lacks FUSE, which such files need.
   does not end that sign-in at Cognito; **Sign out** does.
 - The page can copy text after a press, but on Linux can't read what another program copied (the smoke
   test tries it). On a Mac and Windows the system decides about reading.
+- On a Mac the app asks for the microphone when a person first uses their voice in Help
+  (`src-tauri/Info.plist` and `src-tauri/Entitlements.plist`; macOS needs both). CI checks that they
+  are in the app, but can't answer the question: try **Dictate** by hand after changing them.
 - Larger and smaller text are in the menu, with the usual keys, and remembered (`src/size.rs`).
 - Proxy settings of the system are used, but not a proxy script (PAC file) for the address check.
 

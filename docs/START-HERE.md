@@ -1853,7 +1853,7 @@ your agents know your projects. It changes nothing.
 | *No connection* | Your question is kept. Press **Try again** when you are online |
 | *AWS is still turning this on* | Wait up to 15 minutes, then press **Try again** |
 | *Help is not turned on yet* | Press **Copy for your admin** and send it to your admin |
-| *The microphone is blocked* | Allow the microphone in your browser's settings for this page, then press again |
+| *The microphone is blocked* | Allow the microphone in your browser's settings for this page. In the Mac app: **System Settings, Privacy & Security, Microphone**. Then press again |
 | *No microphone found* | Connect one, or type |
 | *Another app may be using the microphone* | Close that app and press again |
 | *The connection was lost* or *Stopped listening* | Press the button it names. What you said is kept |

@@ -144,6 +144,9 @@ jobs:
           app="/Applications/Crew Room.app"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv "$app" 2>&1 | grep -E 'Signature|flags'
+          # Help listens only if the app may ask for the microphone: macOS wants both of these.
+          plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist"
+          codesign -d --entitlements - --xml "$app" | grep -F com.apple.security.device.audio-input
           lipo "$app/Contents/MacOS/crew-room" -verify_arch arm64 x86_64
           python3 smoke/smoke.py --shots shots -- "$app/Contents/MacOS/crew-room"
       - name: Windows, install without a question and start it
