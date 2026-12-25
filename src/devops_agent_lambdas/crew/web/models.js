@@ -15,6 +15,7 @@ const s = {
   company: "",      // the pressed company button, "" for All
   all: false,       // every card is shown, not only the first ones
   asking: null,     // {agentId, id}: a model without a known price waits for "Use it anyway"
+  checked: new Set(), // the models whose check is under way: how it ends is told to a screen reader
   sending: "",      // the model whose check is being asked for, or "refresh"
   until: 0,         // asks again every 2 seconds until then, while something is being checked
   timer: 0,
@@ -28,7 +29,7 @@ const FIRST = 5; // the cards shown before "Show all"
 export function reset() {
   clearTimeout(s.timer);
   clear(look);
-  Object.assign(s, { agentId: "", readAt: 0, company: "", all: false, asking: null, sending: "", until: 0, timer: 0, looked: 0 });
+  Object.assign(s, { agentId: "", readAt: 0, company: "", all: false, asking: null, checked: new Set(), sending: "", until: 0, timer: 0, looked: 0 });
 }
 
 // ------------------------------------------------------------ asking the server
@@ -40,11 +41,13 @@ const waiting = () => Date.now() < s.until;
 async function read() {
   clearTimeout(s.timer);
   Object.assign(s, { timer: 0, readAt: Date.now() });
-  const checked = (look.data?.models || []).filter((m) => m.status === "checking").map((m) => m.id);
   await load(look, () => api("GET", "/api/models"), { quiet: true });
   if (!shell.state.board) return; // signed out meanwhile
   const { data } = look;
-  for (const m of data?.models || []) if (checked.includes(m.id) && m.status !== "checking") say(`${m.name}: ${m.statusText || SAYS.status[m.status] || ""}`);
+  for (const m of data?.models || []) {
+    if (m.status === "checking") s.checked.add(m.id);
+    else if (s.checked.delete(m.id)) say(`${m.name}: ${m.statusText || SAYS.status[m.status] || ""}`);
+  }
   if (data?.enabled && !look.error && !data.refreshing && !data.problem && Date.now() - data.refreshedAt > DAY && Date.now() - s.looked > DAY) {
     s.looked = Date.now();
     await start("refresh", "/api/models/refresh", {}, { quiet: true });
@@ -63,6 +66,7 @@ async function start(what, path, body, { quiet = false } = {}) {
   if (!quiet) shell.render();
   try {
     await api("POST", path, body);
+    if (body.id) s.checked.add(body.id);
     s.until = Date.now() + ASK_FOR;
   } catch (e) { if (!quiet) report(e); }
   s.sending = "";
