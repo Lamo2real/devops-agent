@@ -318,9 +318,12 @@ class Repo:
     def auto_merge(self, pull: dict[str, Any]) -> bool | None:
         """Ask GitHub to merge the pull request once the required checks pass. False when
         the repository does not allow it (no branch protection, or auto-merge off), None when we cannot know."""
-        query = ("mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: %s}) " % self._merge_method() +
-                 "{ clientMutationId } }")
-        on = self._mutate(query, pull, "turned on")
+        on = None
+        for method in self._merge_methods():  # a branch rule may allow fewer ways than the repository
+            on = self._mutate("mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: %s}) "
+                              "{ clientMutationId } }" % method, pull, "turned on")
+            if not self.refused:
+                break
         if on is None:
             try:
                 on = bool(self.pull(pull["number"]).get("auto_merge"))
@@ -328,16 +331,16 @@ class Repo:
                 LOG.warning("could not see if %s merges by itself", pull.get("html_url"), exc_info=True)
         return on
 
-    def _merge_method(self) -> str:
-        """A way of merging that the repository allows. Squash when GitHub does not say."""
+    def _merge_methods(self) -> list[str]:
+        """The ways of merging that the repository allows, the best first. Squash when GitHub does not say."""
         try:
             allowed = self.api("GET", "")
         except GitHubError:
             LOG.warning("could not see how %s merges", self.full_name, exc_info=True)
-            return "SQUASH"
-        if allowed.get("allow_squash_merge", True):
-            return "SQUASH"
-        return "MERGE" if allowed.get("allow_merge_commit") else "REBASE" if allowed.get("allow_rebase_merge") else "SQUASH"
+            return ["SQUASH"]
+        ways = {"SQUASH": allowed.get("allow_squash_merge", True), "MERGE": allowed.get("allow_merge_commit"),
+                "REBASE": allowed.get("allow_rebase_merge")}
+        return [method for method, on in ways.items() if on] or ["SQUASH"]
 
     def _mutate(self, query: str, pull: dict[str, Any], what: str) -> bool | None:
         """True: done. False: not done. None: no answer, so it may be done or not. refused: GitHub does not allow it."""

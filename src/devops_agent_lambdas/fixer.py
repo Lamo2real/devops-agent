@@ -1511,7 +1511,7 @@ def look(incident: dict[str, Any], now: int) -> str:
         if incident.get("attempts", 0) >= 3:
             found = ""
             try:
-                found = notify.clip(summary_of(incident["agentSpaceId"], incident.get("executionId") or "-"), 1200)
+                found = notify.clip(notify.redact(summary_of(incident["agentSpaceId"], incident.get("executionId") or "-")), 1200)
             except (ClientError, BotoCoreError):
                 LOG.warning("could not read what was found by %s", incident["sk"], exc_info=True)
             case = cases.get(incident["caseId"])

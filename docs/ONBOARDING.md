@@ -770,8 +770,8 @@ auto-merge waits for it).
    fixes first, and keep the key if you want to turn it on again.
 5. To let fixes merge by themselves, protect the default branch with required checks
    and allow auto-merge in each repository, then set `CODE_FIX_AUTO_MERGE=true`. A fix is squashed when the
-   repository allows that, else merged with a merge commit, else rebased. If the branch rule limits the merge
-   methods, it must allow that one.
+   repository allows that, else merged with a merge commit, else rebased. When GitHub refuses one of these, the
+   next one is tried. If the branch rule limits the merge methods, it must allow one that the repository allows.
 
 The crew room reads the same secret to list the repositories in **Add a project**.
 For that it asks the App for a token that can only read Metadata, never Contents or
