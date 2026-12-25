@@ -13,6 +13,7 @@ image=$PWD/out/Crew-Room.AppImage
 
 for app in /usr/bin/crew-room "$PWD/out/Crew-Room.AppImage"; do
   echo "== $app"
-  # shellcheck disable=SC2016 # $@ is for the inner shell
-  xvfb-run -a -s "-screen 0 1400x1000x24" bash -c 'openbox & sleep 1; exec python3 smoke/smoke.py --shots "shots/$(basename "$1")" -- "$1"' _ "$app"
+  # With a session bus, as on every desktop: without one GTK waits 25 seconds for it.
+  # shellcheck disable=SC2016 # $1 is for the inner shell
+  xvfb-run -a -s "-screen 0 1400x1000x24" dbus-run-session -- bash -c 'openbox & sleep 1; exec python3 smoke/smoke.py --shots "shots/$(basename "$1")" -- "$1"' _ "$app"
 done
