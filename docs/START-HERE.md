@@ -824,11 +824,13 @@ test that worked, you can start another one 10 minutes later. One that failed ca
 
 Under the path is **Optional, whenever you like**: ServiceNow tickets, Jira tickets, other
 tools, more AWS accounts and fixes as pull requests ([Part 12](#part-12-extras-only-what-you-need)).
-Press **Show** to see them. **Skip for now** puts one away until you press **Set up**.
+Press **Show** to see them. **Skip for now** puts one away until you press **Set up**. One that
+waits for an admin stays in sight.
 
 **You should see:** *You are ready. The rest is optional.* From then on, **Setup** shows cards
 with **What is connected**. A card with an orange edge needs a look. It comes first, says
-what is wrong, and has one button. To add something, press the button on its card, like
+what is wrong, and has one button. When somebody else has to help, the button copies a message for them,
+and a second one, like **Show the steps** or **Open <agent>**, leads to the place. To add something, press the button on its card, like
 **Add a project** or **Add another**. You connect an AWS account, a channel or a tool once here,
 and then choose on each agent which ones it uses. Press a channel or an agent to open it. **Go through the
 steps again** shows the path once more.
@@ -837,7 +839,8 @@ steps again** shows the path once more.
 - **GitHub is connected, but to another account**, or **with a token**: the step says so. Press
   **Copy a message for them** and send it to your admin.
 - *AWS cannot see … on GitHub*: the GitHub owner adds the project to the AWS app. The step has
-  the message for them. Then press **Try again**.
+  the message for them. Then press **Try again**. After Setup is finished, that button is on the agent:
+  press **Open <agent>** on the card **Agents**.
 - The agent says *… couldn't be started or changed*, or shows **Needs a hand**: see
   [In the crew room](#in-the-crew-room).
 - *We could not reach your team* at the last step: send a test message under **Where your team
@@ -935,6 +938,7 @@ Press **Slack** in **Setup**. It takes you through four small steps:
 4. **Did it arrive?** Answer **Yes, it arrived** or **No**. After **No** the page lists what
    usually stops it. **Paste another link** puts another channel in the place of this one, and also lets you correct
    the workspace ID. **Do not use this channel** takes it away again, for example to use e-mail instead.
+   Does a project use the channel? The page names it, and the channel is taken off there too.
 
 Then the page asks who Slack should tag when a person is needed. Without a name, no phone
 rings. In Slack, open the person's profile, press **⋮**, then **Copy member ID**.
@@ -943,13 +947,14 @@ Nothing has to be set in `project.env`, and no Slack password or key is stored a
 posts the messages. One crew room works with one Slack workspace. A direct message can't be the
 channel, and answers typed in Slack are not read.
 
-**Is there already a channel that nobody confirmed?** Then **Slack** or **Microsoft Teams** opens that one,
+**Is there already a channel that nobody confirmed, or one where the last message failed?** Then **Slack** or **Microsoft Teams** opens that one,
 or asks **Which channel?** when there are more. Press **Connect another channel** for a new one. The
-others stay as they are.
+others stay as they are. A new channel is for every project when no other one works.
 
 **E-mail instead of a channel?** While a channel for every project is saved, messages go there and not by e-mail,
 also when nobody can read them there. So when you confirm the e-mail and the channel was never
-confirmed, the page asks if you want to stop using that channel.
+confirmed, or does not work any more, the page asks if you want to stop using that channel. A project that
+chose the channel itself keeps it.
 
 **The agent's own findings** can also come in the channel. That is a second app from AWS, so it
 is optional. The channel's window has the steps under **Let the agent post its findings here**.
