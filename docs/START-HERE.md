@@ -818,7 +818,9 @@ steps again** shows the path once more.
 
 **Talk to your agent.** On the page **Agents**, press the agent and open **Chat**. Ask
 something, like *"What happened in the last 24 hours?"*. Everyone shares one chat with each agent,
-and **New conversation** clears it for everybody. An agent only looks and answers: it cannot carry
+and each line of a colleague has their name. **New conversation** clears the chat for everybody, so
+the page asks first. One message at a time, text only, up to 8,000 characters. An answer can take up
+to 15 minutes. Lines are kept for 30 days. An agent only looks and answers: it cannot carry
 out a change you ask for, and a question makes no case. Chatting counts as agent hours. Never type
 a password or personal details in a chat.
 
@@ -1470,9 +1472,19 @@ Find the message you see, then do what the right column says.
 | *… wasn't found on GitHub. If it's private, add it with its number* | The name is wrong, or the project is private and the crew room can't see it | Check the spelling. For a private project: open **How do I find it?** under the box, run the command it shows in the Terminal (someone with access to the project), and type the number it prints |
 | *… wasn't found on GitHub. Check the name; if it's private, ask your admin to let the GitHub key for code fixes see it* | The project is private, and the code-fixes GitHub app isn't installed on it | Check the spelling. The GitHub owner adds the project to the code-fixes GitHub app ([Code fixes](ONBOARDING.md#code-fixes), step 2) |
 | *GitHub is busy right now* | GitHub limits how often it can be asked | Wait a few minutes, then try again |
+| *GitHub didn't answer* | GitHub has a problem, or was slow | Try again in a few minutes |
+| *GitHub couldn't find your account* | The name or the kind of account is wrong | Check `GITHUB_OWNER` and `GITHUB_OWNER_TYPE` (`organization` or `user`) in `project.env` and merge (Part 12) |
+| *That project belongs to another GitHub account* | Only projects of `GITHUB_OWNER` can be added | Add one of that account, or move the project on GitHub |
+| *The GitHub key for code fixes can't be used* | The key was pasted with a line break or another character that does not belong there | Put it in again, on one line ([Code fixes](ONBOARDING.md#code-fixes)) |
 | *That project already has an agent* | Each project has one agent | Use the agent that is already there, or take it off first (Part 13, **Move or remove an agent or a project**) |
+| *Open …, take it off …* or *… is still moving away from …* | The agent was not taken off, or that was not saved | Open the agent, press the **x** next to the project, then **Save changes** |
 | *Your team is full (12 agents)* | The most agents you can have | Remove an agent you don't use |
-| *… couldn't get started*, or the agent shows **Needs a hand** | AWS refused to start the agent | Click **Details** in the message. It shows what AWS said. *AWS cannot see … on GitHub*: the GitHub owner adds the project to the **AWS DevOps Agent** app (on GitHub: the organization's **Settings**, **Installed GitHub Apps**, **Configure**, **Repository access**), then press **Try again**. `AccessDenied`: run Part 6 again. `ServiceQuotaExceeded` or `LimitExceeded`: your AWS account has a limit; ask AWS Support to raise it. Anything else: press **Try again** after a minute |
+| *… couldn't get started*, or the agent shows **Needs a hand** | AWS refused to start the agent | Open the agent, **What it does**, and press **Details** in the red box. It shows what AWS said. *Your AWS account has reached a limit*: ask AWS Support to raise the limit that **Details** names. *AWS cannot see … on GitHub*: was the project added with a number? First check its name and number: remove it, and add it again. Otherwise the GitHub owner adds the project to the **AWS DevOps Agent** app (on GitHub: the organization's **Settings**, **Installed GitHub Apps**, **Configure**, **Repository access**), then press **Try again**. `AccessDenied`: run Part 6 again. `ServiceQuotaExceeded` or `LimitExceeded`: your AWS account has a limit; ask AWS Support to raise it. Anything else: press **Try again** after a minute |
+| *This is taking longer than usual* | The work goes on in AWS | Wait a few minutes. The page shows it when it is done |
+| *Starting up was interrupted* | The start stopped half way | Open the agent and press **Try again**. It goes on where it stopped |
+| *… couldn't be removed just now* | AWS refused it or did not answer | Try again after a minute. Still the same: an AWS administrator finds the reason in the log of the crew room |
+| *… uses this playbook* | An agent still has it | Open that agent, untick the playbook, press **Save changes**, then delete it |
+| *Your admin has to change a setting first: …* | What you want is not allowed by `project.env` | Set the line it names in `project.env` and merge (Part 12) |
 | *This needs a quick change by your admin* | Mostly a setting in `project.env` is missing. It can also be a right in AWS | Open **Details** if there is one. It names a setting: fix it and merge (Part 12). It says `AccessDenied` or *not authorized*: the AWS administrator does Part 6 again |
 | *This crew room is not allowed to set up Slack yet* | The setup may not make Slack channels yet | The AWS administrator runs Part 6 again, then re-runs the last deploy |
 | *We also need the workspace ID of your Slack* | The link doesn't name the workspace, and nobody typed it before | Copy the ID that starts with `T` from the page where Slack was connected to AWS ([Part 11.2](#slack)) |
@@ -1490,6 +1502,8 @@ Find the message you see, then do what the right column says.
 | *The note on the ServiceNow ticket could not be sent* | ServiceNow refused the note. It was tried 8 times, and is not sent again | Add the note by hand if you need it. Open **Setup**, press the button on the card **ServiceNow**, and press **Check connection** with that ticket's number (Part 12.1) |
 | *No tickets were read in the last 15 minutes* | ServiceNow doesn't answer, or the sign-in changed | The same: **Check connection** says which step fails |
 | *This agent is still working on your last message* | An agent answers one message at a time | Wait for the answer. It can take up to 15 minutes |
+| *… couldn't answer that*, *… couldn't be reached* or *No answer this time* | AWS did not give an answer | Wait a minute and ask again |
+| *We couldn't load this chat* | The crew room did not answer. The chat is still there | Press **Try again** |
 | *That agent is still starting up* | Starting takes a minute or two | Wait, then try again |
 | *You can have up to … projects* | The most projects you can have | Remove one you don't use |
 | *Others are changing this right now* | Two people or programs changed the same thing | Try again in a moment |
