@@ -44,6 +44,19 @@ struct Shell {
     view: Mutex<View>,
     room: Mutex<Option<Url>>,
     opened: AtomicU32,
+    request: AtomicU32,
+}
+
+/// Opening a Crew Room takes seconds, and meanwhile the person may ask for something else. Only
+/// the newest request may still change anything.
+impl Shell {
+    fn begin(&self) -> u32 {
+        self.request.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn is_newest(&self, request: u32) -> bool {
+        self.request.load(Ordering::SeqCst) == request
+    }
 }
 
 fn main() {
@@ -165,11 +178,20 @@ fn start_view(shell: State<'_, Shell>) -> View {
 /// `agent` is the browser name the start page has, which is the normal one of this computer.
 #[tauri::command]
 async fn open_room(app: AppHandle, address: String, agent: String) -> Result<(), String> {
+    let request = app.state::<Shell>().begin();
     let room = address::read(&address)?;
     let version = app.package_info().version.to_string();
-    check::check(&room, &version).await?;
+    let answer = check::check(&room, &version).await;
+    if !app.state::<Shell>().is_newest(request) {
+        return Ok(());
+    }
+    answer?;
     if saved(&app).is_some_and(|before| before != room) {
         forget(&app).await;
+        // That takes a moment too.
+        if !app.state::<Shell>().is_newest(request) {
+            return Ok(());
+        }
     }
     if let Err(e) = save(&app, &room) {
         eprintln!("the address could not be saved: {e}"); // it is asked again at the next start
@@ -250,7 +272,9 @@ fn build(app: &AppHandle, window: WebviewWindowBuilder<'_, Wry, AppHandle>) -> t
 }
 
 fn show_start(app: &AppHandle, view: View) {
-    *app.state::<Shell>().view.lock().unwrap() = view;
+    let shell = app.state::<Shell>();
+    shell.begin(); // an opening that still runs would close this page
+    *shell.view.lock().unwrap() = view;
     let shown = match app.get_webview_window(START) {
         Some(window) => window.reload().and_then(|()| window.set_focus()),
         None => build(
@@ -406,6 +430,15 @@ mod tests {
         );
         assert_eq!(user_agent("a\r\nX: b\u{e9}", "1.2.3"), "aX: b CrewRoomApp/1.2.3");
         assert_eq!(user_agent("", "1.2.3"), "CrewRoomApp/1.2.3");
+    }
+
+    #[test]
+    fn only_the_newest_request_is_still_wanted() {
+        let shell = Shell::default();
+        let slow = shell.begin();
+        assert!(shell.is_newest(slow));
+        let newer = shell.begin(); // Change address, or another address
+        assert!(!shell.is_newest(slow) && shell.is_newest(newer));
     }
 
     #[test]

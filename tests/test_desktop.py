@@ -37,3 +37,11 @@ def test_a_blocked_microphone_names_the_place_in_the_mac_app():
     for text in (copy, guide):
         line = next(line for line in text.splitlines() if "The microphone is blocked" in line)
         assert "System Settings, Privacy & Security, Microphone" in line.replace("*", "")
+
+
+def test_an_opening_that_is_no_longer_wanted_changes_nothing():
+    # What begin and is_newest do is tested in main.rs.
+    assert ".begin()" in rust("show_start")
+    opening = rust("open_room")
+    begin, checked, asked, forgets = (opening.index(part) for part in (".begin()", "check::check(", ".is_newest(", "forget("))
+    assert begin < checked < asked < forgets
