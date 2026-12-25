@@ -793,7 +793,7 @@ alone stays as it is:
 | Release | Label | What happens |
 | --- | --- | --- |
 | Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes, which needs a successful plan; the merge deploys it. With `GITHUB_MODE=token` pull requests have no plan, so `Verify release` stays red here: read what changes, press **Disable auto-merge**, remove the `auto-merge` label, wait for the check again and merge |
-| Minor or major, it replaces a starter file edited in this repository, there is no `UPGRADE_PR_TOKEN`, or auto-merge could not be turned on (`Verify release` is not a required check on `main`: run `make github-setup`) | `needs-review` | The team lead reviews the notes (carries over the edit, or makes the workflow changes the pull request lists at the top) and merges |
+| Minor or major, it replaces a starter file edited in this repository, there is no `UPGRADE_PR_TOKEN`, Help uses another Claude model (with `ASSISTANT_ENABLED=true` the AWS administrator first runs `make bootstrap ONLY=help-models` on its branch), or auto-merge could not be turned on (`Verify release` is not a required check on `main`: run `make github-setup`) | `needs-review` | The team lead reviews the notes (carries over the edit, or makes the workflow changes the pull request lists at the top) and merges |
 | Changes the bootstrap stack (any level) | `needs-bootstrap` | **Never auto-merges.** The pull request says so at the top, and `Verify release` fails until the AWS administrator has run the bootstrap and removed the label |
 
 A newer release closes the older upgrade pull request. Closing one unmerged skips that
@@ -840,7 +840,7 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | Alarms on Auto Scaling groups | Reading the project tag of an Auto Scaling group. Until the bootstrap is run, such an alarm finds no project unless the alarm itself has the tag; the message says so | v1.2.0 |
 | The upgrade to this release | Everyone, once, before the upgrade is merged. The bootstrap learned to set Help and the model per agent up, never deletes GitHub's sign-in entry (the OIDC provider), and shows what AWS says when a sign-in fails. While `ASSISTANT_ENABLED` and `MODEL_CHOICE_ENABLED` are `false` it changes no permission and creates nothing | next release |
 | Help in the crew room | `ASSISTANT_ENABLED=true` (the Claude models, a private bucket for files people send, voice), before that change is merged. Turning it off: merge and deploy first, **then** run the bootstrap, which deletes the bucket. Choosing a voice Region later needs nothing | next release |
-| Another model for Help | Changing `ASSISTANT_MODEL`, or a release that changes the default model (its notes say so): only `make bootstrap ONLY=help-models` | next release |
+| Another model for Help | Changing `ASSISTANT_MODEL`, or a release that changes the model you chose (its notes say so): only `make bootstrap ONLY=help-models` | next release |
 | Model per agent | `MODEL_CHOICE_ENABLED=true` (calling models on Amazon Bedrock and one read-only role), before that change is merged. Turning it off: merge and deploy first, **then** run the bootstrap. The other `MODEL` settings need nothing | next release |
 
 Cases, channels in Slack and Teams, ServiceNow, Jira, other tools, more AWS accounts, the

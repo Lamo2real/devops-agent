@@ -43,6 +43,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -196,7 +197,7 @@ def build(
     lambda_dir: Path,
     out: Path,
     bootstrap_changed: bool = False,
-    help_model_changed: bool = False,
+    help_models_changed: Sequence[str] = (),
 ) -> dict:
     """Write the release files to out and return the manifest."""
     check_version(version)
@@ -213,6 +214,8 @@ def build(
         # Relative to the release before this one; customers that skip releases
         # compare digests (starter/scripts/release.py).
         "bootstrap_changed": bootstrap_changed,
+        # Then the AWS administrator turns the new model on, and the upgrade waits for it.
+        "help_model_changed": bool(help_models_changed),
     }
     files["lambda.zip"] = zip_dir(lambda_dir, version)
     files["release.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
@@ -247,11 +250,13 @@ def build(
             "merged. Upgrade pull requests for this release never auto-merge.",
             "",
         ]
-    if help_model_changed:
+    if help_models_changed:
+        default = default_help_model(files["project.env.example"])
+        choices = " or ".join(f"`ASSISTANT_MODEL={c}`" + (" (the default)" if c == default else "") for c in help_models_changed)
         notes += [
-            "**Help uses another Claude model from this release on.** With `ASSISTANT_ENABLED=true` and the default",
-            "`ASSISTANT_MODEL`, the AWS administrator runs `make bootstrap ONLY=help-models` on the upgrade's branch",
-            "before it is merged. Until then Help cannot answer; everything else works.",
+            f"**Help uses another Claude model from this release on.** With `ASSISTANT_ENABLED=true` and {choices},",
+            "the AWS administrator runs `make bootstrap ONLY=help-models` on the upgrade's branch before it is",
+            "merged. Until then Help cannot answer; everything else works.",
             "",
         ]
     notes += [
@@ -315,28 +320,48 @@ def changed_since_last(version: str) -> bool:
     return bool(older) and digest_at(older) != digest_at("HEAD")
 
 
-def default_help_models(config_py: bytes, example_env: bytes) -> str:
-    """The Claude models of Help with the default settings. Empty: that release has no Help."""
+def help_models(config_py: bytes, example_env: bytes) -> dict[str, str]:
+    """The Claude models Help uses for each value of ASSISTANT_MODEL. Empty: that release has no Help."""
     if b"ASSISTANT_ENABLED" not in config_py:
-        return ""
-    env = with_settings(example_env.decode(), {"ASSISTANT_ENABLED": "true", "CREW_ENABLED": "true", "CREW_ADMIN_EMAILS": "ops@example.com"})
+        return {}
     with tempfile.TemporaryDirectory() as tmp:
-        (Path(tmp) / "config.py").write_bytes(config_py)
-        (Path(tmp) / "project.env").write_text(env)
-        run = subprocess.run([sys.executable, f"{tmp}/config.py", "--env-file", f"{tmp}/project.env", "get", "ASSISTANT_MODELS"],
-                             capture_output=True, text=True)
-    if run.returncode:
-        raise ReleaseError(f"config.py cannot name the models of Help:\n{run.stderr}")
-    return run.stdout.strip()
+        config, env = Path(tmp) / "config.py", Path(tmp) / "project.env"
+        config.write_bytes(config_py)
+
+        def run(*command: str) -> str:
+            done = subprocess.run([sys.executable, *command], cwd=tmp, capture_output=True, text=True)
+            if done.returncode:
+                raise ReleaseError(f"config.py cannot name the models of Help:\n{done.stderr}")
+            return done.stdout.strip()
+
+        found = {}
+        for choice in run("-c", "import config; print(*config.ASSISTANT_MODELS)").split():
+            env.write_text(with_settings(example_env.decode(), {
+                "ASSISTANT_ENABLED": "true", "ASSISTANT_MODEL": choice, "ASSISTANT_DAILY_USD": "5",  # enough for each of them
+                "CREW_ENABLED": "true", "CREW_ADMIN_EMAILS": "ops@example.com"}))
+            found[choice] = run(str(config), "--env-file", str(env), "get", "ASSISTANT_MODELS")
+        return found
 
 
-def help_model_changed_since_last(version: str) -> bool:
+def default_help_model(example_env: bytes) -> str:
+    found = re.search(rb"(?m)^ASSISTANT_MODEL=(\w+)", example_env)
+    return found[1].decode() if found else ""
+
+
+def changed_help_models(older: tuple[bytes, bytes], newer: tuple[bytes, bytes]) -> list[str]:
+    """The values of ASSISTANT_MODEL that stand for other models than before, and a new default. AWS turns
+    each model on separately. Each release: its config.py and its project.env.example."""
+    before, now = help_models(*older), help_models(*newer)
+    default = default_help_model(newer[1])
+    return [c for c in now if before and (before.get(c, now[c]) != now[c] or c == default != default_help_model(older[1]))]
+
+
+def help_models_changed_since_last(version: str) -> list[str]:
     older = last_release(version)
     if not older:
-        return False
-    before, now = (default_help_models(*(git("show", f"{ref}:{path}").encode() for path in BOOTSTRAP_INPUT_SOURCES))
-                   for ref in (older, "HEAD"))
-    return bool(before) and before != now
+        return []
+    before, now = (tuple(git("show", f"{ref}:{path}").encode() for path in BOOTSTRAP_INPUT_SOURCES) for ref in (older, "HEAD"))
+    return changed_help_models(before, now)
 
 
 def digest_at(ref: str) -> str:
@@ -386,7 +411,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.lambda_dir),
             Path(args.out),
             bootstrap_changed=changed_since_last(args.version),
-            help_model_changed=help_model_changed_since_last(args.version),
+            help_models_changed=help_models_changed_since_last(args.version),
         )
         print(json.dumps(manifest))
         return 0

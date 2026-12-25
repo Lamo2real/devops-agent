@@ -1848,7 +1848,7 @@ opens a pull request called **Upgrade AWS DevOps Agent to vX.Y.Z**. Look at its 
 | Label | What you do |
 | --- | --- |
 | `auto-merge` | Nothing. It installs itself once its checks pass, the plan included. A red check stops it: open it and read its last red lines |
-| `needs-review` | Read what changed at the top of the pull request, then press **Merge**. A small update gets this label too when it can't install itself. It says why, and what makes the next ones automatic |
+| `needs-review` | Read what changed at the top of the pull request, then press **Merge**. A small update gets this label too when it can't install itself. It says why, and what makes the next ones automatic. When Help uses another Claude model, your AWS administrator turns it on first |
 | `needs-bootstrap` | See below |
 
 **After an update**, open your agents. When one says *will follow the new version of …*, press **Save
