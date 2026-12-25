@@ -1,6 +1,6 @@
 """Which models an agent can use: the list of Amazon Bedrock, the check of one model, and its state.
 
-The list joins AWS's models with its inference profiles and keeps one route for each: in this Region,
+The list joins AWS's models with its inference profiles and offers one route for each: in this Region,
 else inside one part of the world, else worldwide (only with MODELS_ALLOW_GLOBAL). models.json adds
 what AWS's list does not say. Bedrock does not say whether a model can use tools, so check() asks the
 model to call a harmless one. Nothing here moves an agent to another model: a person chooses.
@@ -224,10 +224,9 @@ def _areas(regions: Iterable[str]) -> list[str]:
     return found
 
 
-def _route(model_id: str, on_demand: bool, profiles: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """How to reach a model, the nearest way. The ARNs say where it runs, not the name of the profile."""
-    if on_demand:
-        return {"id": model_id, "where": "region", "whereText": "Stays in this Region"}
+def _routes(model_id: str, on_demand: bool, profiles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every way to reach a model, the nearest first. The ARNs say where it runs, not the name of the profile."""
+    here = [{"id": model_id, "where": "region", "whereText": "Stays in this Region"}] if on_demand else []
     inside, world = [], []
     for profile in profiles:
         arns = [m.get("modelArn", "") for m in profile.get("models", [])]
@@ -238,14 +237,18 @@ def _route(model_id: str, on_demand: bool, profiles: list[dict[str, Any]]) -> di
             inside.append((not set(regions) <= EU, len(_areas(regions)), len(set(regions)), profile["inferenceProfileId"], regions))
         else:
             world.append(profile["inferenceProfileId"])
-    if inside:
-        outside, _, _, profile_id, regions = min(inside)
-        return {"id": profile_id, "where": "geo", "outside": outside, "whereText": f"Stays in {_and(_areas(regions))}"}
-    return {"id": min(world), "where": "world", "whereText": "May run anywhere in the world"} if world else None
+    return [
+        *here,
+        *({"id": profile_id, "where": "geo", "outside": outside, "whereText": f"Stays in {_and(_areas(regions))}"}
+          for outside, _, _, profile_id, regions in sorted(inside)),
+        *({"id": profile_id, "where": "world", "whereText": "May run anywhere in the world"} for profile_id in sorted(world))]
 
 
 def build(foundation: list[dict[str, Any]], profiles: list[dict[str, Any]], region: str, allow_global: bool) -> dict[str, Any]:
-    """The models that can be used from this Region, and why others cannot. region: of the lists."""
+    """The models that can be used from this Region, and why others cannot. region: of the lists.
+
+    A model has one line, with its nearest route. Its other permitted routes are lines with other: true, only for
+    agents that already use them: a saved choice goes on working when AWS adds a nearer route."""
     profiles = [p for p in profiles if p.get("type") == "SYSTEM_DEFINED" and p.get("status") == "ACTIVE"]
     lines: list[dict[str, Any]] = []
     left_out: list[dict[str, str]] = []
@@ -260,20 +263,24 @@ def build(foundation: list[dict[str, Any]], profiles: list[dict[str, Any]], regi
         legacy, is_meta = life.get("status") == "LEGACY", figure(company) == catalogue()["companies"]["meta"]["figure"]
         if is_meta:
             meta.add(legacy)
-        route = _route(model_id, "ON_DEMAND" in model.get("inferenceTypesSupported", []), profiles)
-        if not route:
+        routes = _routes(model_id, "ON_DEMAND" in model.get("inferenceTypesSupported", []), profiles)
+        if not routes:
             continue
         known.append(name)
-        outside = route.get("outside", route["where"] == "world" or region not in EU)
-        if outside and not allow_global:
-            why = WHY_NOT["global"] if route["where"] == "world" else "Processing outside the EU is switched off."
-            left_out.append({"company": company, "name": name, "why": WHY_NOT["legacy"] if legacy else why})
-            continue
-        if legacy:
-            left_out.append({"company": company, "name": name, "why": WHY_NOT["legacy"]})
-        lines.append({**({"outsideEU": True} if outside else {}), "id": route["id"], "baseId": model_id, "name": name, "company": company, "where": route["where"],
-                      "whereText": route["whereText"], "legacy": legacy, "legacyAt": _ms(life.get("legacyTime")) if legacy else 0,
-                      "endsAt": _ms(life.get("endOfLifeTime")) if legacy else 0, "suggested": False})
+        for route in routes:
+            other = route is not routes[0]
+            outside = route.get("outside", route["where"] == "world" or region not in EU)
+            refused = outside and not allow_global
+            if not other and (refused or legacy):
+                why = WHY_NOT["global"] if route["where"] == "world" else "Processing outside the EU is switched off."
+                left_out.append({"company": company, "name": name, "why": WHY_NOT["legacy"] if legacy else why})
+            if refused:
+                continue
+            lines.append({
+                **({"outsideEU": True} if outside else {}), **({"other": True} if other else {}),
+                "id": route["id"], "baseId": model_id, "name": name, "company": company, "where": route["where"],
+                "whereText": route["whereText"], "legacy": legacy, "legacyAt": _ms(life.get("legacyTime")) if legacy else 0,
+                "endsAt": _ms(life.get("endOfLifeTime")) if legacy else 0, "suggested": False})
     if meta == {True}:
         label = catalogue()["companies"]["meta"]["label"]
         left_out = [n for n in left_out if figure(n["company"]) != catalogue()["companies"]["meta"]["figure"]]
@@ -282,7 +289,7 @@ def build(foundation: list[dict[str, Any]], profiles: list[dict[str, Any]], regi
                  for m in catalogue()["models"] if m["name"] and not any(_fits(n, m["match"]) for n in known)]
     left_out += catalogue()["notHere"]
     _suggest(lines)
-    usable = {(x["company"], x["name"]) for x in lines if not x["legacy"]}
+    usable = {(x["company"], x["name"]) for x in lines if not x["legacy"] and not x.get("other")}
     unique = {(n["company"], n["name"]): n for n in reversed(left_out) if (n["company"], n["name"]) not in usable}
     lines.sort(key=lambda x: (not x["suggested"], x["company"].lower(), x["name"].lower(), x["id"]))
     LOG.info("%d models can be used from %s", len(lines), region)
@@ -294,7 +301,7 @@ def _suggest(lines: list[dict[str, Any]]) -> None:
     done = set()
     for match in catalogue()["suggested"]:
         for line in lines:
-            if not line["legacy"] and line["company"] not in done and _fits(line["name"], match):
+            if not line["legacy"] and not line.get("other") and line["company"] not in done and _fits(line["name"], match):
                 line["suggested"] = True
                 done.add(line["company"])
 
@@ -391,6 +398,7 @@ def public(line: dict[str, Any], row: dict[str, Any] | None, now_ms: int, tokens
         "investigates": bool(known["investigates"]["ok"]), "fixes": bool(known["fixes"]["ok"]),
         "suggested": bool(line.get("suggested", any(_fits(line["name"], m) for m in catalogue()["suggested"]))),
         "legacy": bool(line.get("legacy")), "legacyAt": line.get("legacyAt", 0), "endsAt": line.get("endsAt", 0),
+        **({"other": True} if line.get("other") else {}),
     }
 
 

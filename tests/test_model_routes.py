@@ -67,7 +67,7 @@ def pretend_models(store):
         return {**{k: m[k] for k in ("id", "name", "company", "where", "whereText", "legacy", "legacyAt", "endsAt")}, **got,
                 "figure": CONTRACT["characters"]["companies"][m["company"].lower()], "outfit": 2, "about": "A text model.",
                 "price": "medium" if known else "unknown", "mostPerDay": per_day // 1_000_000 * 3 if known else None,
-                "statusText": text, "step": step, "investigates": False, "fixes": False, "suggested": known}
+                "statusText": text, "step": step, "investigates": False, "fixes": False, "suggested": known, **({"other": True} if m.get("other") else {})}
 
     def claim(pk, sk, flag, now, stale):
         if (store.get(pk, sk) or {}).get(flag, 0) > now - stale:
@@ -206,6 +206,19 @@ def test_a_retired_model_is_listed_only_while_an_agent_uses_it(on):
     agent = started()
     on["store"].set_fields("AGENT", agent["id"], {"model": NOVA, "modelName": "Nova Pro"})
     assert NOVA in [m["id"] for m in call("GET", "/api/models")[1]["models"]]
+
+
+def test_a_route_that_is_not_the_nearest_any_more_stays_with_its_agent_only(on):
+    agent = started()
+    relist(on, SONNET, other=True)
+    assert save(agent, model=SONNET) == (400, refused("model is not a text, not in the list or hidden"))
+    on["store"].set_fields("AGENT", agent["id"], {"model": SONNET, "modelName": "Claude Sonnet 5.5"})
+    assert save(agent, model=SONNET, orders="Be short.")[0] == 200
+    shown = {m["id"]: m for m in call("GET", "/api/models")[1]["models"]}
+    assert shown[SONNET]["other"] is True  # the page hides it from the other agents
+    assert call("POST", "/api/models/check", {"id": SONNET})[0] == 202
+    on["store"].set_fields("AGENT", agent["id"], {"model": ""})
+    assert SONNET not in [m["id"] for m in call("GET", "/api/models")[1]["models"]]
 
 
 def test_the_list_says_when_the_bootstrap_is_missing(on):

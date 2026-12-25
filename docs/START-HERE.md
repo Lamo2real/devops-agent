@@ -1655,6 +1655,9 @@ amount of text, on top of AWS's agent ([what it costs](#what-a-model-costs)).
 **You should see**, on the agent: *Claude Sonnet 5.5 chats and writes fixes. A person merges them. AWS's
 agent investigates.* Each answer in the chat says which model wrote it.
 
+**Do you see the same model twice?** AWS now offers it closer to you. Your agent keeps the way it has until you
+choose the other card.
+
 **Back to AWS:** press **AWS chooses**, then **Save changes**. That always works.
 
 **Is a model missing?** Open **Not available here** at the end of the list. It gives the reason. By default,

@@ -68,7 +68,7 @@ def aws_error(code, message="", operation="Converse", status=400):
 
 
 def by_name(built):
-    return {m["name"]: m for m in built["models"]}
+    return {m["name"]: m for m in built["models"] if not m.get("other")}
 
 
 def reasons(built):
@@ -283,7 +283,41 @@ def test_refresh_reads_every_page_and_stores_the_list(db, bedrock):  # noqa: F81
     assert result == {"models": len(have["models"]), "problem": ""}
     assert (have["refreshedAt"], have["refreshingAt"]) == (NOW, 0)
     assert models.find(SONNET)["baseId"] == SONNET_BASE
-    assert models.find("eu.amazon.nova-pro-v1:0") is None and models.find("") is None
+    assert models.find("eu.amazon.nova-pro-v1:0")["other"] and models.find("") is None
+    assert "other" not in models.find("amazon.nova-pro-v1:0")
+    assert not any(m["where"] == "world" for m in db.get("SETTING", "models")["models"])  # not even stored
+
+
+GLOBAL_SONNET = profile("global.anthropic.claude-sonnet-5-5", SONNET_BASE, REGION, "")
+
+
+@pytest.mark.parametrize("allow, before, after, model, text", [
+    ("true", ([fm(SONNET_BASE, "Claude Sonnet 5.5", "Anthropic")], [GLOBAL_SONNET]),
+     ([fm(SONNET_BASE, "Claude Sonnet 5.5", "Anthropic")], [GLOBAL_SONNET, profile(SONNET, SONNET_BASE, "eu-north-1", "eu-west-1")]),
+     "global.anthropic.claude-sonnet-5-5", "May run anywhere in the world"),
+    ("false", ([fm(SONNET_BASE, "Claude Sonnet 5.5", "Anthropic")], [profile(SONNET, SONNET_BASE, "eu-north-1", "eu-west-1")]),
+     ([fm(SONNET_BASE, "Claude Sonnet 5.5", "Anthropic", on_demand=True)], [profile(SONNET, SONNET_BASE, "eu-north-1", "eu-west-1")]),
+     SONNET, "Stays in the EU"),
+])
+def test_a_saved_route_goes_on_when_aws_adds_a_nearer_one(db, bedrock, runtime, limits, monkeypatch, allow, before, after, model, text):  # noqa: F811
+    monkeypatch.setenv("MODELS_ALLOW_GLOBAL", allow)
+    expect_list(bedrock, *before)
+    models.refresh(bedrock, NOW)
+    assert "other" not in models.find(model)
+    agent(db, "Bo", model)
+    expect_list(bedrock, *after)
+    runtime.stub.add_response("converse", PONG, ping_request(model))
+    assert models.daily(bedrock, runtime, NOW + DAY)["checked"] == 1
+    assert models.state(model, NOW + DAY)["status"] == "ready"
+    line = models.find(model)
+    assert (line["other"], line["whereText"], line["suggested"]) == (True, text, False)
+    assert models.public(line, None, NOW, 1)["other"] is True
+    [nearest] = [m for m in models.stored()["models"] if not m.get("other")]
+    assert nearest["suggested"] and nearest["id"] != model
+    # When AWS takes the route away it is gone, as before.
+    expect_list(bedrock, [fm(SONNET_BASE, "Claude Sonnet 5.5", "Anthropic", on_demand=True)], [])
+    models.refresh(bedrock, NOW + 2 * DAY)
+    assert models.check(model, bedrock, runtime, NOW + 2 * DAY)["status"] == "gone"
 
 
 def test_refresh_allows_worldwide_models_only_with_the_setting(db, bedrock, monkeypatch):  # noqa: F811

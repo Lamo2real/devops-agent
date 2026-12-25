@@ -714,7 +714,8 @@
   "route": [
    "region: ON_DEMAND in this Region",
    "geo: a profile whose ARNs all name a Region",
-   "world: a profile with an ARN without a Region, or whose id starts with global.; only with MODELS_ALLOW_GLOBAL"
+   "world: a profile with an ARN without a Region, or whose id starts with global.; only with MODELS_ALLOW_GLOBAL",
+   "Only the nearest permitted route can be chosen. The other permitted ones are stored as lines with other: true: found by their id, shown only when an agent uses them, never saved for another agent, never suggested."
   ],
   "whereText": {
    "region": "Stays in this Region",
@@ -2142,7 +2143,7 @@
  "decisions": [
   {
    "what": "id is exactly what Converse gets, a model id or a profile id.",
-   "why": "The place where data is processed can then never change behind a saved choice. When the route goes away the model is gone and a person chooses again."
+   "why": "The place where data is processed can then never change behind a saved choice. A nearer route that AWS adds later changes nothing for an agent that has one. When the route goes away the model is gone and a person chooses again."
   },
   {
    "what": "The crew room and the fixer know the switch from MODEL_FUNCTION_NAME alone.",
