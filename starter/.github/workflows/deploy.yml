@@ -51,6 +51,8 @@ jobs:
       - name: Download the pinned release
         run: make fetch
       - id: cfg
+        env:
+          DEPLOY_ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
         run: |
           if [ ! -f project.env ]; then
             echo "::notice::no project.env yet: commit it (make project.env), or store it on GitHub with make github-setup"
@@ -65,6 +67,16 @@ jobs:
             echo "region=$(config get AWS_REGION)"
             echo "branch=$(config get DEPLOY_GITHUB_BRANCH)"
           } >> "$GITHUB_OUTPUT"
+          # Without these the deploy job is skipped, and a green run would look like an install.
+          if [ -z "$DEPLOY_ROLE" ]; then
+            echo "::error::Nothing was deployed: the variable AWS_DEPLOY_ROLE_ARN is missing. Run make github-setup, then run this workflow again."
+            exit 1
+          fi
+          branch="$(config get DEPLOY_GITHUB_BRANCH)"
+          if [ "$GITHUB_REF_NAME" != "$branch" ]; then
+            echo "::error::Nothing was deployed: this run is for the branch $GITHUB_REF_NAME, and DEPLOY_GITHUB_BRANCH in project.env is $branch."
+            exit 1
+          fi
 
   deploy:
     name: Deploy AWS DevOps Agent

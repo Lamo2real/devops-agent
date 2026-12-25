@@ -324,7 +324,7 @@ def test_ok_settles_only_a_hand_over_without_findings(db, code):  # noqa: F811
     cid = opened("HANDED_OVER", code=code)
     for _ in range(2):
         cases.alarm_ok(ARN, stamp(NOW + 60), now=NOW + 60)
-    settles = code in {"no-project", "could-not-start", "no-findings", "daily-limit", "lookup-failed", "no-agent"}
+    settles = code in {"no-project", "could-not-start", "no-findings", "daily-limit", "lookup-failed", "no-agent", "paused"}
     assert state(cid) == ("SETTLED" if settles else "HANDED_OVER")
     assert len(says(db)) == 2  # the hand-over, and one about the OK
     if not settles:
@@ -388,7 +388,9 @@ def test_an_alarm_without_a_project_is_told_once_a_day_and_stays_visible(db):  #
         answers.append(cases.unplaced(case["sk"], "no-project", todo=["Add the tag."], now=at))
         assert state(case["sk"]) == "HANDED_OVER" and cases.unplaced(case["sk"], "no-project", now=at) == "already"
     assert answers == ["told", "quiet", "quiet", "told"] and len(says(db)) == 2
-    assert "Told on 2026-12-11." in cases.in_states(["HANDED_OVER"])[1]["reasonText"]
+    first, second, third, last = sorted(db.all("CASE"), key=lambda c: c["sk"])
+    assert "Told on 2026-12-11." in third["timeline"][-2]["text"] and "Told on" not in last["reasonText"]
+    assert [c["reason"] for c in (first, second, third)] == ["replaced"] * 3 and cases.count_waiting() == 1  # one alarm waits once
 
 
 def test_a_flapping_alarm_without_a_project_makes_no_more_noise(db):  # noqa: F811
@@ -2268,3 +2270,147 @@ def test_the_parts_that_went_off_during_a_mute_are_kept_when_it_ends_early(db): 
     first, _ = cases.open_alarm(alarm(holdUntil=NOW + 8 * HOUR, **part("orders")), 60, now=NOW)
     cases.open_alarm(alarm(NOW + 600, **part("late")), 60, now=NOW + 600)
     assert [c["id"] for c in cases.get(first["sk"])["alarm"]["contributors"]] == ["orders", "late"]
+
+
+# --- what people read after a pause, a limit or Investigate again ------------------------------------------------
+
+@pytest.mark.parametrize("found,ends", [("", "SETTLED"), ("The disk is full of logs.", "HANDED_OVER")])
+def test_a_pause_leaves_a_case_open_only_when_something_was_found(db, found, ends):  # noqa: F811
+    cid = opened("INVESTIGATING")
+    cases.hand_over(cid, "paused", found=found, now=NOW)
+    cases.alarm_ok(ARN, stamp(NOW + 60), now=NOW + 60)
+    assert state(cid) == ends
+
+
+@pytest.mark.parametrize("still", [True, False])
+def test_an_alarm_that_comes_back_after_the_pause_is_investigated(db, still):  # noqa: F811
+    cases.set_pause(True, "op", now=NOW)
+    cid = opened()
+    cases.hand_over(cid, "paused", now=NOW)
+    cases.alarm_ok(ARN, stamp(NOW + 60), now=NOW + 60)
+    cases.set_pause(still, "op", now=NOW + 90)
+    assert cases.open_alarm(alarm(NOW + 120), 60, now=NOW + 120)[1] == ("repeat" if still else "new")
+
+
+def test_an_alarm_that_goes_on_and_off_during_a_pause_is_investigated_after_it(db):  # noqa: F811
+    cases.set_pause(True, "op", now=NOW)
+    cid = opened()
+    cases.hand_over(cid, "paused", now=NOW)
+    for at in (60, 180, 300):  # OK, and on again a minute later
+        cases.alarm_ok(ARN, stamp(NOW + at), now=NOW + at)
+        assert state(cid) == "SETTLED"
+        cases.open_alarm(alarm(NOW + at + 60), 60, now=NOW + at + 60)
+        assert state(cid) == "HANDED_OVER" and cases.get(cid)["reason"] == "paused"
+    kinds = [j["note"]["kind"] for j in says(db)]
+    assert kinds.count(notify.NEEDS_YOU) == 1 and kinds.count(notify.UPDATE) == 1  # asked once, and told once that it came back
+    cases.alarm_ok(ARN, stamp(NOW + 420), now=NOW + 420)
+    assert state(cid) == "SETTLED"
+    cases.set_pause(False, "op", now=NOW + 430)
+    new, how = cases.open_alarm(alarm(NOW + 440), 60, now=NOW + 440)
+    assert how == "new" and new["sk"] != cid and new["state"] == "NEW"
+
+
+@pytest.mark.parametrize("end", ["IGNORED", "SETTLED"])
+def test_every_end_without_new_findings_shows_the_earlier_ones(db, end):  # noqa: F811
+    cid = opened("INVESTIGATING")
+    cases.hand_over(cid, "needs-human", found="The queue is full.", now=NOW)
+    cases.restart(cid, "op", now=NOW + 1)
+    cases.move(cid, ("NEW",), end, reason="operator-ignore" if end == "IGNORED" else "ticket-closed", now=NOW + 2)
+    case = cases.get(cid)
+    assert case["found"] == "The queue is full." and case["reasonText"].endswith(cases.EARLIER) and "lastLook" not in case
+
+
+def test_an_old_case_with_steps_of_the_disk_fix_stays_open(db):  # noqa: F811
+    cid = opened()
+    cases.update(cid, {"disk": {"result": "not-grown", "text": "", "size": 0, "at": NOW, "todo": ["Finish on the server."]}}, now=NOW)
+    cases.hand_over(cid, "daily-limit", now=NOW)
+    at = NOW + 25 * HOUR
+    assert cases.open_alarm(alarm(at), 60, now=at)[1] == "new"
+    assert state(cid) == "HANDED_OVER" and cases.get(cid)["disk"]["todo"] == ["Finish on the server."]
+
+
+@pytest.mark.parametrize("code", ["daily-limit", "paused", "could-not-start", "investigation-failed"])
+def test_investigate_again_that_finds_nothing_keeps_what_was_found_before(db, code):  # noqa: F811
+    cid = opened("INVESTIGATING")
+    cases.hand_over(cid, "needs-human", found="The queue is full.", did="Nothing.", now=NOW)
+    cases.update(cid, {"links": {"investigation": "https://example.com/i"}}, now=NOW)
+    for turn in (1, 2):  # also when it is pressed twice
+        assert cases.restart(cid, "op", now=NOW + turn) == "restarted" and cases.get(cid)["found"] == ""
+        if code == "investigation-failed":
+            cases.move(cid, ("NEW",), "INVESTIGATING", {"taskId": "task-2"}, now=NOW + turn)
+        cases.hand_over(cid, code, now=NOW + turn)
+        case = cases.get(cid)
+        assert case["found"] == "The queue is full." and case["did"] == "Nothing." and case["reasonText"].count(cases.EARLIER) == 1
+        assert case["links"]["investigation"] == "https://example.com/i"
+    cases.alarm_ok(ARN, stamp(NOW + 60), now=NOW + 60)
+    assert state(cid) == "HANDED_OVER"  # those findings still need a person
+
+
+def test_new_findings_replace_the_earlier_ones(db):  # noqa: F811
+    cid = opened("INVESTIGATING")
+    cases.hand_over(cid, "needs-human", found="Old.", now=NOW)
+    cases.restart(cid, "op", now=NOW + 1)
+    cases.move(cid, ("NEW",), "INVESTIGATING", {"taskId": "task-2"}, now=NOW + 1)
+    cases.hand_over(cid, "needs-human", found="New.", now=NOW + 2)
+    assert cases.get(cid)["found"] == "New." and cases.EARLIER not in cases.get(cid)["reasonText"] and "lastLook" not in cases.get(cid)
+
+
+@pytest.mark.parametrize("kept", ["found", "taken", "investigated", ""])
+def test_an_old_case_nobody_looked_into_goes_on_in_the_new_one(db, kept):  # noqa: F811
+    cid = opened("INVESTIGATING" if kept == "investigated" else "NEW")
+    cases.hand_over(cid, "daily-limit", found="The cause." if kept == "found" else "", now=NOW)
+    if kept == "taken":
+        cases.take(cid, "op", now=NOW)
+    at = NOW + 25 * HOUR
+    new, how = cases.open_alarm(alarm(at), 60, now=at)
+    assert how == "new" and state(cid) == ("HANDED_OVER" if kept else "SETTLED")
+    if not kept:
+        cases.hand_over(new["sk"], "daily-limit", now=at)
+        assert cases.count_waiting() == 1
+
+
+def test_a_ticket_joined_to_an_old_case_goes_on_with_the_new_one(db):  # noqa: F811
+    cid = opened()
+    child = cases.open_ticket(ticket(), now=NOW)[0]["sk"]
+    assert cases.join(child, cid, now=NOW)
+    cases.hand_over(cid, "daily-limit", now=NOW)
+    new, _ = cases.open_alarm(alarm(NOW + 25 * HOUR), 60, now=NOW + 25 * HOUR)
+    assert state(cid) == "JOINED" and cases.root(cases.get(child))["sk"] == new["sk"]
+
+
+def test_failed_runs_and_a_full_day_send_the_warning_too(db):  # noqa: F811
+    assert [cases.count_run(4, now=NOW) for _ in range(3)] == [True] * 3 and not says(db, "limit-80")
+    assert cases.count_run(4, now=NOW) and len(says(db, "limit-80")) == 1
+    assert not cases.count_run(4, now=NOW) and len(says(db, "limit-80")) == 1
+    db.items[("COUNT", "2026-12-12#investigations")] = {"pk": "COUNT", "sk": "2026-12-12#investigations", "n": 4}
+    assert not cases.reserve(opened(at=NOW + DAY), 4, now=NOW + DAY) and len(says(db, "limit-80")) == 2
+
+
+def test_a_warning_that_cannot_be_stored_does_not_count_a_run_twice(db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cases, "tell", lambda *a, **k: 1 / 0)
+    assert cases.count_run(1, now=NOW)
+
+
+def test_a_failing_default_channel_goes_to_the_alert_email_once(db, monkeypatch):  # noqa: F811
+    cid = opened("INVESTIGATING")
+    cases.say(cid, note("news", notify.UPDATE), now=NOW)
+    job = claimed(db, "news", "slack-default")
+    assert not cases.fall_back(job, now=NOW)  # no alert e-mail is set up
+    monkeypatch.setenv("ALERT_EMAILS_SET", "true")
+    cases.say(cid, note("more", notify.UPDATE), now=NOW)
+    job = claimed(db, "more", "slack-default")
+    assert cases.fall_back(job, now=NOW) and not cases.fall_back(job, now=NOW)
+    assert [j["target"] for j in says(db, "more")] == ["email", "slack-default"]
+    cases.hand_over(cid, "needs-human", now=NOW)  # goes to the e-mail anyway
+    assert not cases.fall_back(claimed(db, "hand-over", "slack-default"), now=NOW)
+    cases.tell("limit-x", note("limit-80", notify.UPDATE), now=NOW)
+    assert not cases.fall_back(claimed(db, "limit-80", "slack-default"), now=NOW)  # about no case
+
+
+def test_a_message_another_default_channel_delivered_is_not_mailed(db, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ALERT_EMAILS_SET", "true")
+    db.items[("SETTING", "notify")]["teamsLabel"] = "Orders"
+    cid = opened("INVESTIGATING")
+    cases.say(cid, note("news", notify.UPDATE), now=NOW)
+    cases.sent(claimed(db, "news", "teams-default"), now=NOW)
+    assert not cases.fall_back(claimed(db, "news", "slack-default"), now=NOW)

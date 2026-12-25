@@ -144,10 +144,23 @@ def test_auto_merge_is_turned_on_and_off():
     def call(method, url, token, body=None):
         sent.append((url, body))
         return {"errors": [{"message": "no"}]} if len(sent) == 3 else {}
-    repo, pull = gh.Repo("acme-ab/orders-service", "t", call), {"node_id": "PR_1", "html_url": "https://github.com/x"}
+    repo, pull = gh.Repo("acme-ab/orders-service", "t", call), {"node_id": "PR_1", "number": 7, "html_url": "https://github.com/x"}
     assert repo.auto_merge(pull) and repo.stop_auto_merge(pull) and not repo.stop_auto_merge(pull)
     assert [("enablePull" in b["query"], "disablePull" in b["query"], b["variables"]) for _, b in sent[:2]] == [
         (True, False, {"id": "PR_1"}), (False, True, {"id": "PR_1"})]
+
+
+@pytest.mark.parametrize("answer,refused", [("no", True), ("RATE_LIMITED", False), (429, False), (403, False)])
+@pytest.mark.parametrize("still", [None, {"merge_method": "squash"}])
+def test_auto_merge_that_is_off_already_counts_as_stopped(answer, refused, still):
+    def call(method, url, token, body=None):
+        if method == "GET":
+            return {"auto_merge": still}
+        if isinstance(answer, int):
+            raise gh.GitHubError("GitHub said no", answer)
+        return {"errors": [{"type": answer, "message": "no"}]}
+    repo = gh.Repo("acme-ab/orders-service", "t", call)
+    assert repo.stop_auto_merge({"node_id": "PR_1", "number": 7}) is (still is None) and repo.refused is refused
 
 
 def test_a_missing_file_reads_as_none():

@@ -683,10 +683,12 @@ def test_cli_check_writes_the_starter_files_with_their_mode(tmp_path, monkeypatc
 class FakeGh:
     """Records git and gh commands and answers the ones whose output is read."""
 
-    def __init__(self, existing: list | None = None, open_upgrades: list | None = None, merge_fails=False):
+    def __init__(self, existing: list | None = None, open_upgrades: list | None = None, merge_fails=False,
+                 required: tuple[str, ...] | None = ("Tests", rel.REQUIRED_CHECK)):
         self.existing = existing or []
         self.open_upgrades = open_upgrades or []
         self.merge_fails = merge_fails
+        self.required = required  # the checks a ruleset requires on the branch; None: GitHub refuses to say
         self.commands: list[list[str]] = []
 
     def __call__(self, command: list[str]) -> str:
@@ -695,6 +697,12 @@ class FakeGh:
             return json.dumps(self.existing if "--head" in command else self.open_upgrades)
         if command[:3] == ["gh", "pr", "create"]:
             return "https://github.com/acme/infra/pull/7\n"
+        if command[:2] == ["gh", "api"]:
+            assert command[2] == "repos/{owner}/{repo}/rules/branches/main?per_page=100"
+            if self.required is None:
+                raise subprocess.CalledProcessError(1, command)
+            checks = {"required_status_checks": [{"context": name} for name in self.required]}
+            return json.dumps([{"type": "deletion"}, {"type": "required_status_checks", "parameters": checks}])
         if command[:3] == ["gh", "pr", "merge"] and self.merge_fails:
             raise subprocess.CalledProcessError(1, command)
         return ""
@@ -729,6 +737,7 @@ def test_open_pr_commits_version_and_starter_files_and_closes_older_upgrades(tmp
     (create,) = gh.ran("gh", "pr", "create")
     assert create[create.index("--label") + 1] == "upgrade,upgrade:patch,auto-merge"
     assert gh.ran("gh", "pr", "merge") == [["gh", "pr", "merge", url, "--auto", "--squash", "--delete-branch"]]
+    assert gh.ran("gh", "pr", "edit") == gh.ran("gh", "pr", "comment") == []
     assert gh.ran("gh", "pr", "close") == [["gh", "pr", "close", "3", "--delete-branch", "--comment", f"Superseded by {url}"]]
 
 
@@ -764,10 +773,52 @@ def test_open_pr_with_the_default_token_leaves_workflow_files_out_and_waits_for_
     assert "default token" in capsys.readouterr().err
 
 
+def says_a_person_merges(gh, out, why):
+    """The pull request itself no longer promises to merge: its text, its label and a comment."""
+    (edit,), (comment,) = gh.ran("gh", "pr", "edit"), gh.ran("gh", "pr", "comment")
+    url = "https://github.com/acme/infra/pull/7"
+    assert edit == ["gh", "pr", "edit", url, "--body-file", str(out / "pr-body.md"),
+                    "--remove-label", "auto-merge", "--add-label", "needs-review"]
+    body = (out / "pr-body.md").read_text()
+    assert comment[:5] == ["gh", "pr", "comment", url, "--body"] and comment[5] in body
+    assert why in comment[5] and "merge it yourself" in comment[5] and "`make github-setup`" in comment[5]
+    assert "merges by itself once" not in body and "## Release notes" in body
+
+
 def test_open_pr_reports_a_failure_to_enable_auto_merge(tmp_path, capsys):
     root, out = planned_upgrade(tmp_path)
-    rel.open_pr(root, out, "main", has_pr_token=True, run=FakeGh(merge_fails=True))
+    gh = FakeGh(merge_fails=True)
+    rel.open_pr(root, out, "main", has_pr_token=True, run=gh)
     assert "auto-merge could not be enabled" in capsys.readouterr().err
+    says_a_person_merges(gh, out, "auto-merge could not be enabled")
+
+
+@pytest.mark.parametrize("required", [(), ("Tests",), None])
+def test_open_pr_leaves_auto_merge_off_when_the_check_is_not_required(tmp_path, capsys, required):
+    """`gh pr merge --auto` merges at once when nothing is required: no check, no plan."""
+    root, out = planned_upgrade(tmp_path)
+    gh = FakeGh(required=required)
+    assert rel.open_pr(root, out, "main", has_pr_token=True, run=gh)
+    assert gh.ran("gh", "pr", "create") and gh.ran("gh", "pr", "merge") == []
+    assert "auto-merge is left off" in capsys.readouterr().err
+    says_a_person_merges(gh, out, "is not required on main")
+
+
+def test_a_patch_without_the_pr_token_waits_for_a_person(tmp_path):
+    """Its checks do not start, so auto-merge would wait forever while the label says "nothing to do"."""
+    root, out = planned_upgrade(tmp_path, has_pr_token=False)
+    gh = FakeGh()
+    rel.open_pr(root, out, "main", has_pr_token=False, run=gh)
+    (create,) = gh.ran("gh", "pr", "create")
+    assert create[create.index("--label") + 1] == "upgrade,upgrade:patch,needs-review"
+    assert gh.ran("gh", "pr", "merge") == []
+    body = (out / "pr-body.md").read_text()
+    assert "Close and reopen this pull request" in body and "merges by itself" not in body
+
+
+def test_the_check_an_upgrade_waits_for_is_the_one_github_setup_requires():
+    assert f'REQUIRED_CHECK="{rel.REQUIRED_CHECK}"' in (ROOT / "starter" / "Makefile").read_text()
+    assert f"'{rel.REQUIRED_CHECK}'" in (ROOT / "starter/.github/workflows/ci.yml").read_text()
 
 
 def test_open_pr_deletes_the_starter_files_the_release_removed(tmp_path):
