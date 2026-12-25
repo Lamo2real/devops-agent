@@ -31,7 +31,7 @@ def desk(page):
 @pytest.fixture
 def helper(page, desk):
     desk.attach(page)
-    desk.steps.append({"id": "help", "state": "ok", "title": "Help", "help": ""})
+    desk.help = {"state": "ok", "help": ""}
     page.reload()
     expect(button(page, "Help")).to_be_visible()
     real = Help(page)
@@ -326,13 +326,15 @@ def test_a_failed_screen_and_an_open_step_can_be_asked_about(page, helper, desk)
     expect(page.locator(".help-chip")).to_contain_text("Looking at: History. “")
     button(page, "Close").click()
     expect(page.locator("#content").get_by_role("button", name="Ask about this")).to_be_focused()
+    desk.ready_at = 0
+    desk.step("messages", state="todo", proof="")
     visit(page, "setup")
-    row = page.locator('[data-place="setup.channels"]')
+    row = page.locator('[data-place="setup.messages"]')
     row.get_by_role("button", name="Ask about this").click()
-    expect(box(page)).to_have_value(re.compile("Default channel"))
+    expect(box(page)).to_have_value("How do I get “Where your team hears it” done?")
     button(page, "Send").click()
     until(page, lambda: helper.asked)
-    assert helper.asked[0]["about"]["place"] == "setup.channels"
+    assert helper.asked[0]["about"]["place"] == "setup.messages"
 
 
 def test_a_crew_room_that_does_not_open_can_be_asked_about(page, helper, desk):
@@ -715,9 +717,9 @@ def test_help_switched_off_by_somebody_else_keeps_what_is_typed(page, helper):
 
 def test_help_is_checked_from_setup(page, helper, desk):
     helper.will("starting", "Ready now.")
-    desk.steps[-1].update(state="warn", help="Press Check Help to see if it works.")
+    desk.help.update(state="warn", help="Press Check Help to see if it works.")
     visit(page, "setup")
-    check = button(page, "Check Help: Help")
+    check = button(page, "Check Help")
     check.click()
     expect(page.locator(".toast.bad")).to_contain_text("AWS is still turning this on.")
     expect(check).to_be_visible()

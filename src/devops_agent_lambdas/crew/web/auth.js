@@ -123,7 +123,7 @@ export async function refreshTokens() {
 }
 
 // `signedOut`: the tokens could not be refreshed. `slow`: still running, not a failure.
-// `status`: the server refused, and the message is its own words. `code`, `usd` and `ref`: what it added to them.
+// `status`: the server refused, and the message is its own words. `code`: what it needs, for the page to ask. `usd` and `ref`: what else it added.
 export class ApiError extends Error {
   constructor(message, { slow = false, signedOut = false, status = 0, code = "", usd = 0, ref = "" } = {}) {
     super(message);

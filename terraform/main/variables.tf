@@ -305,7 +305,7 @@ variable "crew_app_repository" {
 variable "slack_team_id" {
   type        = string
   default     = ""
-  description = "Slack workspace ID (T…) authorized in Amazon Q Developer in chat applications. With the crew room on, each repository's owner channel gets plain 'we're on it / fixed / you need to act' messages. Empty = no Slack."
+  description = "Slack workspace ID (T…) authorized in Amazon Q Developer in chat applications. Optional: the crew room asks for it when the first Slack channel is chosen, and then remembers it. A value here is used until then."
   validation {
     condition     = can(regex("^(T[A-Z0-9]{8,12})?$", var.slack_team_id))
     error_message = "slack_team_id: the Slack workspace ID, like T0123ABCD, or empty."

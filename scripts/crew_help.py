@@ -101,7 +101,7 @@ ENDS: dict[str, Any] = {
 ANSWER = """You can fix this here.
 
 1. Open **Setup**. [[go:setup.steps]]
-2. Do the first step that says **To do**. [[go:setup.channels]]
+2. Open the step **Where your team hears it**. [[go:setup.messages]]
 3. Press **Send a test message**, and say if it arrived.
 
 [[guide:servicenow-tickets-preview]]"""
@@ -110,7 +110,7 @@ ADMIN = """Your admin has to fix this. Copy the text below for them.
 **Copy for your admin**
 Set `ALERT_EMAILS` in `project.env`, open a pull request and merge it.
 
-[[go:setup.email]]"""
+[[go:setup.messages]]"""
 
 
 class FakeModel:

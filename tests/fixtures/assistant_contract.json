@@ -195,17 +195,41 @@
    "Setup",
    "setup"
   ],
-  "setup.channels": [
-   "Setup, Default channel",
-   "setup"
+  "setup.aws": [
+   "Setup, Your AWS account",
+   "setup/aws"
   ],
-  "setup.email": [
-   "Setup, Alert e-mail",
-   "setup"
+  "setup.github": [
+   "Setup, GitHub",
+   "setup/github"
+  ],
+  "setup.project": [
+   "Setup, Your first project",
+   "setup/project"
+  ],
+  "setup.agent": [
+   "Setup, Your first agent",
+   "setup/agent"
+  ],
+  "setup.messages": [
+   "Setup, Where your team hears it",
+   "setup/messages"
+  ],
+  "setup.alarms": [
+   "Setup, Your alarms",
+   "setup/alarms"
+  ],
+  "setup.try": [
+   "Setup, Try it",
+   "setup/try"
   ],
   "setup.servicenow": [
    "Setup, ServiceNow",
    "setup/servicenow"
+  ],
+  "setup.code-fixes": [
+   "Setup, Fixes as pull requests",
+   "setup/code-fixes"
   ],
   "setup.pause": [
    "Setup, Pause the agent",

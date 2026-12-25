@@ -3,32 +3,32 @@
 
 import { h, svg, ICON } from "./dom.js";
 import * as rules from "./rules.js";
-import { api, askAbout, banner, busyButton, drawerBack, exactly, focusOn, keepFocus, modal, shell } from "./ui.js";
+import { api, askAbout, banner, busyButton, drawerBack, exactly, focusOn, keepFocus, modal, shell, slackLinkHint } from "./ui.js";
 
-const NOTHING = { slackChannel: "", slackMention: "", teamsUrl: "", teamsLabel: "" };
-const s = { on: false, repo: "", loading: false, loadError: "", saved: null, typed: { ...NOTHING }, busy: "", error: "", note: "", tests: {}, replacing: false, visit: 0, from: "" };
+const NOTHING = { slackChannel: "", slackLabel: "", slackTeamId: "", slackMention: "", teamsUrl: "", teamsLabel: "" };
+const s = { on: false, repo: "", loading: false, loadError: "", saved: null, typed: { ...NOTHING }, busy: "", error: "", note: "", tests: {}, replacing: false, needTeam: false, stopping: "", visit: 0, from: "" };
 
 const path = (rest = "") => (s.repo ? `/api/repos/${encodeURIComponent(s.repo)}/owner${rest}` : `/api/settings/notify${rest}`);
 const repoOf = (name) => shell.state.board.repos.find((r) => r.name === name);
 const agentById = (id) => shell.state.board.agents.find((a) => a.id === id);
 
 export const isOpen = () => s.on;
-export function reset() { Object.assign(s, { on: false, repo: "", saved: null, typed: { ...NOTHING }, busy: "", visit: s.visit + 1 }); }
+export function reset() { Object.assign(s, { on: false, repo: "", saved: null, typed: { ...NOTHING }, busy: "", needTeam: false, stopping: "", visit: s.visit + 1 }); }
 
 function take(row) {
-  const slack = rules.channelOf(row, "slack");
-  s.saved = { ...row, slackChannel: row.slackChannel ?? slack?.label ?? "", slackMention: row.slackMention || "", channels: rules.channelsOf(row) };
-  s.typed = { ...NOTHING, slackChannel: s.saved.slackChannel, slackMention: s.saved.slackMention };
+  const slackChannel = row.slackChannel || "", slack = rules.channelOf(row, "slack")?.label || "";
+  s.saved = { ...row, slackChannel, slackLabel: slack === slackChannel ? "" : slack, slackMention: row.slackMention || "", teamsLabel: rules.channelOf(row, "teams")?.label || "", channels: rules.channelsOf(row) };
+  s.typed = { ...NOTHING, slackChannel, slackLabel: s.saved.slackLabel, slackMention: s.saved.slackMention, teamsLabel: s.saved.teamsLabel };
 }
 
 // name: a project, or "" for the default channel. from: the data-keep of the button that opened it.
 // then: what to put the focus on once the default channel is read.
 export function open(name, from = `channels-${name}`, then = "") {
-  Object.assign(s, { on: true, repo: name, from, loading: false, loadError: "", saved: null, busy: "", error: "", note: "", tests: {}, replacing: false, visit: s.visit + 1 });
+  Object.assign(s, { on: true, repo: name, from, loading: false, loadError: "", saved: null, busy: "", error: "", note: "", tests: {}, replacing: false, needTeam: false, stopping: "", visit: s.visit + 1 });
   if (name) take(repoOf(name) || {});
   else readDefault().then(() => then && s.saved && focusOn(then));
   shell.render();
-  focusOn(name ? ".channels-dialog input:not([disabled])" : ".channels-dialog button");
+  focusOn(name ? ".channels-dialog input" : ".channels-dialog button");
 }
 
 async function readDefault() {
@@ -56,13 +56,17 @@ async function run(busy, fn, fail) {
   if (s.busy) return false;
   Object.assign(s, { busy, error: "", note: "" }); shell.render();
   let ok = true;
-  try { await fn(); } catch (e) { ok = false; if (!e.signedOut) fail(e.message); }
+  try { await fn(); } catch (e) { ok = false; if (!e.signedOut) fail(e.message, e.code); }
   s.busy = "";
   shell.render();
   return ok;
 }
 
-const sayError = (text) => { s.error = text; };
+// The workspace is asked for only when the link does not say it; that is not a mistake.
+const sayError = (text, code) => {
+  if (code === "need-team" && !s.needTeam) s.needTeam = true;
+  else s.error = text;
+};
 
 // The answer is the new truth; what was typed but not sent (a half-filled Teams link) stays.
 function keep(answer, sent = {}) {
@@ -92,22 +96,30 @@ async function save(event) {
     await send({ slackChannel: repo.slackChannel || "" }, false); // the newest one: a colleague may have changed it
     return;
   }
+  if (!Object.keys(body).length && rules.channelOf(s.saved, "slack")?.problem) { await send({ slackChannel: s.saved.slackChannel }); return; } // set up once more in AWS
   if (!Object.keys(body).length) { Object.assign(s, { error: "", note: "Nothing was changed." }); shell.render(); return; }
+  if (body.slackChannel && body.slackChannel !== s.saved.slackChannel) {
+    const { error } = rules.slackAddress(body.slackChannel);
+    if (error) { Object.assign(s, { error, note: "" }); shell.render(); focusOn("[name=channel]"); return; }
+  }
+  if (body.teamsUrl && !s.typed.teamsLabel.trim()) { Object.assign(s, { error: "Give the Teams channel a name, so your team knows it.", note: "" }); shell.render(); focusOn("[name=teamsLabel]"); return; }
+  if (body.teamsLabel && !body.teamsUrl && !s.saved.teamsLabel) { Object.assign(s, { error: "Paste the link from Teams first.", note: "" }); shell.render(); focusOn("[name=teamsUrl]"); return; }
   await send(body);
 }
 
 async function send(body, tryIt = true) {
   let news = "Saved.";
+  const other = "slackChannel" in body && (body.slackChannel !== s.saved.slackChannel || !tryIt); // a new name is not a new channel
   const ok = await run("save", async () => {
     const agentSlack = keep(await api("PUT", path(), body), body);
-    s.replacing = false;
-    if ("slackChannel" in body && tryIt) s.tests.slack = null;
+    Object.assign(s, { replacing: false, needTeam: false, stopping: "" });
+    if (other && tryIt) s.tests.slack = null;
     if ("teamsUrl" in body) s.tests.teams = null;
-    if (s.repo && "slackChannel" in body) news = rules.ownerNews(s.repo, body.slackChannel, agentSlack, agentById(repoOf(s.repo)?.agent)?.name || "Your agent");
+    if (s.repo && other) news = rules.ownerNews(s.repo, body.slackChannel, agentSlack, agentById(repoOf(s.repo)?.agent)?.name || "Your agent");
   }, sayError);
-  if (!ok) return;
+  if (!ok) { if (s.needTeam && !s.error) focusOn("[name=team]"); return; }
   // A new channel is tried at once; the person says whether it arrived.
-  for (const kind of tryIt ? ["slack", "teams"] : []) if (body[kind === "slack" ? "slackChannel" : "teamsUrl"]) await test(kind);
+  for (const kind of tryIt ? ["slack", "teams"] : []) if (kind === "slack" ? other && body.slackChannel : body.teamsUrl) await test(kind);
   s.note = news;
   shell.render();
   keepFocus(...("slackChannel" in body ? ['[data-keep="ch-slackChannel"]'] : "teamsUrl" in body ? ["[name=teamsUrl]"] : []), ".channels-dialog header button");
@@ -130,6 +142,11 @@ async function confirm(kind, arrived) {
       const channel = rules.channelOf(s.saved, kind);
       if (channel) channel.confirmedAt = 0;
       if (kind === "email") s.saved.emailConfirmedAt = 0;
+      if (kind === "slack") s.needTeam = true; // the workspace may be the wrong one
+      if (!s.repo) { // without a channel that works, e-mail is turned on again
+        const now = await api("GET", "/api/settings/notify").catch(() => null);
+        if (now) s.saved.alwaysEmail = now.alwaysEmail;
+      }
     }
   }, (text) => { s.tests[kind] = { failed: text }; });
   focusOn(`[data-keep="test-${kind}"]`);
@@ -177,21 +194,54 @@ const input = (field, attrs) => h("input", { class: "input", value: s.typed[fiel
 function slackPart() {
   const on = Boolean(s.saved.slackChannel);
   const now = rules.channelOf(s.saved, "slack");
-  const connected = shell.state.board.slack.connected;
+  const connected = shell.state.board.slack.connected || on;
   const repo = s.repo && repoOf(s.repo);
   const gap = repo ? rules.slackGap(repo, agentById(repo.agent)) : "";
   return h("section", { class: "channel", "aria-labelledby": "slack-title" },
     h("header", null, h("h3", { id: "slack-title" }, "Slack"), status("slack", on, now?.confirmedAt, now?.problem)),
-    connected ? null : banner("", h("p", null, "Slack isn't connected yet. Ask your admin to connect it once, then come back here.")),
+    connected ? null : banner("", h("p", null, "Slack has to be connected to AWS once. ", h("a", { href: "#setup/messages" }, "Setup shows how"), ".")),
     connected && gap ? banner("", h("p", null, gap)) : null,
-    h("label", { class: "field" }, h("strong", null, "Channel ID"),
-      h("span", { class: "hint" }, "In Slack, click the channel name and scroll down in About to find the Channel ID. Then type /invite @Amazon Q in that channel."),
-      input("slackChannel", { class: "input mono", name: "channel", placeholder: "C0123ABCD", maxlength: 13, disabled: !connected })),
+    h("label", { class: "field" }, h("strong", null, "Link to the channel"),
+      h("span", { class: "hint" }, `${slackLinkHint()} Type /invite @Amazon Q in that channel, too.`),
+      input("slackChannel", { name: "channel", placeholder: "https://…", maxlength: 500 })),
+    s.needTeam ? h("label", { class: "field" }, h("strong", null, "Workspace ID"),
+      h("span", { class: "hint" }, "It starts with T. AWS shows it on the page where you connected Slack."),
+      input("slackTeamId", { class: "input mono", name: "team", placeholder: "T0123ABCD", maxlength: 20 })) : null,
+    h("label", { class: "field" }, h("strong", null, "What do you call it?"),
+      input("slackLabel", { name: "label", placeholder: "#shop-oncall", maxlength: 60 })),
     h("label", { class: "field" }, h("strong", null, "Who to tag when a person is needed (optional)"),
-      h("span", { class: "hint" }, "In Slack, open their profile, click ⋮, then Copy member ID. Without a person here, Slack alerts nobody when someone has to act."),
-      input("slackMention", { class: "input mono", name: "mention", placeholder: "U0123ABCD", maxlength: 13, disabled: !connected })),
+      h("span", { class: "hint" }, "In Slack, open their profile, click ⋮, then Copy member ID. Without a person here, no phone rings."),
+      input("slackMention", { class: "input mono", name: "mention", placeholder: "U0123ABCD", maxlength: 20 })),
     testArea("slack", on, now?.problem),
-    on ? h("div", null, h("button", { class: "link-btn", type: "button", "data-keep": "stop-slack", onclick: () => send({ slackChannel: "", slackMention: "" }) }, "Stop using Slack here")) : null);
+    on ? findings(repo && agentById(repo.agent)) : null,
+    on ? stop("slack", "Slack", { slackChannel: "", slackMention: "" }) : null);
+}
+
+// The agent's own app in Slack is a second one from AWS, so it is never part of the main way.
+const FINDINGS = {
+  "": "Not set up", "pending-confirmation": "Waiting: press Authorize in the channel", invalid: "AWS says this link does not work", ok: "The agent posts its findings here",
+};
+function findings(agent) {
+  const state = !agent?.slackLinked ? "" : FINDINGS[agent.slackStatus] ? agent.slackStatus || "ok" : "ok";
+  return h("details", { class: "more", "data-keep": "agent-in-slack" }, h("summary", null, "Let the agent post its findings here"),
+    h("div", { class: "findings" }, agent ? h("p", { class: state === "ok" ? "notice" : "unproven" }, FINDINGS[state]) : null,
+      h("p", { class: "hint" }, "This is a second app from AWS. The messages of the crew room arrive without it."),
+      h("ol", { class: "how" },
+        h("li", null, "In AWS Ops Agent, under Capability providers, register Slack. An AWS admin and a Slack admin do that once."),
+        h("li", null, "In the channel, type /invite @AWS Ops Agent and pick the one with your Region in its name."),
+        h("li", null, s.repo ? "Press Save here. Then press Authorize on the message that AWS posts in the channel." : "Give a project a channel on its card under Agents. Then press Authorize on the message that AWS posts there."))));
+}
+
+// Nothing stops at one press: the way to people is gone afterwards.
+function stop(kind, name, body) {
+  if (s.stopping !== kind) {
+    return h("div", null, h("button", { class: "link-btn", type: "button", "data-keep": `stop-${kind}`, onclick: () => { s.stopping = kind; shell.render(); focusOn(`[data-keep="stay-${kind}"]`); } }, `Stop using ${name} here`));
+  }
+  return h("div", { class: "ask", role: "group", "aria-label": `Stop using ${name} here` },
+    h("p", null, h("strong", null, `Stop using ${name} here? `), kind === "teams" ? "The link is deleted. To use it again you paste a new one." : s.repo ? "Messages then go to the default channel." : "Messages then go to your other channels or by e-mail."),
+    h("div", { class: "button-row" },
+      h("button", { class: "btn small", type: "button", "data-keep": `stay-${kind}`, onclick: () => { s.stopping = ""; shell.render(); focusOn(`[data-keep="stop-${kind}"]`); } }, "Keep it"),
+      busyButton({ busy: s.busy === "save", label: `Stop using ${name}`, busyLabel: "Saving…", kind: "small danger", "data-keep": `stop-now-${kind}`, onclick: () => send(body) })));
 }
 
 function teamsPart() {
@@ -208,13 +258,13 @@ function teamsPart() {
         h("li", null, "Add a colleague as co-owner of the workflow, so it keeps working when you leave.")),
       h("label", { class: "field" }, h("strong", null, "Link from Teams"),
         input("teamsUrl", { class: "input mono", name: "teamsUrl", type: "password", placeholder: "https://…", maxlength: 2000 })),
-      h("label", { class: "field" }, h("strong", null, "Name of the channel"),
-        input("teamsLabel", { name: "teamsLabel", placeholder: "Orders on call", maxlength: 60 })),
     ] : null,
+    h("label", { class: "field" }, h("strong", null, "Name of the channel"),
+      input("teamsLabel", { name: "teamsLabel", placeholder: "Orders on call", maxlength: 60 })),
     testArea("teams", teams && !s.replacing, teams?.problem),
     teams ? h("div", { class: "link-row" },
-      h("button", { class: "link-btn", type: "button", "data-keep": "replace-teams", onclick: () => { s.replacing = !s.replacing; s.typed.teamsUrl = ""; shell.render(); if (s.replacing) focusOn("[name=teamsUrl]"); } }, s.replacing ? "Keep the link you have" : "Use another link"),
-      h("button", { class: "link-btn", type: "button", "data-keep": "stop-teams", onclick: () => send({ teamsUrl: "", teamsLabel: "" }) }, "Stop using Teams here")) : null);
+      h("button", { class: "link-btn", type: "button", "data-keep": "replace-teams", onclick: () => { s.replacing = !s.replacing; s.typed.teamsUrl = ""; shell.render(); if (s.replacing) focusOn("[name=teamsUrl]"); } }, s.replacing ? "Keep the link you have" : "Use another link")) : null,
+    teams ? stop("teams", "Teams", { teamsUrl: "", teamsLabel: "" }) : null);
 }
 
 function emailPart() {
@@ -223,7 +273,7 @@ function emailPart() {
   return h("section", { class: "channel", "aria-labelledby": "email-title" },
     h("header", null, h("h3", { id: "email-title" }, "E-mail"), status("email", emailsSet, emailConfirmedAt, emailProblem)),
     emailsSet ? null : banner("bad", h("p", null, "No alert e-mail is set. Ask your admin to add ALERT_EMAILS in project.env. It is what still reaches people when a channel stops working."),
-      askAbout({ place: "setup.email", question: "How do I set the alert e-mail?" })),
+      askAbout({ place: "setup.messages", question: "How do I set the alert e-mail?" })),
     h("label", { class: "switch" },
       h("input", { type: "checkbox", checked: alwaysEmail, disabled: alwaysEmail && !proven, "aria-disabled": s.busy ? "true" : null, "data-keep": "always-email", "aria-describedby": "always-about",
         onchange: (e) => (s.busy ? shell.render() : send({ alwaysEmail: e.target.checked })) }),

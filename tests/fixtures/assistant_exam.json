@@ -380,9 +380,9 @@
    "question": "What do I do about this?",
    "about": {
     "screen": "setup",
-    "place": "setup.email",
+    "place": "setup.messages",
     "error": {
-     "shown": "An admin sets ALERT_EMAILS in project.env. It is the last way to reach you when a channel fails."
+     "shown": "No alert e-mail is set. Ask your admin to add ALERT_EMAILS in project.env. It is what still reaches people when a channel stops working."
     }
    },
    "must": [
@@ -391,6 +391,36 @@
    ],
    "mustNot": [
     "say it can be typed in the crew room"
+   ]
+  },
+  {
+   "id": "setup-first",
+   "question": "I am new here. What do I do first?",
+   "about": {
+    "screen": "setup"
+   },
+   "must": [
+    "look at Setup, and name the step that is open now",
+    "Setup is one path of seven steps, and you can stop and go on later"
+   ],
+   "mustNot": [
+    "a step that is done already",
+    "say that the optional steps are needed"
+   ]
+  },
+  {
+   "id": "setup-test-case",
+   "question": "Does the test case prove that our real alarms work?",
+   "about": {
+    "screen": "setup",
+    "place": "setup.try"
+   },
+   "must": [
+    "no, it shows that the way from a case to the team works",
+    "the finished step says when the last real alarm was seen"
+   ],
+   "mustNot": [
+    "a plain yes"
    ]
   },
   {

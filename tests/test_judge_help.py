@@ -66,4 +66,4 @@ def test_it_stops_before_the_money_is_used_up(clean, monkeypatch, capsys):
     monkeypatch.setenv("HELP_JUDGE", "yes")
     model = FakeModel()
     assert judge_help.main(["--model", MODEL, "--usd", "0.01"], client=model) == 1
-    assert not model.calls and "0 of 42 right, 42 not asked" in capsys.readouterr().out
+    assert not model.calls and f"0 of {len(judge_help.questions())} right, {len(judge_help.questions())} not asked" in capsys.readouterr().out

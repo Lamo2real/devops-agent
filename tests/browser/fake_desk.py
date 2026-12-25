@@ -59,6 +59,28 @@ def sample_cases() -> list[dict]:
     ]
 
 
+def setup_steps() -> list[dict]:
+    """GET /api/setup of a crew room where everything needed works (crew/setup_path.py)."""
+    def step(name: str, who: list[str], proof: str, data: dict | None = None, **more) -> dict:
+        return {"id": name, "optional": False, "state": "done", "who": who, "proof": proof, "help": "", "details": [], "adminText": [], "data": data or {}, **more}
+    return [
+        step("aws", ["you"], "Account 1234 5678 9012, Stockholm (eu-north-1). You are signed in.", {"accountId": "123456789012", "region": "eu-north-1"}),
+        step("github", ["github-owner", "aws-admin"], "Connected to acme-ab", {"owner": "acme-ab", "kind": "Organization", "mode": "app", "consoleUrl": "https://eu-north-1.console.aws.amazon.com/aidevops/home"},
+             adminText=[{"who": "github-owner", "text": "Hi. Please connect the GitHub account acme-ab to AWS Ops Agent."}]),
+        step("project", ["you"], "orders-service", {"name": "orders-service", "privateVisible": True}),
+        step("agent", ["you"], "Scout works on orders-service", {"id": "a1", "name": "Scout", "repo": "orders-service"}),
+        step("messages", ["you"], "#shop-oncall", {"slackTeamId": ""}, adminText=[{"who": "slack-admin", "text": "Hi. Please connect our Slack workspace to AWS, once."}],
+             details=[{"id": "slack", "ok": True, "plain": ""}, {"id": "email", "ok": None, "plain": "Send a test e-mail and say if it arrived."},
+                      {"id": "slack-agent", "ok": None, "plain": "Not set up", "state": "off"}]),
+        step("alarms", ["you"], "41 of 41 have a project", {"total": 41, "placed": 41, "unplaced": 0}),
+        step("try", ["you"], "The test went all the way to your team", {"caseId": "", "seen": False, "looked": False, "told": False, "lost": "", "lastRealAlarmAt": NOW - 3 * HOUR}),
+        step("servicenow", ["servicenow-admin", "you"], "Tickets of 2 groups", optional=True,
+             details=[{"id": name, "ok": True, "plain": ""} for name in ("sign-in", "groups", "projects", "read")]),
+        step("code-fixes", ["admin"], "", optional=True, state="todo", help="Your admin has to turn this on first.",
+             adminText=[{"who": "admin", "text": "Hi. Please set this line in project.env: CODE_FIXES_ENABLED=true"}]),
+    ]
+
+
 class FakeDesk:
     def __init__(self) -> None:
         self.cases = sample_cases()
@@ -80,23 +102,15 @@ class FakeDesk:
         self.policy: dict[str, str] = {}
         self.ceiling = "suggest"
         self.pause = {"on": False, "by": "", "at": 0}
-        self.notify = {"slackMention": "", "channels": [], "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True}
+        self.notify = {"slackChannel": "", "slackMention": "", "channels": [], "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True, "emailProblem": ""}
         self.sn = {"mode": "notes", "connected": True, "instanceUrl": "https://example.service-now.com", "minPriority": 3, "lastGoodPoll": NOW - 40, "lastError": "",
                    "groups": [{"sysId": "g1", "name": "E-commerce operations"}, {"sysId": "g2", "name": "Platform"}],
                    "routes": [{"kind": "group", "sysId": "g2", "name": "Platform", "repo": "platform-infra"}, {"kind": "service", "sysId": "s1", "name": "Checkout", "repo": "web-storefront"}]}
         self.checks = [{"step": "sign-in", "ok": True, "plain": "ServiceNow accepts our sign-in."}, {"step": "group", "ok": True, "plain": "We can read tickets of Platform."},
                        {"step": "note", "ok": False, "plain": "This user may not write work notes. Ask your ServiceNow admin for the role sn_incident_write."}]
-        self.steps = [
-            {"id": "alert-email", "state": "ok", "title": "Alert e-mail", "help": ""},
-            {"id": "default-channel", "state": "todo", "title": "Default channel", "help": "Choose a Slack or Teams channel for alarms and tickets without a channel of their own."},
-            {"id": "github", "state": "ok", "title": "GitHub", "help": ""},
-            {"id": "agent", "state": "ok", "title": "First agent", "help": ""},
-            {"id": "alarms", "state": "warn", "title": "Alarms", "help": "38 of 41 alarms have a project. Say whose the others are."},
-            {"id": "servicenow", "state": "ok", "title": "ServiceNow sign-in", "help": ""},
-            {"id": "servicenow-groups", "state": "ok", "title": "ServiceNow groups", "help": ""},
-            {"id": "code-fixes", "state": "off", "title": "Code fixes", "help": "Optional. An admin can set CODE_FIXES_ENABLED=true in project.env."},
-            {"id": "slack-agent", "state": "off", "title": "Agent in Slack", "help": "Optional. The agent can also post its own findings in a project's Slack channel."},
-        ]
+        self.ready_at = NOW - 9 * DAY
+        self.steps = setup_steps()
+        self.help = {"state": "off", "help": "Optional. Answers questions about this app."}
         self.lines = [
             {"id": "4", "at": NOW - 20 * MINUTE, "by": ME, "what": "what the agent may do on orders-service", "old": '{"policy": ""}', "new": '{"policy": "look"}'},
             {"id": "3", "at": NOW - DAY, "by": COLLEAGUE, "what": "took: checkout-5xx", "old": "", "new": ""},
@@ -109,6 +123,7 @@ class FakeDesk:
         self.sent: list[tuple[str, str, dict]] = []
         self.asked: list[str] = []  # every GET, with its query
         self.fail: dict[str, tuple[int, str]] = {}
+        self.need_team = False  # the Slack link does not name the workspace, and nobody said it before
         self.hold: set[str] = set()
         self.held: list = []
 
@@ -148,7 +163,7 @@ class FakeDesk:
 
     def board(self, board: dict) -> dict:
         repos = [self.repo(r["name"], r) for r in board["repos"]]
-        return {**board, "repos": repos, "paused": self.pause, "policyCeiling": self.ceiling, "waiting": sum(c["shown"] == "Waiting for you" for c in self.cases)}
+        return {**board, "repos": repos, "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "waiting": sum(c["shown"] == "Waiting for you" for c in self.cases)}
 
     def repo(self, name: str, base: dict | None = None) -> dict:
         own = self.owner.get(name, {})
@@ -197,7 +212,13 @@ class FakeDesk:
             rows = [x for x in self.lines if not query.get("before") or x["id"] < query["before"]]
             return 200, {"lines": rows[:self.page_size], "next": rows[self.page_size - 1]["id"] if len(rows) > self.page_size else ""}
         if path == "/api/setup":
-            return 200, {"steps": self.steps}
+            return 200, self.setup()
+        if path == "/api/setup/skip":
+            self.step(body["step"], state="skipped" if body["skip"] else "todo")
+            return 200, self.setup()
+        if path == "/api/setup/try":
+            self.step("try", state="waiting", help="The test is running.", data={**self.step("try")["data"], "caseId": self.cases[0]["id"], "seen": True})
+            return 202, {"caseId": self.cases[0]["id"]}
         if path == "/api/servicenow":
             if method == "PUT" and "clientSecret" in body:
                 self.sn.update(connected=True, instanceUrl=body["instanceUrl"])
@@ -216,6 +237,24 @@ class FakeDesk:
                 return 400, {"error": "Name a ticket for the test note."}
             return 200, {"steps": self.checks}
         return None, None
+
+    def step(self, name: str, **changes) -> dict:
+        found = next(s for s in self.steps if s["id"] == name)
+        found.update(changes)
+        return found
+
+    def new_room(self, *done: str) -> None:
+        """Nobody finished Setup yet; only these steps are done, besides the AWS account."""
+        self.ready_at = 0
+        for step in self.steps:
+            if step["id"] not in ("aws", *done):
+                step.update(state="todo", proof="")
+
+    def setup(self) -> dict:
+        if not self.ready_at and all(s["state"] == "done" for s in self.steps if not s["optional"]):
+            self.ready_at = NOW
+        current = "" if self.ready_at else next((s["id"] for s in self.steps if s["state"] not in ("done", "skipped")), "")
+        return {"readyAt": self.ready_at, "current": current, "steps": self.steps, "help": self.help}
 
     def act(self, found: dict, what: str, who: dict, body: dict):
         if what == "take":
@@ -267,10 +306,16 @@ class FakeDesk:
         if body.get("teamsUrl") and ".api.powerplatform.com" not in body["teamsUrl"]:
             return 400, {"error": "That is not a link from Teams: hooks.example.com is not one of its addresses."}
         if "slackChannel" in body:
-            row["channels"] = others("slack") + ([{"kind": "slack", "label": body["slackChannel"], "confirmedAt": 0}] if body["slackChannel"] else [])
-            if row is not self.notify:
-                row["slackChannel"] = body["slackChannel"]
+            if self.need_team and not body.get("slackTeamId"):
+                return 400, {"error": "We also need the workspace ID of your Slack. It starts with T.", "code": "need-team"}
+            channel = body["slackChannel"].split("/")[-1]  # the server keeps the ID of a link
+            before = next((c["confirmedAt"] for c in row["channels"] if c["kind"] == "slack"), 0) if channel == row.get("slackChannel") else 0
+            row["channels"] = ([{"kind": "slack", "label": body.get("slackLabel") or channel, "confirmedAt": before, "problem": ""}] if channel else []) + others("slack")
+            row["slackChannel"] = channel
         if "teamsUrl" in body:
-            row["channels"] = others("teams") + ([{"kind": "teams", "label": body["teamsLabel"], "confirmedAt": 0}] if body["teamsUrl"] else [])
+            row["channels"] = others("teams") + ([{"kind": "teams", "label": body["teamsLabel"], "confirmedAt": 0, "problem": ""}] if body["teamsUrl"] else [])
+        elif body.get("teamsLabel"):
+            for channel in row["channels"]:
+                channel.update({"label": body["teamsLabel"]} if channel["kind"] == "teams" else {})
         row.update({k: v for k, v in body.items() if k in ("slackMention", "alwaysEmail")})
         return 200, answer()

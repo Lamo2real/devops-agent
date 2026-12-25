@@ -145,7 +145,7 @@ def test_the_state_has_the_shape_of_the_contract(d, monkeypatch):
 
 def test_the_board_the_setup_and_the_switch(d, monkeypatch):
     def step():
-        return next(s for s in call("GET", "/api/setup")[1]["steps"] if s["id"] == "help")
+        return call("GET", "/api/setup")[1]["help"]
     assert call("GET", "/api/board")[1]["help"] is True
     assert step()["state"] == "warn"
     assert call("POST", "/api/assistant/check") == (200, {"ok": True, "code": ""})
@@ -354,7 +354,7 @@ def test_every_end_has_its_code(d, turns, code, problem):
     assert not bot(d).script and free() and used() < 300_000
     assert (state()["state"], state()["problem"]) == (("not-ready", problem) if problem else ("on", ""))
     if problem:  # a question is still tried, and an answer clears the problem
-        assert next(s for s in call("GET", "/api/setup")[1]["steps"] if s["id"] == "help")["state"] == "warn"
+        assert call("GET", "/api/setup")[1]["help"]["state"] == "warn"
         d["clock"].ms += 1000
         ask()
         assert state()["state"] == "on" and last()["role"] == "help"

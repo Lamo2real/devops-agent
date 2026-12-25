@@ -23,13 +23,14 @@ def browser():
 
 @pytest.fixture
 def address(request):
-    """A crew room of its own for every test: a new one, or with the sample cases (EMPTY = False in
-    the test file). Help is off, as for a new customer, unless the file says HELP = True."""
+    """A crew room of its own for every test: a new one, one with nothing connected (EMPTY = "all" in the test
+    file), or with the sample cases (EMPTY = False). Help is off, as for a new customer, unless the file says HELP = True."""
+    empty = getattr(request.module, "EMPTY", True)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     server = subprocess.Popen([sys.executable, str(ROOT / "scripts" / "crew_dev.py")], stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, env={**os.environ, "PORT": str(port), "CREW_DEV_EMPTY": "1" if getattr(request.module, "EMPTY", True) else "0",
+                              stderr=subprocess.DEVNULL, env={**os.environ, "PORT": str(port), "CREW_DEV_EMPTY": empty if isinstance(empty, str) else "1" if empty else "0",
                                                                  "CREW_DEV_HELP": "1" if getattr(request.module, "HELP", False) else "0"})
     for _ in range(1200):  # a cold start on a busy machine can take long
         with socket.socket() as s:

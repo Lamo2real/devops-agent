@@ -51,6 +51,13 @@ class ApplyError(Exception):
 
 
 GITHUB_NOT_CONNECTED = "Projects can't be linked until your admin connects GitHub."
+GITHUB_BY_TOKEN = "GitHub is connected with a token. Agents need the GitHub app. Ask your admin to set GITHUB_MODE=app."
+GITHUB_UNKNOWN = "We could not look at your GitHub connection just now. Try again."
+GITHUB_KEPT = 60  # seconds an answer of ListServices about GitHub is used again
+# What AWS says when it cannot see the repository. Busy, not allowed or full mean something else, and so does
+# an answer that names another part of the link: an Agent Space or a connection that was deleted in AWS.
+NOT_VISIBLE = {"ValidationException", "InvalidParameterException", "ResourceNotFoundException"}
+OTHER_PART = re.compile(r"agent[\s_-]?space|service[\s_-]?id|\bservice\b[^.]*\bnot (?:found|exist)|association", re.IGNORECASE)
 NO_ANSWER = "No answer this time. Try asking another way."
 
 
@@ -59,6 +66,10 @@ def _error(exc: Exception) -> str:
         err = exc.response.get("Error", {})
         return f"{err.get('Code', 'Error')}: {err.get('Message', '')}".strip(": ")
     return str(exc) or exc.__class__.__name__
+
+
+def not_visible(repo: str) -> str:
+    return f"AWS cannot see {repo} on GitHub. Ask your GitHub owner to add it to the AWS app."
 
 
 class Crew:
@@ -168,9 +179,12 @@ class Crew:
 
             wanted_repos = [r for r in agent.get("repos", []) if r in repos]
             review = bool(agent.get("codeReview", True))
-            github_service = self.env.get("GITHUB_SERVICE_ID")
-            if wanted_repos and not github_service:
-                raise ApplyError(GITHUB_NOT_CONNECTED)
+            github_service = ""
+            if wanted_repos:
+                look = self.github_service()
+                if not look["serviceId"]:
+                    raise ApplyError(self.github_refusal(look))
+                github_service = look["serviceId"]
             for name in wanted_repos:
                 link = applied["repos"].get(name)
                 repo_id = str(repos[name]["id"])
@@ -188,7 +202,14 @@ class Crew:
                         self.client.update_association(agentSpaceId=space, associationId=association,
                                                        configuration=config, capabilities=capabilities)
                     else:
-                        association = self._associate(space, github_service, config, capabilities)
+                        try:
+                            association = self._associate(space, github_service, config, capabilities)
+                        except ClientError as exc:
+                            if exc.response["Error"]["Code"] not in NOT_VISIBLE or OTHER_PART.search(exc.response["Error"].get("Message") or ""):
+                                raise
+                            LOG.warning("AWS did not link %s: %s", name, _error(exc))
+                            save(errorDetail=_error(exc))
+                            raise ApplyError(not_visible(name)) from exc
                     applied["repos"][name] = {"associationId": association, "codeReview": review}
                     save()
                 elif link.get("codeReview") != review:
@@ -247,18 +268,11 @@ class Crew:
         link = applied.get("slack") or {}
         return link.get("channel", ""), link.get("status", "")
 
-    def refresh_slack(self, agent: dict[str, Any]) -> dict[str, Any]:
-        """The agent, with the status AWS gives its Slack link now stored on it."""
-        applied = dict(agent.get("applied") or {})
-        link = applied.get("slack")
-        if not link:
-            return agent
-        found = self.client.get_association(agentSpaceId=applied["agentSpaceId"], associationId=link["associationId"])
-        status = found["association"].get("status", "")
-        if status != link.get("status", ""):
-            applied["slack"] = {**link, "status": status}
-            self.store.set_fields("AGENT", agent["id"], {"applied": applied})
-        return {**agent, "applied": applied}
+    def slack_status(self, agent: dict[str, Any]) -> str:
+        """What AWS says now about the agent's Slack link."""
+        applied = agent["applied"]
+        found = self.client.get_association(agentSpaceId=applied["agentSpaceId"], associationId=applied["slack"]["associationId"])
+        return found["association"].get("status", "")
 
     def _finder(self, space: str, found: dict[str, list[dict[str, Any]]]) -> Callable[..., str | None]:
         """Looks up an association of the space, listing them once (into found["all"])."""
@@ -345,6 +359,56 @@ class Crew:
         applied["webhook"] = {"associationId": association, "webhookId": hook.get("webhookId", ""),
                               "url": hook["webhookUrl"]}
         save()
+
+    def github_service(self, fresh: bool = False) -> dict[str, Any]:
+        """The GitHub app registered in AWS DevOps Agent for this crew room's owner:
+
+            {serviceId: "" or the id, state, others: [owners it is connected to instead]}
+
+        state: connected | none | other-owner | token (a token cannot be used by the agents here) |
+        no-owner (GITHUB_OWNER is empty) | unknown (AWS did not answer)."""
+        def look(state: str, service: str = "", others: list[str] | None = None) -> dict[str, Any]:
+            return {"state": state, "serviceId": service, "others": others or []}
+
+        if self.env.get("GITHUB_SERVICE_ID"):
+            return look("connected", self.env["GITHUB_SERVICE_ID"])
+        if self.env.get("GITHUB_MODE") == "token":
+            return look("token")
+        owner = self.env.get("GITHUB_OWNER", "")
+        if not owner:
+            return look("no-owner")
+        kept = self._cache.get("github")
+        if kept and not fresh and time.monotonic() < kept[0]:
+            return kept[1]
+        others: list[str] = []
+        kwargs: dict[str, Any] = {"filterServiceType": "github"}
+        found = None
+        try:
+            while not found:
+                page = self.client.list_services(**kwargs)
+                for svc in page.get("services", []):
+                    details = (svc.get("additionalServiceDetails") or {}).get("github") or {}
+                    if svc.get("serviceType") != "github" or not details.get("owner") or details.get("targetUrl"):
+                        continue  # targetUrl: a GitHub Enterprise Server
+                    if details["owner"].lower() == owner.lower():
+                        found = look("connected", svc["serviceId"])
+                        break
+                    others.append(details["owner"])
+                if not page.get("nextToken"):
+                    break
+                kwargs["nextToken"] = page["nextToken"]
+        except (ClientError, BotoCoreError):
+            LOG.warning("could not read which GitHub is connected", exc_info=True)
+            return look("unknown")
+        answer = found or look("other-owner" if others else "none", others=sorted(set(others)))
+        self._cache["github"] = (time.monotonic() + GITHUB_KEPT, answer)
+        return answer
+
+    def github_refusal(self, look: dict[str, Any]) -> str:
+        """Why no project can be linked, for a person."""
+        if look["state"] == "other-owner":
+            return f"GitHub is connected, but to {', '.join(look['others'])}. This crew room is set up for {self.env['GITHUB_OWNER']}."
+        return {"token": GITHUB_BY_TOKEN, "unknown": GITHUB_UNKNOWN}.get(look["state"], GITHUB_NOT_CONNECTED)
 
     def _slack_service(self) -> dict[str, str] | None:
         """The Slack workspace registered in AWS DevOps Agent (console, once), or None.

@@ -121,6 +121,16 @@ def test_destroy_stops_when_it_cannot_list_agents_and_the_crew_room_is_on(destro
     assert not destroy.commands("terraform", "plan") and not destroy.commands("terraform", "apply")
 
 
+def test_destroy_stops_when_it_cannot_list_slack_channels_and_the_crew_room_is_on(destroy):
+    """A Slack workspace chosen in the crew room is not in project.env, so SLACK_TEAM_ID says nothing."""
+    assert destroy.config("SLACK_TEAM_ID") == ""
+    for call in ("describe-slack-channel-configurations", "sns list-topics"):
+        destroy.respond([(call, "", 254)])
+        run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+        assert run.returncode != 0 and "Slack channels would be left behind" in run.stderr
+    assert not destroy.commands("terraform", " apply ")
+
+
 def test_destroy_goes_on_without_the_list_when_the_crew_room_is_off(tmp_path, stub_bin):
     scripts = Scripts(tmp_path, stub_bin)
     scripts.respond([("list-agent-spaces", "", 254)])

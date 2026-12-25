@@ -167,6 +167,15 @@ class DevDesk:
         if cases.paused():
             cases.hand_over(case["sk"], "paused", now=now)
             return
+        if case.get("test"):  # Setup, "Try it"
+            agent, attempt = agent_on(case["repo"]), case["attempt"]
+            if not agent:
+                cases.hand_over(case["sk"], "test-no-agent", now=now)
+                return
+            begin(case["sk"], case["repo"], agent, next(self.tasks), now, how="operator")
+            self.plans[case["sk"]] = (now + self.pace, [lambda now: cases.hand_over(
+                case["sk"], "test-done", found=f"I can read {case['repo']}. This was a test, and nothing is wrong.", attempt=attempt, now=now)])
+            return
         if case["source"] == "alarm":
             found = decide_alarm(case["alarm"])
         elif ends == "no-project":
@@ -283,9 +292,10 @@ def fill(deps: dict[str, Any]) -> None:
 
     now = int(time.time())
     long_ago = now - 20 * DAY
-    cases.save("REPO", SHOP, {"slackChannel": "C0SHOPOPS1", "channelsConfirmedAt": {"slack": long_ago}}, OPERATOR, f"who hears about {SHOP}", now=long_ago)
-    cases.save("SETTING", "notify", {"slackChannel": "C0OPSTEAM1", "channelsConfirmedAt": {"slack": long_ago}, "emailConfirmedAt": long_ago},
+    cases.save("REPO", SHOP, {"slackChannel": "C0SHOPOPS1", "slackLabel": "#shop-oncall", "channelsConfirmedAt": {"slack": long_ago}}, OPERATOR, f"who hears about {SHOP}", now=long_ago)
+    cases.save("SETTING", "notify", {"slackChannel": "C0OPSTEAM1", "slackLabel": "#platform-oncall", "channelsConfirmedAt": {"slack": long_ago}, "emailConfirmedAt": long_ago},
                OPERATOR, "who hears about projects without a channel", now=long_ago + 60)
+    cases.save("SETTING", "setup", {"triedAt": long_ago, "readyAt": long_ago}, OPERATOR, "finished Setup", now=long_ago + 120)
     cases.save("REPO", PLATFORM, {"policy": "look"}, COLLEAGUE, f"what the agent may do in {PLATFORM}", now=now - 9 * DAY)
     Samples(deps, now).all()
 

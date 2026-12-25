@@ -78,7 +78,7 @@ Every hour ──► Lambda usage-guard ──► alarms about hours and limits 
 | | EKS access entries, extra account associations (optional) | Kubernetes and multi-account read access ([below](#kubernetes-and-other-accounts)) |
 | | `crew` Lambda with a function URL, DynamoDB table, Cognito user pool, CloudFront distribution (optional) | Crew room (`CREW_ENABLED`, `CREW_CDN_ENABLED`) |
 | | `desk` Lambda that runs every minute, and three alarms that watch it and the alert e-mail | Starts the investigations of cases, reads tickets, sends every message (`CREW_ENABLED`) |
-| | `<prefix>-fn-slack` role for Amazon Q Developer in chat; the app creates one SNS topic and channel configuration per Slack channel | Messages in Slack (`SLACK_TEAM_ID`) |
+| | `<prefix>-fn-slack` role for Amazon Q Developer in chat; the app creates one SNS topic and channel configuration per Slack channel | Messages in Slack (`CREW_ENABLED`) |
 | | `disk-remediation` Lambda, two SSM documents, owners SNS topic, EventBridge rule | Full-disk fix (`DISK_REMEDIATION_ENABLED`) |
 | | `fixer` Lambda and EventBridge rules (`CREW_ENABLED`); Secrets Manager secret `<prefix>-github-fixer` (`CODE_FIXES_ENABLED`) | The end of every investigation, the time limits of cases, and code fixes as pull requests |
 | `terraform/modules/secondary-account-role` | Read-only role in another account | Multi-account monitoring |
@@ -225,7 +225,7 @@ repositories without a token, write entries as `name:id`
 | `<prefix>-fn-desk` | Lambda | Create and list investigations in the main Agent Space and in those tagged `devops-agent-crew=<prefix>`; read alarms and tags; the crew table; publish to the alert e-mail and Slack topics; read the Teams links and, unless `SERVICENOW_MODE=off`, the ServiceNow sign-in in Secrets Manager | main, `CREW_ENABLED` |
 | `<prefix>-fn-usage-guard` | Lambda | `aidevops:GetAccountUsage`, `cloudwatch:PutMetricData` in its namespace | main |
 | `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; its DynamoDB table; read alarms and tags; Slack topics and channel configurations; the secrets it makes itself (`<prefix>-crew-*`); call the desk; with code fixes on, read the `<prefix>-github-fixer` secret; with `ASSISTANT_ENABLED`, call its two Claude models, use the bucket for files sent to Help, and with a voice Region Transcribe and Polly there | main, `CREW_ENABLED` |
-| `<prefix>-fn-slack` | Amazon Q Developer in chat | None: it only posts notifications | main, `SLACK_TEAM_ID` |
+| `<prefix>-fn-slack` | Amazon Q Developer in chat | None: it only posts notifications | main, `CREW_ENABLED` |
 | `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic; with the crew room on, read the tags of alarms and of what they watch, the crew table and calling the desk | main, `DISK_REMEDIATION_ENABLED` |
 | `<prefix>-fn-fixer` | Lambda | Read findings of and chat with crew agents, read findings in the main Agent Space; the crew table; call the desk; describe alarms; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
 | `<prefix>-github-deploy` | GitHub OIDC, only jobs in the GitHub environment `ENVIRONMENT` of your fork (limited to `DEPLOY_GITHUB_BRANCH`) | Scoped deploy permissions, see below | bootstrap |
@@ -404,7 +404,7 @@ address. Its design is described in [docs/design](docs/design/README.md).
 | **Agents** | Add projects and agents, put an agent on a project, choose its playbooks, start it, chat with it. Choose each project's channel and what the agent may do there |
 | **Cases** | See every alarm and ticket: *Working on it*, *Waiting for you*, *Fixed* or *Closed*. Take one, close it, or have it investigated again |
 | **Alarms** | **Check my alarms**, and say whose an alarm is |
-| **Setup** | See what is still missing, test the channels, connect ServiceNow, pause the agent |
+| **Setup** | Go from nothing to a tested agent in seven steps, see what is connected, add more, pause the agent |
 | **History** | See who changed what |
 
 - **One agent per project, one project per agent.** Each agent is its own Agent Space, with the

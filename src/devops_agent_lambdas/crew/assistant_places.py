@@ -10,12 +10,13 @@ from __future__ import annotations
 import json
 import os
 import re
+from dataclasses import replace
 from typing import Any, Callable
 from urllib.parse import quote
 
 from .. import cases, notify, slack
 from ..table import db
-from . import app, desk_routes, guides
+from . import app, desk_routes, guides, setup_path
 
 # id -> (label, screen). The target on the screen carries data-place="<id>".
 PLACES: dict[str, tuple[str, str]] = {
@@ -31,9 +32,16 @@ PLACES: dict[str, tuple[str, str]] = {
     "alarms.check": ("Alarms, Check my alarms", "alarms"),
     "alarms.decide": ("Alarms, Needs a project", "alarms"),
     "setup.steps": ("Setup", "setup"),
-    "setup.channels": ("Setup, Default channel", "setup"),
-    "setup.email": ("Setup, Alert e-mail", "setup"),
+    # One for each step (setup_path.py), with its name on the page. Its address opens it, on the path and after it.
+    "setup.aws": ("Setup, Your AWS account", "setup/aws"),
+    "setup.github": ("Setup, GitHub", "setup/github"),
+    "setup.project": ("Setup, Your first project", "setup/project"),
+    "setup.agent": ("Setup, Your first agent", "setup/agent"),
+    "setup.messages": ("Setup, Where your team hears it", "setup/messages"),
+    "setup.alarms": ("Setup, Your alarms", "setup/alarms"),
+    "setup.try": ("Setup, Try it", "setup/try"),
     "setup.servicenow": ("Setup, ServiceNow", "setup/servicenow"),
+    "setup.code-fixes": ("Setup, Fixes as pull requests", "setup/code-fixes"),
     "setup.pause": ("Setup, Pause the agent", "setup"),
     "setup.help": ("Setup, Help for everybody", "setup"),
     "history.list": ("History", "history"),
@@ -84,8 +92,10 @@ def _body(answer: dict[str, Any]) -> Any:
 
 
 def _setup(req: desk_routes.Request, _: str) -> Any:
-    # The agents as they are stored: the Setup screen asks AWS about Slack links, and that writes.
-    return {"steps": desk_routes.setup_steps(req, req.deps["store"].list("AGENT"))}
+    # Nothing is stored, unlike on the Setup screen, which keeps what AWS says about Slack and that all is done.
+    found = setup_path.view(replace(req, reads_only=True))
+    keep = ("id", "optional", "state", "who", "proof", "help", "details", "adminText")
+    return {**found, "steps": [{"title": PLACES[f"setup.{s['id']}"][0].removeprefix("Setup, "), **{k: s[k] for k in keep}} for s in found["steps"]]}
 
 
 def _room(req: desk_routes.Request, _: str) -> Any:
@@ -143,7 +153,7 @@ def _settings(req: desk_routes.Request, _: str) -> Any:
 
 # what -> (the word shown while looking, what the model is told about it, how to read it). Another integration adds a line.
 LOOKS: dict[str, tuple[str, str, Callable[[desk_routes.Request, str], Any]]] = {
-    "setup": ("Setup", "every setup step, its state and the next step", _setup),
+    "setup": ("Setup", "the seven steps of Setup and the optional ones: state, proof, what is missing, who can do it, the message for them; readyAt is 0 until all seven were done once; and Help itself", _setup),
     "room": ("Agents", "agents, projects, pause, today's investigations and AWS hours", _room),
     "cases": ("Cases", "the newest cases; id: all, working, waiting or done", _cases),
     "case": ("Cases", "one case with its timeline; id: the id of the case", _case),

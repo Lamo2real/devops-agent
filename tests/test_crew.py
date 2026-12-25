@@ -354,7 +354,7 @@ def test_repos_need_github_connected(d, monkeypatch):
     agent = recruit()
     status, body, _ = call("PUT", f"/api/agents/{agent['id']}", {"repos": ["devops-agent-demo-app"]})
     assert status == 409 and body["error"] == GITHUB_NOT_CONNECTED
-    assert d["devops"].calls == []
+    assert set(d["devops"].names()) == {"list_services"}  # it only looked whether GitHub is connected by now
     assert call("GET", "/api/board")[1]["agents"][0]["status"] == "draft"
     assert call("PUT", f"/api/agents/{agent['id']}", {"repos": []})[0] == 200  # agents without a project still start
 
@@ -976,11 +976,11 @@ def test_owner_setup_failure_is_explained(d):
     from devops_agent_lambdas import slack as slack_mod
     recruit()
 
-    def refuse(channel):
-        raise slack_mod.SlackSetupError("Slack is not connected yet: set SLACK_TEAM_ID")
+    def refuse(channel, team):
+        raise slack_mod.SlackSetupError("Slack is not connected yet.")
     d["slack_setup"] = refuse
     status, body, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
-    assert status == 409 and "SLACK_TEAM_ID" in body["error"]
+    assert status == 409 and body["error"] == "Slack is not connected yet."
     assert not d["store"].get("REPO", "devops-agent-demo-app").get("slackChannel")
 
 
@@ -990,7 +990,7 @@ def test_test_message_goes_to_the_owner_channel(d):
     call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7"})
     assert call("POST", "/api/repos/devops-agent-demo-app/owner/test")[0] == 200
     channel, body = d["devops"].slack_messages[0]
-    assert channel == "C0123ABCD9" and "test message" in body["content"]["description"]
+    assert channel == "C0123ABCD9" and "Test: this is how a message looks" in body["content"]["description"]
 
 
 def test_owner_can_be_removed_and_survives_reimport(d):

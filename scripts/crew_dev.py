@@ -3,6 +3,7 @@
 
     make crew-dev                      # http://localhost:8787
     CREW_DEV_EMPTY=1 make crew-dev     # a new crew room: no projects, agents or cases (tests/browser)
+    CREW_DEV_EMPTY=all make crew-dev   # the same, and GitHub, Slack and ServiceNow are not connected yet
     CREW_DEV_PRIVATE=0 make crew-dev   # GitHub shows public projects only
     CREW_DEV_APP=0 make crew-dev       # the newest release has no desktop app to download
     CREW_DEV_HELP=0 make crew-dev      # without Help
@@ -20,12 +21,14 @@ It starts with sample projects, and cases in every state (scripts/crew_samples.p
     POST /api/dev/help {"ends"}  how the next question to Help ends (scripts/crew_help.py): busy, broken,
                                 not-ready, starting, refused, cut, failed or limit; "" is well again.
                                 "script", "used" and "full" say it more exactly
+    POST /api/dev/github {"owner"?} the GitHub owner presses Install (another owner: the wrong account)
     GET  /api/dev/messages      what Slack, Teams, e-mail and the tickets got, newest first
 """
 
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import itertools
 import json
@@ -39,6 +42,8 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
 
+import botocore.session
+import botocore.validate
 from botocore.exceptions import ClientError
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -56,6 +61,7 @@ DEV_ENV = {
     "AGENTSPACE_ROLE_ARN": "arn:aws:iam::123456789012:role/DevOpsAgentRole-AgentSpace-acme-pilot",
     "OPERATOR_ROLE_ARN": "arn:aws:iam::123456789012:role/DevOpsAgentRole-WebappAdmin-acme-pilot",
     "GITHUB_SERVICE_ID": "svc-github",
+    "GITHUB_MODE": "app",
     "GITHUB_OWNER": "acme-ab",
     "GITHUB_OWNER_TYPE": "organization",
     "AGENT_LOCALE": "",
@@ -146,6 +152,26 @@ class FakeStore:
             item[field] = ""
 
 
+@functools.lru_cache
+def aws_model() -> Any:
+    """What boto3 knows about the AWS DevOps Agent API."""
+    return botocore.session.get_session().get_service_model("devops-agent")
+
+
+def check_shape(value: Any, shape: Any, where: str = "") -> None:
+    """Raise when a pretend answer has a field or a type that AWS does not send."""
+    if shape.type_name == "structure":
+        for key, part in value.items():
+            assert key in shape.members, f"{where}.{key} is not in the AWS model"
+            check_shape(part, shape.members[key], f"{where}.{key}")
+        assert set(shape.required_members) <= set(value), f"{where} misses {set(shape.required_members) - set(value)}"
+    elif shape.type_name == "list":
+        for part in value:
+            check_shape(part, shape.member, f"{where}[]")
+    elif shape.type_name == "string":
+        assert isinstance(value, str) and (not getattr(shape, "enum", None) or value in shape.enum), f"{where}: {value!r}"
+
+
 class FakeDevOpsAgent:
     """Records calls and answers like the AWS DevOps Agent API."""
 
@@ -159,8 +185,10 @@ class FakeDevOpsAgent:
         self.tokens: dict[Any, str] = {}
         self.assets: dict[str, dict[str, Any]] = {}
         self.slack_registered = True
+        self.github_owners: list[tuple[str, dict[str, Any]]] = []  # (owner, more details) connected in the AWS console
         self.slack_status = "valid"              # what AWS says about an agent's Slack link
         self.slack_channels: list[str] = []      # channels set up for owner messages
+        self.slack_teams: list[str] = []         # and the workspace each was set up for
         self.slack_messages: list[tuple[str, dict[str, Any]]] = []  # (channel, message) sent
         self.ended_chats: set[str] = set()       # conversations AWS has expired
         self.alerts: list[tuple[str, bytes, dict[str, str]]] = []  # (url, body, headers) posted to webhooks
@@ -207,11 +235,25 @@ class FakeDevOpsAgent:
             "webhookId": f"hook-{hook}", "webhookType": "hmac", "webhookSecret": f"secret-{hook}"}}
 
     def list_services(self, **kw: Any) -> dict[str, Any]:
+        """One service a page, so that whoever forgets the next page finds out."""
         self._call("list_services", kw)
-        if not self.slack_registered:
-            return {"services": []}
-        return {"services": [{"serviceId": "svc-slack", "serviceType": "slack",
-                              "additionalServiceDetails": {"slack": {"teamId": "T0DEVTEAM1", "teamName": "Acme"}}}]}
+        operation = aws_model().operation_model("ListServices")
+        botocore.validate.validate_parameters(kw, operation.input_shape)
+        when = {"createdAt": datetime.datetime(2026, 10, 1), "updatedAt": datetime.datetime(2026, 10, 1)}
+        found = [{"serviceId": f"svc-github-{owner.lower()}", "serviceType": "github", "name": owner, **when,
+                  "additionalServiceDetails": {"github": {"owner": owner, "ownerType": "organization", **more}}} for owner, more in self.github_owners]
+        if self.slack_registered:
+            found.append({"serviceId": "svc-slack", "serviceType": "slack", **when,
+                          "additionalServiceDetails": {"slack": {"teamId": "T0DEVTEAM1", "teamName": "Acme"}}})
+        found = [s for s in found if kw.get("filterServiceType") in (None, s["serviceType"])]
+        at = int(kw.get("nextToken") or 0)
+        answer = {"services": found[at:at + 1], **({"nextToken": str(at + 1)} if at + 1 < len(found) else {})}
+        check_shape(answer, operation.output_shape)
+        return answer
+
+    def set_up_slack(self, channel: str, team: str) -> None:
+        self.slack_channels.append(channel)
+        self.slack_teams.append(team)
 
     def list_associations(self, **kw: Any) -> dict[str, Any]:
         self._call("list_associations", kw)
@@ -498,14 +540,14 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
         "devops": devops,
         "secrets": secrets,
         "webhook_post": lambda url, body, headers: devops.alerts.append((url, body, headers)),
-        "crew": Crew(devops, store, dict(os.environ), secrets=secrets),
+        "crew": Crew(devops, store, os.environ, secrets=secrets),
         "get_user": lambda token: {"Username": "dev", "UserAttributes": [
             {"Name": "email", "Value": "operator@example.com"}, {"Name": "email_verified", "Value": "true"}]},
         "check_signature": lambda *args: True,  # the dev token is unsigned
         "invoke": lambda payload: app.handler(payload),
         "github_call": fake_github,
         "latest_release": fake_release,
-        "slack_setup": devops.slack_channels.append,
+        "slack_setup": devops.set_up_slack,
         "slack_publish": lambda channel, body: devops.slack_messages.append((channel, body)),
         "skills": available_skills,
         "alarms": sample_alarms,
@@ -538,8 +580,8 @@ def dev_token() -> str:
     return f"e30.{body}.dev"
 
 
-def pretend_servicenow(deps: dict[str, Any]) -> None:
-    """The real servicenow.py against the pretend instance of its tests, already signed in."""
+def pretend_servicenow(deps: dict[str, Any], signed_in: bool = True) -> None:
+    """The real servicenow.py against the pretend instance of its tests."""
     import functools
 
     from devops_agent_lambdas import cases, servicenow
@@ -554,6 +596,8 @@ def pretend_servicenow(deps: dict[str, Any]) -> None:
     servicenow.Client = functools.partial(servicenow.Client, request=snow.request)
     servicenow._SECRETS[:] = [deps["secrets"]]
     deps["servicenow"] = lambda: servicenow
+    if not signed_in:
+        return
     deps["secrets"].secrets[servicenow.secret_name(DEV_ENV["NAME_PREFIX"])] = {"value": json.dumps(snow.secret), "tags": []}
     cases.save("SETTING", "servicenow", {"instanceUrl": snow.secret["instanceUrl"]}, "operator@example.com", "the ServiceNow sign-in")
 
@@ -562,6 +606,9 @@ def dev_route(desk: Any, method: str, path: str, body: str) -> tuple[int, Any]:
     """The calls that exist only here."""
     if (method, path) == ("GET", "/api/dev/messages"):
         return 200, {"messages": desk.messages[::-1]}
+    if (method, path) == ("POST", "/api/dev/github"):
+        desk.deps["devops"].github_owners.append((json.loads(body or "{}").get("owner") or DEV_ENV["GITHUB_OWNER"], {}))
+        return 202, {}
     if method == "POST" and path in ("/api/dev/alarm", "/api/dev/ticket"):
         try:
             ends = json.loads(body or "{}").get("ends", "")
@@ -591,10 +638,13 @@ def main() -> None:
 
     # Background work runs in a thread, as the async Lambda invoke would.
     app._DEPS["invoke"] = lambda payload: threading.Thread(target=app.handler, args=(payload,), daemon=True).start()
-    pretend_servicenow(app._DEPS)
     if os.environ.get("CREW_DEV_HELP", "1") != "0":
         os.environ.update(HELP_ENV)
-    if os.environ.get("CREW_DEV_EMPTY") != "1":
+    empty = os.environ.get("CREW_DEV_EMPTY", "")
+    if empty == "all":
+        os.environ.update(GITHUB_SERVICE_ID="", SLACK_TEAM_ID="")
+    pretend_servicenow(app._DEPS, signed_in=empty != "all")
+    if empty not in ("1", "all"):
         os.environ.update(CODE_FIXES="true", CODE_FIX_AUTO_MERGE="true")
         fill(app._DEPS)
     desk = DevDesk(app._DEPS)

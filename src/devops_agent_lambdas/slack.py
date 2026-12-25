@@ -32,6 +32,10 @@ LOG = logging.getLogger(__name__)
 CHANNEL_ID = re.compile(r"^[CG][A-Z0-9]{8,12}$")  # public C…, private G… (older)
 USER_ID = re.compile(r"^[UW][A-Z0-9]{8,12}$")
 TEAM_ID = re.compile(r"^T[A-Z0-9]{8,12}$")
+# A channel as people copy it. The desktop app, the browser and "Copy link" each write another address.
+_CLIENT_LINK = re.compile(r"https://app\.slack\.com/client/([TE][A-Z0-9]{8,12})/([CGD][A-Z0-9]{8,12})(?:[/?#]\S*)?")
+_ARCHIVE_LINK = re.compile(r"https://[a-z0-9-]+(?:\.enterprise)?\.slack\.com/archives/([CGD][A-Z0-9]{8,12})(?:[/?#]\S*)?")
+_BARE = re.compile(r"[CGD][A-Z0-9]{8,12}")
 CHATBOT_REGION = "us-east-2"  # the Amazon Q Developer in chat applications API is served here
 
 _CLIENTS: dict[str, Any] = {}
@@ -138,30 +142,58 @@ def publish(channel: str, body: dict[str, Any]) -> None:
 
 # --- setting a channel up (crew app) --------------------------------------------------------
 
+class NotAnAddress(ValueError):
+    """What was pasted is not a channel, in words the crew room shows as they are."""
+
+
+def parse_address(text: str) -> dict[str, str]:
+    """{channel, team} from a pasted Slack link or a bare channel ID. team is "" when the text does not name
+    the workspace. web/rules.js slackAddress() reads the same, and tests give both the same cases."""
+    text = str(text or "").strip()
+    team, channel = "", ""
+    link = _CLIENT_LINK.fullmatch(text)
+    if link:
+        team, channel = link[1] if link[1].startswith("T") else "", link[2]  # E...: an Enterprise organization
+    elif (archive := _ARCHIVE_LINK.fullmatch(text)):
+        channel = archive[1]
+    elif _BARE.fullmatch(text.upper()):
+        channel = text.upper()
+    if channel.startswith("D"):
+        raise NotAnAddress("This is a direct message. Open a channel.")
+    if not channel:
+        raise NotAnAddress("This is not a Slack channel. Copy the channel's link in Slack and paste it here.")
+    return {"channel": channel, "team": team}
+
+
 class SlackSetupError(Exception):
     """Why a channel could not be set up, in words the crew room shows as they are."""
 
 
-def ensure_channel(channel: str, env: dict[str, str] | None = None) -> str:
-    """Make sure messages for this Slack channel reach it: an SNS topic and an
+def ensure_channel(channel: str, team_id: str, env: dict[str, str] | None = None) -> str:
+    """Make sure messages for this Slack channel of this workspace reach it: an SNS topic and an
     Amazon Q channel configuration subscribed to it. Idempotent. Returns the topic."""
     env = env if env is not None else dict(os.environ)
-    team = env.get("SLACK_TEAM_ID", "")
-    if not TEAM_ID.match(team):
-        raise SlackSetupError("Slack is not connected to this crew room yet. "
-                              "Ask whoever set up the crew room to connect your Slack workspace.")
+    if not TEAM_ID.match(team_id):
+        raise SlackSetupError("We need the workspace ID of your Slack. It starts with T.")
     prefix = env["NAME_PREFIX"]
     name = f"{prefix}-{channel}"[:128]
+    # AWS cannot move a configuration to another workspace, so the right one gets a name of its own when the
+    # first name is taken by a wrong workspace.
+    other_name = f"{prefix}-{channel}-{team_id}"[:128]
     try:
         arn = client("sns").create_topic(
             Name=topic_name(prefix, channel), Tags=[{"Key": "devops-agent-crew", "Value": prefix}])["TopicArn"]
         chatbot = client("chatbot")
-        existing = None
+        existing, taken = None, False
         kwargs: dict[str, Any] = {}
         while True:
             page = chatbot.describe_slack_channel_configurations(**kwargs)
-            existing = next((c for c in page.get("SlackChannelConfigurations", [])
-                             if c.get("ConfigurationName") == name), None)
+            for c in page.get("SlackChannelConfigurations", []):
+                if c.get("ConfigurationName") in (name, other_name):
+                    if c.get("SlackTeamId") == team_id:
+                        existing = existing or c
+                    else:
+                        taken = True
             if existing or not page.get("NextToken"):
                 break
             kwargs["NextToken"] = page["NextToken"]
@@ -172,7 +204,7 @@ def ensure_channel(channel: str, env: dict[str, str] | None = None) -> str:
                     SnsTopicArns=sorted(set(existing.get("SnsTopicArns", [])) | {arn}))
         else:
             chatbot.create_slack_channel_configuration(
-                SlackTeamId=team, SlackChannelId=channel, ConfigurationName=name, IamRoleArn=env["SLACK_ROLE_ARN"],
+                SlackTeamId=team_id, SlackChannelId=channel, ConfigurationName=other_name if taken else name, IamRoleArn=env["SLACK_ROLE_ARN"],
                 SnsTopicArns=[arn], LoggingLevel="ERROR", Tags=[{"TagKey": "devops-agent-crew", "TagValue": prefix}])
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code", ""))
