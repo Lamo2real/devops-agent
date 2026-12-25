@@ -33,6 +33,9 @@ Every alarm of your systems that goes off becomes a **case** in the crew room. A
 - **With a person:** your team gets what the agent found and what to do next.
 - **Closed:** nobody has to do anything, and the case says why.
 
+Not included: alarms you marked **Not ours**, scaling alarms that AWS makes itself, and the alarms
+of this setup.
+
 Your team hears about it in Slack, Microsoft Teams or by e-mail. Tickets from ServiceNow
 can become cases too (Part 12). The agent does not phone anyone, so keep the on-call
 service you have.
@@ -622,6 +625,10 @@ access tokens, Pending requests**.
 In a year, the update check fails and opens an issue called **Upgrade check failed**.
 Then make a new token the same way and replace the secret.
 
+**Without this token** updates do not install themselves. GitHub can then only open them when
+**Allow GitHub Actions to create and approve pull requests** is on, in your repository under
+**Settings**, **Actions**, **General**.
+
 ---
 
 ## Part 9. Install it (20 minutes, mostly waiting)
@@ -827,7 +834,8 @@ a password or personal details in a chat.
 **More agents and projects.** On the page **Agents**, press **Add a project** and **Add an
 agent**. Drag the agent onto the project card. (On a phone or tablet, or without a mouse: tap
 or click the agent, then press **Send <agent> here** on the project.) Under **What it does**
-are the playbooks, the jobs the agent knows. Press **Use recommended** to start with a good set.
+are the playbooks, the jobs the agent knows. A new agent already has the recommended ones.
+**Use recommended** picks them again.
 Each playbook says what it lets the agent do: **Looks only**, **Suggests changes** (for a
 person to approve), or **Fixes automatically** (an automatic fix runs on its own). Then press
 **Start agent**.
@@ -917,6 +925,8 @@ confirmed, the page asks if you want to stop using that channel.
 
 **The agent's own findings** can also come in the channel. That is a second app from AWS, so it
 is optional. The channel's window has the steps under **Let the agent post its findings here**.
+AWS then posts a message in the channel. Check that it shows your own AWS account number before
+anyone presses **Authorize**.
 
 #### Microsoft Teams: choose a channel (Preview)
 
@@ -958,7 +968,8 @@ asks first.
 
 **Which messages come by e-mail?** Everything a person has to act on is also sent to
 `ALERT_EMAILS`. Once a default channel is confirmed, you can turn that off with **Always
-e-mail what needs a person**. When a project's channel fails three times, the message also
+e-mail what needs a person**. It turns itself on again when none of those channels is confirmed any
+more, for example after you answered **No**. When a project's channel fails three times, the message also
 goes to the default channel. When a default channel fails three times, and no other default
 channel got the message, it goes to `ALERT_EMAILS`.
 
@@ -983,6 +994,9 @@ is the repository's name without the organization, for example
 `devops-agent-repo=orders-service`. It can be on the alarm itself, or on what the alarm
 watches, like a server or a database.
 
+We can tell what most alarms watch ([the list](../README.md#whose-alarm-is-it)). For anything else,
+such as a REST API in API Gateway, put the tag on the alarm itself.
+
 **Do this:**
 
 1. In the crew room, open **Alarms** and press **Check my alarms**. It takes a few minutes.
@@ -997,8 +1011,12 @@ watches, like a server or a database.
 **You should see:** *Every alarm we know has its place*. That means each alarm has a project. Check
 on the **Agents** page that each of those projects also has a started agent.
 
+**Placed by your team** lists the alarms that somebody gave a project here. **Not ours** also holds
+alarms with the ignore tag, scaling alarms that AWS makes itself, and the alarms of this setup.
+Those have no **Undo**.
+
 Did the alarm already go off? Its case then says *It belongs to … now*. Press **Investigate
-again** there to have it looked at.
+again** there to have it looked at. Or press **Investigate now** on the alarm's card.
 
 **Better for the long run: put the tag in your code.** A choice in the crew room is lost
 when the alarm is deleted and made again under another name. A tag in Terraform stays.
@@ -1020,6 +1038,10 @@ No Terraform? Add the tag in the AWS console: **CloudWatch**, **Alarms**, open t
 
 Should the agent never look at an alarm? Press **Not ours**, or give the alarm the tag
 `devops-agent-ignore=true`. Nobody hears about it any more, also when it is about a full disk.
+
+An alarm that is muted in CloudWatch waits: the agent looks 3 minutes after the mute ends, if the
+alarm is still on. One that is held back by another alarm waits 5 minutes. The crew room itself has
+no mute for a time.
 
 **If not:**
 - **It names a project that is not in the crew room:** add the project (Part 11, step 1), or
@@ -1062,7 +1084,8 @@ branch with required checks, and **Allow auto-merge** in its settings.
 
 A "safe fix" is a short list of settings that are made bigger, like a disk, memory or a
 timeout ([the list](ONBOARDING.md#code-fixes)). For everything else, such as a mistake in
-the code, a person gets the steps.
+the code, a person gets the steps. The agent makes at most two fixes for the same alarm or ticket in
+a week. After that a person gets the case, also after **Investigate again**.
 
 ### 11.5 Read a case
 
@@ -1077,6 +1100,9 @@ four states:
 | **Waiting for you** | A person has to act, or a fix is ready to check | Open it. For a fix, press **Review the fix** and merge it on GitHub. Otherwise follow **What to do next** |
 | **Fixed** | A change was made and the alarm is back to normal | Check that your own pipeline finished. Does the case show **What to do next**? Do that too, for example set the new disk size in Terraform |
 | **Closed** | Nobody has to act. The case says why | Nothing |
+
+**Finished** holds the cases that are Fixed or Closed. There is no search. *Sent to Slack* means
+that AWS took the message. Only a person can say that it arrived.
 
 The buttons on a case that a person has to handle:
 
@@ -1144,6 +1170,10 @@ older: it arrives with the next update (Part 13).
 
 **To change any setting:** make a branch, edit `project.env`, run `make config`, open a
 pull request, wait for the green tick, and merge. Merging installs the change.
+
+**Who is "your admin"?** The crew room says this when a setting in `project.env` has to change. It
+means anyone who may merge to `main` in this repository. Only when it says *AWS administrator* does
+it mean the person who did Part 6.
 
 ```bash
 git switch main && git pull
@@ -1256,6 +1286,7 @@ few minutes.
 | You see | Do this |
 | --- | --- |
 | *ServiceNow refused our sign-in* | Check the client ID and the client secret. The ServiceNow administrator checks steps 4 and 5 above, and that the user is active |
+| *ServiceNow does not accept our sign-in any more* | The client secret or the user changed. Press **Change sign-in** and save the new one |
 | *… does not show us the group, the state or the dates of the tickets* | The user may not read all fields in step 2 above |
 | *… has tickets, but ServiceNow shows us none* | The user's role is missing |
 | *We cannot see this ticket* | Check the number. If it is right, the user may not read that ticket |
@@ -1265,6 +1296,13 @@ few minutes.
 | *… it is not taken in: it is closed already* | Try an open ticket |
 | *ServiceNow accepted the call but did not add the note* | The user may not write `work_notes` |
 | *Nothing was written: SERVICENOW_MODE is not set to notes* | Step 1, with `notes` |
+| *ServiceNow did not answer*, *… a web page instead of data* or *… a problem of its own* | Open the address in your browser. A test instance falls asleep: wake it there, then check again. Correct the address if it is wrong |
+| *ServiceNow asked us to slow down* | Nothing. The crew room waits and reads again by itself |
+| *ServiceNow does not have this, or our user may not see it* | The user may not read a table from step 2 above |
+| *ServiceNow sent tickets of other groups, so we used none* | The user may not read `assignment_group` on `incident` |
+| *… ticket(s) could not be taken in* | The user may not read the group, the state or the dates of those tickets (step 2 above) |
+| *A rule in ServiceNow refused the note* or *A business rule in ServiceNow stopped the note* | The ServiceNow administrator lets this user add a work note, or fills in the mandatory field of the ticket |
+| *We cannot tell whether the note was added* | Look at the ticket. If the user may also read `work_notes`, the crew room can check it itself |
 
 **What happens with a ticket**
 
@@ -1288,7 +1326,9 @@ longer close by themselves when their ticket is closed.
 address. When you sign in to the same address again, the tickets made in between are taken in too. Notes that
 still wait are not sent any more. To stop for a short time only, pause the agent (Part 13): then
 the notes wait. To turn
-it off for good, press **Disconnect** first, then set `SERVICENOW_MODE=off`.
+it off for good, press **Disconnect** first, then set `SERVICENOW_MODE=off`. Is it `off`
+already, and the sign-in is still stored? Set `SERVICENOW_MODE=read` again, press **Disconnect**, and
+set it back to `off`.
 
 ---
 
@@ -1307,8 +1347,8 @@ For planned work, or when something looks wrong. In the crew room, open **Setup*
   fix that was waiting for its checks. Such a fix then waits for a person, also after **Resume**.
 - **What goes on:** your team still hears about every alarm and ticket, in the same channels
   as always, and gets it to look at. Alarms marked **Not ours** stay silent. An investigation that
-  is already running goes on, and so do chats and reviews of pull requests. They still cost
-  agent hours. A merge that a person turned on at GitHub goes on too. To stop that one, close
+  is already running goes on, and so do chats, reviews of pull requests and the test alarm
+  of `make smoke-test`. They still cost agent hours. A merge that a person turned on at GitHub goes on too. To stop that one, close
   the pull request on GitHub.
 - **It is for all agents.** One agent alone can't be paused. A failed GitHub Actions run that comes
   in now is not looked into either.
@@ -1318,11 +1358,24 @@ Press **Resume** when you are ready. Alarms that came in during the pause stay w
 while they are on. The case of one that is back to normal closes by itself.
 To let the agent look at one after all, open its case and press **Investigate again**.
 
+### What an agent's card says
+
+| You see | What it means |
+| --- | --- |
+| *Not started yet* | Press **Start agent** |
+| *Starting up…* | Wait a minute or two |
+| *Ready to help* | It works on its project |
+| *Ready, no project yet* | Put it on a project |
+| *Working on it…* | It is answering in the chat |
+| *Needs a hand* | The last start or change failed. Open it, read the red box and press **Try again**, which also saves what you changed. It may still look into alarms |
+| *Unsaved* | Somebody changed something in this window and has not pressed **Save changes** |
+
 ### Move or remove an agent or a project
 
 - **Take an agent off a project:** open the agent, **What it does**, press the **x** next to the
   project, then **Save changes**. The project is free only after that. Now you can put another
   agent on it.
+- **Give an agent another name:** open it, change the name at the top and press **Save changes**.
 - **Remove an agent:** open it, press **Remove** at the bottom and confirm. Its chats and its
   investigations are deleted for good. The cases and the project stay.
 - **Remove a project:** take its agent off first. Then press **Remove** on the project's card.
@@ -1337,7 +1390,8 @@ together. When AWS's own monthly limit is reached, the agents stop until the nex
 AWS raises the limit. `ALERT_EMAILS` gets an e-mail at 80 % of it, and when a month passes
 `MONTHLY_INVESTIGATION_HOURS_ALERT` or `MONTHLY_AGENT_HOURS_ALERT` in `project.env`. These e-mails
 only warn: they stop nothing. Reviews of pull requests are not in these hours, so also set a
-budget alert in AWS (**Billing and Cost Management**, **Budgets**).
+budget alert in AWS (**Billing and Cost Management**, **Budgets**). Chat also counts the questions
+that the code fixes ask an agent.
 
 ### See who changed what
 
@@ -1346,6 +1400,7 @@ kept for 400 days. What the agent may do in a project, who hears about it and wh
 belongs to are in it too. Not in it: adding, changing or removing agents, adding or removing projects,
 playbooks, chats and sign-ins.
 Changes to `project.env` are in the history of your repository on GitHub.
+You cannot undo a change from this page, and it has no export.
 
 ### Updates
 
@@ -1357,6 +1412,9 @@ opens a pull request called **Upgrade AWS DevOps Agent to vX.Y.Z**. Look at its 
 | `auto-merge` | Nothing. It installs itself once its checks pass, the plan included. A red check stops it: open it and read its last red lines |
 | `needs-review` | Read what changed at the top of the pull request, then press **Merge**. A small update gets this label too when it can't install itself. It says why, and what makes the next ones automatic |
 | `needs-bootstrap` | See below |
+
+**After an update**, open your agents. When one says *will follow the new version of …*, press **Save
+changes** on it. Until then it works with the older text.
 
 **`needs-bootstrap`:** the AWS administrator does Part 6 on the pull request's branch
 first:
@@ -1496,6 +1554,8 @@ Find the message you see, then do what the right column says.
 | *This crew room is not allowed to set up Slack yet* | The setup may not make Slack channels yet | The AWS administrator runs Part 6 again, then re-runs the last deploy |
 | *We also need the workspace ID of your Slack* | The link doesn't name the workspace, and nobody typed it before | Copy the ID that starts with `T` from the page where Slack was connected to AWS ([Part 11.2](#slack)) |
 | *This is an old Teams link* or *… is not one of Microsoft Teams* | The link isn't from a Teams workflow | Make a new link (Part 11.2) |
+| *Microsoft Teams refused the message* | The workflow in Teams is most likely turned off or deleted | Turn it on in Teams under **Workflows**, or make a new link (Part 11.2). Then send a test |
+| *The Teams link is missing* | The stored link is gone from AWS | Make a new link in Teams and save it with **Use another link** (Part 11.2) |
 | *Nobody was reached* on a case | The message could not be sent anywhere | Read the case and act on it. Then open **Setup** and send a test to each channel. Fill in `ALERT_EMAILS` if it is empty |
 | *Your admin has not turned this on* | A setting in `project.env` limits what the agent may do | Turn on [code fixes](ONBOARDING.md#code-fixes), if you want them |
 | *The agent is paused* | Somebody paused it. **History** shows who | Press **Resume** when it is safe |
@@ -1512,7 +1572,19 @@ Find the message you see, then do what the right column says.
 | *GitHub did not allow that* on a fix that should merge by itself | The repository doesn't allow auto-merge, or its default branch has no rule with required checks | Check and merge this one yourself. Then change those settings ([Code fixes](ONBOARDING.md#code-fixes)) |
 | *GitHub did not answer, so we do not know if the fix was made* | GitHub had a problem at that moment | Look in the project for a pull request from the branch in the steps. Merge it if it makes sense, or close it |
 | *Code fixes were turned off, but this fix may still go live by itself* | GitHub still merges it when its checks pass, and the crew room has no key any more to stop that | Open the pull request, and merge or close it |
+| *We could not reach the repository on GitHub* | The key for fixes is missing, or the GitHub app for fixes may not see this project | The GitHub owner adds the project to that app. The AWS administrator checks the key ([Code fixes](ONBOARDING.md#code-fixes)) |
+| *Earlier fixes for this did not last* | The agent made two fixes for this within a week, and it came back | Look for the cause yourself. **Investigate again** makes no third fix in that week |
+| *The fix is not on the list of changes the agent may make* | Only some settings may be made bigger | Make the change by hand. The case has the steps |
+| *The fix has been waiting for a week* | Nobody merged or closed the pull request | Press **Review the fix**, then merge it or close it on GitHub |
+| *We could not make it bigger* on a full disk | The disk has no tag, is at its limit, or the server misses something it needs | The rest of that sentence says which. See [Full disks](../README.md#full-disks-fixed-or-escalated) |
 | *We could not start an investigation* | AWS refused it or did not answer | Open the case: it shows the reason when AWS gave one. Press **Investigate again**. Still the same: open the project's agent and see if it says **Needs a hand** |
+| *The investigation took too long* or *The investigation failed* | AWS stopped before there was an answer | Press **Investigate again**. If it happens again, look at the alarm yourself |
+| *The investigation waits for an approval in AWS* | AWS asks a person before it goes on | Open the link **Investigation** on the case and answer there. You need your own access to AWS |
+| *The agent finished but found nothing we can use* | There was no clear cause in what it could read | Look at the alarm yourself, or ask the project's agent in **Chat** |
+| *AWS joined this to another investigation, which we cannot follow* | AWS saw the same problem in an investigation outside the crew room | Open the link **Investigation** on the case to see what AWS found |
+| *The agent is working on this case already* or *This case does not wait for a person* | Somebody was faster, or the case went on by itself | Reload the page and read what the case says now |
+| *The agent is working on a newer case of this alarm* | The alarm went off again, and that case is open | Go to **All cases** and open the newest one of this alarm |
+| *… has it already* | A colleague took the case | Reload the page and see who has it. Press **Take it over** if you agreed on that |
 | *The note on the ServiceNow ticket could not be sent* | ServiceNow refused the note. It was tried 8 times, and is not sent again | Add the note by hand if you need it. Open **Setup**, press the button on the card **ServiceNow**, and press **Check connection** with that ticket's number (Part 12.1) |
 | *No tickets were read in the last 15 minutes* | ServiceNow doesn't answer, or the sign-in changed | The same: **Check connection** says which step fails |
 | *This agent is still working on your last message* | An agent answers one message at a time | Wait for the answer. It can take up to 15 minutes |
@@ -1528,7 +1600,7 @@ Find the message you see, then do what the right column says.
 | *This project is already here as …* | The project was renamed on GitHub | Take the agent off the old name and save, remove the old name, then add the new one. Choose its channel and what the agent may do again. Change the tag `devops-agent-repo` to the new name, and check its choices on **Alarms** and on the ServiceNow page |
 | *… is still linked to the old …* | The project was deleted and made again on GitHub (or its number was corrected) while an agent works on it | Take the agent off the project and save, add the project again, then put the agent back |
 | *Reload the page to see the latest* | Someone changed it in another window | Reload the page |
-| *Something went wrong on our side* | Something unexpected broke | Reload the page and try again. If it keeps happening, see [Still stuck](#still-stuck) |
+| *Something went wrong on our side* | Something unexpected broke | In the red box of an agent? Press **Details**: it shows what AWS said (see **Needs a hand** above). Anywhere else: reload the page and try again. If it keeps happening, see [Still stuck](#still-stuck) |
 
 ### The app
 
@@ -1661,6 +1733,7 @@ Delete only the file that ends in `.tflock`, nothing else in that bucket.
 | **Channel** | Where your team hears about alarms: in Slack or in Microsoft Teams |
 | **Crew room** | The web page where you manage and chat with your agents |
 | **Deploy** | Installing or updating everything in your AWS account. Merging to `main` does it |
+| **GitHub apps** | There can be two. **AWS DevOps Agent** (Part 4) lets the agents read your code and comment on pull requests. Your own app for [code fixes](ONBOARDING.md#code-fixes) opens pull requests with fixes, and lets the crew room list private projects. A private project may have to be added to both |
 | **Playbook** | A job an agent knows how to do, like "find out why the disk is full" |
 | **Project** | One of your GitHub repositories, with one agent on it |
 | **Pull request** | A proposed change on GitHub that people can check before it is merged |
