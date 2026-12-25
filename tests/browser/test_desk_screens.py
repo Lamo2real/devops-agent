@@ -56,7 +56,7 @@ def names_of_buttons_that_do_not_fit(page) -> list[str]:
 # --- cases --------------------------------------------------------------------------------
 
 def test_every_case_is_one_line_with_its_state_and_reason(page, desk):
-    page.get_by_role("link", name="Cases 5 waiting for you").click()
+    page.get_by_role("link", name="Cases 4 waiting for you").click()
     expect(rows(page)).to_have_count(8)
     expect(rows(page).nth(0)).to_contain_text("Waiting for you")
     expect(rows(page).nth(0)).to_contain_text("The agent may only look and tell here, so it did not change the code.")
