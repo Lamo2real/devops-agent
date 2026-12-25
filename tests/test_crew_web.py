@@ -719,6 +719,16 @@ answer(400, { __type: "InvalidParameterException", message: "1 validation error 
 const odd = await failure(() => auth.cognito("InitiateAuth", {}));
 assert.equal(odd.message, "That didn't work. Check what you typed and try again.");
 assert.equal(odd.type, "InvalidParameterException");
+for (const type of ["TooManyFailedAttemptsException", "LimitExceededException"]) {
+  answer(400, { __type: type, message: "Attempt limit exceeded" });
+  assert.equal((await failure(() => auth.resetPassword("a@b.c", "1", "x"))).message, "Too many tries. Wait an hour, then try once.");
+}
+answer(400, { __type: "TooManyRequestsException" });
+assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /Wait a minute/);
+answer(400, { __type: "InternalErrorException" });
+assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /sign-in service has a problem/);
+globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => { throw new Error("no JSON"); } });
+assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /sign-in service has a problem/);
 globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
 assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /couldn't reach the sign-in service/);
 """)
@@ -748,6 +758,9 @@ for (const step of ["newpw", "mfasetup", "mfa"]) {
   const back = signInFailure(step, err("NotAuthorizedException"));
   assert.equal(back.step, "signin");
   assert.match(back.error, /timed out/);
+}
+for (const said of ["This account is turned off. Ask your admin.", "Too many tries. Wait a few minutes and try again."]) {
+  assert.deepEqual(signInFailure("mfa", err("NotAuthorizedException", said)), { step: "signin", error: said });
 }
 assert.deepEqual(signInFailure("signin", err("NotAuthorizedException", "That email or password isn't right.")),
   { step: "signin", error: "That email or password isn't right." });

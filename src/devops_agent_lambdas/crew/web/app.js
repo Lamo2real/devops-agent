@@ -109,7 +109,10 @@ const emailField = () => h("label", { class: "field" }, h("span", { class: "labe
   h("input", { class: "input", name: "email", type: "email", autocomplete: "username", required: true, value: signin.email, autofocus: true }));
 
 const codeField = (label, autofocus = true, value = "") => h("label", { class: "field" }, h("span", { class: "label" }, label),
-  h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus, value }));
+  h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "\\s*[0-9]{3}\\s?[0-9]{3}\\s*", maxlength: 10, title: "6 digits", required: true, autofocus, value }));
+
+// Many authenticator apps show the code as "123 456".
+const codeOf = (form) => String(form.get("code")).replace(/\s/g, "");
 
 const newPasswordField = (autofocus) => h("label", { class: "field" }, h("span", { class: "label" }, "New password"),
   h("input", { class: "input", name: "password", type: "password", autocomplete: "new-password", minlength: 12, required: true, autofocus }));
@@ -131,7 +134,7 @@ function signInSteps() {
       h("div", { class: "start-links" },
         h("p", { class: "hint" }, "First time here? Use the temporary password from your invitation email."),
         h("button", { class: "btn ghost small", type: "button", onclick: () => {
-          signin.email = $app.querySelector("input[name=email]")?.value.trim() || signin.email;
+          signInAs($app.querySelector("input[name=email]")?.value.trim() || signin.email);
           goTo("forgot")();
         } }, "Forgot your password?")));
   }
@@ -199,7 +202,7 @@ function renderStart() {
 async function handleChallenge(data) {
   if (data.AuthenticationResult) {
     session.save(data.AuthenticationResult, signin.email);
-    Object.assign(signin, { step: "start", notice: "" });
+    Object.assign(signin, { step: "start", notice: "", session: "", secret: "" });
     fx.sound("deploy");
     await startRoom({ wipe: true });
     return;
@@ -229,13 +232,19 @@ const passwordSignIn = (password) => cognito("InitiateAuth", {
   AuthFlow: "USER_PASSWORD_AUTH", ClientId: config.clientId, AuthParameters: { USERNAME: signin.email, PASSWORD: password },
 });
 
+// The secret is kept only for the person who starts over (see "new picture" in handleChallenge).
+function signInAs(email) {
+  if (email !== signin.email) signin.secret = "";
+  signin.email = email;
+}
+
 async function onSignIn(form) {
-  signin.email = String(form.get("email")).trim();
+  signInAs(String(form.get("email")).trim());
   await handleChallenge(await passwordSignIn(String(form.get("password"))));
 }
 
 async function onForgot(form) {
-  signin.email = String(form.get("email")).trim();
+  signInAs(String(form.get("email")).trim());
   signin.code = "";
   await sendResetCode(signin.email);
   signin.step = "reset";
@@ -249,7 +258,7 @@ async function onResendCode() {
 
 async function onReset(form) {
   const password = String(form.get("password"));
-  signin.code = String(form.get("code")).trim(); // a failed try keeps it, so only the password is typed again
+  signin.code = codeOf(form); // a failed try keeps it, so only the password is typed again
   await resetPassword(signin.email, signin.code, password);
   Object.assign(signin, { step: "signin", code: "", notice: "Your new password is saved." });
   await handleChallenge(await passwordSignIn(password));
@@ -264,7 +273,7 @@ async function onNewPassword(form) {
 
 async function onVerifyTotp(form) {
   const verified = await cognito("VerifySoftwareToken", {
-    Session: signin.session, UserCode: String(form.get("code")).trim(), FriendlyDeviceName: "Crew Room",
+    Session: signin.session, UserCode: codeOf(form), FriendlyDeviceName: "Crew Room",
   });
   signin.session = verified.Session || signin.session;
   await handleChallenge(await cognito("RespondToAuthChallenge", {
@@ -276,7 +285,7 @@ async function onVerifyTotp(form) {
 async function onMfa(form) {
   await handleChallenge(await cognito("RespondToAuthChallenge", {
     ClientId: config.clientId, ChallengeName: "SOFTWARE_TOKEN_MFA", Session: signin.session,
-    ChallengeResponses: { USERNAME: signin.email, SOFTWARE_TOKEN_MFA_CODE: String(form.get("code")).trim() },
+    ChallengeResponses: { USERNAME: signin.email, SOFTWARE_TOKEN_MFA_CODE: codeOf(form) },
   }));
 }
 
@@ -2017,9 +2026,11 @@ document.addEventListener("visibilitychange", () => document.documentElement.cla
 
 async function boot() {
   try {
-    Object.assign(config, await (await fetch("/api/config")).json());
+    const res = await fetch("/api/config");
+    if (!res.ok) throw new Error();
+    Object.assign(config, await res.json());
   } catch {
-    showBootError("We can't reach your Crew Room", "Check your connection, then try again.", boot);
+    showBootError("We can't reach your Crew Room", "Check your connection, or try again in a minute.", boot);
     return;
   }
   // Local demo server (scripts/crew_dev.py): no Cognito, simulated AWS.

@@ -17,7 +17,8 @@ const RESET_ERRORS = {
 // Where a failed sign-in step leaves the person, and what it tells them.
 export function signInFailure(step, error) {
   if (CHALLENGE_STEPS.includes(step) && error.type === "NotAuthorizedException") {
-    return { step: "signin", error: "Your sign-in timed out. Please enter your email and password again." };
+    const kept = /turned off|^Too many tries/.test(error.message);
+    return { step: "signin", error: kept ? error.message : "Your sign-in timed out. Please enter your email and password again." };
   }
   return { step, error: (step === "reset" && RESET_ERRORS[error.type]) || error.message };
 }

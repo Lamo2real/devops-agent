@@ -1522,10 +1522,15 @@ Find the message you see, then do what the right column says.
 | **No e-mail came** | Look in the spam folder, for a sender that ends in `@verificationemail.com`. Still nothing: the AWS administrator sends it again (below). AWS sends at most 50 of these e-mails a day |
 | *Your invitation has expired* | The AWS administrator sends it again (below) |
 | *That email or password isn't right* | Type the temporary password by hand. Copying often adds a space at the end |
-| *Your sign-in timed out* | You took more than 15 minutes. Sign in again with the same password |
+| *Your sign-in timed out* | You took more than 15 minutes. Sign in again. Did you already choose your own password? Use that one. If it is refused, use the temporary password from the e-mail |
 | *That code didn't match* or *That code has expired* | Type the newest code from the app. Still wrong: on your phone, set the date and time to **automatic** |
+| *The sign-in service has a problem just now* | AWS has a fault. Your password and code are not the reason. Try again in a few minutes |
+| *We couldn't reach the sign-in service* | Check your internet connection. On a company network, ask whether `cognito-idp` in your region is blocked |
+| *This is a new picture* | You started over. Delete the older Crew Room entry in your authenticator app, then scan the new picture |
 | *Too many tries* | Wait 15 minutes, then try once. After many password resets, wait an hour. Trying again sooner can make it longer |
 | *Your password was reset* | Click **Forgot your password?** and choose a new one |
+| *This account can't reset its own password yet* | The AWS administrator removes you and invites you again (below). Then do Part 10 again |
+| *You haven't chosen your own password yet* | Use the temporary password from the invitation e-mail. Is it older than 7 days? The AWS administrator sends it again (below) |
 | **Forgot the password** | On the sign-in page, click **Forgot your password?**. A code arrives by e-mail |
 | *Ask your admin to reset your sign-in code* (lost or new phone) | The AWS administrator removes you and invites you again (below). Then do Part 10 again |
 | *This account is turned off* | An AWS administrator turned it off. Ask why first. Then the administrator turns it on again in the AWS console (**Amazon Cognito**, the user pool, **Users**, the person, **Enable user access**) |
