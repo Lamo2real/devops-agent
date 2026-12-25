@@ -48,7 +48,7 @@ const RULES = [
   [new RegExp(["^This project is already here as ", "^.{1,24} is still linked to the old .+ off this project first, then add it again\\.$",
     "^.{1,24} still works on .+ off this project first\\.$", "^An agent was just sent to .+ off this project first\\.$", "^.{1,24} was changed while you were editing\\. ",
     "^.{1,24} uses this playbook\\. Turn it off ", "^Start .{1,24} first, then you can chat\\.$", " is not a project in the crew room\\. Add it first\\.$",
-    " was first saved under this name and keeps it\\. "].join("|")), (m) => m],
+    "^Who hears about .+ was changed while you were editing\\. ", " was first saved under this name and keeps it\\. "].join("|")), (m) => m],
   [/rate limit/i, "GitHub is busy right now. Please try again in a few minutes."],
   [/^not found on GitHub/i, "GitHub couldn't find your account. Ask your admin to check its name, and whether it is an organization or a personal account."],
   [/belongs to another owner/i, "That project belongs to another GitHub account, so it can't be added here."],

@@ -154,9 +154,13 @@ def of_agent(data: Row) -> Row:
     return out
 
 
-def choose(name: str, lists: Row, by: str, always_email: bool | None = None) -> Row:
-    """Store what of_agent() returned for a project, or for everything else ('')."""
+def choose(name: str, lists: Row, by: str, always_email: bool | None = None, heard: Any = None) -> Row:
+    """Store what of_agent() returned for a project, or for everything else (''). heard: the lists the
+    page chose from. When they are not the ones stored now, somebody else changed them meanwhile."""
     def step(ids: list[str], mentions: dict[str, str]) -> Lists:
+        now = {"channels": ids, "mentions": mentions}
+        if heard is not None and heard != now and {**now, **lists} != now:
+            raise refuse(409, f"Who hears about {name} was changed while you were editing. Look over what changed, then save again.")
         ids = lists.get("channels", ids)
         people = lists.get("mentions", mentions)
         if "mentions" in lists and set(people) - set(ids):

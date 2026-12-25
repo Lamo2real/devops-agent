@@ -848,7 +848,7 @@ def test_a_start_that_ends_after_signing_out_leaves_the_sign_in_form_alone(page,
     asked = []
     page.on("request", lambda request: asked.append(request.url))
     release(page, held)
-    expect(page.locator("#toasts > *")).to_have_count(0)
+    assert page.locator("#toasts > *").count() == 0  # at once: a message goes away by itself
     expect(page.get_by_label("Email")).to_have_value("ann@example.com")
     expect(page.get_by_label("Password", exact=True)).to_have_value("made-up-for-this-test")
     assert asked == []
@@ -894,3 +894,25 @@ def test_a_webhook_secret_is_gone_when_the_session_ends(by_hand, when):
     button(page, "Connect GitHub Actions").first.click()
     expect(page.locator(".actions-dialog .make-secret")).to_be_visible()
     assert secret not in page.content()
+
+
+def test_a_playbook_saved_after_the_session_ended_does_not_reach_the_next_person(by_hand):
+    page = by_hand
+    page.expected.append("401")
+    add_agent(page)
+    button(page, "Add your own playbook").click()
+    dialog = page.get_by_role("dialog")
+    dialog.locator("[name=title]").fill("Look for late parcels")
+    dialog.locator("[name=when]").fill("When orders wait too long.")
+    dialog.locator("[name=steps]").fill("Look at the queue first.")
+    held = hold(page, "POST", "**/api/skills")
+    button(page, "Save playbook").click()
+    wait_for(page, held)
+    page.route("**/api/board", lambda route: route.fulfill(status=401, json={"error": "expired"}))
+    page.evaluate("poll()")
+    expect(page.get_by_text("Your session ended. Sign in again.")).to_be_visible()
+    page.unroute("**/api/board")
+    in_again(page)
+    page.evaluate("document.getElementById('toasts').replaceChildren()")
+    release(page, held)
+    assert page.locator("#toasts > *").count() == 0  # at once: a message goes away by itself

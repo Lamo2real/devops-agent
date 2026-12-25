@@ -1224,8 +1224,12 @@ def test_a_save_keeps_the_channel_a_colleague_added_meanwhile(page, desk):
     where = page.locator(".sees .cartridge")
     expect(where.filter(has_text="#shop").locator("input")).to_be_checked()
     where.filter(has_text="#ops").click()
+    page.get_by_label("Special instructions").fill("Mine")  # the ticks follow also while somebody types
     oncall["usedBy"] = ["orders-service"]  # a colleague, in the channels dialog
     expect(where.filter(has_text="#oncall").locator("input")).to_be_checked()
+    expect(page.get_by_label("Special instructions")).to_be_focused()
     with page.expect_request(lambda r: r.method == "PUT") as sent:
         button(page, "Start agent").click()
     assert sorted(sent.value.post_data_json["channels"]) == sorted(c["id"] for c in desk.rows)
+    # The list it was chosen from goes along, so the server can refuse a save that missed a change.
+    assert sent.value.post_data_json["heard"] == {"channels": [c["id"] for c in desk.rows if c["usedBy"]], "mentions": {}}

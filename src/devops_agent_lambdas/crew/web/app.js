@@ -498,6 +498,7 @@ async function startRoom({ wipe = false } = {}) {
   // After sign-in the pixel wipe is the entrance; on a reload the room drops in.
   const show = () => { state.entering = !wipe && !fx.still(); renderRoom(); state.entering = false; };
   if (wipe) await fx.pixelWipe(show); else show();
+  if (mine !== visit) return;
   help.comeBack();
   setTimeout(() => document.querySelector(".room.enter")?.classList.remove("enter"), 1400);
   startPolling();
@@ -1064,8 +1065,10 @@ async function savePlaybook() {
   const first = Object.keys(rules.playbookProblems(fields))[0];
   if (first) { refreshPlaybook(); document.querySelector(`.playbook-dialog [name=${first}]`)?.focus(); return; }
   p.busy = true; p.error = ""; renderRoom();
+  const mine = visit;
   try {
     const saved = await api(p.name ? "PUT" : "POST", p.name ? `/api/skills/${encodeURIComponent(p.name)}` : "/api/skills", fields);
+    if (mine !== visit) return;
     shell.changes++; // a board read before this does not know the playbook
     const i = state.board.skills.findIndex((s) => s.name === saved.name);
     if (i >= 0) state.board.skills[i] = saved; else state.board.skills.unshift(saved);
@@ -1078,7 +1081,7 @@ async function savePlaybook() {
     renderRoom();
     document.querySelector(`[data-keep="skill-${CSS.escape(saved.name)}"]`)?.focus();
   } catch (e) {
-    if (e.signedOut) return;
+    if (e.signedOut || mine !== visit) return;
     p.busy = false; p.error = e.message;
     renderRoom();
   }
@@ -1095,8 +1098,10 @@ async function deletePlaybook() {
   if (p.busy) return;
   const title = skillByName(p.name)?.title || p.title;
   p.busy = true; p.error = ""; renderRoom();
+  const mine = visit;
   try {
     await api("DELETE", `/api/skills/${encodeURIComponent(p.name)}`);
+    if (mine !== visit) return;
     shell.changes++;
     state.board.skills = state.board.skills.filter((s) => s.name !== p.name);
     syncDrafts();
@@ -1105,7 +1110,7 @@ async function deletePlaybook() {
     renderRoom();
     document.querySelector('[data-keep="add-playbook"]')?.focus();
   } catch (e) {
-    if (e.signedOut) return;
+    if (e.signedOut || mine !== visit) return;
     Object.assign(p, { busy: false, confirmDelete: false, error: e.message });
     renderRoom();
   }
@@ -1472,6 +1477,8 @@ async function deploy(agentId) {
   edit.sent = rules.edits(edit);
   // The revision lets the server refuse an edit that started from an older version.
   const body = rules.unsaved(edit) ? { ...edit.sent, revision: edit.revision } : {};
+  // So does the list the channels were chosen from: a project's channels have no revision of their own.
+  if (body.channels && edit.draft.heard) body.heard = { channels: edit.draft.heard.channels, mentions: edit.draft.heard.mentions };
   if (body.model && edit.draft.priceUnknownOk) body.priceUnknownOk = true;
   const onlyModel = rules.onlyModel(rules.changes(agent, edit.draft), agent);
   state.deploying.add(agentId);
@@ -2051,8 +2058,10 @@ let chatTimer = null;
 
 // The server's lines replace ours: a chat cleared in another window clears here too.
 async function loadChat(agentId) {
+  const mine = visit;
   try {
     const data = await api("GET", `/api/agents/${agentId}/messages`);
+    if (mine !== visit) return;
     const chat = chatOf(agentId);
     if (chat.clearing) return; // these are the lines being cleared
     const lines = new Map(data.messages.map((m) => [m.key, m]));
@@ -2070,7 +2079,7 @@ async function loadChat(agentId) {
     for (const key of lines.keys()) chat.seen.add(key);
     pollChat(agentId, data.busy, 1500);
   } catch (e) {
-    if (e.signedOut) return;
+    if (e.signedOut || mine !== visit) return;
     const chat = chatOf(agentId);
     const first = !chat.pollFailed;
     chat.pollFailed = true;
@@ -2097,15 +2106,17 @@ async function sendMessage(agentId, text, { aws = false } = {}) {
   const dialog = document.getElementById("dialog");
   if (dialog) dialog.scrollTop = dialog.scrollHeight; // their own message comes into view
   fx.sound("send");
+  const mine = visit;
   try {
     await api("POST", `/api/agents/${agentId}/messages`, aws ? { text, aws } : { text });
     agent.busy = true;
     if (chat.draft.trim() === text) chat.draft = ""; // kept until it was sent, so a failure loses nothing
   } catch (e) {
-    report(e);
+    if (mine === visit) report(e);
   } finally {
     chat.sending = false;
   }
+  if (mine !== visit) return;
   if (agent.busy) await loadChat(agentId);
   renderRoom();
 }
@@ -2117,11 +2128,14 @@ async function newConversation(agentId) {
   if (agent.busy || chat.sending) { toast(`Wait for ${agent.name} to finish answering, then start a new conversation.`); return; }
   Object.assign(chat, { clearing: true, asking: false });
   renderRoom();
+  const mine = visit;
   try {
     await api("DELETE", `/api/agents/${agentId}/messages`);
+    if (mine !== visit) return;
     chat.lines = new Map();
     toast(`New conversation started. ${agent.name} starts fresh, without your earlier messages.`, "good");
   } catch (e) {
+    if (mine !== visit) return;
     report(e);
   } finally {
     chat.clearing = false;
@@ -2158,9 +2172,12 @@ async function refreshBoard({ tell = true } = {}) {
     // An answer that was on its way during a save may be older than what the save returned.
     board.agents = board.agents.map((a) => { const have = agentById(a.id); return have?.revision > a.revision ? have : a; });
     board.agents.push(...state.board.agents.filter((a) => a.pending));
+    const hearing = () => state.draft && JSON.stringify(rules.hearsOf(state.draft, state.board.repos));
+    const heard = hearing();
     state.board = board;
     if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
-    const moved = syncDrafts(tell);
+    // The ticks on the channels are drawn again also while somebody types: the next tick starts from them.
+    const moved = syncDrafts(tell) || heard !== hearing();
     session.email = board.me;
     help.turn(board.help);
     setStale("");

@@ -2068,7 +2068,7 @@ Find the message you see, then do what the right column says.
 | *Check that @Amazon Q is in the channel* | The Slack channel can't receive messages | In that channel, type `/invite @Amazon Q` |
 | *Code fixes are off* | The agent suggests changes, but doesn't open pull requests | Do the code fixes extra (Part 12), or make the changes by hand |
 | *You can choose up to 50 groups* or *You can have up to 200 rules* | The most the ServiceNow page takes | Remove one you don't need, then add the new one |
-| *… was changed while you were editing* | Someone else saved this agent. What you typed is still there | Read the note at the top of **What it does**, press **See their version** if you both changed the same thing, then save again |
+| *… was changed while you were editing* | Someone else saved this agent, or changed who hears about its project. What you typed is still there | Read the note at the top of **What it does**, press **See their version** if you both changed the same thing, look at the ticked channels, then save again |
 | *We couldn't check your sign-in just now* | A short network or AWS problem. You stay signed in | Wait a moment and try again |
 | *This project is already here as …* | The project was renamed on GitHub | Take the agent off the old name and save, remove the old name, then add the new one. Choose its channel and what the agent may do again. Change the tag `devops-agent-repo` to the new name, and check its choices on **Alarms** and on the ServiceNow page |
 | *… is still linked to the old …* | The project was deleted and made again on GitHub (or its number was corrected) while an agent works on it | Take the agent off the project and save, add the project again, then put the agent back |

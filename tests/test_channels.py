@@ -224,6 +224,23 @@ def test_the_agents_dialog_stores_channels_on_its_project(d):  # noqa: F811
     assert d["store"].get("REPO", GAME) == before
 
 
+def test_a_save_that_does_not_know_a_colleagues_channel_is_refused(d):  # noqa: F811
+    agent = recruit(repos=(GAME,))
+    connect(A), connect(B), connect(C)
+    path = f"/api/agents/{agent['id']}"
+    row = lambda: next(r for r in call("GET", "/api/board")[1]["repos"] if r["name"] == GAME)  # noqa: E731
+    lists = lambda: {"channels": [c["id"] for c in row()["channels"]], "mentions": row()["mentions"]}  # noqa: E731
+    assert call("PUT", path, {"repos": [GAME], "channels": [SA], "mentions": {SA: WHO}, "heard": lists()})[0] in (200, 202)
+    seen = lists()
+    assert call("PUT", OWNER, {"channels": [SA, SC]})[0] == 200  # a colleague
+    status, body, _ = call("PUT", path, {"channels": [SA, SB], "mentions": {SA: WHO}, "heard": seen})
+    assert status == 409 and f"Who hears about {GAME} was changed while you were editing." in body["error"]
+    assert lists()["channels"] == [SA, SC] and not d["store"].get("AGENT", agent["id"])["applying"]
+    assert call("PUT", path, {"channels": [SA, SC, SB], "mentions": {SA: WHO}, "heard": lists()})[0] in (200, 202)
+    # The same list once more, for example after a save whose answer was lost: nothing to refuse.
+    assert call("PUT", path, {"channels": [SA, SC, SB], "mentions": {SA: WHO}, "heard": seen})[0] in (200, 202)
+
+
 # --- removing --------------------------------------------------------------------------------------
 
 def test_a_removed_channel_is_off_every_project_and_removing_twice_is_fine(d):  # noqa: F811

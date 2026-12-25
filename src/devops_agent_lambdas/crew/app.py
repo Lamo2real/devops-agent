@@ -944,7 +944,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
                 revision += 1
             if hears:
                 name = agent["repos"][0]
-                channel_routes.choose(name, hears, user)
+                channel_routes.choose(name, hears, user, heard=data.get("heard"))
                 repo_items[name] = store.get("REPO", name) or repo_items[name]
             store.set_fields("AGENT", agent["id"], {**loadout, "revision": revision, "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
             model_routes.note_choice(stored, model, user)

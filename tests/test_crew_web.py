@@ -606,6 +606,7 @@ for (const [repo, agent] of [["infra-terraform", "arn bot"], ["GITHUB_tools", "T
   `${agent} still works on ${repo}. Move ${agent} off this project first.`,
   `An agent was just sent to ${repo}. Move it off this project first.`,
   `${agent} was changed while you were editing. Look over what changed, then save again.`,
+  `Who hears about ${repo} was changed while you were editing. Look over what changed, then save again.`,
   `${agent} uses this playbook. Turn it off for ${agent} and press Save changes first.`,
   `Start ${agent} first, then you can chat.`,
   `${repo} is not a project in the crew room. Add it first.`,
@@ -617,8 +618,8 @@ for (const [repo, agent] of [["infra-terraform", "arn bot"], ["GITHUB_tools", "T
 def test_those_messages_are_what_the_server_says():
     """The page knows them by their words, so a new wording has to be changed on both sides."""
     crew = WEB.parent
-    source = re.sub(r'"\s*\n\s*f?"', "", (crew / "app.py").read_text() + (crew / "desk_routes.py").read_text())
-    for words in ("This project is already here as ", " is still linked to the old ", " still works on ", "An agent was just sent to ", " was changed while you were editing. ",
+    source = re.sub(r'"\s*\n\s*f?"', "", (crew / "app.py").read_text() + (crew / "desk_routes.py").read_text() + (crew / "channel_routes.py").read_text())
+    for words in ("Who hears about ", "This project is already here as ", " is still linked to the old ", " still works on ", "An agent was just sent to ", " was changed while you were editing. ",
                   " uses this playbook. Turn it off ", " first, then you can chat.", " is not a project in the crew room. Add it first.", " was first saved under this name and keeps it. "):
         assert words in source, words
 
