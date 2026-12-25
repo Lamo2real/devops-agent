@@ -884,6 +884,23 @@ def test_a_fix_never_sets_a_disk_smaller_than_it_is(world, find, replace, status
         assert "already 150 GB" in world["told"][0]["headline"] and "at least 150" in " ".join(world["told"][0]["todo"])
 
 
+@pytest.mark.parametrize("when", ["before", "while asking"])
+@pytest.mark.parametrize("size,status", [(120, "no-fix"), (150, "pr")])
+def test_the_size_of_a_disk_whose_alarm_was_joined_counts(world, when, size, status):
+    world["store"].record("task-2", OTHER, PROJECT, "exec-2")
+    world["store"].set_alarm_state(OTHER["arn"], {"diskGib": 150})
+    world["github"].files["terraform/disk.tf"] = DISK_100
+    world["agent"].answers = [proposal(files=[{"path": "terraform/disk.tf", "edits": [{"find": "  size = 100", "replace": f"  size = {size}"}]}])]
+    child, parent = world["store"].case("task-2")["sk"], world["store"].case()["sk"]
+    if when == "before":
+        assert cases.join(child, parent)
+    else:
+        while_asking(world, lambda: cases.join(child, parent))
+    assert fixer.handler(finished())["status"] == status, world["told"]
+    assert ("150 GiB now" in world["agent"].asked[0]) == (when == "before")
+    assert bool(world["github"].pulls) == (status == "pr")
+
+
 def test_the_agent_is_asked_for_a_change_only_once(monkeypatch):
     monkeypatch.setattr(fixer, "_CLIENTS", {})
     assert fixer.client("chat").meta.config.retries["total_max_attempts"] == 1

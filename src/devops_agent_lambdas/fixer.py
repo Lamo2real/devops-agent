@@ -917,6 +917,12 @@ def test_done(incident: dict[str, Any], status: str, record_id: str = "") -> dic
     return {"status": "test"}
 
 
+def disk_size(incident: dict[str, Any], case: dict[str, Any]) -> int:
+    """How big the disk fix made the disk of this alarm, or of an alarm whose case was joined to this one. 0: it did not."""
+    joined = [((cases.get(cid) or {}).get("alarm") or {}).get("arn") for cid in case.get("followers") or ()]
+    return max(int(incidents.alarm_state(key).get("diskGib") or 0) for key in [incident["fixKey"], *filter(None, joined)])
+
+
 def _is_test(incident: dict[str, Any]) -> bool:
     return bool((cases.get(incident["caseId"]) or {}).get("test"))
 
@@ -958,7 +964,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
 
         full_repo = f"{cfg['owner']}/{incident['repo']}" if cfg["owner"] else incident["repo"]
         pointer = incidents.alarm_state(incident["fixKey"])
-        disk_gib = int(pointer.get("diskGib") or 0)
+        disk_gib = disk_size(incident, case)
         repo, branch, base_sha, tried = None, "", "", []
         if policy != "look" and not cases.paused():
             repo = connect(incident)
@@ -1001,7 +1007,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
         if grown or case["state"] not in (cases.INVESTIGATING, cases.HANDED_OVER):
             raise NoFix("", words_of(proposal))
         pointer = incidents.alarm_state(incident["fixKey"])
-        disk_gib = int(pointer.get("diskGib") or 0)
+        disk_gib = disk_size(incident, case)
         other = follow_other(incident, case, repo, pointer, found)
         if other:
             return other
