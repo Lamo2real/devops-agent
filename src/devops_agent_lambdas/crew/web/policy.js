@@ -2,6 +2,7 @@
 
 import { h } from "./dom.js";
 import * as rules from "./rules.js";
+import { MODEL_SAYS } from "./copy.js";
 import { api, askAbout, banner, busyButton, drawerBack, focusOn, keepFocus, modal, shell, toast } from "./ui.js";
 
 const s = { repo: "", picked: "", busy: false, error: "" };
@@ -66,6 +67,8 @@ async function save(event) {
 export function render() {
   const repo = repoOf(s.repo);
   if (!repo) { s.repo = ""; return null; }
+  const { board } = shell.state;
+  const model = board.agents.find((a) => a.deployedRepos.includes(repo.name))?.model;
   return drawerBack(close, h("div", { class: "drawer frame policy-dialog", role: "dialog", "aria-modal": modal(), "aria-labelledby": "policy-title" },
     h("header", null, h("h2", { id: "policy-title" }, `What may the agent do on ${repo.name}?`), h("button", { class: "btn ghost small", type: "button", onclick: close }, "Close")),
     h("form", { class: "drawer-body", onsubmit: save },
@@ -78,6 +81,7 @@ export function render() {
             h("span", null, h("strong", null, label), h("span", { class: "hint" }, about),
               allowed ? (id === "auto" ? waits(repo) : null) : h("span", { class: "hint why-off" }, "Your admin has not turned this on.")));
         })),
+      model?.id ? h("p", { class: "hint" }, MODEL_SAYS.merges) : null,
       diskStill(repo) ? banner("", h("p", null, "Look and tell only is not saved for this project yet, so a full disk that your admin opted in is still made bigger. Press Save to stop that too.")) : null,
       s.error ? [h("p", { class: "error-text", role: "alert" }, s.error), askAbout({ error: s.error })] : null,
       h("div", { class: "foot-row" }, busyButton({ busy: s.busy, type: "submit", kind: "go", label: "Save", busyLabel: "Saving…", "data-keep": "policy-save" })))));

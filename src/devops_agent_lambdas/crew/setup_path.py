@@ -1,6 +1,7 @@
 """Setup: one numbered path to a crew room that works, and what is connected after that.
 
-    GET  /api/setup                 {readyAt, current, steps, help: {state, help}}; ?fresh=1 asks AWS again
+    GET  /api/setup                 {readyAt, current, steps, help: {state, help}}; ?fresh=1 asks AWS again.
+                                    models: {state: ok | warn, help} too when agents can have a model
     PUT  /api/setup/skip            {step, skip}: an optional step, for later. Answers like GET
     POST /api/setup/try             {repo}: starts a test case, {caseId}
 
@@ -32,7 +33,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import cases, channels, notify, projects
 from ..table import db
-from . import account_routes, app, channel_routes, desk_routes, github, jira_routes, tools
+from . import account_routes, app, channel_routes, desk_routes, github, jira_routes, model_routes, tools
 
 LOG = logging.getLogger(__name__)
 
@@ -398,7 +399,9 @@ def view(req: Any) -> dict[str, Any]:
             ready = cases.setting("setup").get("readyAt") or ready
     current = "" if ready else next((s["id"] for s in steps if s["state"] not in ("done", "skipped")), "")
     state, plain = app.assistant.setup_step()
-    return {"readyAt": ready, "current": current, "steps": steps, "help": {"state": state, "help": plain}}
+    models = model_routes.setup_step(req.deps)
+    return {"readyAt": ready, "current": current, "steps": steps, "help": {"state": state, "help": plain},
+            **({"models": {"state": models["state"], "help": models["help"]}} if models else {})}
 
 
 def get_setup(req: Any) -> dict[str, Any]:

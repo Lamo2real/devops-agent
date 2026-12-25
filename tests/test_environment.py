@@ -21,7 +21,13 @@ LEFT_OUT = {
              "AGENT_SPACE_ID", "ASSOCIATION_ID", "INVESTIGATION_PRIORITY", "OWN_ALARM_PREFIX"},  # it starts no investigation
     "fixer": {"SLACK_ROLE_ARN", "ALERTS_TOPIC_ARN", "CREW_URL"},
     "crew": {"ALERTS_TOPIC_ARN", "CREW_URL",  # its own address is not known before it exists
-             "CODE_FIXES_ENABLED"},  # called CODE_FIXES here; the other is for the text of tasks, which the desk starts
+             "CODE_FIXES_ENABLED",  # called CODE_FIXES here; the other is for the text of tasks, which the desk starts
+             "MODEL_REVIEW_PROJECT_ID"},  # only the model Lambda calls a model
+    "model": {"SLACK_ROLE_ARN", "ALERTS_TOPIC_ARN", "CREW_URL",  # the desk sends its messages
+              "GITHUB_OWNER", "ALARM_NAME_PREFIXES",  # it finds no project for an alarm; of projects.py it uses the tag
+              "MODEL_FUNCTION_NAME"},  # its own name: the switch for the crew room and the fixer
+    # It uses only the redaction of notify.py, and sends no message.
+    "code_reader": {"NAME_PREFIX", "ACCOUNT_ID", "ALERTS_TOPIC_ARN", "CREW_URL", "SERVICENOW_MODE", "SLACK_ROLE_ARN", "ALERT_EMAILS_SET"},
 }
 
 
@@ -86,10 +92,10 @@ def test_the_exceptions_are_all_needed():
 
 def test_the_scan_sees_the_modules_and_the_variables():
     all_of_them = functions()
-    assert set(all_of_them) == {"alarm_trigger", "usage_guard", "fixer", "desk", "disk", "crew"}
+    assert set(all_of_them) == {"alarm_trigger", "usage_guard", "fixer", "desk", "disk", "crew", "model", "code_reader"}
     assert {"devops_agent_lambdas.cases", "devops_agent_lambdas.servicenow", "devops_agent_lambdas.teams"} <= modules_of(all_of_them["desk"][0])
     assert "devops_agent_lambdas.crew.desk_routes" in modules_of(all_of_them["crew"][0])
-    for name in ("desk", "fixer", "disk", "crew", "alarm_trigger"):
+    for name in ("desk", "fixer", "disk", "crew", "alarm_trigger", "model"):
         assert {"CREW_TABLE_NAME", "DESK_FUNCTION_NAME", "SERVICENOW_MODE", "ALERT_EMAILS_SET"} <= all_of_them[name][1], name
 
 

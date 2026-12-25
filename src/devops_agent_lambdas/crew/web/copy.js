@@ -98,6 +98,43 @@ export function plain(message) {
   return typeof rule[1] === "function" ? rule[1](m) : rule[1];
 }
 
+// ----------------------------------------------------------------- models
+
+// What the page says about the model of an agent. The sentence and the step of a problem come from the server.
+export const MODEL_SAYS = {
+  title: "Model",
+  aws: ["AWS chooses", "AWS picks the model and keeps it up to date.", "Made by AWS for this work. We suggest it if you are not sure."],
+  all: "All",
+  showAll: (n) => `Show all ${n} models`,
+  suggested: "Our suggestion",
+  price: { low: "Price: low", medium: "Price: medium", high: "Price: high", unknown: "We do not know the price" },
+  mostPerDay: (n) => `At most about ${n} USD a day, for all agents together`,
+  priceAsk: "We do not know the price. Use it anyway?",
+  priceYes: "Use it anyway",
+  priceNo: "Cancel",
+  can: "Chat and fixes only",
+  untested: "Not tested by us for finding causes. It can chat and write fixes, and a person merges them. AWS's agent still investigates.",
+  merges: "A person merges the fixes of this model.",
+  noCode: "Cannot read your code yet.",
+  applies: "It applies from the next message and the next fix.",
+  status: { ready: "Works", unchecked: "Not checked yet", checking: "Checking…", busy: "Busy", stopped: "Stopped" },
+  check: "Check",
+  checkAgain: "Check again",
+  refresh: "Look for new models",
+  loading: "Loading the models…",
+  looking: "Looking for models…",
+  none: "No other models found.",
+  listFailed: "We could not get the list of models.",
+  notHere: "Not available here",
+  used: ({ used, most }) => `Used today: ${used.toLocaleString("en-US")} of ${most.toLocaleString("en-US")} tokens, for all agents together. Tokens are how AWS counts text.`,
+  useAws: "Use AWS's agent",
+  writtenBy: (name) => `Written by ${name}`,
+  ends: (name, day, agents) => `${name} stops on ${day}. Choose another model for ${agents}.`,
+  retiring: (name, agents) => `AWS is retiring ${name}. Choose another model for ${agents}.`,
+  stopped: (name, agents) => `${name} is stopped. Choose another model for ${agents}, or check it again.`,
+  gone: (name, agents) => `${name} is no longer offered. Choose another model for ${agents}.`,
+};
+
 // ------------------------------------------------------------------- Help
 
 // What the assistant is called on the screen. Another name is this one line.

@@ -1,0 +1,149 @@
+{
+ "checkedAt": "2026-12-25",
+ "sources": [
+  "https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.html",
+  "https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html",
+  "https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html"
+ ],
+ "hidden": [
+  "mythos",
+  "daybreak",
+  "cyber",
+  "safeguard",
+  "embed",
+  "rerank",
+  "voxtral",
+  "sonic",
+  "pegasus"
+ ],
+ "suggested": [
+  "claude sonnet 5.6",
+  "claude sonnet 5.5"
+ ],
+ "companies": {
+  "anthropic": {
+   "figure": "anthropicB",
+   "label": "Anthropic"
+  },
+  "openai": {
+   "figure": "openai",
+   "label": "OpenAI"
+  },
+  "mistral": {
+   "figure": "mistral",
+   "label": "Mistral AI"
+  },
+  "meta": {
+   "figure": "metaB",
+   "label": "Meta"
+  },
+  "deepseek": {
+   "figure": "deepseek",
+   "label": "DeepSeek"
+  },
+  "amazon": {
+   "figure": "amazon",
+   "label": "Amazon"
+  },
+  "google": {
+   "figure": "google-gemma",
+   "label": "Google"
+  },
+  "qwen": {
+   "figure": "qwen",
+   "label": "Qwen"
+  },
+  "cohere": {
+   "figure": "cohere",
+   "label": "Cohere"
+  },
+  "ai21": {
+   "figure": "ai21",
+   "label": "AI21 Labs"
+  },
+  "nvidia": {
+   "figure": "nvidia",
+   "label": "NVIDIA"
+  },
+  "moonshot": {
+   "figure": "moonshot",
+   "label": "Moonshot AI"
+  },
+  "minimax": {
+   "figure": "minimax",
+   "label": "MiniMax"
+  },
+  "zai": {
+   "figure": "zai",
+   "label": "Z.AI"
+  },
+  "writer": {
+   "figure": "writer",
+   "label": "Writer"
+  }
+ },
+ "models": [
+  {"match": "claude haiku", "name": "", "company": "Anthropic", "sentence": "A small Claude model.", "outfit": 1, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude sonnet", "name": "", "company": "Anthropic", "sentence": "A Claude model of middle size.", "outfit": 2, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude opus", "name": "", "company": "Anthropic", "sentence": "A large Claude model.", "outfit": 3, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude fable", "name": "", "company": "Anthropic", "sentence": "A Claude model of the Fable family.", "outfit": 4, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude fable 5.2", "name": "Claude Fable 5.2", "company": "Anthropic", "sentence": "A Claude model of the Fable family.", "outfit": 4, "cachePoint": true, "review": true, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude opus 5.6", "name": "Claude Opus 5.6", "company": "Anthropic", "sentence": "A large Claude model.", "outfit": 3, "cachePoint": true, "review": true, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude sonnet 5.6", "name": "Claude Sonnet 5.6", "company": "Anthropic", "sentence": "A Claude model of middle size.", "outfit": 2, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude opus 5.5", "name": "Claude Opus 5.5", "company": "Anthropic", "sentence": "A large Claude model.", "outfit": 3, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude sonnet 5.5", "name": "Claude Sonnet 5.5", "company": "Anthropic", "sentence": "A Claude model of middle size.", "outfit": 2, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude haiku 5.5", "name": "Claude Haiku 5.5", "company": "Anthropic", "sentence": "A small Claude model.", "outfit": 1, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude fable 5.1", "name": "", "company": "Anthropic", "sentence": "A Claude model of the Fable family.", "outfit": 4, "cachePoint": true, "review": true, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude fable 5", "name": "", "company": "Anthropic", "sentence": "A Claude model of the Fable family.", "outfit": 4, "cachePoint": true, "review": true, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude opus 5", "name": "", "company": "Anthropic", "sentence": "A large Claude model.", "outfit": 3, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude sonnet 5", "name": "", "company": "Anthropic", "sentence": "A Claude model of middle size.", "outfit": 2, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude opus 4.8", "name": "", "company": "Anthropic", "sentence": "A large Claude model.", "outfit": 3, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude opus 4.7", "name": "", "company": "Anthropic", "sentence": "A large Claude model.", "outfit": 3, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude opus 4.6", "name": "", "company": "Anthropic", "sentence": "A large Claude model.", "outfit": 3, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude opus 4.5", "name": "", "company": "Anthropic", "sentence": "A large Claude model.", "outfit": 3, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude sonnet 4.6", "name": "", "company": "Anthropic", "sentence": "A Claude model of middle size.", "outfit": 2, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "claude haiku 4.5", "name": "", "company": "Anthropic", "sentence": "A small Claude model.", "outfit": 1, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "gpt 6 luna", "name": "", "company": "OpenAI", "sentence": "A GPT model from OpenAI.", "outfit": 1, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "gpt 6.1 terra", "name": "", "company": "OpenAI", "sentence": "A GPT model from OpenAI.", "outfit": 2, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "gpt 6.1 sol", "name": "", "company": "OpenAI", "sentence": "A GPT model from OpenAI.", "outfit": 3, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "gpt 6.2 sol", "name": "GPT-6.2 Sol", "company": "OpenAI", "sentence": "A GPT model from OpenAI.", "outfit": 3, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "gpt 6.2 astra", "name": "", "company": "OpenAI", "sentence": "A GPT model from OpenAI.", "outfit": 4, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "gpt 6.3 astra", "name": "GPT-6.3 Astra", "company": "OpenAI", "sentence": "A GPT model from OpenAI.", "outfit": 4, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "nova micro", "name": "", "company": "Amazon", "sentence": "A Nova model from Amazon.", "outfit": 1, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "nova lite", "name": "", "company": "Amazon", "sentence": "A Nova model from Amazon.", "outfit": 1, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "nova pro", "name": "", "company": "Amazon", "sentence": "A Nova model from Amazon.", "outfit": 2, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "nova 2 lite", "name": "Nova 2 Lite", "company": "Amazon", "sentence": "A Nova model from Amazon.", "outfit": 2, "cachePoint": true, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "amazon ergo", "name": "Amazon Ergo-1.0", "company": "Amazon", "sentence": "The Ergo model from Amazon.", "outfit": 4, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "ministral", "name": "", "company": "Mistral AI", "sentence": "", "outfit": 1, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "magistral small", "name": "", "company": "Mistral AI", "sentence": "", "outfit": 2, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "devstral 2", "name": "", "company": "Mistral AI", "sentence": "", "outfit": 2, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "mistral large 3", "name": "Mistral Large 3", "company": "Mistral AI", "sentence": "", "outfit": 3, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "deepseek r1", "name": "", "company": "DeepSeek", "sentence": "", "outfit": 1, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "deepseek v3.1", "name": "", "company": "DeepSeek", "sentence": "", "outfit": 1, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "deepseek v3.2", "name": "", "company": "DeepSeek", "sentence": "", "outfit": 2, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "qwen3 32b", "name": "", "company": "Qwen", "sentence": "", "outfit": 1, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "qwen3 235b", "name": "", "company": "Qwen", "sentence": "", "outfit": 2, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "qwen3 next 80b", "name": "", "company": "Qwen", "sentence": "", "outfit": 2, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "qwen3 coder 480b", "name": "", "company": "Qwen", "sentence": "", "outfit": 3, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "kimi k2", "name": "", "company": "Moonshot AI", "sentence": "A Kimi model from Moonshot AI.", "outfit": 2, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "kimi k3", "name": "", "company": "Moonshot AI", "sentence": "A Kimi model from Moonshot AI.", "outfit": 3, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "kimi k3.1 pro", "name": "", "company": "Moonshot AI", "sentence": "A Kimi model from Moonshot AI.", "outfit": 4, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "minimax m2", "name": "", "company": "MiniMax", "sentence": "", "outfit": 1, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "minimax m2.1", "name": "", "company": "MiniMax", "sentence": "", "outfit": 2, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "minimax m2.5", "name": "", "company": "MiniMax", "sentence": "", "outfit": 3, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "glm 4.7 flash", "name": "", "company": "Z.AI", "sentence": "A GLM model from Z.AI.", "outfit": 1, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "glm 4.7", "name": "", "company": "Z.AI", "sentence": "A GLM model from Z.AI.", "outfit": 2, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "glm 5", "name": "", "company": "Z.AI", "sentence": "A GLM model from Z.AI.", "outfit": 3, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "glm 5.3", "name": "", "company": "Z.AI", "sentence": "A GLM model from Z.AI.", "outfit": 3, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "glm 5.4", "name": "", "company": "Z.AI", "sentence": "A GLM model from Z.AI.", "outfit": 4, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "palmyra x4", "name": "", "company": "Writer", "sentence": "A Palmyra model from Writer.", "outfit": 2, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}},
+  {"match": "palmyra x5", "name": "", "company": "Writer", "sentence": "A Palmyra model from Writer.", "outfit": 3, "cachePoint": false, "review": false, "input": null, "output": null, "priceSource": "", "investigates": {"ok": false, "version": "", "faults": 0}, "fixes": {"ok": false, "version": "", "drafts": 0}}
+ ],
+ "notHere": [
+  {
+   "company": "Google",
+   "name": "Gemini",
+   "why": "AWS does not offer it."
+  }
+ ]
+}

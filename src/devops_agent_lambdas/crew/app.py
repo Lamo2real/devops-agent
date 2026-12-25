@@ -21,14 +21,18 @@ API (every /api route except /api/config needs a Cognito access token):
                                             cannot show private ones)
     DELETE /api/repos/<name>                remove it (no agent may work on it)
     POST   /api/agents         {name, ...}  recruit an agent (not deployed yet)
-    PUT    /api/agents/<id>    {loadout}    save the loadout and apply it to AWS; also channels and
-                                            mentions, which are stored on its project
+    PUT    /api/agents/<id>    {loadout}    save the loadout and apply it to AWS; model: "" (AWS
+                                            chooses) or an id of model_routes.py's list, stored
+                                            without a deploy when nothing else changes
+                                            channels and mentions are stored on the project
     DELETE /api/agents/<id>                 dismiss: delete its Agent Space
     GET    /api/agents/<id>/messages?after= chat lines
-    POST   /api/agents/<id>/messages {text} talk to the agent
+    POST   /api/agents/<id>/messages {text} talk to the agent; aws: true asks AWS's agent for
+                                            this one message, whatever model the agent has
     DELETE /api/agents/<id>/messages        start a new conversation
 
 Cases, alarms, who hears about them, pause, history, ServiceNow and setup: desk_routes.py.
+The models an agent can use: model_routes.py.
 Other tools that agents may read: tools.py.
 More AWS accounts, and POST /hooks/alarms where they send their alarms: account_routes.py.
 
@@ -64,7 +68,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import alarms, cases, channels, mcp, projects, slack
-from . import account_routes, assistant, auth, channel_routes, desk_routes, github, guides, installers, relay, tools, vault
+from . import account_routes, assistant, auth, channel_routes, desk_routes, github, guides, installers, model_routes, relay, tools, vault
 from ..chat import ChatFailed
 from .agents import CREW_TAG, ApplyError, Crew, orders_digest, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
@@ -152,6 +156,9 @@ def deps() -> dict[str, Any]:
             "check_signature": auth.jwks_signature_check(),
             "invoke": lambda payload: boto3.client("lambda", config=cfg).invoke(
                 FunctionName=os.environ["AWS_LAMBDA_FUNCTION_NAME"], InvocationType="Event",
+                Payload=json.dumps(payload).encode()),
+            "invoke_model": lambda payload: boto3.client("lambda", config=cfg).invoke(
+                FunctionName=os.environ["MODEL_FUNCTION_NAME"], InvocationType="Event",
                 Payload=json.dumps(payload).encode()),
             "hand_on": lambda function, payload: boto3.client("lambda", config=cfg).invoke(
                 FunctionName=os.environ[function], InvocationType="Event", Payload=json.dumps(payload).encode()),
@@ -304,6 +311,7 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]], repos:
         "createdAt": agent.get("createdAt", 0),
         # Goes up when what the agent is set up to do changes; a save sends the one it started from.
         "revision": agent.get("revision", 0),
+        **model_routes.agent_fields(agent, deps()),
     }
 
 
@@ -326,7 +334,8 @@ def settle(line: dict[str, Any], live: str | None) -> dict[str, Any]:
     if line["role"] == "agent" and not line.get("done") and line["key"] != live:
         if line["text"]:
             return {**line, "done": True, "note": REPLY_CUT_OFF}
-        return {**line, "role": "system", "text": REPLY_CUT_OFF, "done": True}
+        cut = {**line, "role": "system", "text": REPLY_CUT_OFF, "done": True}
+        return {**cut, "doing": "", "code": "no-answer", "step": ""} if line.get("model") else cut
     return line
 
 
@@ -470,6 +479,7 @@ def board(fresh: bool = False) -> dict[str, Any]:
         "setupReadyAt": cases.setting("setup").get("readyAt") or 0,
         "usage": usage(),
         "help": assistant.available(),
+        "models": model_routes.enabled(),
     }
 
 
@@ -577,7 +587,7 @@ def loadout_change(old: dict[str, Any], new: dict[str, Any], known: dict[str, di
     """What a save changed about an agent, before and after, for the history. Never the special instructions themselves."""
     before, after = {}, {}
     for key, value in new.items():
-        if old.get(key) == value:
+        if old.get(key) == value or key in ("model", "modelSetBy", "modelName", "modelSetAt", "tools"):
             continue
         if key == "orders":
             after[key] = "changed"
@@ -719,7 +729,8 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
     d = deps()
     store = d["store"]
 
-    answer = assistant.route(method, path, event, user, d) or desk_routes.route(method, path, event, user, d)
+    answer = (assistant.route(method, path, event, user, d) or desk_routes.route(method, path, event, user, d)
+              or model_routes.route(method, path, event, user, d))
     if answer:
         return answer
 
@@ -901,7 +912,8 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         loadout = validate_loadout(data, set(repo_items), set(skills()) | set(agent.get("skills", [])), partial=True)
         hears = channel_routes.of_agent(data)  # refused here when it is wrong, before anything is written
         loadout.update(account_routes.ticks(data, agent, d))
-        if loadout.get("repos", agent.get("repos")):
+        model_only = not hears and model_routes.only_model({**data, **loadout}, agent)
+        if loadout.get("repos", agent.get("repos")) and not model_only:
             look = d["crew"].github_service()
             if not look["serviceId"]:
                 raise HttpError(409, d["crew"].github_refusal(look))
@@ -913,6 +925,11 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             revision = stored.get("revision", 0)
             if data.get("revision", revision) != revision:
                 raise HttpError(409, f"{stored['name']} was changed while you were editing. Look over what changed, then save again.")
+            model = model_routes.chosen(data, stored, user, d)
+            if model_only and model_routes.only_model({**data, **loadout}, stored):
+                store.set_fields("AGENT", agent["id"], {**model, "revision": revision + 1, "updatedBy": user})
+                model_routes.note_choice(stored, model, user)
+                return respond(200, public_agent(get_agent(agent["id"]), skills()))
             if loadout.get("name", stored["name"]) != stored["name"]:  # two that share a name from before can still be saved
                 refuse_taken_name(loadout["name"], agent["id"])
             agent = {**stored, **loadout}
@@ -921,7 +938,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             known = skills()
             agent["skills"] = [s for s in agent.get("skills", []) if s in known]
             occupy(agent, agent.get("repos", []))
-            loadout["skills"] = agent["skills"]
+            loadout.update(model, skills=agent["skills"])
             changed = any(stored.get(key) != value for key, value in loadout.items())
             if changed:
                 revision += 1
@@ -930,6 +947,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
                 channel_routes.choose(name, hears, user)
                 repo_items[name] = store.get("REPO", name) or repo_items[name]
             store.set_fields("AGENT", agent["id"], {**loadout, "revision": revision, "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
+            model_routes.note_choice(stored, model, user)
             if changed:  # stored, also when AWS refuses it below
                 noted(user, f"changed the agent {stored['name']}", *loadout_change(stored, loadout, known))
             tools.log_choice(user, stored, stored.get("tools", []), agent.get("tools", []), store)
@@ -1005,7 +1023,8 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
 
     if match and method == "POST":
         agent = get_agent(match.group(1))
-        text = str(_body(event).get("text", "")).strip()
+        data = _body(event)
+        text = str(data.get("text", "")).strip()
         if not text or len(text) > 8000:
             raise HttpError(400, "say something (at most 8000 characters)")
         if not (agent.get("applied") or {}).get("agentSpaceId"):
@@ -1019,7 +1038,10 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
                 store.set_fields("AGENT", agent["id"], {"chatExecutionId": ""})  # an empty chat is a new conversation
             store.put(pk, key, {"role": "operator", "text": text, "by": user, "at": now,
                                                    "expires_at": now // 1000 + CHAT_TTL_SECONDS})
-            d["invoke"]({"crew_task": "chat", "agent_id": agent["id"], "text": text, "at": now})
+            if model_routes.takes_chat(agent) and data.get("aws") is not True:
+                d["invoke_model"]({"chat": {"agent_id": agent["id"], "text": text, "at": now}})
+            else:
+                d["invoke"]({"crew_task": "chat", "agent_id": agent["id"], "text": text, "at": now})
         except Exception:
             try:
                 store.delete(pk, key)  # nobody answers it, and the page still has the text

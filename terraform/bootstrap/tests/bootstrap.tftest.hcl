@@ -104,6 +104,7 @@ run "the_lambda_boundary_fits_with_the_longest_names" {
     aws_region               = "ap-southeast-2"
     disk_remediation_enabled = true
     assistant_enabled        = true
+    model_choice_enabled     = true
   }
   assert {
     condition = length(jsonencode({ Version = "2012-10-17", Statement = [
@@ -163,6 +164,44 @@ run "help_has_its_models_and_a_private_bucket" {
     condition = !anytrue([
       for a in flatten([for st in concat(data.aws_iam_policy_document.deploy.statement, data.aws_iam_policy_document.plan.statement) : st.actions if st.effect == "Allow"]) :
       startswith(a, "bedrock:") || startswith(a, "polly:") || startswith(a, "transcribe:") || startswith(a, "aws-marketplace:")
+    ])
+    error_message = "GitHub Actions gets no right to use the models."
+  }
+}
+
+run "models_add_nothing_when_they_are_off" {
+  command = plan
+  variables {
+    assistant_enabled = true
+  }
+  assert {
+    condition = !anytrue([
+      for st in data.aws_iam_policy_document.lambda_boundary.statement :
+      startswith(st.sid, "CrewModels") || contains(st.actions, "sts:AssumeRole") || contains(st.actions, "bedrock:ListFoundationModels")
+    ])
+    error_message = "Without MODEL_CHOICE_ENABLED no Lambda may look for models or take another role."
+  }
+}
+
+run "models_can_be_called_and_one_role_can_be_taken" {
+  command = plan
+  variables {
+    model_choice_enabled = true
+  }
+  assert {
+    condition = jsonencode({ for st in data.aws_iam_policy_document.lambda_boundary.statement : st.sid => [sort(st.actions), sort(st.resources)] if anytrue([for a in st.actions : startswith(a, "bedrock:") || startswith(a, "sts:")]) }) == jsonencode({
+      CrewModelsUse = [[
+        "bedrock:GetFoundationModelAvailability", "bedrock:GetInferenceProfile", "bedrock:InvokeModel",
+        "bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles",
+      ], ["*"]]
+      CrewModelsReader = [["sts:AssumeRole"], ["arn:aws:iam::123456789012:role/DevOpsAgentRole-Reader-acme-orders-pilot"]]
+    })
+    error_message = "The boundary lets the models be listed and called, and only the read-only role be taken."
+  }
+  assert {
+    condition = !anytrue([
+      for a in flatten([for st in concat(data.aws_iam_policy_document.deploy.statement, data.aws_iam_policy_document.plan.statement) : st.actions if st.effect == "Allow"]) :
+      startswith(a, "bedrock:")
     ])
     error_message = "GitHub Actions gets no right to use the models."
   }

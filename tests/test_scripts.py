@@ -25,9 +25,10 @@ reads_stdin = "--input" in command or (command[1:3] in (["variable", "set"], ["s
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write(json.dumps({{"command": line, "stdin": sys.stdin.read() if reads_stdin else ""}}) + "\\n")
 with open(os.environ["STUB_RESPONSES"]) as f:
-    for needle, out, code in json.load(f):
+    for needle, out, code, *err in json.load(f):
         if needle in line:
             sys.stdout.write(out)
+            sys.stderr.write("".join(err))
             sys.exit(code)
 """
 
@@ -60,7 +61,7 @@ class Scripts:
         self.respond([])
 
     def respond(self, rules: list[tuple[str, str, int]]) -> None:
-        """First rule whose text appears in the command wins: (text, stdout, exit code)."""
+        """First rule whose text appears in the command wins: (text, stdout, exit code), and stderr if there is any."""
         self.responses.write_text(json.dumps([("sts get-caller-identity", "123456789012\n", 0), *rules,
                                               ("customization/sub", f"repo:{REPO}\n", 0)]))
 
@@ -419,6 +420,55 @@ def test_bootstrap_stops_when_github_does_not_give_the_subject_format(bootstrap,
     assert not bootstrap.commands("terraform")
 
 
+def test_bootstrap_says_what_an_empty_subject_format_means(bootstrap):
+    bootstrap.respond([("customization/sub", "\n", 0)])
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "GitHub answered, but did not say" in run.stderr
+    assert f"DEPLOY_GITHUB_OIDC_SUB_PREFIX=repo:{REPO} in project.env" in run.stderr
+    assert "cannot ask GitHub" not in run.stderr and not bootstrap.commands("terraform")
+
+
+def test_bootstrap_shows_why_github_refused_and_does_not_use_its_answer(bootstrap):
+    bootstrap.respond([("customization/sub", '{"message":"Not Found","status":"404"}', 1, "gh: Not Found (HTTP 404)\n")])
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "cannot ask GitHub" in run.stderr and "GitHub says: gh: Not Found (HTTP 404)" in run.stderr
+    assert not bootstrap.commands("terraform")
+
+
+PROVIDER = {"mode": "managed", "type": "aws_iam_openid_connect_provider", "name": "github", "instances": [{"attributes": {}}]}
+
+
+def test_bootstrap_never_deletes_the_sign_in_entry_of_github(tmp_path, stub_bin):
+    """It is one for the whole account: other repositories may use it."""
+    scripts = Scripts(tmp_path, stub_bin, {"CREATE_GITHUB_OIDC_PROVIDER": "false"})
+    scripts.respond([("state pull", json.dumps({"resources": [PROVIDER]}), 0)])
+    run = scripts.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "Set CREATE_GITHUB_OIDC_PROVIDER=true in project.env" in run.stderr
+    assert not scripts.commands("terraform", " apply ")
+    # Whatever starts Terraform, its plan refuses too.
+    block = re.search(r'(?ms)^resource "aws_iam_openid_connect_provider" "github" \{\n(.*?)^\}',
+                      (ROOT / "terraform/bootstrap/main.tf").read_text())[1]
+    assert re.search(r"prevent_destroy\s*=\s*true", block)
+
+
+@pytest.mark.parametrize("create,entry", [("true", PROVIDER), ("false", {**PROVIDER, "mode": "data"}), ("false", {**PROVIDER, "instances": []})])
+def test_bootstrap_goes_on_when_the_sign_in_entry_stays(tmp_path, stub_bin, create, entry):
+    scripts = Scripts(tmp_path, stub_bin, {"CREATE_GITHUB_OIDC_PROVIDER": create})
+    scripts.respond([("state pull", json.dumps({"resources": [entry]}), 0)])
+    run = scripts.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    assert scripts.commands("terraform", " apply ")
+
+
+def test_bootstrap_names_the_guide_for_the_next_step(bootstrap):
+    run = bootstrap.run("bootstrap.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0 and "Part 7 of docs/START-HERE.md" in run.stderr and "README" not in run.stderr
+    guide = (ROOT / "docs/START-HERE.md").read_text()
+    assert "\n## Part 7. Connect GitHub Actions" in guide
+    shown = next(line for line in run.stderr.splitlines() if "make github-setup" in line)
+    assert shown in guide.splitlines()
+
+
 def test_bootstrap_takes_the_subject_format_from_project_env_without_asking_github(tmp_path, stub_bin):
     scripts = Scripts(tmp_path, stub_bin, {"DEPLOY_GITHUB_OIDC_SUB_PREFIX": "repo:acme-ab@1/devops-agent@2"})
     run = scripts.run("bootstrap.sh", AUTO_APPROVE="1")
@@ -513,6 +563,21 @@ def test_scripts_refuse_credentials_for_another_account(bootstrap):
     assert run.returncode != 0 and "another account" in run.stderr and not re.search(r"\d{12}", run.stdout + run.stderr)
     assert not bootstrap.commands("terraform")
 
+
+def test_scripts_show_what_aws_says_when_the_sign_in_fails(bootstrap):
+    expired = "\nError loading SSO Token: Token for my-sso does not exist\n"
+    bootstrap.responses.write_text(json.dumps([("export-credentials", "SECRET", 255, expired)]))
+    run = bootstrap.run("bootstrap.sh", AWS_PROFILE="customer-admin")
+    assert run.returncode != 0 and "cannot get credentials for profile customer-admin" in run.stderr
+    assert "AWS says: Error loading SSO Token: Token for my-sso does not exist" in run.stderr and "SECRET" not in run.stderr
+    denied = "An error occurred (ExpiredToken) for arn:aws:iam::123456789012:user/x: The security token is expired\n"
+    bootstrap.responses.write_text(json.dumps([("sts get-caller-identity", "", 254, denied)]))
+    run = bootstrap.run("bootstrap.sh")
+    assert run.returncode != 0 and "no valid AWS credentials" in run.stderr and denied.strip() in run.stderr
+    run = bootstrap.run("deploy.sh", GITHUB_ACTIONS="true")  # its log can be public
+    assert run.returncode != 0 and "security token is expired" in run.stderr
+    assert not re.search(r"\d{12}", run.stdout + run.stderr)
+    assert not bootstrap.commands("terraform")
 
 
 # --- deploy.sh -----------------------------------------------------------------------------

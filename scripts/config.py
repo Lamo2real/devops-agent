@@ -223,6 +223,10 @@ SCHEMA: list[Var] = [
     Var("ASSISTANT_GLOBAL", kind="bool", default="false"),
     Var("ASSISTANT_DAILY_USD", kind="int", default="5"),
     Var("ASSISTANT_VOICE_REGION", default="", choices=ASSISTANT_VOICE_REGIONS),
+    Var("MODEL_CHOICE_ENABLED", kind="bool", default="false"),
+    Var("MODELS_ALLOW_GLOBAL", kind="bool", default="false"),
+    Var("MODEL_TOKENS_PER_DAY", kind="int", default="5000000"),
+    Var("MODEL_REVIEW_PROJECT_ID", default=""),
     Var("CODE_FIXES_ENABLED", kind="bool", default="false"),
     Var("CODE_FIX_AUTO_MERGE", kind="bool", default="false"),
     Var("DISK_REMEDIATION_ENABLED", kind="bool", default="false"),
@@ -370,6 +374,12 @@ def load(env: dict[str, str]) -> Config:
         errors.append("ASSISTANT_DAILY_USD: between 1 and 1000")
     if values["ASSISTANT_ENABLED"]:
         errors += _assistant_errors(values)
+    if values["MODEL_CHOICE_ENABLED"] and not values["CREW_ENABLED"]:
+        errors.append("MODEL_CHOICE_ENABLED: needs CREW_ENABLED=true (models are chosen in the crew room)")
+    if not 1_000_000 <= values["MODEL_TOKENS_PER_DAY"] <= 1_000_000_000:
+        errors.append("MODEL_TOKENS_PER_DAY: between 1000000 and 1000000000")
+    if not re.fullmatch(r"(proj_[A-Za-z0-9_-]{1,100})?", values["MODEL_REVIEW_PROJECT_ID"]):
+        errors.append("MODEL_REVIEW_PROJECT_ID: like proj_abc123, or empty")
     if values["CODE_FIX_AUTO_MERGE"] and not values["CODE_FIXES_ENABLED"]:
         warnings.append("CODE_FIX_AUTO_MERGE is ignored unless CODE_FIXES_ENABLED=true")
     if not 10 <= values["DISK_GROW_PERCENT"] <= 200:
@@ -608,6 +618,7 @@ def render_bootstrap_tfvars(cfg: Config) -> dict[str, Any]:
         "crew_cdn_enabled": cfg["CREW_CDN_ENABLED"],
         "disk_remediation_enabled": cfg["DISK_REMEDIATION_ENABLED"],
         "assistant_enabled": cfg["ASSISTANT_ENABLED"],
+        "model_choice_enabled": cfg["MODEL_CHOICE_ENABLED"],
         "tags": common_tags(cfg),
     }
 
@@ -688,6 +699,10 @@ def render_tfvars(
         "assistant_clean_model_id": cfg.assistant_model_ids[1],
         "assistant_daily_usd": cfg["ASSISTANT_DAILY_USD"],
         "assistant_voice_region": cfg["ASSISTANT_VOICE_REGION"],
+        "model_choice_enabled": cfg["MODEL_CHOICE_ENABLED"],
+        "models_allow_global": cfg["MODELS_ALLOW_GLOBAL"],
+        "model_tokens_per_day": cfg["MODEL_TOKENS_PER_DAY"],
+        "model_review_project_id": cfg["MODEL_REVIEW_PROJECT_ID"],
         "code_fixes_enabled": cfg["CODE_FIXES_ENABLED"],
         "code_fix_auto_merge": cfg["CODE_FIX_AUTO_MERGE"],
         "disk_remediation_enabled": cfg["DISK_REMEDIATION_ENABLED"],

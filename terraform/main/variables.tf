@@ -452,6 +452,42 @@ variable "assistant_voice_region" {
   description = "Region of Amazon Transcribe and Amazon Polly for dictating and talking to Help. Empty: no voice."
 }
 
+variable "model_choice_enabled" {
+  type        = bool
+  default     = false
+  description = "People choose a model on Amazon Bedrock for each agent in the crew room, for its chat and fixes. Needs the bootstrap run with MODEL_CHOICE_ENABLED=true."
+  validation {
+    condition     = !var.model_choice_enabled || var.crew_enabled
+    error_message = "model_choice_enabled needs crew_enabled."
+  }
+}
+
+variable "models_allow_global" {
+  type        = bool
+  default     = false
+  description = "Models may run through AWS's global routing, which can process data in any Region."
+}
+
+variable "model_tokens_per_day" {
+  type        = number
+  default     = 5000000
+  description = "The most counted tokens in a day (UTC) for all chosen models together."
+  validation {
+    condition     = var.model_tokens_per_day >= 1000000 && var.model_tokens_per_day <= 1000000000 && floor(var.model_tokens_per_day) == var.model_tokens_per_day
+    error_message = "model_tokens_per_day: a whole number between 1000000 and 1000000000."
+  }
+}
+
+variable "model_review_project_id" {
+  type        = string
+  default     = ""
+  description = "Bedrock project for the models that AWS offers only with a review. Empty: those models cannot be used."
+  validation {
+    condition     = can(regex("^(proj_[A-Za-z0-9_-]{1,100})?$", var.model_review_project_id))
+    error_message = "model_review_project_id: like proj_abc123, or empty."
+  }
+}
+
 variable "project_tag_key" {
   type        = string
   default     = "devops-agent-repo"

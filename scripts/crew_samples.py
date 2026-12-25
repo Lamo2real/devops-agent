@@ -8,6 +8,7 @@ list and takes a new case through its life in seconds.
 from __future__ import annotations
 
 import itertools
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -87,6 +88,11 @@ def agent_on(repo: str) -> dict[str, Any] | None:
     if not applied.get("agentSpaceId"):
         return None
     return {"id": agent["id"], "name": agent["name"], "agentSpaceId": applied["agentSpaceId"], "appUrl": applied.get("operatorAppUrl", "")}
+
+
+def writes_with_a_model(agent_id: str) -> bool:
+    """The agent has a named model: a person merges its fixes, whatever the project allows."""
+    return bool(os.environ.get("MODEL_FUNCTION_NAME") and (cases.db().get("AGENT", agent_id) or {}).get("model"))
 
 
 # --- the desk, the fixer and AWS, in one ---------------------------------------------------------
@@ -207,7 +213,8 @@ class DevDesk:
                 cases.hand_over(case["sk"], code, detail=found.detail, todo=["Say in the crew room which project these tickets belong to."], now=now)
         else:
             begin(case["sk"], found.repo, found.agent, next(self.tasks), now, how=found.how)
-            self.plans[case["sk"]] = (now + self.pace, life(case["sk"], case["attempt"], found.repo, ends))
+            self.plans[case["sk"]] = (now + self.pace, life(case["sk"], case["attempt"], found.repo, ends,
+                                                                 by_person=writes_with_a_model(found.agent["id"])))
 
     def send_test(self, source: str, ends: str = "") -> str:
         """A new alarm or ticket. Returns the id of its case."""
@@ -258,13 +265,13 @@ def begin(case_id: str, repo: str, agent: dict[str, Any], number: int, now: int,
                       attempt=case["attempt"], also=[cases.incident_op(case, task, now)], now=now)
 
 
-def life(case_id: str, attempt: int, repo: str, ends: str) -> list[Callable[[int], str]]:
+def life(case_id: str, attempt: int, repo: str, ends: str, by_person: bool = False) -> list[Callable[[int], str]]:
     """The steps after the investigation started, each given the time."""
     found, did = FINDINGS.get(ends, FINDINGS["hand-over"])
     if ends not in ("fixed", "pr", "merged"):
         return [lambda now: cases.hand_over(case_id, "needs-human", found=found, did=did, todo=STEPS["hand-over"], attempt=attempt,
                                             late=True, key=f"{case_id}-{attempt}", now=now)]
-    steps = [lambda now: fix_ready(case_id, repo, found, did, 40 + attempt, now, auto=ends == "fixed", attempt=attempt)]
+    steps = [lambda now: fix_ready(case_id, repo, found, did, 40 + attempt, now, auto=ends == "fixed" and not by_person, attempt=attempt)]
     if ends != "pr":
         steps.append(lambda now: cases.move(case_id, (cases.PR_OPEN,), cases.MERGED, {"mergedAt": now}, attempt=attempt, now=now))
     if ends == "fixed":

@@ -9,7 +9,7 @@ import { qrSvg } from "./qr.js";
 import * as fx from "./fx.js";
 import { h, svg, ICON } from "./dom.js";
 import { agentSprite } from "./sprite.js";
-import { ACTS, actsLabel, plain } from "./copy.js";
+import { ACTS, actsLabel, MODEL_SAYS, plain } from "./copy.js";
 import * as rules from "./rules.js";
 import { renderMarkdownLite } from "./markdown.js";
 import { callApi, config, session, borrowSession, cognito, joinTabs, sendResetCode, resetPassword, tellSignedOut } from "./auth.js";
@@ -23,6 +23,7 @@ import * as channels from "./channels.js";
 import * as policy from "./policy.js";
 import * as getapp from "./getapp.js";
 import * as help from "./help.js";
+import * as models from "./models.js";
 import "./help_talk.js"; // Dictate and Talk in the panel
 
 const $app = document.getElementById("app");
@@ -306,7 +307,7 @@ function leaveRoom({ ended = false } = {}) {
   cancelDrag();
   Object.assign(state, { board: null, selected: null, draft: null, drafts: {}, deploying: new Set(), recruiting: false, recruitName: "", stale: "", importOpen: false,
     chat: {}, confirm: null, removing: false, skillFilter: "", playbook: null });
-  for (const part of [...Object.values(SCREENS), channels, policy, getapp]) part.reset();
+  for (const part of [...Object.values(SCREENS), channels, policy, getapp, models]) part.reset();
   help.reset({ ended });
 }
 
@@ -557,6 +558,7 @@ function renderRoom() {
     renderHud(),
     screen ? h("main", { id: "content", tabindex: "-1", class: "page" }, setup.pauseBanner(), screen.render()) : h("main", { id: "content", tabindex: "-1", class: `stage ${state.selected ? "with-sheet" : ""}` },
       setup.pauseBanner(), setup.unfinished(),
+      models.warnings(state.board).map((text) => h("div", { class: "banner model-warning", role: "note" }, h("p", null, text))),
       h("p", { class: "error-text stale", role: "status", hidden: !state.stale }, staleWords()),
       renderBarracks(),
       renderMap(),
@@ -641,7 +643,7 @@ function renderBarracks() {
       onclick: (e) => openOnClick(e, agent),
       onkeydown: (e) => { if (!agent.pending && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); select(agent.id, "loadout"); } },
     },
-      agentSprite({ size: 72, ...mood, seed: agent.id }),
+      models.figure(agent, { size: 72, ...mood, seed: agent.id }),
       h("span", { class: "nametag" }, agent.name),
       h("span", { class: `status-pill ${cls}` }, text),
       unsaved ? h("span", { class: "unsaved" }, "Unsaved") : null);
@@ -686,7 +688,7 @@ function renderMap() {
         dataset: { mini: agent.id },
       },
         agent.busy ? h("span", { class: "think", "aria-hidden": "true" }, h("i"), h("i"), h("i")) : null,
-        agentSprite({ size: 44, ...moodOf(agent), motion: pending ? "walk" : `${moodOf(agent).motion} roam`, seed: agent.id }),
+        models.figure(agent, { size: 44, ...moodOf(agent), motion: pending ? "walk" : `${moodOf(agent).motion} roam`, seed: agent.id }),
         h("span", { class: "nametag" }, agent.name)));
     }
     const reviewed = repo.private && agents.some((a) => a.deployedRepos.includes(repo.name) && a.codeReview);
@@ -766,7 +768,7 @@ function renderSheet() {
   return h("aside", { class: "sheet frame", "aria-label": `Agent ${agent.name}` },
     h("div", { class: `sheet-inner ${state.tab === "talk" ? "talking" : ""}` },
       h("div", { class: "sheet-head" },
-        agentSprite({ size: 64, ...moodOf(agent), seed: agent.id }),
+        models.figure(agent, { size: 64, ...moodOf(agent), seed: agent.id }),
         h("div", null,
           h("label", { class: "sr", for: "agent-name" }, "Agent name"),
           h("input", { id: "agent-name", class: "name-input", value: draft.name, maxlength: 24, "data-keep": "name",
@@ -786,6 +788,7 @@ function renderLoadout(agent, draft) {
   return h("div", { class: "sheet-body", id: "sheet-panel", role: "tabpanel", "aria-labelledby": "tab-loadout" },
     renderNews(agent),
     agent.error ? errorBanner(agent) : null,
+    models.renderModel(agent, draft, refreshFoot),
     renderSkills(agent, draft),
     h("section", { class: "section" },
       h("header", null, h("h3", null, "Project"), h("span", { class: "label" }, "one agent per project")),
@@ -1103,6 +1106,7 @@ function diffLine(c) {
   if (c.againTools) parts.push(["will try again: ", "other tools"]);
   if (c.orders) parts.push(["", "new instructions"]);
   if (c.review) parts.push(["checking every change: ", state.draft.codeReview ? "on" : "off"]);
+  if (c.model) parts.push(["will use ", models.nameOf(state.draft.model, agentById(state.selected))]);
   if (c.name) parts.push(["new name: ", state.draft.name.trim()]);
   return parts;
 }
@@ -1112,11 +1116,12 @@ const saveLabel = (agent) => (agent.status === "draft" ? "Start agent" : agent.s
 function renderFoot(agent, c) {
   const parts = diffLine(c);
   const busy = isDeploying(agent);
-  const label = busy ? "Starting…" : saveLabel(agent);
+  const saving = busy && rules.onlyModel(c, agent); // nothing starts again for that
+  const label = saving ? "Saving…" : busy ? "Starting…" : saveLabel(agent);
   const unlinked = c.any ? "" : agent.deployedRepos.map((name) => rules.slackLeft(state.board.repos.find((r) => r.name === name), agent)).find(Boolean);
   const idle = busy || !(c.any || unlinked); // aria-disabled, not disabled, so the keyboard stays on the button
   return h("div", { class: "sheet-foot", id: "sheet-foot" },
-    h("p", { class: "diff" }, busy ? "Starting up. This can take a minute or two."
+    h("p", { class: "diff" }, saving ? "Saving the model." : busy ? "Starting up. This can take a minute or two."
       : parts.length ? [`${state.draft.name.trim() || agent.name} `, parts.map(([a, b], i) => [i ? " · " : "", a, h("b", null, b)])]
       : unlinked ? unlinked
       : agent.status === "ready" ? "All saved. Nothing to do." : "Ready to start."),
@@ -1199,7 +1204,7 @@ function dragStep(event) {
     const agent = agentById(drag.agentId);
     drag.ghost = h("div", { class: "drag-ghost" },
       h("div", { class: "ghost-sign", hidden: true }, "No room"),
-      agentSprite({ size: 84, eyes: "happy", motion: "walk" }), h("div", { class: "nametag" }, agent.name));
+      models.figure(agent, { size: 84, eyes: "happy", motion: "walk" }), h("div", { class: "nametag" }, agent.name));
     document.body.append(drag.ghost);
     drag.origin.classList.add("lifted");
     fx.sound("pick");
@@ -1247,7 +1252,7 @@ function setGhostMood(denied) {
   if (!drag?.ghost) return;
   drag.ghost.classList.toggle("denied", denied);
   drag.ghost.querySelector(".agent-sprite").replaceWith(
-    agentSprite({ size: 84, eyes: denied ? "dizzy" : "happy", motion: denied ? "shake" : "walk" }));
+    models.figure(agentById(drag.agentId) || {}, { size: 84, eyes: denied ? "dizzy" : "happy", motion: denied ? "shake" : "walk" }));
   drag.ghost.querySelector(".ghost-sign").hidden = !denied;
 }
 
@@ -1438,6 +1443,8 @@ async function deploy(agentId) {
   edit.sent = rules.edits(edit);
   // The revision lets the server refuse an edit that started from an older version.
   const body = rules.unsaved(edit) ? { ...edit.sent, revision: edit.revision } : {};
+  if (body.model && edit.draft.priceUnknownOk) body.priceUnknownOk = true;
+  const onlyModel = rules.onlyModel(rules.changes(agent, edit.draft), agent);
   state.deploying.add(agentId);
   if (fromSetup === agentId && state.view === "agents") go("setup"); // its step shows how far it is
   fromSetup = "";
@@ -1452,11 +1459,12 @@ async function deploy(agentId) {
     if (edit.sent.channels || edit.sent.mentions) heardBy(updated, edit);
     edit.sent = {};
     rules.forgetNews(edit);
-    toast(`${updated.name} is ready to help${updated.deployedRepos.length ? ` on ${updated.deployedRepos.join(", ")}` : ""}.`, "good");
+    if (onlyModel) toast(`Saved. ${MODEL_SAYS.applies}`, "good");
+    else toast(`${updated.name} is ready to help${updated.deployedRepos.length ? ` on ${updated.deployedRepos.join(", ")}` : ""}.`, "good");
     renderRoom();
     const shown = state.selected === agentId ? ", .sheet-head .agent-sprite" : "";
     document.querySelectorAll(`[data-agent="${CSS.escape(agentId)}"] .agent-sprite${shown}`).forEach((el) => el.classList.add("cheer"));
-    celebrateDeploy(updated);
+    if (!onlyModel) celebrateDeploy(updated);
     if (state.view === "setup") setup.refresh();
     if ("tools" in body) refreshBoard(); // the fixes of its project wait for a person now, or no longer
   } catch (e) {
@@ -1517,7 +1525,7 @@ function renderConfirm() {
     h("div", { class: "drawer frame confirm-dialog", role: "alertdialog", "aria-modal": modal(), "aria-busy": busy ? "true" : null,
       "aria-labelledby": "confirm-title", "aria-describedby": "confirm-text" },
       h("div", { class: "drawer-body" },
-        agentSprite({ size: 64, eyes: "hollow", seed: agent.id }),
+        models.figure(agent, { size: 64, eyes: "hollow", seed: agent.id }),
         h("h2", { id: "confirm-title" }, `Say goodbye to ${agent.name}?`),
         h("p", { id: "confirm-text" }, `${agent.name}, what they can do and your chats with them will be removed for good. This can't be undone.`),
         h("div", { class: "foot-row" },
@@ -1927,7 +1935,7 @@ const composerHint = (chat) => {
 
 // A chat that is on its way, or could not be read, must not look like an empty one.
 function renderNoLines(agent, chat) {
-  const face = (eyes) => agentSprite({ size: 72, eyes, seed: agent.id });
+  const face = (eyes) => models.figure(agent, { size: 72, eyes, seed: agent.id });
   if (!agent.agentSpaceId) return [face("hollow"), h("p", null, `Start ${agent.name} first (under What it does), then you can chat.`)];
   if (chat.ready) return [face("square"), h("p", null, `${agent.name} is ready to chat. Ask anything: how things are going, what went wrong, what to do next.`)];
   if (!chat.pollFailed) return [face("square"), h("p", { role: "status" }, "Loading the chat…")];
@@ -1969,7 +1977,13 @@ const fullTime = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeSty
 function renderLine(agent, line, chat, run) {
   const fresh = chat.ready && !chat.seen.has(line.key); // arrived since the chat opened
   const base = { class: `line ${line.role} ${run.first ? "first" : ""} ${run.last ? "last" : ""} ${fresh ? "enter" : ""}`, dataset: { key: line.key } };
-  if (line.role === "system") return h("div", base, h("p", { class: "notice-line", role: "note" }, line.text));
+  if (line.role === "system") {
+    // Only the newest failure offers AWS's agent: it sends the question before it once more.
+    const question = [...chat.lines.values()].findLast((l) => l.role === "operator");
+    const offer = question && !agent.busy && !chat.sending && line.code !== "paused" && [...chat.lines.keys()].at(-1) === line.key;
+    return h("div", base, h("div", { class: "notice-col" }, h("p", { class: "notice-line", role: "note" }, line.text),
+      models.renderChatNote(line, offer ? () => sendMessage(agent.id, question.text, { aws: true }) : null)));
+  }
   const time = run.last && line.at ? h("time", { class: "stamp", datetime: new Date(line.at).toISOString(), title: fullTime.format(line.at) }, rules.shortTime(line.at)) : null;
   if (line.role === "operator") {
     const mine = !line.by || line.by === session.email;
@@ -1977,11 +1991,11 @@ function renderLine(agent, line, chat, run) {
       h("div", { class: "bubble" }, h("span", { class: "sr" }, mine ? "You: " : `${line.by}: `), renderMarkdownLite(line.text)), time));
   }
   const working = !line.done;
-  const face = run.last ? agentSprite({ size: 32, eyes: working ? "happy" : "square", seed: agent.id }) : h("span", { class: "face-gap", "aria-hidden": "true" });
+  const face = run.last ? models.figure(agent, { size: 32, eyes: working ? "happy" : "square", seed: agent.id }) : h("span", { class: "face-gap", "aria-hidden": "true" });
   const bubble = line.text
     ? h("div", { class: `bubble ${working ? "typing" : ""}` }, h("span", { class: "sr" }, `${agent.name}: `), renderMarkdownLite(line.text))
-    : h("div", { class: "bubble dots", role: "status" }, h("span", { class: "sr" }, `${agent.name} is working on it`), h("i"), h("i"), h("i"));
-  return h("div", base, face, h("div", { class: "col" }, run.first ? h("div", { class: "who-tag", "aria-hidden": "true" }, agent.name) : null, bubble, line.note ? h("p", { class: "notice-line", role: "note" }, line.note) : null, time));
+    : h("div", { class: "bubble dots", role: "status" }, h("span", { class: "sr" }, `${agent.name} is working on it. `), line.doing ? h("span", { class: "doing" }, line.doing) : null, h("i"), h("i"), h("i"));
+  return h("div", base, face, h("div", { class: "col" }, run.first ? h("div", { class: "who-tag", "aria-hidden": "true" }, agent.name) : null, bubble, models.renderChatNote(line, null), line.note ? h("p", { class: "notice-line", role: "note" }, line.note) : null, time));
 }
 
 let chatTimer = null;
@@ -1994,7 +2008,7 @@ async function loadChat(agentId) {
     if (chat.clearing) return; // these are the lines being cleared
     const lines = new Map(data.messages.map((m) => [m.key, m]));
     let changed = !chat.ready || lines.size !== chat.lines.size
-      || data.messages.some((m) => { const old = chat.lines.get(m.key); return !old || old.text !== m.text || old.done !== m.done || old.role !== m.role || old.note !== m.note; });
+      || data.messages.some((m) => { const old = chat.lines.get(m.key); return !old || old.text !== m.text || old.done !== m.done || old.role !== m.role || old.doing !== m.doing || old.code !== m.code || old.note !== m.note; });
     chat.lines = lines;
     chat.older = Boolean(data.older);
     const agent = agentById(agentId);
@@ -2023,7 +2037,8 @@ function pollChat(agentId, busy, ms) {
   if (busy && state.tab === "talk") chatTimer = setTimeout(() => loadChat(agentId), ms);
 }
 
-async function sendMessage(agentId, text) {
+// `aws`: AWS's agent answers this one message. The agent keeps its model.
+async function sendMessage(agentId, text, { aws = false } = {}) {
   const agent = agentById(agentId);
   const chat = chatOf(agentId);
   if (!agent || chat.sending || chat.clearing) return;
@@ -2034,7 +2049,7 @@ async function sendMessage(agentId, text) {
   if (dialog) dialog.scrollTop = dialog.scrollHeight; // their own message comes into view
   fx.sound("send");
   try {
-    await api("POST", `/api/agents/${agentId}/messages`, { text });
+    await api("POST", `/api/agents/${agentId}/messages`, aws ? { text, aws } : { text });
     agent.busy = true;
     if (chat.draft.trim() === text) chat.draft = ""; // kept until it was sent, so a failure loses nothing
   } catch (e) {

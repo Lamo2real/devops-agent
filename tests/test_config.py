@@ -547,7 +547,7 @@ def test_every_right_of_a_lambda_is_inside_the_permissions_boundary():
     main, text = policies("main")
     blocks = re.findall(r'(?ms)^resource "aws_iam_role" "(\w+)" \{\n(.*?)^\}', text)
     roles = {name for name, body in blocks if "lambda_trust.json" in body}
-    assert {"alarm_trigger", "desk", "fixer", "disk", "crew", "usage_guard"} == roles
+    assert {"alarm_trigger", "desk", "fixer", "disk", "crew", "usage_guard", "model", "code_reader"} == roles
     shared = actions(re.search(r"case_table_actions = \[.*?\]", text)[0])
     for role in roles:
         wanted = actions(main[role]) | (shared if "local.case_table_actions" in main[role] else set())
