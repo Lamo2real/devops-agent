@@ -884,6 +884,23 @@ def test_a_fix_never_sets_a_disk_smaller_than_it_is(world, find, replace, status
         assert "already 150 GB" in world["told"][0]["headline"] and "at least 150" in " ".join(world["told"][0]["todo"])
 
 
+@pytest.mark.parametrize("when", ["before", "while asking"])
+@pytest.mark.parametrize("size,status", [(120, "no-fix"), (150, "pr")])
+def test_the_size_of_a_disk_whose_alarm_was_joined_counts(world, when, size, status):
+    world["store"].record("task-2", OTHER, PROJECT, "exec-2")
+    world["store"].set_alarm_state(OTHER["arn"], {"diskGib": 150})
+    world["github"].files["terraform/disk.tf"] = DISK_100
+    world["agent"].answers = [proposal(files=[{"path": "terraform/disk.tf", "edits": [{"find": "  size = 100", "replace": f"  size = {size}"}]}])]
+    child, parent = world["store"].case("task-2")["sk"], world["store"].case()["sk"]
+    if when == "before":
+        assert cases.join(child, parent)
+    else:
+        while_asking(world, lambda: cases.join(child, parent))
+    assert fixer.handler(finished())["status"] == status, world["told"]
+    assert ("150 GiB now" in world["agent"].asked[0]) == (when == "before")
+    assert bool(world["github"].pulls) == (status == "pr")
+
+
 def test_the_agent_is_asked_for_a_change_only_once(monkeypatch):
     monkeypatch.setattr(fixer, "_CLIENTS", {})
     assert fixer.client("chat").meta.config.retries["total_max_attempts"] == 1
@@ -1944,10 +1961,20 @@ def test_auto_merge_that_took_too_long_can_still_be_paused(world, monkeypatch):
     github = AutoMerge(world, monkeypatch)
     ending(world)
     fixer.sweep(now=time.time() + fixer.AUTO_MERGE_SECONDS + 60)
-    assert keys(world) == ["pr-auto", "not-live"] and github.on
+    assert keys(world) == ["pr-auto", "not-live"] and not github.on
     cases.set_pause(True, "a person")
     fixer.sweep()
     assert not github.on and keys(world) == ["pr-auto", "not-live"]
+
+
+def test_nobody_is_told_that_a_late_fix_waits_while_github_still_merges_it(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    ending(world)
+    late = time.time() + fixer.AUTO_MERGE_SECONDS + 60
+    github.lost.add("refused")
+    assert fixer.sweep(now=late)["failed"] == 1 and github.on and keys(world) == ["pr-auto"]
+    github.lost.clear()
+    assert fixer.sweep(now=late + 900)["failed"] == 0 and not github.on and keys(world) == ["pr-auto", "not-live"]
 
 
 def test_auto_merge_a_person_turned_on_is_left_alone(world, monkeypatch):
@@ -2448,6 +2475,18 @@ def test_a_fix_stops_going_live_within_a_minute(world, monkeypatch, why):
     assert fixer.handler(MINUTELY)["handled"] == 0 and len(github.asked) == asked  # GitHub is not asked every minute
 
 
+@pytest.mark.parametrize("decision,stops", [({"ignore": True}, True), ({"repo": "billing"}, True), ({"repo": "Orders-Service"}, False)])
+def test_an_alarm_taken_away_from_the_project_stops_its_fix_within_a_minute(world, monkeypatch, decision, stops):
+    github = AutoMerge(world, monkeypatch)
+    ending(world)
+    cases.decide(ARN, "a person", **decision)
+    assert fixer.handler(MINUTELY)["handled"] == int(stops) and bool(github.on) != stops
+    fixer.sweep()
+    assert keys(world) == ["pr-auto", *(["not-live"] if stops else [])]
+    if stops:
+        assert "does not belong to this project" in world["told"][1]["headline"]
+
+
 def test_a_pause_also_stops_a_fix_that_nobody_follows_any_more(world, monkeypatch):
     github = AutoMerge(world, monkeypatch)
     ending(world)
@@ -2477,7 +2516,7 @@ def test_people_hear_that_github_did_not_let_the_fix_merge_by_itself(world, monk
     AutoMerge(world, monkeypatch, lost=["refused"])
     ending(world)
     told, = [j["note"] for j in world["db"].jobs("say") if j["key"] == "pr"]
-    assert "allow auto-merge" in told["why"]
+    assert "allow auto-merge" in told["why"] and "way of merging" in told["why"]
 
 
 @pytest.mark.parametrize("busy", ["429", "RATE_LIMITED"])
@@ -2515,7 +2554,6 @@ def test_a_lowered_choice_also_stops_a_fix_whose_case_moved_on(world, monkeypatc
 def test_a_lowered_choice_also_stops_a_fix_that_nobody_follows(world, monkeypatch):
     github = AutoMerge(world, monkeypatch)
     ending(world)
-    fixer.sweep(now=time.time() + fixer.AUTO_MERGE_SECONDS + 60)  # people were told; GitHub still merges it
     fixer.left_behind(world["store"].get(TASK))
     incidents.update(TASK, {"state": incidents.NO_FIX})
     world["db"].items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": "look"}
@@ -2523,9 +2561,9 @@ def test_a_lowered_choice_also_stops_a_fix_that_nobody_follows(world, monkeypatc
 
 
 def test_github_is_not_asked_every_minute_about_what_a_person_turned_on(world, monkeypatch):
-    github = AutoMerge(world, monkeypatch)
+    github = AutoMerge(world, monkeypatch, lost=["enable", "pull"])  # asked for, but we never heard that it is on
     ending(world)
-    fixer.sweep(now=time.time() + fixer.AUTO_MERGE_SECONDS + 60)
+    github.lost.clear()
     github.on = "a-person"
     cases.set_pause(True, "a person")
     assert [fixer.handler(MINUTELY)["handled"] for _ in range(2)] == [1, 0] and github.on == "a-person"

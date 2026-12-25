@@ -696,8 +696,8 @@ and tell only** no fix is made there.
    is still on two hours later, a fix was closed without merging, or it has waited for a week.
    A closed fix that is opened again within a week is followed again. A fix that should merge itself and has not
    after two hours (a failed check, for example) waits for a person from then on. So does one
-   whose project no longer lets fixes merge by themselves, or that is open while the agent is
-   paused. That is checked every minute.
+   whose project no longer lets fixes merge by themselves, whose alarm a person gave to another
+   project or marked **Not ours**, or that is open while the agent is paused. That is checked every minute.
 
 Before you turn code fixes off, merge or close the fixes that are open: the GitHub key is deleted
 at once, so the crew room can no longer stop a fix that merges by itself. People get a message
@@ -773,7 +773,9 @@ auto-merge waits for it).
    Turning `CODE_FIXES_ENABLED` off later deletes this secret at once, so merge or close open
    fixes first, and keep the key if you want to turn it on again.
 5. To let fixes merge by themselves, protect the default branch with required checks
-   and allow auto-merge in each repository, then set `CODE_FIX_AUTO_MERGE=true`.
+   and allow auto-merge in each repository, then set `CODE_FIX_AUTO_MERGE=true`. A fix is squashed when the
+   repository allows that, else merged with a merge commit, else rebased. When GitHub refuses one of these, the
+   next one is tried. If the branch rule limits the merge methods, it must allow one that the repository allows.
 
 The crew room reads the same secret to list the repositories in **Add a project**.
 For that it asks the App for a token that can only read Metadata, never Contents or

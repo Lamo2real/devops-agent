@@ -1129,7 +1129,8 @@ The card can say **Look and tell only** before anybody saved it. Then a full dis
 still made bigger, and the card says so: press **Change** and **Save** to stop that too.
 
 Fixes that merge by themselves need two things on GitHub, in each project: a protected default
-branch with required checks, and **Allow auto-merge** in its settings.
+branch with required checks, and **Allow auto-merge** in its settings. If the rule for that branch limits
+how to merge, it must allow a way that the repository allows too.
 
 A "safe fix" is a short list of settings that are made bigger, like a disk, memory or a
 timeout ([the list](ONBOARDING.md#code-fixes)). For everything else, such as a mistake in
@@ -2032,7 +2033,8 @@ Find the message you see, then do what the right column says.
 | *The limit of investigations for today is reached* | `MAX_INVESTIGATIONS_PER_DAY` | Look at the alarm yourself, or press **Investigate again** tomorrow (a day ends at midnight UTC). If it happens often, first fix the alarm that goes off all the time, then raise the number |
 | *Tickets have used their half of today's investigations* | Tickets may use half of `MAX_INVESTIGATIONS_PER_DAY`, so that alarms are always looked at | The same: look at the ticket yourself, or press **Investigate again** tomorrow |
 | *The fix has not gone live by itself* | A check on GitHub is red or not done, or a review is missing | Open the pull request. When a check is red, do not merge it: find out why first |
-| *GitHub did not allow that* on a fix that should merge by itself | The repository doesn't allow auto-merge, or its default branch has no rule with required checks | Check and merge this one yourself. Then change those settings ([Code fixes](ONBOARDING.md#code-fixes)) |
+| *A person said this alarm does not belong to this project* on a fix | Somebody gave the alarm to another project or chose **Not ours** while the fix was open, so it no longer goes live by itself | Open the pull request. Merge it if it still makes sense, or close it |
+| *GitHub did not allow that* on a fix that should merge by itself | The repository doesn't allow auto-merge, its default branch has no rule with required checks, or that rule allows no way of merging that the repository allows | Check and merge this one yourself. Then change those settings ([Code fixes](ONBOARDING.md#code-fixes)) |
 | *GitHub did not answer, so we do not know if the fix was made* | GitHub had a problem at that moment | Look in the project for a pull request from the branch in the steps. Merge it if it makes sense, or close it |
 | *Code fixes were turned off, but this fix may still go live by itself* | GitHub still merges it when its checks pass, and the crew room has no key any more to stop that | Open the pull request, and merge or close it |
 | *We could not reach the repository on GitHub* | The key for fixes is missing, or the GitHub app for fixes may not see this project | The GitHub owner adds the project to that app. The AWS administrator checks the key ([Code fixes](ONBOARDING.md#code-fixes)) |
