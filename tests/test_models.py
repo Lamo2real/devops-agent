@@ -293,6 +293,14 @@ def test_refresh_allows_worldwide_models_only_with_the_setting(db, bedrock, monk
     assert models.find("global.anthropic.claude-sonnet-5-6")
 
 
+@pytest.mark.parametrize("setting, value", [("true", True), ("false", False)])
+def test_refresh_stores_the_setting_the_list_was_made_with(db, bedrock, monkeypatch, setting, value):  # noqa: F811
+    monkeypatch.setenv("MODELS_ALLOW_GLOBAL", setting)
+    expect_list(bedrock)
+    models.refresh(bedrock, NOW)
+    assert models.stored()["allowGlobal"] is value
+
+
 @pytest.mark.parametrize("code, message, problem", [
     ("AccessDeniedException", "User: x is not authorized to perform: bedrock:ListFoundationModels", "needs-permissions"),
     ("AccessDeniedException", "no", "needs-permissions"),
@@ -311,7 +319,7 @@ def test_when_the_list_fails_the_old_one_stays(db, bedrock, code, message, probl
 
 
 def test_nothing_stored_yet(db):  # noqa: F811
-    assert models.stored() == {"models": [], "notHere": [], "refreshedAt": 0, "refreshingAt": 0, "problem": ""}
+    assert models.stored() == {"models": [], "notHere": [], "refreshedAt": 0, "refreshingAt": 0, "problem": "", "allowGlobal": None}
 
 
 def test_only_one_refresh_and_one_check_run_at_a_time(db):  # noqa: F811

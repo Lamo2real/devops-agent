@@ -314,7 +314,8 @@ def refresh(bedrock: Any, now_ms: int) -> dict[str, Any]:
     region = getattr(getattr(bedrock, "meta", None), "region_name", "") or os.environ.get("AWS_REGION", "")
     try:
         foundation = bedrock.list_foundation_models(byOutputModality="TEXT").get("modelSummaries", [])
-        built = build(foundation, _pages(bedrock), region, os.environ.get("MODELS_ALLOW_GLOBAL") == "true")
+        allow_global = os.environ.get("MODELS_ALLOW_GLOBAL") == "true"
+        built = build(foundation, _pages(bedrock), region, allow_global)
     except (BotoCoreError, ClientError) as exc:
         code = why(exc)
         # Listing needs no agreement with the maker of a model: a refusal is always about our permissions.
@@ -322,14 +323,16 @@ def refresh(bedrock: Any, now_ms: int) -> dict[str, Any]:
         LOG.warning("the models could not be listed: %s", _name_of(exc))
         db().transact([{"update": ("SETTING", "models"), "set": {"problem": problem, "refreshingAt": 0}}])
         return {"models": len(stored()["models"]), "problem": problem}
-    db().transact([{"update": ("SETTING", "models"), "set": {**built, "refreshedAt": now_ms, "refreshingAt": 0, "problem": ""}}])
+    db().transact([{"update": ("SETTING", "models"), "set": {
+        **built, "refreshedAt": now_ms, "refreshingAt": 0, "problem": "", "allowGlobal": allow_global}}])
     return {"models": len(built["models"]), "problem": ""}
 
 
 def stored() -> dict[str, Any]:
-    """The list as it was last made."""
+    """The list as it was last made. allowGlobal is the setting then, None when it was not stored yet."""
     have = db().get("SETTING", "models") or {}
-    empty: dict[str, Any] = {"models": [], "notHere": [], "refreshedAt": 0, "refreshingAt": 0, "problem": ""}
+    empty: dict[str, Any] = {"models": [], "notHere": [], "refreshedAt": 0, "refreshingAt": 0, "problem": "",
+                             "allowGlobal": None}
     result = {k: have.get(k, v) for k, v in empty.items()}
     # A previous list can outlive a tighter setting. This also protects already assigned
     # models, the daily check and delayed events until a fresh list arrives.

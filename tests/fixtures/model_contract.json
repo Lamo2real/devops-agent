@@ -1427,7 +1427,7 @@
     "build(foundation: list[dict], profiles: list[dict], region: str, allow_global: bool) -> dict[str, Any]": "{models, notHere} as stored in SETTING / models; pure",
     "refresh(bedrock: Any, now_ms: int) -> dict[str, Any]": "lists, builds and stores; {models: n, problem}; on an error the old list stays and problem is set",
     "check(model_id: str, bedrock: Any, runtime: Any, now_ms: int) -> dict[str, str]": "the real check; stores the MODEL row; {status, code}; a good check ends stopped",
-    "stored() -> dict[str, Any]": "SETTING / models, or {models: [], notHere: [], refreshedAt: 0, refreshingAt: 0, problem: ''}",
+    "stored() -> dict[str, Any]": "SETTING / models, or {models: [], notHere: [], refreshedAt: 0, refreshingAt: 0, problem: '', allowGlobal: None}",
     "find(model_id: str) -> dict[str, Any] | None": "its line of the stored list",
     "state(model_id: str, now_ms: int) -> dict[str, Any]": "{status, code, checkedAt}: stopped, then checking, then the row, then unchecked; a good check older than 7 days is unchecked",
     "public(line: dict[str, Any], row: dict[str, Any] | None, now_ms: int, tokens_per_day: int) -> dict[str, Any]": "one model as in GET /api/models",
