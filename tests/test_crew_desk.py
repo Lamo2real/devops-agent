@@ -829,7 +829,7 @@ def connect():
 
 def test_the_servicenow_sign_in_is_stored_and_never_shown(d, caplog):
     assert get("/api/servicenow") == {"mode": "notes", "connected": False, "instanceUrl": "", "groups": [], "routes": [],
-                                      "minPriority": 3, "lastGoodPoll": 0, "lastError": "", "late": False}
+                                      "minPriority": 3, "lastGoodPoll": 0, "signedIn": False, "lastError": "", "late": False}
     body = connect()
     assert body["connected"] and body["instanceUrl"] == SIGN_IN["instanceUrl"]
     assert json.loads(d["secrets"].secrets["acme-pilot-crew-servicenow"]["value"]) == SIGN_IN
@@ -1234,6 +1234,19 @@ def test_servicenow_says_plainly_what_to_change(d, body, said):
     connect()
     status, answer, _ = call("PUT", "/api/servicenow", body)
     assert (status, answer["error"]) == (400, said)
+
+
+def test_a_new_sign_in_only_counts_once_it_has_read_tickets(d):
+    connect()
+    polled = lambda at: cases.db().transact([{"update": ("SETTING", "poll"), "set": {"lastGoodPoll": at}}])  # noqa: E731
+    polled(now() + 5)
+    assert get("/api/servicenow")["signedIn"] is True
+    polled(now() - 5)
+    call("PUT", "/api/servicenow", {**SIGN_IN, "instanceUrl": "https://real.service-now.com", "clientSecret": "wrong"})
+    after = get("/api/servicenow")
+    assert after["signedIn"] is False and after["lastGoodPoll"]  # the poll goes on from there
+    polled(now() + 5)
+    assert get("/api/servicenow")["signedIn"] is True
 
 
 def test_tickets_that_are_not_read_are_said_on_the_servicenow_page_too(d):

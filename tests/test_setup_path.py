@@ -381,6 +381,18 @@ def test_servicenow_turns_green_step_by_step(full, monkeypatch):  # noqa: F811
     assert steps()["servicenow"]["state"] == "todo" and "SERVICENOW_MODE=read" in steps()["servicenow"]["adminText"][0]["text"]
 
 
+def test_a_new_servicenow_sign_in_is_not_ticked_before_it_was_used(full):  # noqa: F811
+    from test_crew_desk import GROUP
+    call("PUT", "/api/servicenow", SIGN_IN)
+    call("PUT", "/api/servicenow", {"groups": [GROUP]})
+    call("PUT", "/api/servicenow", {"routes": [{"kind": "group", **GROUP, "repo": SHOP}]})
+    cases.db().transact([{"update": ("SETTING", "poll"), "set": {"lastGoodPoll": now() - 5, "lastError": ""}}])
+    call("PUT", "/api/servicenow", {**SIGN_IN, "clientSecret": "wrong"})
+    step = steps()["servicenow"]
+    assert step["state"] == "waiting" and "on its way" in step["help"]
+    assert (step["details"][0]["ok"], step["details"][0]["plain"]) == (None, "The sign-in is saved")
+
+
 def test_setup_shows_a_key_or_secret_it_cannot_read(d, monkeypatch):
     assert "CODE_FIXES_ENABLED=true" in steps()["code-fixes"]["adminText"][0]["text"]
     monkeypatch.setenv("CODE_FIXES", "true")

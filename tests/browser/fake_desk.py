@@ -110,7 +110,7 @@ class FakeDesk:
         self.ceiling = "suggest"
         self.today = {"used": 3, "limit": 20}
         self.pause = {"on": False, "by": "", "at": 0}
-        self.sn = {"mode": "notes", "connected": True, "instanceUrl": "https://example.service-now.com", "minPriority": 3, "lastGoodPoll": NOW - 40, "lastError": "", "late": False,
+        self.sn = {"mode": "notes", "connected": True, "instanceUrl": "https://example.service-now.com", "minPriority": 3, "lastGoodPoll": NOW - 40, "signedIn": True, "lastError": "", "late": False,
                    "groups": [{"sysId": "g1", "name": "E-commerce operations"}, {"sysId": "g2", "name": "Platform"}],
                    "routes": [{"kind": "group", "sysId": "g2", "name": "Platform", "repo": "platform-infra"}, {"kind": "service", "sysId": "s1", "name": "Checkout", "repo": "web-storefront"}]}
         self.checks = [{"step": "sign-in", "ok": True, "plain": "ServiceNow accepts our sign-in."}, {"step": "group", "ok": True, "plain": "We can read tickets of Platform."},

@@ -325,13 +325,13 @@ def _servicenow(req: Any, row: Step) -> Step:
         return _step("todo", who, help="Enter the address, the client ID and the client secret.", adminText=text)
     error = "" if view["lastError"] == "ServiceNow is not connected." else view["lastError"]  # from just before the sign-in
     late = view["late"]
-    read = view["lastGoodPoll"] > 0 and not error and not late
+    read = view["signedIn"] and not error and not late
     # Without a rule for a service or an item, tickets of a group without a project never reach an agent.
     routed = {r["sysId"] for r in view["routes"] if r["kind"] == "group"}
     left_open = "" if any(r["kind"] != "group" for r in view["routes"]) else next((g["name"] for g in view["groups"] if g["sysId"] not in routed), "")
     placed = bool(view["routes"]) and not left_open
     details = [
-        _detail("sign-in", False if error and not view["lastGoodPoll"] else True if view["lastGoodPoll"] else None, "Signed in" if view["lastGoodPoll"] else "The sign-in is saved"),
+        _detail("sign-in", False if error and not view["signedIn"] else True if view["signedIn"] else None, "Signed in" if view["signedIn"] else "The sign-in is saved"),
         _detail("groups", bool(view["groups"]) or None, "" if view["groups"] else "Choose the groups whose tickets the agent takes."),
         _detail("projects", placed or None, "" if placed else f"Say which project the tickets of {left_open if view['routes'] else 'a group'} belong to."),
         _detail("read", False if error or late else read or None, error or ("No tickets were read in the last 15 minutes. Press Check connection." if late else
