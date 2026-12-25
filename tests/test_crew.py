@@ -1906,6 +1906,22 @@ def test_github_out_of_reach_is_asked_again_soon_and_the_last_answer_holds(d):
     assert call("GET", "/api/app")[1]["files"] and len(asked) == 3
 
 
+def test_a_release_that_was_taken_back_is_not_offered_any_more(d):
+    clock, answers = clocked(d), [crew_dev.fake_release("example/crew-room"), github.GitHubError("GitHub answered 502", 502), github.GitHubError("not found on GitHub", 404)]
+
+    def read(repository):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    d["latest_release"] = read
+    assert call("GET", "/api/app")[1]["files"]
+    clock[0] += app.installers.TTL + 1
+    assert call("GET", "/api/app")[1]["files"]  # GitHub's trouble: the files are still there
+    clock[0] += app.installers.RETRY + 1
+    assert call("GET", "/api/app")[:2] == (200, NO_APP) and not answers
+
+
 def test_a_release_without_installers_is_looked_at_again_soon(d, monkeypatch):
     clock = clocked(d)
     monkeypatch.setenv("CREW_DEV_APP", "0")

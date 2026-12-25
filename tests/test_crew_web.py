@@ -390,6 +390,8 @@ for (const [ua, device, browser, more] of [
   [`${mac} ${kit} Version/26.0 Safari/605.1.15`, "ipad", "safari", { touch: 5, coarse: true }],  // an iPad says it is a Mac
   [`${mac} ${kit} Version/26.0 Safari/605.1.15`, "mac", "safari"],
   [`${mac} ${blink} Safari/537.36`, "mac", "chrome"],
+  [`${mac} ${blink} Safari/537.36`, "mac", "chrome", { touch: 5 }],  // a Mac with a touch screen
+  ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:164.0) Gecko/20100101 Firefox/164.0", "mac", "firefox", { touch: 5 }],
   [`Mozilla/5.0 (Linux; Android 10; K) ${blink} Mobile Safari/537.36`, "android", "chrome", { touch: 5, coarse: true }],
   [`Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/29.0 Chrome/136.0.0.0 Mobile Safari/537.36`, "android", "other"],
   [`${linux} ${blink} Safari/537.36`, "android", "chrome", { touch: 5, coarse: true }],          // asks for the desktop site
