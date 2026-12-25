@@ -51,6 +51,7 @@ def test_connecting_a_server_one_small_step_at_a_time(page):
     expect(page.get_by_role("alert")).to_contain_text("Type the whole address")
     to_key(page)
     expect(page.get_by_text("Use a key that can only read.")).to_be_visible()
+    expect(page.get_by_text("AWS keeps it.")).to_be_visible()
     assert page.locator(".tools-step .btn.go").count() == 1 and tall_enough(page) and fits(page)
     field(page, "tools-key").fill("wrong-key")
     button(page, "Look at its tools").click()
@@ -132,8 +133,34 @@ def test_changing_the_tools_needs_the_key_again(page):
     button(page, "Change the tools of Team docs").click()
     expect(page.get_by_text("1 of 2")).to_be_visible()
     expect(field(page, "tools-key")).to_have_value("")
+    expect(page.get_by_text("This key is not stored. Agents go on with the key that AWS already has.")).to_contain_text("remove the server and connect it again")
+    expect(page.get_by_text("AWS keeps it")).to_have_count(0)
+    assert fits(page)
     field(page, "tools-key").fill(KEY)
     button(page, "Look at its tools").click()
     page.get_by_text("Read a page").click()
     button(page, "Save").click()
     expect(page.locator(".tool-row")).to_contain_text("2 tools")
+
+
+def test_finishing_a_server_from_the_console_says_which_key_agents_use(page):
+    server = {"id": "svc-console", "name": "wiki", "host": "docs.example.com", "tools": [], "leftOut": 0, "agents": [],
+              "state": "unfinished", "problem": "", "gone": False, "here": False}
+    page.route("**/api/tools", lambda route: route.fulfill(json={"tools": [server], "problem": ""}))
+    visit(page, "setup/tools")
+    button(page, "Finish wiki").click()
+    expect(page.get_by_text("This key is not stored.")).to_contain_text("its key can only be changed there. That key must only be able to read.")
+    expect(page.get_by_text("AWS keeps it")).to_have_count(0)
+    expect(page.get_by_text("remove the server and connect it again")).to_have_count(0)
+    assert fits(page)
+
+
+def test_an_agent_that_was_busy_is_named_after_a_change(page):
+    connect(page)
+    shown = get(page, "api/tools")["tools"][0]
+    page.route(f"**/api/tools/{shown['id']}", lambda route: route.fulfill(json={"tool": shown, "later": ["Pixel"]}))
+    button(page, "Change the tools of Team docs").click()
+    field(page, "tools-key").fill(KEY)
+    button(page, "Look at its tools").click()
+    button(page, "Save").click()
+    expect(page.get_by_text("Pixel was busy and still has the old list. Press Change and save it again in a moment.")).to_be_visible()

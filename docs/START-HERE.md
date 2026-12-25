@@ -1477,7 +1477,7 @@ use it. In **Chat**, ask the agent something that only that tool knows.
   written by others. A project that lets fixes go live by themselves says so on its card, and goes back
   to that when the agent uses no other tools any more.
 - AWS keeps the key. The crew room never shows it again. To use a new key, remove the server and
-  connect it again.
+  connect it again. The key of a server that was added in the AWS console can only be changed there.
 
 **If not:**
 
@@ -1491,8 +1491,10 @@ use it. In **Chat**, ask the agent something that only that tool knows.
 | *Not finished yet* | Somebody added it in the AWS console. Press **Finish** and type its key once |
 | *Not supported here yet* | Somebody added it in the AWS console with another kind of sign-in. Only the console can remove it |
 | *AWS could not link this one* on the agent | Press **Save changes** on that agent again |
+| *… still has the old list* | The agent was busy when you changed the tools. Wait a moment, press **Change** and save it again |
 
-**To change its tools:** press **Change** and type the key again. **To stop:** press **Remove**, twice.
+**To change its tools:** press **Change** and type the key again. It is only used to look at the tools:
+agents go on with the key that AWS already has. **To stop:** press **Remove**, twice.
 It is taken off every agent first, then out of AWS with its key. If that stops half way, press
 **Remove** again.
 
