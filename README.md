@@ -42,7 +42,7 @@ The crew room runs in the browser, and as an app on phones, Mac, Windows and Lin
 - Making alarms for your systems. It works with the alarms you have.
 - On-call. It sends messages and one reminder. It does not phone or page anyone.
 
-**Preview:** ServiceNow, Jira and Microsoft Teams are built from the official documentation and tested
+**Preview:** ServiceNow, Jira, Microsoft Teams, other tools and more AWS accounts are built from the official documentation and tested
 against imitations. They are not yet proven on real customer systems.
 
 Without the crew room (`CREW_ENABLED=false`) only alarms named `symptom-…` start an investigation,
@@ -313,7 +313,7 @@ creates a read-only role that trusts only this Agent Space. Add its output `role
 `SOURCE_ACCOUNT_ROLE_ARNS` in `project.env` and deploy; the Agent Space is then associated
 with that account. This is for the main agent. The agents of the crew room, and the alarms of
 other accounts, are connected in the app without Terraform
-([More AWS accounts](docs/ONBOARDING.md#more-aws-accounts)).
+([More AWS accounts](docs/ONBOARDING.md#more-aws-accounts-preview)).
 
 ## Releases and the customer starter
 
@@ -574,7 +574,7 @@ docs/                      START-HERE.md, ONBOARDING.md; design/ (the crew room'
 - One Region. Alarms of other AWS accounts are picked up when those accounts are connected in the
   crew room; `SOURCE_ACCOUNT_ROLE_ARNS` alone only lets the main agent read them. Tags are not looked up in other
   accounts, and the full-disk fix works in the main account only.
-- ServiceNow, Jira and Microsoft Teams are in Preview.
+- ServiceNow, Jira, Microsoft Teams, other tools and more AWS accounts are in Preview.
 - Jira: one Jira Cloud site, at most 20 new tickets a day for each project. Jira tickets do not start cases.
 - The daily limit counts investigations, not minutes or money. Set an AWS Budgets alert too.
 - GitHub App registration (`GITHUB_MODE=app`) is a one-time browser step per AWS account;

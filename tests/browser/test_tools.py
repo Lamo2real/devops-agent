@@ -60,6 +60,7 @@ def test_connecting_a_server_one_small_step_at_a_time(page):
     button(page, "Look at its tools").click()
     tiles = page.locator(".tools-step .cartridge input")
     expect(tiles).to_have_count(3)
+    expect(page.locator(".tools-step .cartridge", has_text="Search the pages")).to_contain_text("search_pages")  # its name too, not only what the server calls it
     assert all(tiles.nth(i).is_checked() for i in range(3))
     expect(page.get_by_text("4 tools were left out because they can change things or do not say.")).to_be_visible()
     expect(page.get_by_text("While an agent uses other tools, its fixes always wait for a person.")).to_be_visible()

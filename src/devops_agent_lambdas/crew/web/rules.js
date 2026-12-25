@@ -284,8 +284,9 @@ export function playbookBody(p) {
 // The toast after saving who hears about a project. `agentSlack` is the server's word for
 // what the agent itself now does there; only that is promised. chosen and
 // everyone: how many channels it has now, and every project without its own.
-export function ownerNews(repo, chosen, agentSlack, agentName, everyone = 1) {
+export function ownerNews(repo, chosen, agentSlack, agentName, everyone = 1, email = true) {
   const saved = chosen ? `Saved. Updates about ${repo} go to ${chosen === 1 ? "this channel" : "these channels"}.`
+    : !everyone && !email ? `Saved. Nobody hears about ${repo} now: ${NOBODY}`
     : `Saved. Updates about ${repo} go to ${everyone ? "the channels for every project" : "the alert e-mail"}.`;
   const agentNews = {
     waiting: `${agentName} posts there too once somebody presses Authorize on the message from AWS in the channel.`,
@@ -552,9 +553,11 @@ export function withChannel(chosen, mentions, id, on) {
   return { channels, mentions: Object.fromEntries(Object.entries(mentions).filter(([c]) => channels.includes(c))) };
 }
 
-export function defaultsLine(all, defaults) {
+// email: is an alert e-mail set?
+const NOBODY = "no channel is chosen, and no alert e-mail is set.";
+export function defaultsLine(all, defaults, email = true) {
   const names = all.filter((c) => defaults.includes(c.id)).map(channelName);
-  return names.length ? `Messages go to the channels for every project: ${names.join(", ")}.` : "Messages go to the alert e-mail.";
+  return names.length ? `Messages go to the channels for every project: ${names.join(", ")}.` : email ? "Messages go to the alert e-mail." : `Nobody hears it: ${NOBODY}`;
 }
 
 // What a project of the board has chosen, as withChannel() and the server take it.

@@ -904,8 +904,8 @@ Press **Slack** in **Setup**. It takes you through four small steps:
    calls the channel, like `#shop-oncall`. Did you leave the workspace ID empty in step 1, and the
    link doesn't name the workspace? Then the page asks for it here. Press **Send a test message**.
 4. **Did it arrive?** Answer **Yes, it arrived** or **No**. After **No** the page lists what
-   usually stops it. **Paste another link** also lets you correct the workspace ID. **Do not use
-   this channel** takes it away again, for example to use e-mail instead.
+   usually stops it. **Paste another link** puts another channel in the place of this one, and also lets you correct
+   the workspace ID. **Do not use this channel** takes it away again, for example to use e-mail instead.
 
 Then the page asks who Slack should tag when a person is needed. Without a name, no phone
 rings. In Slack, open the person's profile, press **⋮**, then **Copy member ID**.
@@ -913,6 +913,10 @@ rings. In Slack, open the person's profile, press **⋮**, then **Copy member ID
 Nothing has to be set in `project.env`, and no Slack password or key is stored anywhere: AWS
 posts the messages. One crew room works with one Slack workspace. A direct message can't be the
 channel, and answers typed in Slack are not read.
+
+**Is there already a channel that nobody confirmed?** Then **Slack** or **Microsoft Teams** opens that one,
+or asks **Which channel?** when there are more. Press **Connect another channel** for a new one. The
+others stay as they are.
 
 **E-mail instead of a channel?** While a channel for every project is saved, messages go there and not by e-mail,
 also when nobody can read them there. So when you confirm the e-mail and the channel was never
@@ -962,6 +966,10 @@ Press the channel on the card **Channels**. It shows who uses it and when a mess
 there. The buttons are **Send a test**, **Tag someone** (Slack), **Rename**, **Use another
 link** (Teams) and **Remove**. **Remove** first says who loses the channel. A project that had no
 other one then uses the channels for every project, and without any of those, the alert e-mail.
+Is no alert e-mail set or confirmed either? Then **Setup** says that nobody hears it.
+
+**It says that the channel is not fully removed?** An agent was busy, or AWS did not answer. The channel stays
+in the list. Press **Remove** again in a moment.
 
 **If not:**
 - *This is not a Slack channel*: copy the link of the channel, not of the workspace or a file.
@@ -1144,8 +1152,8 @@ Each extra is optional. Do them in any order, at any time later.
 | --- | --- | --- |
 | **ServiceNow tickets** (Preview) | The agent looks into new tickets of the groups you choose | Part 12.1, below |
 | **Jira tickets** (Preview) | You get a Jira ticket when a person has to act | Part 12.2, below |
-| **Other tools** | Agents can also read your docs, your monitoring or your tickets, through a tool server (MCP) that takes a key | Part 12.3, below |
-| **More AWS accounts** | Alarms of your other AWS accounts become cases too, and the agents you choose can look there | Part 12.4, below |
+| **Other tools** (Preview) | Agents can also read your docs, your monitoring or your tickets, through a tool server (MCP) that takes a key | Part 12.3, below |
+| **More AWS accounts** (Preview) | Alarms of your other AWS accounts become cases too, and the agents you choose can look there | Part 12.4, below |
 | **Failed GitHub Actions runs** | A failed build or deploy goes to the project's agent, which finds out why | [GitHub Actions failures](ONBOARDING.md#github-actions-failures) |
 | **Code fixes** | The agent opens a pull request that fixes the cause, like a bigger disk, for a person to merge | [Code fixes](ONBOARDING.md#code-fixes) |
 | **Full-disk fix** | A full disk is made bigger on its own, after a snapshot | Set `DISK_REMEDIATION_ENABLED=true` and `FIRST_CONTACT_EMAILS` (see the lines in `project.env`). Tag each volume that may grow `devops-agent-disk-auto-grow=true`. You make the alarm yourself, and its name must start with one of your `ALARM_NAME_PREFIXES`. [Full disks](../README.md#full-disks-fixed-or-escalated) has the alarm, what the server needs, how far a disk may grow, and what to change in Terraform afterwards. Each time a snapshot is kept, which costs money: delete the old ones |
@@ -1337,6 +1345,7 @@ makes tickets where.
 | You see | Do this |
 | --- | --- |
 | *Jira refused the sign-in* | Check the client ID and the client secret. Ask the Atlassian administrator for a new secret if it still fails |
+| *Atlassian does not tell us the Cloud ID of …* | The field **Cloud ID** appears. The Atlassian administrator finds it on `admin.atlassian.com`: **Apps**, **Sites**, the site. It is the part of the page's address after `/s/`. Paste it and press **Sign in** again |
 | *This sign-in has no access to …* | Check the site address. The Atlassian administrator gives the service account access to that site |
 | Your Jira project is not in the list | The service account cannot see it, or it is a project for customer service. Those are left out, because customers can read comments there |
 | *… cannot be used. It needs a field we do not fill in* | Choose another type of ticket, or ask who manages the Jira project to make that field optional |
@@ -1348,6 +1357,7 @@ makes tickets where.
   Is the problem over by then? Then there is no ticket.
 - Each case has one ticket. What happens later becomes a comment on it. The case shows a link to it.
 - The same alarm goes off again within 7 days, and its ticket is still open: it gets a comment.
+- Did somebody close the ticket, and the case needs a person again? Then the case gets a new ticket.
 - At most 20 new tickets a day are made for each project. Your channel hears it when that is reached.
 - A Jira ticket does not count as a person who was told. So keep a Slack or Teams channel.
 
@@ -1356,7 +1366,9 @@ makes tickets where.
 sign-in and your choices are removed. Tickets that exist stay as they are. **Change sign-in** is for
 a new client secret or another site.
 
-### 12.3 Other tools
+### 12.3 Other tools (Preview)
+
+*Preview: tested against imitations, not yet with a real tool server. Begin with one agent.*
 
 Who: **you**, with a key that can only read. The AWS administrator has nothing to do.
 
@@ -1387,6 +1399,8 @@ use it. In **Chat**, ask the agent something that only that tool knows.
 
 - Only tools that the server itself marks as reading are offered. The others are counted and left out.
   That mark is the server's own word, so the key must not be able to change anything either.
+- AWS takes names of tools up to 64 characters, and 500 tools for one agent. A tool with a longer name
+  is left out, and the page says so.
 - **While an agent uses other tools, its fixes always wait for a person.** Text in those tools is
   written by others. A project that lets fixes go live by themselves says so on its card, and goes back
   to that when the agent uses no other tools any more.
@@ -1410,7 +1424,10 @@ use it. In **Chat**, ask the agent something that only that tool knows.
 It is taken off every agent first, then out of AWS with its key. If that stops half way, press
 **Remove** again.
 
-### 12.4 More AWS accounts
+### 12.4 More AWS accounts (Preview)
+
+*Preview: tested against an imitation of AWS, not yet with a real second account. Begin with one
+account that is not production.*
 
 Who: you, in the crew room. An **admin of the other account** pastes one text there. Your **AWS
 administrator** pastes one text in your main account.
@@ -1445,6 +1462,12 @@ for them** under *Waiting for your AWS admin*. When they are done, press **Look 
 
 - Only alarms in the same region as your crew room are sent.
 - A fix for an alarm of another account always waits for a person, whatever you chose in Part 11.4.
+- **While an agent reads other AWS accounts, all its fixes wait for a person.** People outside your main
+  account can write what the agent reads there.
+- **Kubernetes (EKS) in that account?** To look inside a cluster, the agent needs one more thing: an
+  admin of that account adds an access entry to the cluster for the role `DevOpsAgentRole-CrewAccount-` followed
+  by your `PROJECT_NAME`-`ENVIRONMENT`, with the policy `AmazonAIOpsAssistantPolicy`
+  ([AWS shows how](https://docs.aws.amazon.com/devopsagent/latest/userguide/configuring-integrations-and-knowledge-aws-eks-access-setup.html)).
 - We cannot look up tags in that account. A tag `devops-agent-repo` counts only when AWS sends it along
   with the alarm. So choose the project for the account, or for one alarm under **Alarms**.
 - **Check** looks again. **Change** is for the name, the project and the agents. One more
@@ -1455,8 +1478,9 @@ for them** under *Waiting for your AWS admin*. When they are done, press **Look 
 - You can connect up to 20 accounts, and one agent can read up to 10.
 
 **To take an account away:** press **Remove**, then **Remove the account**. Your agents lose their access at
-once. Then an admin of that account pastes the last text there, so that nothing is left. Cases that
-are open stay.
+once. Then an admin of that account pastes the last text there, so that nothing is left. It deletes the
+CloudFormation stack `acme-ops-prod-crew-account` (with your own names). The text stays on the page for 30 days,
+or until you press **Done**. Cases that are open stay.
 
 **If not:**
 
@@ -1580,6 +1604,12 @@ The board, the chats, all cases and their history are deleted. Do it in this ord
    - **ServiceNow in use?** Open **Setup**, press the button on the card **ServiceNow**, and press **Disconnect**.
    - **Teams in use?** In **Setup**, on the card **Channels**, press each Teams channel and then
      **Remove**.
+   - **Jira in use?** Open **Setup**, press the button on the card **Jira**, go **Back** to **Sign in to Jira**, and
+     press **Disconnect**.
+   - **Other tools in use?** In **Setup**, on the card **Other tools**, press **Remove** on each server. Otherwise it
+     stays in AWS with its key.
+   - **More AWS accounts?** On the card **AWS accounts**, remove each one. Give the text that comes to an
+     admin of that account, who runs it there. After the crew room is off, nobody can see that text.
    - Remove every agent. While agents are left, the deploy stops and says so: without the
      crew room, nobody could manage them, and they would keep costing money.
 2. In `project.env`, set `SERVICENOW_MODE=off`, `CODE_FIXES_ENABLED=false`,
@@ -1597,7 +1627,9 @@ agent.
 **Secrets Manager**, the secrets whose names start with your `PROJECT_NAME`-`ENVIRONMENT` and
 then `-crew-`, like `acme-ops-prod-crew-servicenow`. Was Slack in use? Then also delete, in
 **Amazon Q Developer in chat applications**, the channel configurations, and in **Amazon SNS** the
-topics, whose names start with the same two words and then `-slack-`.
+topics, whose names start with the same two words and then `-slack-`. Were other tools in use? Remove their servers in the **AWS Ops Agent** console. Were more
+AWS accounts connected? An admin of each deletes the CloudFormation stack with the same words and then `-crew-account`,
+like `acme-ops-prod-crew-account`, in that account.
 
 ### Add or remove a crew room user
 
@@ -1628,7 +1660,6 @@ AWS_PROFILE=customer-admin make destroy
 It first lists, in yellow `warning:` lines, what it will delete: the agents, the secrets the
 crew room made (webhooks, Teams links, and the ServiceNow and Jira sign-ins), the tool servers it connected
 and the Slack setup. Then it asks **Destroy all of this? (yes/no)**.
-crew room made (webhooks, Teams links, and the ServiceNow and Jira sign-ins) and the Slack setup. Then it asks **Destroy all of this? (yes/no)**.
 Type `yes`. Anything else stops it, and nothing is deleted.
 
 **This is for good.** All cases, their history, the chats and the crew room's users are gone, and the

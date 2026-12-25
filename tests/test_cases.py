@@ -2417,3 +2417,21 @@ def test_a_message_another_default_channel_delivered_is_not_mailed(db, monkeypat
     cases.say(cid, note("news", notify.UPDATE), now=NOW)
     cases.sent(claimed(db, "news", "teams-default"), now=NOW)
     assert not cases.fall_back(claimed(db, "news", "slack-default"), now=NOW)
+
+
+@pytest.mark.parametrize("parent", ["INVESTIGATING", "PR_OPEN"])
+@pytest.mark.parametrize("how", ["another account", "marked", "neither"])
+def test_a_case_that_joins_brings_along_that_its_text_is_from_outside(db, monkeypatch, parent, how):  # noqa: F811
+    monkeypatch.setenv("ACCOUNT_ID", "123456789012")
+    first = opened(parent, ARN + "-a")
+    child = opened("INVESTIGATING", (ARN.replace("123456789012", "210987654321") if how == "another account" else ARN) + "-b")
+    if how == "marked":
+        cases.update(child, {"outside": True})
+    assert cases.join(child, first, now=NOW)
+    assert bool(cases.get(first).get("outside")) is (how != "neither")
+
+
+def test_investigate_again_does_not_forget_what_was_read_outside(db):  # noqa: F811
+    cid = opened("HANDED_OVER")
+    cases.update(cid, {"outside": True})
+    assert cases.restart(cid, "operator", now=NOW) == "restarted" and cases.get(cid)["outside"] is True

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 LOG = logging.getLogger(__name__)
 
 MAX_PER_AGENT = 10
+MAX_TOOLS_PER_AGENT = 500  # AWS: MCP tools per agent space, over all its servers
 KEYS = ("api-key", "bearer-token")  # how AWS calls the two ways we can finish
 ADDRESS = re.compile(r"https://[a-zA-Z0-9.-]+(?::443)?(?:/[!-~]*)?")
 TOKEN = re.compile(r"[!-~]+")
@@ -221,6 +222,9 @@ def wanted(ids: Any, store: Any) -> list[str]:
         raise refuse(400, f"An agent can use up to {MAX_PER_AGENT} tool servers.")
     if set(ids) - {t["id"] for t in on_board(store)}:
         raise refuse(409, "One of these tools was removed, maybe in another window. Reload the page to see the latest.")
+    total = sum(t["count"] for t in on_board(store) if t["id"] in ids)
+    if total > MAX_TOOLS_PER_AGENT:
+        raise refuse(400, f"An agent can use up to {MAX_TOOLS_PER_AGENT} tools. These servers have {total} together. Untick one, or untick some tools of a server in Setup.")
     return sorted(set(ids))
 
 
@@ -242,7 +246,7 @@ def get_tools(req: Request) -> dict[str, Any]:
 def look(req: Request) -> dict[str, Any]:
     data = req.body()
     found = _look(req, _address(data), _auth(data)[0])
-    return answer(200, {"tools": found.tools, "leftOut": found.left_out, "serverName": found.server})
+    return answer(200, {"tools": found.tools, "leftOut": found.left_out, "badNames": found.bad_names, "serverName": found.server})
 
 
 def _known(req: Request, service: str) -> dict[str, Any]:
@@ -258,7 +262,7 @@ def _known(req: Request, service: str) -> dict[str, Any]:
 def look_again(req: Request, service: str) -> dict[str, Any]:
     headers = _auth(req.body())[0]
     found = _look(req, _known(req, service)["endpoint"], headers)
-    return answer(200, {"tools": found.tools, "leftOut": found.left_out, "serverName": found.server})
+    return answer(200, {"tools": found.tools, "leftOut": found.left_out, "badNames": found.bad_names, "serverName": found.server})
 
 
 def add(req: Request) -> dict[str, Any]:
@@ -339,6 +343,11 @@ def change(req: Request, service: str) -> dict[str, Any]:
     row = store.get("TOOL", service) or {}
     found = _look(req, there["endpoint"], headers)
     fields = {"tools": _chosen(found, names), "leftOut": found.left_out, "problem": ""}
+    counts = {t["id"]: t["count"] for t in on_board(store)} | {service: len(fields["tools"])}
+    for agent in store.list("AGENT"):
+        total = sum(counts.get(t, 0) for t in agent.get("tools", []))
+        if service in agent.get("tools", []) and total > MAX_TOOLS_PER_AGENT:
+            raise refuse(409, f"{agent['name']} would have {total} tools, and AWS allows {MAX_TOOLS_PER_AGENT}. Untick some, or take a server off {agent['name']}.")
     if not row:
         fields.update(name=there["name"], host=_host(there["endpoint"]), addedAt=req.now, by=req.user, here=False)
     name = row.get("name") or there["name"]

@@ -64,6 +64,7 @@ class FakeJira:
                       "10003": {"name": "Sub-task", "more": {}, "subtask": True}}
         self.may = {"BROWSE_PROJECTS": True, "CREATE_ISSUES": True, "ADD_COMMENTS": True}
         self.issues: dict[str, dict[str, Any]] = {}
+        self.listed = True  # False: accessible-resources is empty, as it may be for a service account
         self.search_lag = 0
         self.token_seconds = 3600
         self.tokens: dict[str, float] = {}
@@ -103,7 +104,9 @@ class FakeJira:
         if self.tokens.get(headers.get("authorization", "").removeprefix("Bearer "), 0) <= self.clock():
             return self._json(401, {"code": 401, "message": "Unauthorized"})
         if parts.path == "/oauth/token/accessible-resources":
-            return self._json(200, [{"id": CLOUD, "url": f"https://{self.site}", "name": "example", "scopes": ["read:jira-work", "write:jira-work"]}])
+            return self._json(200, [] if not self.listed else [{"id": CLOUD, "url": f"https://{self.site}", "name": "example", "scopes": ["read:jira-work", "write:jira-work"]}])
+        if parts.path.startswith("/ex/jira/") and not parts.path.startswith(f"/ex/jira/{CLOUD}/"):
+            return self._json(404, {"message": "No such site"})
         path = unquote(parts.path.removeprefix(f"/ex/jira/{CLOUD}/rest/api/3"))
         assert path != parts.path, path
         self.calls.append((method, path))
@@ -127,6 +130,8 @@ class FakeJira:
 
     def _answer(self, method: str, path: str, params: dict[str, str], body: Any) -> Reply:
         missing = self._json(404, {"errorMessages": ["Issue does not exist or you do not have permission to see it."], "errors": {}})
+        if (method, path) == ("GET", "/serverInfo"):
+            return self._json(200, {"baseUrl": f"https://{self.site}", "deploymentType": "Cloud"})
         if (method, path) == ("GET", "/project/search"):
             kinds, text = params.get("typeKey", "software,business,service_desk").split(","), params.get("query", "").lower()
             found = [{"id": str(n), "key": k, "name": p["name"], "projectTypeKey": p["kind"]} for n, (k, p) in enumerate(self.projects.items())

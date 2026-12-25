@@ -626,9 +626,9 @@ def temporary(exc: Exception) -> bool:
 
 def read_outside(incident: dict[str, Any]) -> bool:
     """Did the agent read something from outside this AWS account, or can it now? A tool that was added
-    during the investigation counts as well."""
+    during the investigation counts as well, also when it was taken off again."""
     case = cases.get(incident["caseId"]) if incident.get("caseId") else None
-    return bool((case or {}).get("outside")) or accounts.outside(incident.get("agentId") or "", incident.get("alarmArn") or "")
+    return bool((case or {}).get("outside")) or accounts.outside(incident.get("agentId") or "", incident.get("alarmArn") or "", incident.get("createdAt") or 0)
 
 
 def policy_of(incident: dict[str, Any], source: str) -> str:
@@ -987,7 +987,8 @@ def linked(incident: dict[str, Any], task: dict[str, Any], now: float | None = N
         # Investigate again, joined to the first investigation of this case. AWS resumes that one, so it
         # carries on for this attempt, and its next result is this attempt's answer.
         number = incident["attempt"]
-        cases.update(incident["caseId"], {"taskId": primary["sk"], "executionId": primary.get("executionId") or ""}, attempt=number, now=now)
+        cases.update(incident["caseId"], {"taskId": primary["sk"], "executionId": primary.get("executionId") or "",
+                                          **({"outside": True} if read_outside(primary) else {})}, attempt=number, now=now)
         if primary["attempt"] < number:  # else a run that was cut off did this already
             left_behind(primary)
             incidents.update(primary["sk"], {"attempt": number, "resumedFor": number, "state": incidents.INVESTIGATING, "attempts": 0, "did": "",
@@ -1263,7 +1264,7 @@ def follow_up(incident: dict[str, Any], now: float | None = None) -> str:
         incidents.set_asked(incident["repo"], incident["prNumber"], False)  # off, or turned on by a person: from now on it is a person's choice
     if by_us or (incident.get("autoMerge") and not pull.get("auto_merge")):
         stopped = ("The agent is paused, so the fix does not go live by itself." if cases.paused() else
-                   "The agent uses other tools, so a person needs to check the fix and press Merge."
+                   "The agent uses other tools or accounts, so a person needs to check the fix and press Merge."
                    if read_outside(incident) else
                    "This project no longer lets fixes merge by themselves, so a person needs to check it and press Merge."
                    if policy_of(incident, incident.get("source") or "alarm") != "auto" else "")

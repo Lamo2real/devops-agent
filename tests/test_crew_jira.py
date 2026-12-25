@@ -175,3 +175,14 @@ def test_a_case_shows_its_ticket_and_no_bookkeeping(site):
     body = get(f"/api/cases/{cid}")
     assert body["jira"]["key"] == "SHOP-1" and ["Jira SHOP-1", "https://example.atlassian.net/browse/SHOP-1"] in body["links"]
     assert not {"jiraUnsure", "jiraFrom", "jiraAgain", "jiraAt"} & set(body)
+
+
+def test_the_cloud_id_is_asked_only_when_atlassian_does_not_say_it(full, site):  # noqa: F811
+    site.listed = False
+    status, body, _ = call("PUT", "/api/jira", SIGN_IN)
+    assert status == 409 and body["code"] == "need-cloud-id" and SECRET not in full["secrets"].secrets
+    status, body, _ = call("PUT", "/api/jira", {**SIGN_IN, "cloudId": "not-this-one"})
+    assert status == 409 and "not the Cloud ID" in body["error"] and SECRET not in full["secrets"].secrets
+    status, body, _ = call("PUT", "/api/jira", {**SIGN_IN, "cloudId": site.secret["cloudId"]})
+    assert status == 200 and body["connected"] and json.loads(full["secrets"].secrets[SECRET]["value"]) == site.secret
+    assert site.secret["cloudId"] not in json.dumps(body) and "Cloud ID" in body["adminText"]

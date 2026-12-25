@@ -1,10 +1,13 @@
 """More AWS accounts: the calls behind the sign-in, and POST /hooks/alarms (accounts.py says how it works).
 
-    GET    /api/accounts                {main, accounts, adminPaste, problem}
+    GET    /api/accounts                {main, accounts, adminPaste, problem, removed: [{id, name, paste}]}
     POST   /api/accounts                {id, name, repo, agents: [id], revisions?: {id: n}} -> {account, paste, adminPaste}
-    PUT    /api/accounts/<id>           {name, repo} -> {account}
+    PUT    /api/accounts/<id>           {name?, repo?, agents?: [id], revisions?} -> {account}
     POST   /api/accounts/<id>/paste     a new key -> {paste}; the old one works until the new one is first used
     DELETE /api/accounts/<id>           -> {ok, paste}
+    DELETE /api/accounts/<id>/removed   its admin ran the last text: do not show it any more
+
+    ACCOUNT-GONE <12 digits>  {name, removedAt, expires_at}: that text still has to be run there
 
 A key is only in the answer that holds the text to paste. The table has its SHA-256.
 """
@@ -33,6 +36,7 @@ LOG = logging.getLogger(__name__)
 
 HOOK_PATH = "/hooks/alarms"
 MAX_ACCOUNTS, PER_AGENT, MAX_NAME = 20, 10, 40
+KEEP_GONE = 30 * cases.DAY           # the text that cleans up a removed account is shown this long
 MAX_EVENT = 256_000
 KEY = re.compile(account_texts.SHAPES["key"], re.ASCII)
 CHECK = "crew-room.check"
@@ -84,16 +88,20 @@ def _look(d: dict[str, Any], agents: list[dict[str, Any]], connected: set[str]) 
     for agent in agents:
         waits = any(a in connected and accounts.link_state(agent, a) != accounts.LINKED for a in accounts.wanted(agent))
         due = now - _LOOKED.get(agent["id"], 0) >= (LOOK_WAITING if waits else LOOK_LINKED)
-        if ("accounts" in agent or accounts.links(agent)) and _started(agent) and due \
-                and d["store"].claim("AGENT", agent["id"], "applying", now, app.APPLY_STALE_MS):
+        if ("accounts" in agent or accounts.links(agent)) and _started(agent) and due:
             try:
-                agent = d["crew"].accounts_state(app._clean(d["store"].get("AGENT", agent["id"])))
-                _LOOKED[agent["id"]] = now
+                # Asked without the lock: whoever saves at that moment must not be refused because somebody looks.
+                if d["crew"].accounts_in_line(agent):
+                    _LOOKED[agent["id"]] = now
+                elif d["store"].claim("AGENT", agent["id"], "applying", now, app.APPLY_STALE_MS):
+                    try:
+                        agent = d["crew"].accounts_state(app._clean(d["store"].get("AGENT", agent["id"])))
+                        _LOOKED[agent["id"]] = now
+                    finally:
+                        d["store"].release("AGENT", agent["id"], "applying")
             except (ClientError, BotoCoreError):
                 LOG.warning("no answer about the accounts of %s", agent.get("name"), exc_info=True)
                 problem = NO_LOOK
-            finally:
-                d["store"].release("AGENT", agent["id"], "applying")
         out.append(agent)
     return out, problem
 
@@ -117,7 +125,21 @@ def list_accounts(req: Any) -> dict[str, Any]:
     rows = _rows(req.deps)
     agents, problem = _look(req.deps, _agents(req.deps), {r["sk"] for r in rows if r["state"] == accounts.CONNECTED})
     return app.respond(200, {"main": _main(), "accounts": [_public(r, agents) for r in rows],
-                             "adminPaste": admin_text(rows, agents), "problem": problem})
+                             "adminPaste": admin_text(rows, agents), "problem": problem, "removed": _removed(req)})
+
+
+def _removed(req: Any) -> list[dict[str, str]]:
+    rows = sorted((r for r in req.deps["store"].list("ACCOUNT-GONE") if r["expires_at"] > req.now), key=lambda r: r["removedAt"])
+    return [{"id": r["sk"], "name": r["name"], "paste": _clean_up_text(r["sk"])} for r in rows]
+
+
+def _clean_up_text(account: str) -> str:
+    return account_texts.remove(prefix=os.environ["NAME_PREFIX"], region=_main()["region"], account=account)
+
+
+def cleaned_up(req: Any, account: str) -> dict[str, Any]:
+    db().transact([{"delete": ("ACCOUNT-GONE", account)}])
+    return app.respond(200, {"ok": True})
 
 
 def setup_step(req: Any, row: dict[str, Any]) -> dict[str, Any]:
@@ -200,28 +222,37 @@ def add(req: Any) -> dict[str, Any]:
         raise desk_routes.refuse(409, "This account is in the list already.")
     if len(rows) >= MAX_ACCOUNTS:
         raise desk_routes.refuse(409, f"You can connect up to {MAX_ACCOUNTS} accounts.")
-    known = {a["id"]: a for a in _agents(req.deps)}
-    ticked = data.get("agents", [])
-    if not isinstance(ticked, list) or not all(isinstance(a, str) and a in known for a in ticked):
-        raise desk_routes.refuse(400, "One of these agents is not there any more. Reload the page.")
-    revisions = data.get("revisions") if isinstance(data.get("revisions"), dict) else {}
-    for agent in (known[a] for a in dict.fromkeys(ticked)):
-        if revisions.get(agent["id"], agent.get("revision", 0)) != agent.get("revision", 0):
-            raise desk_routes.refuse(409, f"{agent['name']} was changed while you were editing. Look over what changed, then save again.")
-        if len(accounts.wanted(agent)) >= PER_AGENT:
-            raise desk_routes.refuse(409, f"{agent['name']} can read up to {PER_AGENT} more accounts.")
+    ticked = _chosen_agents(req, data, account)
     key, digest = _new_key()
     paste = _connect_text(req, account, key)
     row = {"pk": "ACCOUNT", "sk": account, "name": name, "repo": repo, "roleArn": account_texts.role_arn(_partition(), account, prefix),
            "keyHash": digest, "nextKeyHash": "", "nextKeyAt": 0, "seenAt": 0, "lastAlarmAt": 0, "state": accounts.NEW, "addedAt": req.now, "by": req.user}
     line = cases.log_op(req.user, f"AWS account {name}", "", {"id": account, "repo": repo})
-    if not db().transact([{"put": row, "if": [("pk", "missing")]}, line]):
+    if not db().transact([{"put": row, "if": [("pk", "missing")]}, {"delete": ("ACCOUNT-GONE", account)}, line]):
         raise desk_routes.refuse(409, "This account is in the list already.")
     _ROWS.pop(account, None)
-    for agent_id in dict.fromkeys(ticked):
+    for agent_id in ticked:
         _tick(req.user, agent_id, account, True)
     agents = _agents(req.deps)
     return app.respond(201, {"account": _public(row, agents), "paste": paste, "adminPaste": admin_text(_rows(req.deps), agents)})
+
+
+def _chosen_agents(req: Any, data: dict[str, Any], account: str) -> list[str]:
+    """The agents that may read this account, checked before anything is written."""
+    known = {a["id"]: a for a in _agents(req.deps)}
+    ticked = data.get("agents", [])
+    if not isinstance(ticked, list) or not all(isinstance(a, str) and a in known for a in ticked):
+        raise desk_routes.refuse(400, "One of these agents is not there any more. Reload the page.")
+    revisions = data.get("revisions") if isinstance(data.get("revisions"), dict) else {}
+    for agent in known.values():
+        have = accounts.wanted(agent)
+        if (agent["id"] in ticked) == (account in have):
+            continue
+        if revisions.get(agent["id"], agent.get("revision", 0)) != agent.get("revision", 0):
+            raise desk_routes.refuse(409, f"{agent['name']} was changed while you were editing. Look over what changed, then save again.")
+        if agent["id"] in ticked and len(have) >= PER_AGENT:
+            raise desk_routes.refuse(409, f"{agent['name']} can read up to {PER_AGENT} more accounts.")
+    return list(dict.fromkeys(ticked))
 
 
 def _tick(by: str, agent_id: str, account: str, on: bool) -> None:
@@ -244,10 +275,27 @@ def _tick(by: str, agent_id: str, account: str, on: bool) -> None:
 
 def change(req: Any, account: str) -> dict[str, Any]:
     data, row = req.body(), _row(account)
-    fields = {"name": _account_name({"name": row["name"], **data}), "repo": _project(req, {"repo": row["repo"], **data})}
-    if not cases.save("ACCOUNT", account, fields, req.user, f"AWS account {row['name']}", must_exist=True):
+    # A project that was here before is only looked at again when somebody chooses it.
+    repo = row["repo"] if data.get("repo", row["repo"]) == row["repo"] else _project(req, data)
+    fields = {"name": _account_name({"name": row["name"], **data}), "repo": repo}
+    ticked = _chosen_agents(req, data, account) if "agents" in data else None
+    if ticked is not None and row["state"] == accounts.REMOVING:
+        raise desk_routes.refuse(409, "This account is being removed.")
+    if fields != {k: row[k] for k in fields} and not cases.save("ACCOUNT", account, fields, req.user, f"AWS account {row['name']}", must_exist=True):
         _row(account)
+    if ticked is not None:  # an agent that was never started stays so: only what it may read is stored
+        before = {a["id"] for a in _agents(req.deps) if account in accounts.wanted(a)}
+        for agent_id in sorted(before ^ set(ticked)):
+            _tick(req.user, agent_id, account, agent_id in ticked)
+        _unlink(req.deps, account, [a for a in _agents(req.deps) if a["id"] in before - set(ticked)])  # one that is busy: the next look does it
     return app.respond(200, {"account": _public(_row(account), _agents(req.deps))})
+
+
+def project_removed(name: str, by: str) -> None:
+    """The alarms of accounts that belonged to this project are asked about again."""
+    for row in db().query("ACCOUNT"):
+        if row.get("repo") == name:
+            cases.save("ACCOUNT", row["sk"], {"repo": ""}, by, f"AWS account {row['name']}", must_exist=True)
 
 
 def new_paste(req: Any, account: str) -> dict[str, Any]:
@@ -269,9 +317,22 @@ def remove(req: Any, account: str) -> dict[str, Any]:
     if row["state"] != accounts.REMOVING:
         db().transact([{"update": ("ACCOUNT", account), "set": {"state": accounts.REMOVING}, "if": [("pk", "exists")]}])
     _ROWS.pop(account, None)
-    left, until = [], time.monotonic() + BUSY_WAIT
     for agent in _agents(d):
         _tick(req.user, agent["id"], account, False)
+    left = _unlink(d, account, _agents(d))
+    if left:
+        raise desk_routes.refuse(502, f"{row['name']} is not fully removed: {' and '.join(left)} can still read it. Try again in a moment.")
+    db().transact([{"delete": ("ACCOUNT", account)},
+                   {"put": {"pk": "ACCOUNT-GONE", "sk": account, "name": row["name"], "removedAt": req.now, "expires_at": req.now + KEEP_GONE}},
+                   cases.log_op(req.user, f"AWS account {row['name']}", {"id": account, "repo": row["repo"]}, "removed")])
+    return app.respond(200, {"ok": True, "paste": _clean_up_text(account)})
+
+
+def _unlink(d: dict[str, Any], account: str, agents: list[dict[str, Any]]) -> list[str]:
+    """Take the link to this account away from these agents, which do not want it any more. The names of those that
+    still have it."""
+    left, until = [], time.monotonic() + BUSY_WAIT
+    for agent in agents:
         # Also one that only waited, or was not chosen any more: the admin may have linked it since we looked.
         if not ("accounts" in agent or accounts.links(agent)) or not _started(agent):
             continue
@@ -290,11 +351,7 @@ def remove(req: Any, account: str) -> dict[str, Any]:
             left.append(agent["name"])
         finally:
             d["store"].release("AGENT", agent["id"], "applying")
-    if left:
-        raise desk_routes.refuse(502, f"{row['name']} is not fully removed: {' and '.join(left)} can still read it. Try again in a moment.")
-    db().transact([{"delete": ("ACCOUNT", account)}, cases.log_op(req.user, f"AWS account {row['name']}", {"id": account, "repo": row["repo"]}, "removed")])
-    main = _main()
-    return app.respond(200, {"ok": True, "paste": account_texts.remove(prefix=os.environ["NAME_PREFIX"], region=main["region"], account=account)})
+    return left
 
 
 def ticks(data: dict[str, Any], agent: dict[str, Any], d: dict[str, Any]) -> dict[str, list[str]]:
@@ -409,4 +466,5 @@ ROUTES: list[tuple[str, dict[str, Callable[..., dict[str, Any]]]]] = [
     (r"/api/accounts", {"GET": list_accounts, "POST": add}),
     (r"/api/accounts/([0-9]{12})", {"PUT": change, "DELETE": remove}),
     (r"/api/accounts/([0-9]{12})/paste", {"POST": new_paste}),
+    (r"/api/accounts/([0-9]{12})/removed", {"DELETE": cleaned_up}),
 ]

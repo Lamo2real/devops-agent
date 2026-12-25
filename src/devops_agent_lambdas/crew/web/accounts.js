@@ -14,9 +14,10 @@ import { api, banner, box, busyButton, clear, copy, focusOn, keepFocus, load, pu
 
 const LOOK = 5000, LOOK_FOR = 600000; // the guide looks every 5 s, for 10 minutes
 const PLACE = "setup.accounts";
+export const FIXES_WAIT = "While an agent reads other AWS accounts, its fixes always wait for a person.";
 const list = box();
 const EMPTY = { id: "", name: "", repo: "", agents: null }; // agents: null until a person ticks, then theirs
-const FRESH = () => ({ guide: null, form: { ...EMPTY }, edit: null, leaving: "", gone: null, busy: "", error: "", copied: "", timer: null, until: 0 });
+const FRESH = () => ({ guide: null, form: { ...EMPTY }, edit: null, leaving: "", busy: "", error: "", copied: "", timer: null, until: 0 });
 const s = FRESH(); // guide: {at: 1 to 4, id, paste}. A text with a key lives here only, and goes when its step is left.
 
 const board = () => shell.state.board;
@@ -66,7 +67,7 @@ async function run(busy, fn, fail = null) {
 }
 
 function start() {
-  Object.assign(s, { guide: { at: 1, id: "", paste: "" }, form: { ...EMPTY }, edit: null, leaving: "", gone: null, error: "", copied: "" });
+  Object.assign(s, { guide: { at: 1, id: "", paste: "" }, form: { ...EMPTY }, edit: null, leaving: "", error: "", copied: "" });
   shell.render();
   focusOn("[name=account]");
 }
@@ -126,13 +127,7 @@ async function save(event) {
   const e = s.edit, a = find(e.id);
   if (!e.name.trim()) { s.error = "Give the account a name, for example Production."; shell.render(); focusOn("[name=acc-name]"); return; }
   const ok = await run("save", async () => {
-    if (e.name.trim() !== a.name || e.repo !== a.repo) await api("PUT", `/api/accounts/${a.id}`, { name: e.name.trim(), repo: e.repo });
-    const had = a.agents.map((x) => x.id);
-    // Only this account changes, so it is added to what each agent has now, not to what this page last saw.
-    for (const agent of (await api("GET", "/api/board")).agents.filter((x) => had.includes(x.id) !== e.agents.includes(x.id))) {
-      const now = agent.accounts.filter((x) => x.chosen && x.id !== a.id).map((x) => x.id);
-      await api("PUT", `/api/agents/${agent.id}`, { accounts: e.agents.includes(agent.id) ? [...now, a.id] : now, revision: agent.revision });
-    }
+    await api("PUT", `/api/accounts/${a.id}`, { name: e.name.trim(), repo: e.repo, agents: e.agents });
   }, (text) => { s.error = text; });
   afterChange();
   if (ok) { s.edit = null; toast("Saved.", "good"); shell.render(); focusOn(`[data-keep="acc-change-${a.id}"]`); }
@@ -141,12 +136,22 @@ async function save(event) {
 async function remove(a) {
   const ok = await run(`remove-${a.id}`, async () => {
     const { paste } = await api("DELETE", `/api/accounts/${a.id}`);
-    Object.assign(s, { gone: { name: a.name, paste }, leaving: "", copied: "" });
+    Object.assign(s, { leaving: "", copied: "" });
+    if (list.data) put(list, { ...list.data, accounts: all().filter((x) => x.id !== a.id), removed: [...list.data.removed.filter((x) => x.id !== a.id), { id: a.id, name: a.name, paste }] });
   });
   if (!ok) s.leaving = "";
   afterChange();
   shell.render();
-  if (ok) focusOn("#acc-gone"); else keepFocus(`[data-keep="acc-again-${a.id}"]`, `[data-keep="acc-leave-${a.id}"]`);
+  if (ok) focusOn(`#acc-gone-${a.id}`); else keepFocus(`[data-keep="acc-again-${a.id}"]`, `[data-keep="acc-leave-${a.id}"]`);
+}
+
+// Its admin ran the last text, so it is not shown any more.
+async function cleanedUp(x) {
+  const ok = await run(`gone-${x.id}`, async () => {
+    await api("DELETE", `/api/accounts/${x.id}/removed`);
+    put(list, { ...list.data, removed: list.data.removed.filter((y) => y.id !== x.id) });
+  });
+  if (ok) focusOn('[data-keep="acc-add"]');
 }
 
 async function copyText(name, text) {
@@ -208,10 +213,13 @@ function waiting(a, everything) {
 const lookAgain = () => busyButton({ busy: s.busy === "look", label: "Look again", busyLabel: "Looking…", kind: "small", "data-keep": "acc-look",
   onclick: () => run("look", async () => { await look(); if (s.guide) wait(); }) });
 
+// The text for the main account names only links that wait, of accounts whose first signal arrived.
+const covered = () => all().filter((a) => adminPaste().includes(`:${a.id}:`));
+
 function guide() {
   const g = s.guide, a = find(g.id) || { id: g.id, name: s.form.name, agents: [], seenAt: 0 };
   const any = g.at === 1 ? ticked().length > 0 : a.agents.length > 0;
-  const steps = any ? [1, 2, 3, 4] : [1, 2, 4], n = steps.indexOf(g.at) + 1, next = steps[n], back = steps[n - 2];
+  const steps = any ? [1, 2, 3, 4] : [1, 2, 4], n = steps.indexOf(g.at) + 1, next = steps[n], back = steps[n - 2], covers = covered().some((x) => x.id === a.id);
   const row = (main) => h("div", { class: "step-actions" }, h("button", { class: `btn main ${main ? "go" : ""}`, type: "button", "data-keep": "acc-next", onclick: () => to(next) }, "Next"));
   const body = {
     1: () => ["Which account?", form()],
@@ -219,10 +227,10 @@ function guide() {
       h("p", null, `An admin of ${a.name} does this. It lets your agents look, and sends the alarms of that account to us. The text holds a key: give it to that admin only.`),
       pasteBox({ name: "connect", text: g.paste, where: `Open account ${a.id} in AWS.` }), waiting(a, false), row(s.copied === "connect" || a.seenAt > 0)],
     3: () => ["One more paste, in your main account.",
-      h("p", null, "Your AWS admin does this. It links every agent that waits."),
-      adminPaste() ? pasteBox({ name: "link", text: adminPaste(), where: `Open your main account, ${list.data?.main.id}, in AWS.` })
+      h("p", null, `Your AWS admin does this. It links every agent that waits${covered().length > 1 ? `, for ${rules.listed(covered().map((x) => x.name))}` : ""}.`),
+      covers ? pasteBox({ name: "link", text: adminPaste(), where: `Open your main account, ${list.data?.main.id}, in AWS.` })
         : a.seenAt ? h("p", { class: "notice" }, "No link waits.") : [h("p", { class: "hint" }, `This text comes when the first signal of ${a.name} has arrived.`), waiting(a, false)],
-      row(s.copied === "link" || !adminPaste())],
+      row(s.copied === "link" || !covers)],
     4: () => finished(a),
   }[g.at]();
   const [title, ...rest] = body;
@@ -278,10 +286,12 @@ function leaveAsk(a) {
       busyButton({ busy: s.busy === `remove-${a.id}`, label: "Remove the account", busyLabel: "Removing…", kind: "small danger", "data-keep": `acc-leave-now-${a.id}`, onclick: () => remove(a) })));
 }
 
-function gonePaste() {
-  return part({ id: "acc-gone", pic: "clouds", title: `${s.gone.name} is removed.` }, h("p", null, "Run this in that account, so that nothing is left there."),
-    pasteBox({ name: "gone", text: s.gone.paste, where: `Open ${s.gone.name} in AWS.` }),
-    h("div", { class: "step-actions" }, h("button", { class: `btn ${s.copied === "gone" ? "go" : ""}`, type: "button", "data-keep": "acc-gone-done", onclick: () => { s.gone = null; shell.render(); focusOn('[data-keep="acc-add"]'); } }, "Done")));
+function gonePaste(x, first) {
+  const name = `gone-${x.id}`;
+  return part({ id: `acc-${name}`, pic: "clouds", title: `${x.name} is removed.` },
+    h("p", null, `Run this in account ${x.id}, so that nothing is left there. It deletes the stack this app made. The text stays here until you press Done.`),
+    pasteBox({ name, text: x.paste, where: `Open ${x.name} in AWS.`, main: first }),
+    h("div", { class: "step-actions" }, busyButton({ busy: s.busy === name, label: "Done", busyLabel: "One moment…", kind: first && s.copied === name ? "go" : "", "data-keep": `acc-${name}-done`, onclick: () => cleanedUp(x) })));
 }
 
 function adminCard() {
@@ -295,18 +305,18 @@ const add = (kind, label) => h("button", { class: `btn ${kind}`, type: "button",
 
 function draw(data) {
   if (s.guide) return [data.problem ? h("p", { class: "error-text", role: "status" }, data.problem) : null, guide()];
-  const first = !data.accounts.length;
+  const first = !data.accounts.length, { removed } = data;
   return [
     data.problem ? h("p", { class: "error-text", role: "status" }, data.problem) : null,
-    s.gone ? gonePaste() : null,
+    removed.map((x, n) => gonePaste(x, !n && !adminPaste())),
     adminCard(),
-    first && !s.gone ? part({ id: "acc-first", pic: "clouds", title: "Do you use more than one AWS account?" },
+    first && !removed.length ? part({ id: "acc-first", pic: "clouds", title: "Do you use more than one AWS account?" },
       h("p", null, "Connect it once. Its alarms become cases here, and the agents you choose can look there. They cannot change anything in it."),
       h("p", { class: "step-who" }, "About 5 minutes. An AWS admin runs one or two texts."),
       h("div", { class: "step-actions" }, add("go main", "Connect an account"))) : null,
     first ? null : h("ul", { class: "acc-list" }, data.accounts.map(drawAccount)),
-    first && !s.gone ? null : h("div", { class: "step-actions" }, add(adminPaste() || s.gone || s.edit ? "" : "go", first ? "Connect an account" : "Add another")),
-    h("p", { class: "hint" }, `Your main account ${data.main.id} is connected already. Only alarms in the Region ${data.main.region} are sent. A fix for an alarm of another account always waits for a person.`),
+    first && !removed.length ? null : h("div", { class: "step-actions" }, add(adminPaste() || removed.length || s.edit ? "" : "go", first ? "Connect an account" : "Add another")),
+    h("p", { class: "hint" }, `Your main account ${data.main.id} is connected already. Only alarms in the Region ${data.main.region} are sent. A fix for an alarm of another account always waits for a person. ${FIXES_WAIT}`),
   ];
 }
 

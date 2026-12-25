@@ -27,11 +27,12 @@ export function close() {
   keepFocus("#content h2[tabindex]", "#content"); // the project may be gone
 }
 
-// Set to go live by itself, but its agent reads other tools, so a person merges.
+// Set to go live by itself, but its agent reads other tools or accounts, so a person merges.
 function waits(repo) {
   if (!repo.waitsForPerson) return null;
-  const name = shell.state.board.agents.find((a) => a.id === repo.agent)?.name || "its agent";
-  return h("span", { class: "hint" }, `Waits for a person while ${name} uses other tools.`);
+  const agent = shell.state.board.agents.find((a) => a.id === repo.agent);
+  const what = agent?.tools?.length || !agent?.accounts?.length ? "uses other tools" : "reads other AWS accounts";
+  return h("span", { class: "hint" }, `Waits for a person while ${agent?.name || "its agent"} ${what}.`);
 }
 
 // The line on a project's card.

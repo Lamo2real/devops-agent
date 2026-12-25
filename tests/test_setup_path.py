@@ -77,7 +77,31 @@ def test_a_new_crew_room_is_led_through_every_step_and_is_ready_once(new):
     cases.db().transact([{"update": ("SETTING", "alarm-check"), "remove": ["at"]}])
     call("DELETE", f"/api/channels/{oncall}")
     later = get("/api/setup")
-    assert (later["readyAt"], later["current"]) == (done["readyAt"], "") and steps()["messages"]["state"] == "todo"
+    assert (later["readyAt"], later["current"]) == (done["readyAt"], "") and steps()["messages"]["state"] == "problem"
+    assert steps()["messages"]["help"] == (
+        "Alarms without a project go by e-mail only, and nobody has said that it arrives. Choose a channel for every project.")
+
+
+def test_the_last_channel_that_goes_is_a_problem_until_e_mail_is_proven(new, monkeypatch):
+    monkeypatch.setenv("ALERT_EMAILS_SET", "true")
+    oncall = connect_channel("https://app.slack.com/client/T0NEWTEAM1/C0123ABCD9", "#oncall")
+    arrived(oncall)
+    cases.save("SETTING", "notify", {"emailConfirmedAt": now() - 100}, "x", "x")
+    says = lambda: (steps()["messages"]["state"], steps()["messages"]["help"])  # noqa: E731
+    call("DELETE", f"/api/channels/{oncall}")
+    assert says()[0] == "done"  # on the way there, e-mail is enough
+    cases.save("SETTING", "setup", {"readyAt": now()}, "x", "x")
+    assert says()[0] == "problem" and "so messages go by e-mail" in says()[1]
+    cases.save("SETTING", "notify", {"emailConfirmedAt": 0}, "x", "x")
+    assert says()[0] == "problem" and "nobody has said that it arrives" in says()[1]
+    cases.save("SETTING", "notify", {"emailConfirmedAt": now() + 100}, "x", "x")
+    assert says() == ("done", "")
+    monkeypatch.setenv("ALERT_EMAILS_SET", "false")
+    assert says() == ("problem", "Alarms without a project reach nobody. Choose a channel for every project.")
+    again = connect_channel("https://app.slack.com/client/T0NEWTEAM1/C0123ABCD8", "#two")
+    assert says()[0] == "problem" and "Send a test message" in says()[1]  # everything goes there now
+    arrived(again)
+    assert says()[0] == "done"
 
 
 def test_the_open_step_is_the_first_one_that_is_not_done(d):

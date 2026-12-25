@@ -2597,3 +2597,30 @@ def test_the_steps_of_the_disk_fix_stay_on_the_case(world):
     world["agent"].list_journal_records = lambda **kw: {"records": []}
     ending(world)
     assert step in world["store"].case()["todo"]
+
+
+@pytest.mark.parametrize("why", ["joined", "came and went"])
+def test_a_waiting_merge_stops_when_text_from_outside_was_read(world, monkeypatch, why):
+    github = AutoMerge(world, monkeypatch)
+    ending(world)
+    assert github.on
+    if why == "joined":
+        monkeypatch.setenv("ACCOUNT_ID", "123456789012")
+        other = {**ALARM, "arn": ALARM["arn"].replace("123456789012", "210987654321"), "account": "210987654321"}
+        child, _ = cases.open_alarm(other, 0)
+        assert cases.join(child["sk"], world["store"].case()["sk"])
+    else:
+        uses(world, applied={"agentSpaceId": "space-pixel", "outsideUntil": int(time.time()) + 1})
+    fixer.sweep()
+    assert not github.on and not world["store"].case()["autoMerge"]
+
+
+def test_what_the_first_investigation_read_counts_when_aws_resumes_it(world, monkeypatch):
+    monkeypatch.setenv("AUTO_MERGE", "true")
+    monkeypatch.setattr(fixer.github_app.Repo, "auto_merge", lambda self, pull: pytest.fail("may not merge by itself"))
+    uses(world, applied={"agentSpaceId": "space-pixel", "outsideUntil": int(time.time()) + 1})  # a tool came and went since it began
+    cid = again(world, "investigation-timed-out", status="LINKED", primaryTaskId=TASK)
+    fixer.sweep()
+    assert cases.get(cid)["taskId"] == TASK and cases.get(cid)["outside"] is True
+    uses(world, applied={"agentSpaceId": "space-pixel"})
+    assert ending(world)["status"] == "pr" and not world["store"].case()["autoMerge"]

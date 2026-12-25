@@ -226,14 +226,17 @@ function keyFields() {
 }
 
 function found() {
-  const { tools, leftOut } = s.found;
-  const others = leftOut ? `${count(leftOut, "tool")} ${leftOut === 1 ? "was" : "were"} left out because ${leftOut === 1 ? "it" : "they"} can change things or ${leftOut === 1 ? "does" : "do"} not say.` : "";
+  const { tools, badNames = 0 } = s.found, unsafe = s.found.leftOut - badNames;
+  const others = [
+    unsafe ? `${count(unsafe, "tool")} ${unsafe === 1 ? "was" : "were"} left out because ${unsafe === 1 ? "it" : "they"} can change things or ${unsafe === 1 ? "does" : "do"} not say.` : "",
+    badNames ? `${count(badNames, "tool")} ${badNames === 1 ? "was" : "were"} left out because AWS does not take ${badNames === 1 ? "its name" : "their names"}. A name has up to 64 letters, digits, - and _.` : "",
+  ].filter(Boolean).join(" ");
   if (!tools.length) {
     return banner("", h("p", { tabindex: "-1", "data-keep": "tools-found" }, h("strong", null, "None of its tools can be used here. "), others || "This server has no tools for this key."));
   }
   return [
     h("p", { tabindex: "-1", "data-keep": "tools-found" }, h("strong", null, "This server says these tools only read."), " Untick what your agents do not need."),
-    tiles({ label: "Tools", items: tools.map((t) => ({ id: t.name, title: t.title, on: s.picked.has(t.name) })), toggle: (id, on) => { if (on) s.picked.add(id); else s.picked.delete(id); } }),
+    tiles({ label: "Tools", items: tools.map((t) => ({ id: t.name, title: t.title, note: t.title === t.name ? null : t.name, on: s.picked.has(t.name) })), toggle: (id, on) => { if (on) s.picked.add(id); else s.picked.delete(id); } }),
     others ? h("p", { class: "hint" }, others) : null,
     h("p", { class: "hint" }, TOOLS_WAIT),
   ];

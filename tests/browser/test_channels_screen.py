@@ -62,6 +62,21 @@ def test_a_channel_is_renamed_and_removed_on_its_sheet(page):
     assert "#shop" not in channels(page)
 
 
+def test_the_last_channel_for_every_project_says_where_messages_go_then(page):
+    page.expected.append("502")
+    visit(page, "setup")
+    button(page, "#platform").click()
+    dialog = page.get_by_role("dialog")
+    button(page, "Remove").click()
+    expect(dialog.get_by_role("group", name="Remove #platform?")).to_contain_text("It is the last channel for every project")
+    page.route("**/api/channels/*", lambda route: route.fulfill(status=502, json={"error": "#platform is not fully removed. Try again in a moment."})
+               if route.request.method == "DELETE" else route.fallback())
+    with page.expect_response(lambda r: r.url.endswith("/api/channels") and r.request.method == "GET"):  # what is left of it is looked up
+        button(page, "Remove").click()
+    expect(dialog).to_contain_text("not fully removed")
+    assert fits(page)
+
+
 def test_an_agent_is_given_a_channel_and_somebody_to_tag(page):
     agent = next(a for a in get(page, "api/board")["agents"] if a["deployedRepos"] == ["platform-infra"])
     visit(page, "agents")

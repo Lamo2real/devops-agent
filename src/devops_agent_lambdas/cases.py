@@ -47,7 +47,7 @@ import boto3
 from botocore.config import Config
 
 from . import channels, notify
-from .alarms import SUPPRESSED, console_url, epoch
+from .alarms import SUPPRESSED, console_url, epoch, here
 from .table import Op, db, use  # noqa: F401 - cases.db() and cases.use() are how others reach the table
 
 LOG = logging.getLogger(__name__)
@@ -342,10 +342,10 @@ def _queue(case: dict[str, Any], note: dict[str, Any] | None, now: int, to: Iter
 
 
 def _jira_due(case: dict[str, Any], now: int) -> int:
-    if (case.get("jira") or {}).get("key"):
-        return now
-    case["jiraAt"] = case.get("jiraAt") or now
-    return case["jiraAt"] + JIRA_DELAY
+    """At once when there may be a ticket. A new one waits until a person had ten minutes to act (jira._write)."""
+    if case["state"] in (HANDED_OVER, PR_OPEN):
+        case["jiraAt"] = case.get("jiraAt") or now
+    return now if notify.has_ticket(case) else (case.get("jiraAt") or now) + JIRA_DELAY
 
 
 def _forget(case: dict[str, Any], keys: Iterable[str]) -> None:
@@ -1207,6 +1207,8 @@ def join(child_id: str, parent_id: str, why: str = "joined", now: float | None =
         parent["earlier"] = set(parent.get("earlier") or ()) | set(child.get("earlier") or ()) | ({child_id} if own else set())
         if child["links"].get("ticket"):
             parent["links"].setdefault("ticket", child["links"]["ticket"])
+        if child.get("outside") or (child.get("alarm") and not here(child["alarm"]["arn"])):
+            parent["outside"] = True  # its text is part of this investigation now, so a person merges the fix
         _line(parent, f"Joined by {child['title']}.", at)
         _enter(child, JOINED, at, why, f"See {parent['title']}.")
         child.update(joinedTo=parent["sk"], followed="")
@@ -1308,6 +1310,7 @@ def restart(case_id: str, by: str, now: float | None = None) -> str:
     """Investigate again: a new attempt, back to NEW, with a start job. 'restarted', 'open' (it is being
     worked on), 'other-open' (a newer case of the same alarm is), or 'missing'. A newer case that waits for
     a person is joined to this one: an alarm has one live case, the one its next OK reaches."""
+    # `outside` stays as it is: AWS may go on with the first investigation (fixer.linked), and what that one read counts.
     at = _now(now)
     waiting = ""
 
@@ -1335,7 +1338,7 @@ def restart(case_id: str, by: str, now: float | None = None) -> str:
                                 "links": {k: v for k, v in case["links"].items() if k in ("pr", "investigation") and v}}
         case.update(attempt=case["attempt"] + 1, restartedAt=at, joinedTo="", taskId="", executionId="", found="", did="", todo=[], closedFrom="",
                     takenBy="", takenAt=0, delivery="", ticketDelivery="", jiraDelivery="", okAt=0, mergedAt=0, holdUntil=0, againAt=0, flapping=False, autoMerge=False,
-                    outside=False, disk={}, links={k: v for k, v in case["links"].items() if k not in ("pr", "investigation")})
+                    disk={}, links={k: v for k, v in case["links"].items() if k not in ("pr", "investigation")})
         _enter(case, NEW, at)
         return "restarted", [_job(case, "start", "start", "desk", at), log_op(by, f"investigate again: {case['title']}", "", "", at),
                              *_followers(case, at), *more]

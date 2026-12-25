@@ -46,7 +46,13 @@ def test_a_name_aws_cannot_take_or_that_comes_twice_is_left_out(servers):
     servers.tools["docs.example.com"] = [tool("a.b", readOnlyHint=True), tool("x" * 129, readOnlyHint=True), {"name": 7}, "odd",
                                          tool("same", readOnlyHint=True), tool("same", destructiveHint=True), tool("good", readOnlyHint=True)]
     found = look(servers)
-    assert [t["name"] for t in found.tools] == ["good"] and found.left_out == 6
+    assert [t["name"] for t in found.tools] == ["good"] and found.left_out == 6 and found.bad_names == 2
+
+
+def test_aws_ops_agent_takes_names_of_up_to_64_characters(servers):
+    servers.tools["docs.example.com"] = [tool("x" * 64, readOnlyHint=True), tool("y" * 65, readOnlyHint=True), tool("z" * 65)]
+    found = look(servers)
+    assert [t["name"] for t in found.tools] == ["x" * 64] and (found.left_out, found.bad_names) == (2, 1)
 
 
 def test_the_session_and_the_agreed_version_go_with_every_later_call_and_the_key_with_all(servers):

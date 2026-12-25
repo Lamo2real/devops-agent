@@ -9,6 +9,7 @@ room may not do that itself, because AWS then asks for the right to pass every r
                             lastAlarmAt, state, addedAt, by}. Only the SHA-256 of a key is stored.
     AGENT    <id>          accounts: [id] what an operator ticked; applied.accounts {id: {associationId, state,
                             problem}} what AWS answered. Ticked and not applied: an admin still has to link it.
+                            applied.outsideUntil: when a link to another tool or account was last taken away.
 
 Only alarms from the Region of the crew room come in. Their state is the last one that was sent to us
 (ROUTE state, stateAt): nothing here reads CloudWatch of another account.
@@ -55,10 +56,10 @@ def link_state(agent: dict[str, Any], account: str) -> str:
     return (links(agent).get(account) or {}).get("state") or WAITING
 
 
-def outside(agent_id: str, arn: str) -> bool:
+def outside(agent_id: str, arn: str, since: float | None = None) -> bool:
     """Can text of people we do not know steer this investigation? Yes for an alarm from another account, and
-    for an agent that uses other tools. A fix then waits for a person (cases.effective_policy). When the agent's
-    row cannot be read the answer is yes."""
+    for an agent that reads other tools or accounts, or did so after `since`, when the investigation began. A fix
+    then waits for a person (cases.effective_policy). When the agent's row cannot be read the answer is yes."""
     if arn and not alarms.here(arn):
         return True
     if not agent_id:
@@ -68,11 +69,18 @@ def outside(agent_id: str, arn: str) -> bool:
     except Exception:  # noqa: BLE001 - not knowing is no reason to merge by itself
         LOG.warning("could not read which tools an agent uses", exc_info=True)
         return True
-    return not agent or uses_tools(agent)
+    until = int((agent or {}).get("applied", {}).get("outsideUntil") or 0)
+    return not agent or reads_outside(agent) or bool(until and since is not None and until >= since)
 
 
 def uses_tools(agent: dict[str, Any]) -> bool:
     return bool(agent.get("tools") or (agent.get("applied") or {}).get("tools"))
+
+
+def reads_outside(agent: dict[str, Any]) -> bool:
+    """Other tools or other accounts, chosen or still linked. An account that only waits counts too: an admin
+    links it in AWS, and we hear about that later."""
+    return bool(uses_tools(agent) or wanted(agent) or links(agent))
 
 
 def cannot_read(agent_id: str, arn: str) -> str:

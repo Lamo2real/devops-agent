@@ -288,7 +288,9 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     if alarm is None:
         return {"status": "ignored"}
     if settings["projects"] and event.get("crewAccount") and not alarms.here(alarm["arn"]):
-        cases.note_state(alarm["arn"], alarms.ALARM, alarm["timestamp"], alarm["name"])
+        if not cases.note_state(alarm["arn"], alarms.ALARM, alarm["timestamp"], alarm["name"]) and alarms.state(alarm["arn"]) == alarms.OK:
+            LOG.info("alarm %s was OK again before we heard that it went off, ignored", alarm["name"])
+            return {"status": "over", "alarm": alarm["name"]}  # its OK came first, so nothing would ever close a case
         return open_case(alarm, settings["dedup_minutes"])
     own = os.environ.get("OWN_ALARM_PREFIX", "")
     # This stack's own alarms (the smoke test) always stay with the main Agent Space.

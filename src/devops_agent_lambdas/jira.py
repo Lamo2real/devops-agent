@@ -9,7 +9,7 @@ Jira cannot make a ticket "only once". So before we ask for one the case says th
 (jiraUnsure), and when no clear answer came we look for the ticket by its label, the id of the case.
 
 Stored: the case's jira {key, url}, jiraDelivery ok|failed, jiraUnsure {at, tries, ref}, jiraFrom and
-jiraAgain (see _store) and jiraGone; an alarm's ROUTE row jira {key, url, repo, projectKey, at};
+jiraAgain (see _store), jiraBefore [{key, url}] (closed tickets, see _leave) and jiraGone; an alarm's ROUTE row jira {key, url, repo, projectKey, at};
 SETTING/jira {site, connectedAt, by, problem, problemAt}; a project's REPO row jira {projectKey,
 projectName, typeId, typeName}, empty for no tickets.
 """
@@ -35,10 +35,11 @@ from . import cases, notify, outbound
 
 LOG = logging.getLogger(__name__)
 
-SITE = re.compile(r"[a-z0-9-]+\.atlassian\.net")     # fullmatch, like the next three
+SITE = re.compile(r"[a-z0-9-]+\.atlassian\.net")     # fullmatch, like the next four
 PROJECT = re.compile(r"[A-Z][A-Z0-9_]{0,99}")
 KEY = re.compile(r"[A-Z][A-Z0-9_]{0,99}-[0-9]{1,12}")
 TYPE_ID = re.compile(r"[0-9]{1,20}")
+CLOUD_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 AUTH, API = "https://auth.atlassian.com", "https://api.atlassian.com"
 KINDS = ("software", "business")  # not service_desk: customers can see comments there
 SENT = {"project", "issuetype", "summary", "description", "labels"}
@@ -54,8 +55,8 @@ TEST_EVERY = 60
 MAX_TYPES, MAX_PAGES = 20, 5
 LABEL = "crew-room"
 REFUSED = "Jira refused the sign-in."
-GONE = "The Jira ticket is gone."
 UNSURE = "We could not tell whether the Jira ticket was made. Please look in Jira."
+REMINDERS = ("reminder", "fix-reminder")  # they repeat what a ticket says, so they never lead to a new one
 FOOTER = "A person moves and closes this ticket. The agent only adds comments."
 
 
@@ -66,6 +67,10 @@ class JiraError(Exception):
     def __init__(self, plain: str, status: int = 0, retry_after: int = 0, maybe_saved: bool = False):
         super().__init__(plain)
         self.plain, self.status, self.retry_after, self.maybe_saved = plain, status, retry_after, maybe_saved
+
+
+class NeedsCloudId(JiraError):
+    """The sign-in works, but Atlassian does not say which sites it may use. A person can tell us the id."""
 
 
 class NotConnected(JiraError):
@@ -100,16 +105,43 @@ class Client:
     def url(self, key: str) -> str:
         return f"https://{self.site}/browse/{key}"
 
-    def site_id(self) -> str:
-        """The id by which Atlassian's API knows the site, found among the sites this sign-in may use."""
-        found = self._ask("GET", f"{API}/oauth/token/accessible-resources")
+    def site_id(self, told: str = "") -> str:
+        """The id by which Atlassian's API knows the site, found among the sites this sign-in may use. For a
+        service account Atlassian may list none. Then a person tells us the id, and the site has to confirm it."""
+        self._sign_in()  # a wrong sign-in is its own error
+        try:
+            found = self._ask("GET", f"{API}/oauth/token/accessible-resources")
+        except JiraError as exc:
+            if exc.status not in (401, 403, 404):
+                raise
+            found = []
+        if not found:
+            return self._confirmed(told)
         for one in found if isinstance(found, list) else []:
             if isinstance(one, dict) and str(one.get("url") or "").lower().rstrip("/") == f"https://{self.site}" \
-                    and re.fullmatch(r"[A-Za-z0-9-]{1,64}", str(one.get("id") or "")):
+                    and CLOUD_ID.fullmatch(str(one.get("id") or "")):
                 self._cloud = str(one["id"])
                 return self._cloud
         raise JiraError(f"This sign-in has no access to {self.site}. Check the address, and ask your Atlassian admin to give the "
                         "service account access to it.", 403)
+
+    def _confirmed(self, told: str) -> str:
+        if not told:
+            raise NeedsCloudId(f"The sign-in works, but Atlassian does not tell us the Cloud ID of {self.site}. Fill it in below.", 404)
+        wrong = f"This is not the Cloud ID of {self.site}, or the service account has no access to that site. Copy it again, or ask your Atlassian admin."
+        if not CLOUD_ID.fullmatch(told):
+            raise NeedsCloudId(wrong, 404)
+        self._cloud = told
+        try:
+            address = str(self._api("GET", "/serverInfo").get("baseUrl") or "").lower().rstrip("/")
+        except JiraError as exc:
+            if exc.status not in (401, 403, 404):
+                raise
+            address = ""
+        if address != f"https://{self.site}":
+            self._cloud = ""
+            raise NeedsCloudId(wrong, 404)
+        return told
 
     def projects(self, text: str = "", key: str = "") -> tuple[list[dict[str, str]], bool]:
         """Projects by a part of their name or key, or the one with this key; and whether there are more."""
@@ -166,10 +198,10 @@ class Client:
         except (KeyError, TypeError):
             raise JiraError("Jira answered with something we do not understand.", 200) from None
 
-    def labelled(self, label: str) -> str:
-        """The oldest ticket with this label, or ''."""
-        rows = _rows(self._api("GET", "/search/jql", {"jql": f'labels = "{label}" ORDER BY created ASC', "fields": "created", "maxResults": 10}), "issues")
-        return next((str(r["key"]) for r in rows if KEY.fullmatch(str(r.get("key") or ""))), "")
+    def labelled(self, label: str, but: tuple[str, ...] = ()) -> str:
+        """The oldest ticket with this label that is not one of these, or ''."""
+        rows = _rows(self._api("GET", "/search/jql", {"jql": f'labels = "{label}" ORDER BY created ASC', "fields": "created", "maxResults": 50}), "issues")
+        return next((str(r["key"]) for r in rows if KEY.fullmatch(str(r.get("key") or "")) and r["key"] not in but), "")
 
     def says(self, key: str, mark: str) -> bool:
         """Is there a comment with this text among the newest?"""
@@ -348,7 +380,8 @@ def _links(case: dict[str, Any], note: dict[str, Any] | None = None) -> list[Any
 def _ticket_text(case: dict[str, Any]) -> list[Any]:
     """The case as it is now."""
     parts = _parts({k: case.get(k) for k in ("found", "did", "todo")})
-    return [notify.clip(notify.redact(case["reasonText"]), 4000) or "A person has to look at this.", *parts, *_links(case), FOOTER, notify.LAST_LINE]
+    before = [("a", f"The closed Jira ticket {t['key']}", t["url"]) for t in case.get("jiraBefore") or ()]
+    return [notify.clip(notify.redact(case["reasonText"]), 4000) or "A person has to look at this.", *parts, *_links(case), *before, FOOTER, notify.LAST_LINE]
 
 
 def _comment_text(case: dict[str, Any], note: dict[str, Any], ref: str, again: bool) -> list[Any]:
@@ -443,15 +476,18 @@ def _write(client: Client, case: dict[str, Any], note: dict[str, Any], ref: str,
     choice = (cases.db().get("REPO", case["repo"]) or {}).get("jira") or {} if case.get("repo") else {}
     if not choice.get("projectKey") or case.get("jiraGone"):
         return False
-    if (case.get("jira") or {}).get("key"):
-        return _comment(client, case, note, ref)
     waiting = case["state"] in (cases.HANDED_OVER, cases.PR_OPEN) and not joined
+    if (case.get("jira") or {}).get("key"):
+        if not (waiting and _closed(client, case, note, ref)):
+            return _comment(client, case, note, ref)
+        _hold(case)
+        case = _leave(case)
     before = case.get("jiraUnsure") or {}
     if before:
         left = before["at"] + SURE_AFTER - int(time.time())
         if left > 0:
             raise notify.NotYet(left)
-        found = client.labelled(case["sk"])
+        found = client.labelled(case["sk"], tuple(t["key"] for t in case.get("jiraBefore") or ()))
         if found:
             return _comment(client, _store(client, case, found, before, made=before["ref"]), note, ref)
     if not waiting:
@@ -460,6 +496,7 @@ def _write(client: Client, case: dict[str, Any], note: dict[str, Any], ref: str,
         if before["tries"] >= MOST_CREATES:
             raise notify.NotDelivered(UNSURE, final=True)
     else:
+        _hold(case)
         known = _ticket_of_the_alarm(client, case, choice)
         if known:
             return _comment(client, _store(client, case, known, before, again=ref), note, ref)
@@ -467,6 +504,30 @@ def _write(client: Client, case: dict[str, Any], note: dict[str, Any], ref: str,
             return False
     _create(client, case, choice, ref, before)
     return True
+
+
+def _hold(case: dict[str, Any]) -> None:
+    """No new ticket before a person had ten minutes. The alarm may have been OK in between, so this message can
+    be older than the wait (cases._jira_due)."""
+    left = (case.get("jiraAt") or 0) + cases.JIRA_DELAY - int(time.time())
+    if left > 0:
+        raise notify.NotYet(left)
+
+
+def _closed(client: Client, case: dict[str, Any], note: dict[str, Any], ref: str) -> bool:
+    """Is a person asked to act, while the case's ticket was closed? Nobody reads a comment there. A ticket that
+    is gone is for _comment()."""
+    return (notify.asks(note) and note["key"] not in REMINDERS and case.get("jiraFrom") != ref
+            and case["jira"]["url"] == client.url(case["jira"]["key"]) and client.open(case["jira"]["key"]) is False)
+
+
+def _leave(case: dict[str, Any]) -> dict[str, Any]:
+    """The closed ticket stays as it is; the case gets a new one, with a link to it."""
+    old = case["jira"]
+    if not cases.edit(case["sk"], {"jira": {}, "jiraFrom": "", "jiraAgain": "", "jiraBefore": [*(case.get("jiraBefore") or ()), old][-5:]},
+                      was={"jira": old}, line=f"The Jira ticket {old['key']} is closed, so a new one is needed."):
+        raise notify.NotYet(BUSY)
+    return cases.get(case["sk"]) or {**case, "jira": {}}
 
 
 def _ticket_of_the_alarm(client: Client, case: dict[str, Any], choice: dict[str, Any]) -> str:
@@ -498,8 +559,8 @@ def _count_row(repo: str, at: float) -> tuple[str, str]:
 def _create(client: Client, case: dict[str, Any], choice: dict[str, Any], ref: str, before: dict[str, Any]) -> None:
     at = int(time.time())
     trying = {"at": at, "tries": before.get("tries", 0) + 1, "ref": ref}
-    if not cases.edit(case["sk"], {"jiraUnsure": trying}, was={"jiraUnsure": before, "jira": {}}):
-        raise notify.NotYet(BUSY)  # somebody else is at it
+    if not cases.edit(case["sk"], {"jiraUnsure": trying}, was={"jiraUnsure": before, "jira": {}, "state": case["state"]}):
+        raise notify.NotYet(BUSY)  # somebody else is at it, or it may not need a person any more
     try:
         key = client.create(choice["projectKey"], choice["typeId"], case["title"], _ticket_text(case), [LABEL, case["sk"]])
     except JiraError as exc:
@@ -538,7 +599,7 @@ def _comment(client: Client, case: dict[str, Any], note: dict[str, Any], ref: st
         if exc.status != 404:
             raise
         cases.edit(case["sk"], {"jira": {}, "jiraGone": True}, was={"jira": case["jira"]})
-        raise JiraError(GONE, 404) from None
+        raise notify.TicketGone from None
     return True
 
 

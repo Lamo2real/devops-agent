@@ -35,15 +35,15 @@ function accountRow(agent, draft, set) {
     return { id: a.id, title: a.name, note, on, bad: link?.state === "failed", picture: picture("cloud", 32),
       action: waiting && accounts.adminPaste() ? { label: TEXT_FOR_THEM, run: () => copy(accounts.adminPaste()) } : null };
   });
-  return tiles({ label: "AWS accounts", toggle: (id, on) => set({ accounts: swap(draft.accounts, id, on) }),
-    items: [{ id: "main", title: "Main", note: "Always", on: true, locked: true, picture: picture("cloud", 32) }, ...items] });
+  return [tiles({ label: "AWS accounts", toggle: (id, on) => set({ accounts: swap(draft.accounts, id, on) }),
+    items: [{ id: "main", title: "Main", note: "Always", on: true, locked: true, picture: picture("cloud", 32) }, ...items] }), h("p", { class: "hint" }, accounts.FIXES_WAIT)];
 }
 
 function channelTiles(agent, draft, set) {
   const data = channels.now();
   if (!data?.channels.length || !draft.repos.length) return null;
   const { channels: chosen, mentions } = rules.hearsOf(draft, board().repos);
-  return channelRow({ place: `agent-${agent.id}`, all: data.channels, defaults: data.defaults, chosen, mentions,
+  return channelRow({ place: `agent-${agent.id}`, all: data.channels, defaults: data.defaults, email: data.email.set, chosen, mentions,
     change: (choice) => { rules.hear(draft, board().repos, choice); set({}); } });
 }
 

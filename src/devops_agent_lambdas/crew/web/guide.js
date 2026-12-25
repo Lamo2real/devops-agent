@@ -9,8 +9,9 @@ import * as channels from "./channels.js";
 import { forThem, mainButton, pictures, quietButton, showStep } from "./path.js";
 import { KIND, picture } from "./icons.js";
 
-const NEW = { kind: "", at: "", busy: "", error: "", failed: "", sent: false, causes: null, needTeam: false, link: "", name: "", team: "", person: "", id: "", left: [] };
-// id: the channel this is about, once it is saved.
+const NEW = { kind: "", at: "", busy: "", error: "", failed: "", sent: false, causes: null, needTeam: false, link: "", name: "", team: "", person: "", id: "", swap: "", here: false, left: [] };
+// id: the channel this is about, once it is saved. here: it was saved in this visit. swap: the channel that
+// "Paste another link" was pressed for. Only that one is ever replaced: another one may be a colleague's.
 const g = { ...NEW };
 let visit = 0; // an answer that comes after the guide was left belongs to nobody
 
@@ -35,9 +36,22 @@ const to = (at, focus = "") => { Object.assign(g, { at, error: "", failed: "" })
 function pick(kind) {
   reset();
   g.kind = kind;
-  // One that is connected but was never confirmed only needs its test message.
-  g.id = of(kind).find((c) => !c.confirmedAt)?.id || "";
-  to(g.id ? "arrived" : pathOf()[0]);
+  // One that is connected but was never confirmed only needs its test message. With several, a person says which.
+  const waiting = pending(kind);
+  if (waiting.length === 1) g.id = waiting[0].id;
+  to(waiting.length > 1 ? "which" : g.id ? "arrived" : pathOf()[0]);
+}
+
+const pending = (kind) => of(kind).filter((c) => !c.confirmedAt);
+function another() { const { kind } = g; reset(); g.kind = kind; to(pathOf()[0]); }
+
+function pasteAgain(team) {
+  const now = mine();
+  // Until a channel works, the workspace may be the wrong one, so it can be corrected here.
+  if (g.kind === "slack" && !slackWorks()) Object.assign(g, { needTeam: true, team: g.team || team || "" });
+  if (!g.name && now && now.id !== `slack-${now.name}`) g.name = now.name; // not when it only has its ID
+  g.swap = g.id;
+  to("paste", "[name=link]");
 }
 
 async function run(busy, fn, fail = (e) => { g.error = e.message; }) {
@@ -54,14 +68,14 @@ async function run(busy, fn, fail = (e) => { g.error = e.message; }) {
 
 async function save(event, team, room) {
   event.preventDefault();
-  const { kind } = g, before = mine(), name = g.name.trim(), address = g.link.trim();
+  const { kind } = g, before = g.swap ? channels.find(g.swap) : null, name = g.name.trim(), address = g.link.trim();
   let answer = null;
   const ok = await run("save", async () => {
     // A Teams link that nobody confirmed is replaced; its channel stays the same one.
     if (kind === "teams" && before && !before.confirmedAt) { await api("PUT", `/api/channels/${before.id}`, { address, ...(name ? { name } : {}) }); await channels.changed(); return; }
-    answer = await api("POST", "/api/channels", { kind, address, name, ...(team ? { slackTeamId: team } : {}), ...(forAll() ? { default: true } : {}) });
-    g.id = answer.channel.id;
-    // The wrong Slack channel that was tried first: nobody else uses it, so it goes.
+    answer = await api("POST", "/api/channels", { kind, address, name, ...(team ? { slackTeamId: team } : {}), ...(forAll() || before?.default ? { default: true } : {}) });
+    Object.assign(g, { id: answer.channel.id, here: true });
+    // The wrong Slack channel this one was pasted for: no project uses it, so it goes.
     if (before && !before.confirmedAt && before.id !== g.id && !before.usedBy.length) await api("DELETE", `/api/channels/${before.id}`).catch(() => {});
     await channels.changed();
   }, (e) => {
@@ -69,7 +83,7 @@ async function save(event, team, room) {
     else g.error = e.message;
   });
   if (!ok) { focusOn(g.needTeam && (!g.error || /workspace/i.test(g.error)) ? "[name=team]" : "[name=link]"); return; }
-  Object.assign(g, { link: "", needTeam: false });
+  Object.assign(g, { link: "", needTeam: false, swap: "" });
   if (!answer) { to("arrived"); await send(room); return; }
   // The server sent the test together with the channel.
   Object.assign(g, { sent: answer.tested, failed: "", causes: null });
@@ -195,7 +209,7 @@ const SLACK = {
     h("p", null, "In Slack, open the channel where your team should hear it. Type this there and send it:"),
     copyRow("/invite @Amazon Q", "Copy the invitation"),
     h("div", { class: "step-actions" }, mainButton("I have done that", () => to("paste", "[name=link]")))],
-  paste: (step, room) => ["Paste the channel's link",
+  paste: (step, room) => [g.swap ? `Paste another link for ${label()}` : "Paste the channel's link",
     h("form", { class: "guide-form", novalidate: true, onsubmit: (e) => saveSlack(e, room) },
       field("link", "Link to the channel", slackLinkHint(), { maxlength: 500, placeholder: "https://…", inputmode: "url" }),
       field("name", "What do you call it?", "", { maxlength: 60, placeholder: "#shop-oncall" }),
@@ -212,7 +226,7 @@ const TEAMS = {
   choose: () => ["Choose the right workflow",
     h("p", null, "Pick “Send webhook alerts to a channel” and press Save. Teams then shows a link. Copy it."),
     h("div", { class: "step-actions" }, mainButton("I have the link", () => to("paste", "[name=link]")))],
-  paste: (step, room) => ["Paste the link",
+  paste: (step, room) => [g.swap ? `Paste another link for ${label()}` : "Paste the link",
     h("form", { class: "guide-form", novalidate: true, onsubmit: (e) => saveTeams(e, room) },
       field("link", "Link from Teams", "It is stored safely and never shown again.", { type: "password", maxlength: 2000, placeholder: "https://…" }),
       field("name", "What do you call the channel?", "", { maxlength: 60, placeholder: "Orders on call" }),
@@ -232,12 +246,6 @@ const sendButton = (label, room) => h("div", { class: "step-actions" }, mainButt
 function arrived(step, room) {
   const mail = g.kind === "email";
   const now = mine();
-  const again = () => {
-    // Until a channel works, the workspace may be the wrong one, so it can be corrected here.
-    if (g.kind === "slack" && !slackWorks()) Object.assign(g, { needTeam: true, team: g.team || step.data.slackTeamId || "" });
-    if (!g.name && now && now.id !== `slack-${now.name}`) g.name = now.name; // not when it only has its ID
-    to("paste", "[name=link]");
-  };
   if (g.sent) {
     return ["Did it arrive?",
       h("p", null, `We sent a test ${mail ? "e-mail" : `message to ${label()}`}. It can take a minute.`),
@@ -251,8 +259,16 @@ function arrived(step, room) {
     g.failed ? h("p", { class: "error-text", role: "alert" }, g.failed) : null,
     !g.causes && !g.failed && !sending ? h("p", null, `Then we know that ${label()} works.`) : null,
     h("div", { class: "step-actions" }, mainButton(g.causes || g.failed ? "Send again" : "Send a test message", () => send(room), { busy: sending, busyLabel: "Sending…" }),
-      mail ? null : quietButton("Paste another link", again, "guide-other"),
+      mail ? null : quietButton("Paste another link", () => pasteAgain(step.data.slackTeamId), "guide-other"),
+      mail || g.here ? null : quietButton("Connect another channel", another, "guide-another"),
       g.causes && now && !now.confirmedAt ? busyButton({ busy: g.busy === "stop", label: "Do not use this channel", busyLabel: "One moment…", kind: "ghost", "data-keep": "guide-stop", onclick: () => stopUsing([now], room) }) : null)];
+}
+
+function which() {
+  return ["Which channel?", h("p", null, "Nobody has said yet that messages arrive in these."),
+    h("ul", { class: "picks", "aria-label": "Channels that wait for a test" }, pending(g.kind).map((c) => h("li", null,
+      h("button", { class: "pick", type: "button", "data-keep": `which-${c.id}`, onclick: () => { g.id = c.id; to("arrived"); } }, picture(KIND[g.kind], 56), h("strong", null, `Test ${rules.channelName(c)}`))))),
+    h("div", { class: "step-actions" }, quietButton("Connect another channel", another, "guide-another"))];
 }
 
 function after(room) {
@@ -285,12 +301,16 @@ export function render(step, room) {
   if (!g.kind) return cards();
   const path = pathOf();
   const at = Math.max(0, path.indexOf(g.at));
-  const part = g.at === "after" ? after(room) : g.at === "arrived" ? arrived(step, room) : { slack: SLACK, teams: TEAMS, email: EMAIL }[g.kind][g.at](step, room);
+  const part = g.at === "after" ? after(room) : g.at === "arrived" ? arrived(step, room) : g.at === "which" ? which() : { slack: SLACK, teams: TEAMS, email: EMAIL }[g.kind][g.at](step, room);
   const [title, ...rest] = part;
-  const back = () => { if (at > 0) to(path[at - 1]); else { reset(); shell.render(); focusOn("#setup-messages h3"); } };
+  const back = () => {
+    if (g.at === "arrived" && g.kind !== "email" && !g.here) { const { kind } = g; reset(); if (pending(kind).length > 1) { g.kind = kind; to("which"); } else { shell.render(); focusOn("#setup-messages h3"); } }
+    else if (g.at === "arrived" && g.kind !== "email") pasteAgain(step.data.slackTeamId);
+    else if (at > 0) to(path[at - 1]); else { reset(); shell.render(); focusOn("#setup-messages h3"); }
+  };
   return h("section", { class: "guide", "aria-labelledby": "guide-title" },
     h("div", { class: "guide-head" },
       g.at === "after" ? null : h("button", { class: "btn ghost small", type: "button", "data-keep": "guide-back", "aria-disabled": g.busy ? "true" : null, onclick: () => { if (!g.busy) back(); } }, "Back"),
-      h("span", { class: "hint" }, g.at === "after" ? NAMES[g.kind] : `${NAMES[g.kind]}, ${at + 1} of ${path.length}`)),
+      h("span", { class: "hint" }, ["after", "which"].includes(g.at) ? NAMES[g.kind] : `${NAMES[g.kind]}, ${at + 1} of ${path.length}`)),
     h("h4", { id: "guide-title", tabindex: "-1" }, title), rest);
 }

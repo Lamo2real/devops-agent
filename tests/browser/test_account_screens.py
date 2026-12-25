@@ -99,6 +99,16 @@ def test_an_account_is_connected_step_by_step_and_removed(page):
     one_main_button(page)
     expect(account).to_have_count(0)
 
+    page.reload()  # the text is still there, until somebody says that it was run
+    expect(page.locator(".acc-text")).to_contain_text("delete-stack")
+    button(page, "Copy").click()
+    one_main_button(page)
+    button(page, "Done").click()
+    expect(page.locator(".acc-text")).to_have_count(0)
+    page.reload()
+    expect(button(page, "Connect an account")).to_be_visible()
+    expect(page.locator(".acc-text")).to_have_count(0)
+
 
 def test_what_waits_for_an_admin_can_be_handed_to_them(page):
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
@@ -112,6 +122,22 @@ def test_what_waits_for_an_admin_can_be_handed_to_them(page):
     expect(page.locator(".toast")).to_contain_text("Copied")
     assert "associate-service" in page.evaluate("navigator.clipboard.readText()")
 
+    # The guide of a second account does not show the text that is only for the first one.
+    button(page, "Add another").click()
+    page.locator("[name=account]").fill("333344445555")
+    page.locator("[name=name]").fill("Staging")
+    page.locator(".acc-page .cartridge", has_text=agent["name"]).click()
+    expect(page.locator(".acc-page .cartridge:has(:checked)")).to_have_count(1)
+    button(page, "Next").click()
+    expect(page.get_by_role("heading", name="Run this in that account.")).to_be_focused()
+    button(page, "Next").click()
+    expect(page.get_by_text("This text comes when the first signal of Staging has arrived.")).to_be_visible()
+    expect(page.locator(".acc-page .acc-text")).to_have_count(0)
+    page.reload()
+
+    page.locator(".acc-row", has_text="Staging").get_by_role("button", name="Remove: Staging").click()
+    button(page, "Remove the account").click()
+    button(page, "Done").click()
     button(page, "Change: Production").click()
     expect(page.locator("[name=acc-name]")).to_be_focused()
     page.locator("[name=acc-name]").fill("Live")

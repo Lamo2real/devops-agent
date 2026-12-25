@@ -68,7 +68,7 @@ export function tagButton({ key, name, who, save }) {
 }
 
 // change({ channels, mentions }) gets the new choice.
-export function channelRow({ place, all, defaults = [], chosen, mentions = {}, change, label = "Channels", none = rules.defaultsLine(all, defaults) }) {
+export function channelRow({ place, all, defaults = [], chosen, mentions = {}, change, label = "Channels", email = true, none = rules.defaultsLine(all, defaults, email) }) {
   const row = tiles({ label, toggle: (id, on) => change(rules.withChannel(chosen, mentions, id, on)), items: all.map((c) => {
     const on = chosen.includes(c.id), state = rules.tileState(c, on), key = `${place}-${c.id}`;
     return { id: c.id, title: rules.channelName(c), note: state.note, bad: state.bad, on, picture: picture(KIND[c.kind], 32), locked: !on && chosen.length >= rules.MAX_CHANNELS,

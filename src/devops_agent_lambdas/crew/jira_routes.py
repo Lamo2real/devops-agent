@@ -1,7 +1,8 @@
 """The crew room's API for Jira. desk_routes.py answers its ROUTES.
 
     GET    /api/jira                      {connected, site, problem, adminText, routes}
-    PUT    /api/jira {site, clientId, clientSecret}     signs in first; nothing is stored when that fails
+    PUT    /api/jira {site, clientId, clientSecret, cloudId?}     signs in first; nothing is stored when that fails.
+                                          409 "need-cloud-id": Atlassian did not say it, so a person has to
     DELETE /api/jira                      the sign-in and the choices go; tickets stay as they are
     GET    /api/jira/projects?q=          /types?project=
     PUT    /api/repos/<name>/jira {projectKey, typeId}  or {projectKey: ""} for no tickets
@@ -34,7 +35,7 @@ ADMIN_TEXT = """Our operations app, the crew room, should make a Jira ticket whe
 2. Give it access to our Jira site.
 3. In the Jira project that gets the tickets, let it see tickets, make tickets and add comments.
 4. On the service account, choose Create credentials, then OAuth 2.0. Tick these two permissions and no others: read:jira-work and write:jira-work
-5. Send me the address of our Jira site and the client ID. Share the client secret through our password manager, not in a chat or an e-mail.
+5. Send me the address of our Jira site, its Cloud ID and the client ID. The Cloud ID is on admin.atlassian.com: open Apps, then Sites, then our site. It is the part after /s/ in the address of that page. Share the client secret through our password manager, not in a chat or an e-mail.
 
 The crew room only makes tickets and adds comments. It never edits, moves, assigns or closes a ticket."""
 
@@ -82,8 +83,10 @@ def set_jira(req: Any) -> dict[str, Any]:
     secret = {"site": site, "clientId": client_id, "clientSecret": client_secret}
     try:
         client = jira.Client(secret)
-        secret["cloudId"] = client.site_id()
+        secret["cloudId"] = client.site_id(desk._text(data, "cloudId", 100))
         client.projects()  # the token alone does not say that Jira lets us in
+    except jira.NeedsCloudId as exc:
+        raise desk.refuse(409, exc.plain, "need-cloud-id") from exc
     except jira.JiraError as exc:
         raise desk.refuse(502, exc.plain) from exc
     if cases.setting("jira").get("site") not in (None, "", site):

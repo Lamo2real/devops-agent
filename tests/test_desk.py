@@ -846,3 +846,14 @@ def test_a_tool_taken_off_between_two_tries_of_one_start_still_counts(world):
     row["tools"] = []
     world.minutes(3)
     assert world.tasks and cases.get(cid)["outside"] is True
+
+
+def test_investigate_again_after_the_tool_is_gone_still_counts_as_outside(world):
+    row = world.db.items[("AGENT", "a1")] = {"pk": "AGENT", "sk": "a1", "id": "a1", "name": "Pixel", "tools": ["svc-1"]}
+    cid = fire(world)
+    world.minutes(1)
+    cases.hand_over(cid, "investigation-failed", now=world.now)
+    row["tools"] = []
+    assert cases.restart(cid, "a person", now=world.now) == "restarted"
+    world.minutes(2)
+    assert len(world.tasks) == 2 and cases.get(cid)["outside"] is True

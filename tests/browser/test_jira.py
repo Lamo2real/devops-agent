@@ -86,6 +86,32 @@ def test_no_tickets_back_and_disconnect(page):
     assert not get(page, "api/jira")["connected"]
 
 
+def test_the_cloud_id_is_asked_for_only_when_atlassian_does_not_tell_it(page):
+    page.expected.append("409")
+    sent = []
+
+    def answer(route):
+        body = route.request.post_data_json
+        if route.request.method != "PUT" or body.get("cloudId"):
+            sent.append(body)
+            return route.fallback()
+        return route.fulfill(status=409, json={"error": "Atlassian does not tell us the Cloud ID of example.atlassian.net.", "code": "need-cloud-id"})
+    page.route("**/api/jira", answer)
+    visit(page, "setup/jira")
+    button(page, "I have the client ID and secret").click()
+    expect(page.locator("[name=cloudId]")).to_have_count(0)
+    sign_in(page)
+    cloud = page.locator("[name=cloudId]")
+    expect(cloud).to_be_visible()
+    expect(page.locator("[name=clientId]")).to_have_value("test-client")  # what was typed stays
+    assert fits(page) and page.locator(".jira-step .btn.go").count() == 1
+    cloud.fill("a-cloud-id")
+    button(page, "Sign in").click()
+    expect(cloud).to_have_value("a-cloud-id")
+    page.wait_for_function("() => true")
+    assert any(body and body["cloudId"] == "a-cloud-id" for body in sent)
+
+
 def test_every_part_can_be_pressed_with_a_thumb(page):
     visit(page, "setup/jira")
     small = "els => els.filter(e => e.getClientRects().length && e.getBoundingClientRect().height < 44).map(e => e.textContent)"

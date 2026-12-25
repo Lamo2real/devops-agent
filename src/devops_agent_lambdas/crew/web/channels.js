@@ -136,7 +136,7 @@ async function save(event) {
   const ok = await run("save", async () => {
     const said = await api("PUT", pathOf(repo), { ...chosen, ...(s.always === null ? {} : { alwaysEmail: s.always }) });
     const agent = shell.state.board.agents.find((a) => a.id === repoOf(repo)?.agent);
-    if (repo) news = rules.ownerNews(repo, chosen.channels.length, said.agentSlack, agent?.name || "Your agent", shell.state.board.channels.length);
+    if (repo) news = rules.ownerNews(repo, chosen.channels.length, said.agentSlack, agent?.name || "Your agent", shell.state.board.channels.length, all.data.email.set);
     failed = said.agentSlack === "failed";
     await changed();
     Object.assign(s, { draft: null, always: null });
@@ -156,7 +156,7 @@ function drawChoice(data) {
     h("p", null, s.repo ? "When something goes wrong with this project, we post where your team already talks."
       : "Alarms without a project, and projects without channels of their own, go here."),
     data.channels.length ? channelRow({ place: "dialog", label: "Channels", all: data.channels, defaults: data.defaults, chosen: channels, mentions,
-      none: s.repo ? undefined : "Messages go to the alert e-mail.", change: (next) => { s.draft = next; shell.render(); } }) : h("p", { class: "hint" }, "No channel is connected yet."),
+      email: data.email.set, none: s.repo ? undefined : rules.defaultsLine([], [], data.email.set), change: (next) => { s.draft = next; shell.render(); } }) : h("p", { class: "hint" }, "No channel is connected yet."),
     h("div", null, connectMore(data.channels.length ? "Connect more in Setup" : "Connect a channel in Setup")),
     s.repo ? null : h("section", { class: "channel", "aria-labelledby": "email-title" },
       h("header", null, h("h3", { id: "email-title" }, "E-mail"), h("span", { class: data.email.set && data.email.confirmedAt && !data.email.problem ? "notice" : "hint unproven" }, rules.emailState(data.email))),
@@ -215,9 +215,15 @@ const change = (id, body) => run("change", async () => {
 
 async function remove(c) {
   const ok = await run("remove", async () => { await api("DELETE", `/api/channels/${c.id}`); await changed(); });
-  if (!ok) return;
+  if (!ok) { await changed(); return; } // it may be half removed: the list says so
   toast(`${rules.channelName(c)} is removed. No messages go here any more.`, "good");
   close();
+}
+
+function lastOne(c) {
+  if (!c.default || all.data.defaults.length > 1) return "";
+  return all.data.email.set ? " It is the last channel for every project, so those messages go to the alert e-mail."
+    : " It is the last channel for every project, so nobody hears about alarms without a project until you choose another.";
 }
 
 function drawOne(c) {
@@ -233,7 +239,7 @@ function drawOne(c) {
     s.renaming !== null ? oneField({ key: "renaming", label: "What do you call it?", busy: "change", attrs: { maxlength: 80 }, save: (text) => change(c.id, { name: text }) }) : null,
     s.link !== null ? oneField({ key: "link", label: "New link from Teams", hint: "Your apps, tags and history stay. Send a test afterwards.", busy: "change", attrs: { type: "password", class: "input mono", placeholder: "https://…", maxlength: 2000 }, save: (text) => change(c.id, { address: text }) }) : null,
     s.removing ? h("div", { class: "ask", role: "group", "aria-label": `Remove ${name}?` },
-      h("p", null, h("strong", null, `Remove ${name}? `), places.length ? `${usedBy(c)} No messages go here any more.` : "No messages go here any more.", c.kind === "teams" ? " The link is deleted." : ""),
+      h("p", null, h("strong", null, `Remove ${name}? `), places.length ? `${usedBy(c)} No messages go here any more.` : "No messages go here any more.", c.kind === "teams" ? " The link is deleted." : "", lastOne(c)),
       h("div", { class: "button-row" }, h("button", { class: "btn small", type: "button", "data-keep": "channel-stay", onclick: () => toggle("removing", false) }, "Keep it"),
         busyButton({ busy: s.busy === "remove", label: "Remove", busyLabel: "Removing…", kind: "small danger", "data-keep": "channel-remove", onclick: () => remove(c) }))) : null,
     h("div", { class: "button-row" }, s.renaming === null ? act("renaming", c.name, "Rename") : null, c.kind === "teams" && s.link === null ? act("link", "", "Use another link") : null, s.removing ? null : act("removing", true, "Remove")),

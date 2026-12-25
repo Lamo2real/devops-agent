@@ -562,6 +562,8 @@ assert.deepEqual(rules.withChannel(["a", "b"], { a: "U1", b: "U2" }, "a", false)
 assert.deepEqual(rules.withChannel(["a"], { a: "U1" }, "b", true), { channels: ["a", "b"], mentions: { a: "U1" } });
 assert.equal(rules.defaultsLine([shop, ops], ["slack-C1"]), "Messages go to the channels for every project: #shop.");
 assert.equal(rules.defaultsLine([shop], []), "Messages go to the alert e-mail.");
+assert.equal(rules.defaultsLine([shop], [], false), "Nobody hears it: no channel is chosen, and no alert e-mail is set.");
+assert.match(rules.ownerNews("shop", 0, "none", "Ann", 0, false), /^Saved. Nobody hears about shop now/);
 assert.deepEqual(rules.mentionsOf([shop, ops], "blog"), { "slack-C1": "U2" });
 """)
 

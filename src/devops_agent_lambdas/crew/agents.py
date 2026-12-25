@@ -305,23 +305,23 @@ class Crew:
         self._sort_accounts(agent, applied, lambda: self.store.set_fields("AGENT", agent["id"], {"applied": applied}))
         return {**agent, "applied": applied}
 
-    def _sort_accounts(self, agent: dict[str, Any], applied: dict[str, Any], save: Callable[[], None], again: bool = False) -> None:
-        """Never makes a link to another account: AWS would ask for the right to pass every role. An admin does
-        that, with a text from account_texts.link. again: a link that failed may be tried once more."""
-        space, wanted = applied["agentSpaceId"], accounts.wanted(agent)
-        before = {a: dict(link) for a, link in (applied.get("accounts") or {}).items()}
-        known = {a: link for a, link in before.items() if not (again and link["state"] == accounts.FAILED and not link.get("associationId"))}
-        listed = self._list_associations(space)
-        extra = self._extra_accounts(listed)
-        main = next((a["associationId"] for a in listed
+    def accounts_in_line(self, agent: dict[str, Any]) -> bool:
+        """Is what we stored about its links to other accounts what AWS says, with nothing to take away or to make
+        again? Only looks, so nobody has to hold the agent. Raises as accounts_state does."""
+        applied = agent.get("applied") or {}
+        listed = self._list_associations(applied["agentSpaceId"])
+        extra, main, wanted = self._extra_accounts(listed), self._main_link(listed), accounts.wanted(agent)
+        before = applied.get("accounts")
+        return bool(main and main == applied.get("monitorAssociationId") and before is not None and not set(extra) - set(wanted)
+                    and self._links_now(wanted, extra, before) == before)
+
+    def _main_link(self, listed: list[dict[str, Any]]) -> str:
+        return next((a["associationId"] for a in listed
                      if ((a.get("configuration") or {}).get("aws") or {}).get("accountId") == self.env["ACCOUNT_ID"]), "")
-        lost = not main and bool(applied.get("monitorAssociationId"))
-        if lost:  # the admin's text may have replaced it: without it the agent sees nothing
-            LOG.error("agent %s: its link to the main account was gone, so it is made again", agent.get("name"))
-            main = self._associate(space, "aws", self._main_account())
-        if main and main != applied.get("monitorAssociationId"):
-            applied["monitorAssociationId"] = main
-            save()
+
+    @staticmethod
+    def _links_now(wanted: list[str], extra: dict[str, dict[str, Any]], known: dict[str, Any], lost: bool = False) -> dict[str, dict[str, Any]]:
+        """What to store about the accounts an agent wants. One that is not in it waits for an admin."""
         now: dict[str, dict[str, Any]] = {}
         for account in wanted:
             link, had = extra.get(account), known.get(account) or {}
@@ -334,6 +334,26 @@ class Crew:
                 now[account] = {"associationId": link["associationId"], "state": accounts.FAILED, "problem": NOT_USABLE}
             elif link.get("status") != "pending-confirmation":
                 now[account] = {"associationId": link["associationId"], "state": accounts.LINKED, "problem": ""}
+        return now
+
+    def _sort_accounts(self, agent: dict[str, Any], applied: dict[str, Any], save: Callable[[], None], again: bool = False) -> None:
+        """Never makes a link to another account: AWS would ask for the right to pass every role. An admin does
+        that, with a text from account_texts.link. again: a link that failed may be tried once more."""
+        space, wanted = applied["agentSpaceId"], accounts.wanted(agent)
+        before = {a: dict(link) for a, link in (applied.get("accounts") or {}).items()}
+        known = {a: link for a, link in before.items() if not (again and link["state"] == accounts.FAILED and not link.get("associationId"))}
+        listed = self._list_associations(space)
+        extra = self._extra_accounts(listed)
+        main = self._main_link(listed)
+        lost = not main and bool(applied.get("monitorAssociationId"))
+        if lost:  # the admin's text may have replaced it: without it the agent sees nothing
+            LOG.error("agent %s: its link to the main account was gone, so it is made again", agent.get("name"))
+            main = self._associate(space, "aws", self._main_account())
+        if main and main != applied.get("monitorAssociationId"):
+            applied["monitorAssociationId"] = main
+            save()
+        now = self._links_now(wanted, extra, known, lost)
+        unlinked = False
         for account, link in extra.items():
             if account in wanted:
                 continue
@@ -342,7 +362,12 @@ class Crew:
             except (ClientError, BotoCoreError):
                 LOG.warning("agent %s: could not be unlinked from another account", agent.get("name"), exc_info=True)
                 now[account] = {"associationId": link["associationId"], "state": accounts.FAILED, "problem": STILL_LINKED}
-        if now != before or "accounts" not in applied:
+            else:
+                unlinked = True
+        gone = unlinked or any(link.get("associationId") and a not in now for a, link in before.items())
+        if gone or now != before or "accounts" not in applied:
+            if gone:
+                applied["outsideUntil"] = int(time.time())
             applied["accounts"] = now
             save()
 
@@ -567,6 +592,7 @@ class Crew:
                 linked[service] = {**linked[service], "state": "stuck"}
             else:
                 linked.pop(service)
+                applied["outsideUntil"] = int(time.time())  # an investigation from before may have read it (accounts.outside)
             save()
         for service in wanted:
             names = sorted(t["name"] for t in rows[service]["tools"])

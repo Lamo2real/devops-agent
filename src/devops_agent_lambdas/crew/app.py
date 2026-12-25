@@ -583,22 +583,10 @@ def relink_agent(repo: str) -> str:
                        Plain messages still arrive.
         "one-only"     AWS keeps one Slack link per agent: it posts in the first channel only
     """
-    d = deps()
-    store = d["store"]
-    agent_id = (store.get("REPO", repo) or {}).get("agent")
-    agent = store.get("AGENT", agent_id) if agent_id else None
-    if not agent or not (agent.get("applied") or {}).get("agentSpaceId"):
-        return "none"
-    if not store.claim("AGENT", agent_id, "applying", d["now_ms"](), APPLY_STALE_MS):
-        return "later"
-    repos = {r["name"]: r for r in store.list("REPO")}
-    try:
-        applied = d["crew"].relink_slack(_clean(store.get("AGENT", agent_id)), repos)
-    except (ClientError, BotoCoreError):
-        LOG.warning("could not move %s to its new Slack channels", agent.get("name"), exc_info=True)
-        return "failed"
-    finally:
-        store.release("AGENT", agent_id, "applying")
+    agent_id = (deps()["store"].get("REPO", repo) or {}).get("agent")
+    how, applied, repos = move_slack(agent_id) if agent_id else ("none", {}, {})
+    if how != "moved":
+        return how
     links, wanted = channels.slack_links(applied), channels.slack_channels(repos.get(repo))
     states = [links[c].get("status", "") if c in links else "missing" for c in wanted]
     if "pending-confirmation" in states:
@@ -606,6 +594,26 @@ def relink_agent(repo: str) -> str:
     if applied.get("slackOne") and "missing" in states and "invalid" not in states and set(states) != {"missing"}:
         return "one-only"
     return "unavailable" if {"missing", "invalid"} & set(states) else "linked"
+
+
+def move_slack(agent_id: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """Make the Slack links of one agent follow the channels of its project: ("moved", what is applied now, the
+    projects), or "none", "later" and "failed" as relink_agent() says."""
+    d = deps()
+    store = d["store"]
+    agent = store.get("AGENT", agent_id)
+    if not agent or not (agent.get("applied") or {}).get("agentSpaceId"):
+        return "none", {}, {}
+    if not store.claim("AGENT", agent_id, "applying", d["now_ms"](), APPLY_STALE_MS):
+        return "later", {}, {}
+    repos = {r["name"]: r for r in store.list("REPO")}
+    try:
+        return "moved", d["crew"].relink_slack(_clean(store.get("AGENT", agent_id)), repos), repos
+    except (ClientError, BotoCoreError):
+        LOG.warning("could not move %s to its new Slack channels", agent.get("name"), exc_info=True)
+        return "failed", {}, {}
+    finally:
+        store.release("AGENT", agent_id, "applying")
 
 
 def refresh_slack(agent: dict[str, Any], again: bool = False) -> dict[str, Any]:
@@ -729,6 +737,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         if not store.delete_unless_held("REPO", name, "agent"):
             raise HttpError(409, f"An agent was just sent to {name}. Move it off this project first.")
         channel_routes.project_removed(d, name, row, user)
+        account_routes.project_removed(name, user)
         return respond(200, {"removed": name})
 
     if path == "/api/skills" and method == "GET":

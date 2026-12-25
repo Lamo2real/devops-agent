@@ -453,10 +453,10 @@ def policy_ceiling() -> str:
 
 def public_repo(repo: dict[str, Any], connected: dict[str, dict[str, Any]] | None = None, agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """connected: channels.known(), and agents: all of them, when the caller has them. waitsForPerson: its fixes
-    would go live by themselves, but its agent uses other tools, so they wait (cases.effective_policy)."""
+    would go live by themselves, but its agent reads other tools or accounts, so they wait (cases.effective_policy)."""
     mine = repo.get("agent") or ""
     agent = (db().get("AGENT", mine) if agents is None else next((a for a in agents if a["id"] == mine), None)) if mine else None
-    waits = bool(agent and accounts.uses_tools(agent)) and cases.effective_policy(repo, *_allowed(), "alarm") == "auto"
+    waits = bool(agent and accounts.reads_outside(agent)) and cases.effective_policy(repo, *_allowed(), "alarm") == "auto"
     return {**{k: v for k, v in app._clean(repo).items() if k not in channels.OLD_FIELDS}, "policy": repo.get("policy", ""),
             **channel_routes.of_repo(repo, connected), "waitsForPerson": waits}
 

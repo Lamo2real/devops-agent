@@ -129,6 +129,8 @@ def test_destroy_stops_when_it_cannot_list_slack_channels_and_the_crew_room_is_o
         run = destroy.run("destroy.sh", AUTO_APPROVE="1")
         assert run.returncode != 0 and "Slack channels would be left behind" in run.stderr
     assert not destroy.commands("terraform", " apply ")
+
+
 def test_destroy_names_the_accounts_that_stay_connected(destroy):
     prefix = destroy.config("NAME_PREFIX")
     destroy.respond([("dynamodb query", "210987654321\t333333333333\n", 0)])
@@ -523,6 +525,24 @@ def test_an_empty_crew_room_can_be_turned_off(deploy):
         assert f"{deploy.config('NAME_PREFIX')}-crew-*" in run.stderr and "all cases and their history" in run.stderr
         assert f"{deploy.config('NAME_PREFIX')}-slack-*" in run.stderr
     assert deploy.commands("terraform", " apply ") and not deploy.commands("aws", "secretsmanager")
+
+
+def test_turning_the_crew_room_off_tells_what_stays_behind_elsewhere(deploy):
+    prefix = deploy.config("NAME_PREFIX")
+    empty = [("state pull", CREW_STATE, 0), ("list-agent-spaces", "", 0)]
+    deploy.respond([*empty, ("list-services", "t1\tt2\tt3\n", 0), ("service/t1", f"{prefix}\n", 0), ("service/t2", "None\n", 0),
+                    ("service/t3", "", 254), ("dynamodb query", "210987654321\t333333333333\n", 0)])
+    run = deploy.run("deploy.sh", PLAN_ONLY="1", CI="true")
+    assert run.returncode == 0, run.stderr
+    assert "2 tool server(s) of the crew room stay in AWS Ops Agent with their keys: t1 t3." in run.stderr
+    assert "2 other AWS account(s) are still connected" in run.stderr and f"{prefix}-crew-account" in run.stderr
+    assert "210987654321" not in run.stderr  # this repository's logs may be public
+    deploy.respond([*empty, ("list-services", "", 254), ("dynamodb query", "", 254)])
+    run = deploy.run("deploy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0 and "cannot list tool servers" in run.stderr and "cannot see which other AWS accounts" in run.stderr
+    deploy.respond([*empty, ("list-services", "None\n", 0), ("dynamodb query", "None\n", 0)])
+    run = deploy.run("deploy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0 and "tool server" not in run.stderr and "other AWS account" not in run.stderr
 
 
 def test_a_stack_without_a_crew_room_hears_nothing_about_its_secrets(deploy):

@@ -255,6 +255,40 @@ def test_a_channel_that_does_not_work_is_put_away_for_e_mail(room, desk):
     assert desk.rows == []
 
 
+def test_a_channel_of_a_colleague_is_never_replaced_without_asking(room, desk):
+    page = room
+    desk.new_room("github", "project", "agent")
+    desk.channel("#ops", "slack", confirmed=0, ident="slack-C0000000001")
+    desk.channel("#web", "slack", confirmed=0, ident="slack-C0000000002")
+    visit(page, "setup")
+    button(page, "Slack").click()
+    expect(page.locator("#guide-title")).to_have_text("Which channel?")
+    button(page, "Test #web").click()
+    expect(page.locator(".guide")).to_contain_text("Then we know that #web works.")
+    assert fits(page)
+    button(page, "Back").click()
+    button(page, "Connect another channel").click()
+    button(page, "It is already connected").click()
+    button(page, "I have done that").click()
+    expect(page.locator("#guide-title")).to_have_text("Paste the channel's link")
+    page.locator("[name=link]").fill("C0456EFGH1")
+    page.locator("[name=name]").fill("#new")
+    button(page, "Send a test message").click()
+    button(page, "Yes, it arrived").wait_for()
+    assert [c["name"] for c in desk.rows] == ["#ops", "#web", "#new"]
+
+    page.reload()
+    button(page, "Slack").click()
+    button(page, "Test #web").click()
+    button(page, "Paste another link").click()
+    expect(page.locator("#guide-title")).to_have_text("Paste another link for #web")  # the one that goes is named
+    page.locator("[name=link]").fill("C0456EFGH2")
+    page.locator("[name=name]").fill("#shop")
+    button(page, "Send a test message").click()
+    button(page, "Yes, it arrived").wait_for()
+    assert [c["name"] for c in desk.rows] == ["#ops", "#new", "#shop"]
+
+
 def test_a_test_nobody_heard_shows_the_way_to_the_repair(room, desk):
     page = room
     desk.new_room("github", "project", "agent", "messages", "alarms")

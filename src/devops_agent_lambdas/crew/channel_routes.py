@@ -19,10 +19,12 @@ A Teams link is a password: it is written to Secrets Manager and shown nowhere.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
 import secrets
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
@@ -37,6 +39,8 @@ LOG = logging.getLogger(__name__)
 MAX_CHOSEN = 10     # channels of one project, and default ones
 MAX_CHANNELS = 50
 NAME = 80
+BUSY_WAIT = 6       # seconds a removal waits for agents somebody else is changing
+NOT_GONE = "It is not fully removed: an agent may still post there. Press Remove again."
 APPS = {channels.SLACK: "Slack", channels.TEAMS: "Teams"}
 NOT_THERE = "This channel is not connected any more. Reload the page to see the latest."
 MEMBER = "The person's member ID starts with U, like U0123ABCD. In Slack, open their profile, click ⋮, then Copy member ID."
@@ -210,7 +214,7 @@ def _all(req: Any) -> dict[str, Any]:
         mine = {name: next(c for c in there if c["id"] == i) for name, there in uses if any(c["id"] == i for c in there)}
         used = sorted(name for name in mine if name)
         return {"id": i, "kind": row["kind"], "name": row["name"], "confirmedAt": row["confirmedAt"], "lastOkAt": row["lastOkAt"],
-                "problem": channels.problem_of(row), "usedBy": used, "default": "" in mine,
+                "problem": channels.problem_of(row) or (NOT_GONE if row.get("removing") and not mine else ""), "usedBy": used, "default": "" in mine,
                 "mentions": {name: c["mention"] for name, c in mine.items() if c["mention"]},
                 "agentPosts": _agent_posts(row["slackChannel"], [on[n] for n in used if on[n]]) if row["kind"] == channels.SLACK else "off"}
     view = notify_view()
@@ -266,6 +270,8 @@ def _connect_slack(req: Any, channel: str, team: str, name: str, rows: dict[str,
     if i not in rows and _new_row(req, i, {"kind": channels.SLACK, "name": name or channel, "slackChannel": channel, "teamId": team}):
         return i, True
     there = db().get("CHANNEL", i) or {}
+    if there.get("removing"):
+        db().transact([{"update": ("CHANNEL", i), "set": {"removing": False}, "if": [("pk", "exists")]}])
     if there and team != (there.get("teamId") or team):  # it was set up for a wrong workspace before
         _changed(req, i, {"teamId": team}, f"the workspace of {channels.in_words(channels.SLACK, there['name'])}")
     if name and (there.get("name") == channel or not there.get("confirmedAt")):  # only its id for a name, or still being set up
@@ -286,7 +292,7 @@ def _connect_teams(req: Any, url: str, name: str) -> str:
     secret = channels.secret_name(os.environ["NAME_PREFIX"], i)
     desk_routes.save_secret(req, secret, url)
     try:
-        made = _new_row(req, i, {"kind": channels.TEAMS, "name": name or "Teams channel"})
+        made = _new_row(req, i, {"kind": channels.TEAMS, "name": name or "Teams channel", "linkHash": _hash(url)})
     except Exception:
         forget_teams_link(req.deps, secret)
         raise
@@ -294,6 +300,26 @@ def _connect_teams(req: Any, url: str, name: str) -> str:
         forget_teams_link(req.deps, secret)
         raise cases.Busy("this Teams channel could not be stored")
     return i
+
+
+def _hash(url: str) -> str:
+    return hashlib.sha256(url.encode()).hexdigest()
+
+
+def _with_link(req: Any, url: str, rows: dict[str, Row]) -> str:
+    """The channel that has this link already, or ''. One from before we kept the hash is looked up by its secret."""
+    for i, row in rows.items():
+        if row["kind"] != channels.TEAMS:
+            continue
+        have = row.get("linkHash")
+        if not have:
+            try:
+                have = _hash(vault.read(req.deps["secrets"], channels.secret_name(os.environ["NAME_PREFIX"], i)) or "")
+            except (ClientError, BotoCoreError):
+                LOG.warning("a Teams link could not be read", exc_info=True)
+        if have == _hash(url):
+            return i
+    return ""
 
 
 def _link(req: Any, url: str) -> str:
@@ -317,14 +343,22 @@ def connect(req: Any) -> dict[str, Any]:
         channel, team = _address(data, rows)
         known = channels.slack_id(channel)
     else:
-        url, known = _link(req, desk_routes._text(data, "address", 2000)), ""
+        url = _link(req, desk_routes._text(data, "address", 2000))
+        known = _with_link(req, url, rows)
     if known not in rows and len(rows) >= MAX_CHANNELS:
         raise refuse(409, f"A crew room can have {MAX_CHANNELS} channels. Remove one first.")
     for place in wanted_in:  # looked at before anything is made
         chosen = _ids(db().get(*(("REPO", place) if place else ("SETTING", "notify"))) or {}, place)
         if known not in chosen and len(chosen) >= MAX_CHOSEN:
             raise refuse(409, f"There are {MAX_CHOSEN} channels here already. Take one off first.")
-    i, new = _connect_slack(req, channel, team, name, rows) if kind == channels.SLACK else (_connect_teams(req, url, name), True)
+    if kind == channels.SLACK:
+        i, new = _connect_slack(req, channel, team, name, rows)
+    elif known:  # the same link again is the same channel
+        i, new = known, False
+        if name and not rows[i]["confirmedAt"]:
+            _rename(req, i, name)
+    else:
+        i, new = _connect_teams(req, url, name), True
     for place in wanted_in:
         _write(place, lambda ids, people: (ids if i in ids else [*ids, i], people), req.user)
     if repo and kind == channels.SLACK:
@@ -357,8 +391,11 @@ def change(req: Any, channel_id: str) -> dict[str, Any]:
     if address:
         if row["kind"] != channels.TEAMS:
             raise refuse(400, "Only a Teams channel can get another link. Connect the other Slack channel instead.")
-        desk_routes.save_secret(req, channels.secret_name(os.environ["NAME_PREFIX"], channel_id), _link(req, address))
-        _changed(req, channel_id, {}, f"a new link for {channels.in_words(row['kind'], row['name'])}")
+        other = _with_link(req, _link(req, address), channels.known())
+        if other not in ("", channel_id):
+            raise refuse(409, f"This link belongs to {channels.known()[other]['name']}, which is connected already.")
+        desk_routes.save_secret(req, channels.secret_name(os.environ["NAME_PREFIX"], channel_id), address)
+        _changed(req, channel_id, {"linkHash": _hash(address)}, f"a new link for {channels.in_words(row['kind'], row['name'])}")
     if name:
         _rename(req, channel_id, name)
     return app.respond(200, {"channel": _shown(req, channel_id)})
@@ -374,10 +411,30 @@ def remove(req: Any, channel_id: str) -> dict[str, Any]:
     for name in used:
         _take_off(name, channel_id, req.user)
     if channel_id.startswith(channels.SLACK):
-        for name in filter(None, used):
-            app.relink_agent(name)
+        _unlink(req, channel_id, used, (row or {}).get("name", "The channel"))
     _forget(req.deps, channel_id, req.user, req.now)
     return app.respond(200, {"ok": True})
+
+
+def _unlink(req: Any, channel_id: str, used: list[str], name: str) -> None:
+    """No agent posts there itself any more. While one does the channel stays in the list, so that it can be removed again."""
+    store, until = req.deps["store"], time.monotonic() + BUSY_WAIT
+    there = channel_id.removeprefix(channels.slack_id(""))
+    on = {(store.get("REPO", repo) or {}).get("agent") for repo in used if repo}
+    busy, stays = [], []
+    for agent in store.list("AGENT"):
+        if agent["id"] not in on and there not in channels.slack_links(agent.get("applied") or {}):
+            continue
+        # A page that looks at the links holds the agent for a moment.
+        while (how := app.move_slack(agent["id"])[0]) == "later" and time.monotonic() < until:
+            time.sleep(0.2)
+        (busy if how == "later" else stays if how == "failed" else []).append(agent["name"])
+    if not busy and not stays:
+        return
+    db().transact([{"update": ("CHANNEL", channel_id), "set": {"removing": True}, "if": [("pk", "exists")]}])
+    if stays:
+        raise refuse(502, f"{name} is not fully removed: AWS did not take it off {' and '.join(stays)}. Try again in a moment.")
+    raise refuse(409, f"{name} is not fully removed: {' and '.join(busy)} is starting up right now. Try again in a moment.")
 
 
 def _take_off(name: str, channel_id: str, by: str) -> None:

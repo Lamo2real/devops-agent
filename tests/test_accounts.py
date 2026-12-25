@@ -65,6 +65,11 @@ def row(account=OTHER):
     return cases.db().get("ACCOUNT", account)
 
 
+def without_accounts(d, agent):  # noqa: F811
+    """An agent that reads the main account only, as every agent did before."""
+    d["store"].set_fields("AGENT", agent["id"], {"accounts": []})
+
+
 def get_agent(agent):
     return cases.db().get("AGENT", agent["id"])
 
@@ -264,6 +269,15 @@ def test_a_part_of_an_alarm_reaches_the_case_and_its_ok_closes_nothing(connected
     assert the_case()["state"] == "HANDED_OVER"
 
 
+def test_an_alarm_that_arrives_after_its_ok_makes_no_case(connected):
+    _, _, key = connected
+    assert hook(key, fired(state="OK", at="2026-12-20T10:05:00.000+0000")) == 200
+    assert hook(key, fired(at="2026-12-20T10:00:00.000+0000")) == 200
+    assert not cases.route_of(arn()).get("caseId") and alarms.state(arn()) == "OK"
+    assert hook(key, fired(at="2026-12-20T10:10:00.000+0000")) == 200  # it really goes off again
+    assert the_case()["state"] == "NEW"
+
+
 def test_the_sweep_sees_an_ok_it_was_told_about(connected):
     _, _, key = connected
     hook(key, fired())
@@ -392,6 +406,7 @@ def test_the_agent_and_the_case_say_what_it_cannot_read(connected, tasks):
 
 def test_no_fix_goes_live_by_itself_when_text_came_from_outside(connected):
     d, agent, _ = connected  # noqa: F811
+    without_accounts(d, agent)
     chosen = {"policy": "auto"}
     assert cases.effective_policy(chosen, True, True, "alarm") == "auto"
     assert cases.effective_policy(chosen, True, True, "alarm", outside=True) == "suggest"
@@ -415,6 +430,7 @@ def test_a_row_that_cannot_be_read_counts_as_outside(connected, monkeypatch):
 def test_the_fixer_asks_again_when_it_makes_the_fix(connected, monkeypatch):
     d, agent, _ = connected  # noqa: F811
     monkeypatch.setattr(fixer, "settings", lambda: {"fixes": True, "auto_merge": True})
+    without_accounts(d, agent)
     d["store"].set_fields("REPO", APP, {"policy": "auto"})
     case, _ = cases.open_alarm(alarm(arn=arn(account=MAIN), account=MAIN), 60)
     incident = {"repo": APP, "agentId": agent["id"], "alarmArn": arn(account=MAIN), "caseId": case["sk"]}
@@ -428,6 +444,7 @@ def test_the_fixer_asks_again_when_it_makes_the_fix(connected, monkeypatch):
 
 def test_the_board_says_when_a_project_waits_for_a_person(connected, monkeypatch):
     d, agent, _ = connected  # noqa: F811
+    without_accounts(d, agent)
     monkeypatch.setenv("CODE_FIXES", "true")
     monkeypatch.setenv("CODE_FIX_AUTO_MERGE", "true")
     waits = lambda: next(r for r in call("GET", "/api/board")[1]["repos"] if r["name"] == APP)["waitsForPerson"]  # noqa: E731
@@ -768,3 +785,83 @@ def test_the_guide_has_every_button_and_the_words_of_the_page():
         assert name == "Try again" or f"**{name}**" in " ".join(guide.split()), name
     assert "One more paste, in your main account." in page and "One more paste, in your main account." in guide
     assert not re.search(r"[0-9]{12}", guide)
+
+
+def test_an_agent_that_reads_another_account_waits_for_a_person_with_its_fixes(d, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("CODE_FIXES", "true")
+    monkeypatch.setenv("CODE_FIX_AUTO_MERGE", "true")
+    monkeypatch.setattr(accounts, "db", lambda: d["store"])
+    agent, mine = agent_on(), arn(account=MAIN)
+    waits = lambda: next(r for r in call("GET", "/api/board")[1]["repos"] if r["name"] == APP)["waitsForPerson"]  # noqa: E731
+    assert not accounts.outside(agent["id"], mine) and waits() is False
+    key = key_in(connect(agents=[agent["id"]])["paste"])
+    assert accounts.outside(agent["id"], mine) and waits() is True  # the admin may link it at any moment
+    hook(key, check())
+    link(d, agent)
+    look()
+    assert accounts.outside(agent["id"], mine)
+    before = int(cases.time.time())
+    assert call("DELETE", f"/api/accounts/{OTHER}")[0] == 200
+    assert not accounts.outside(agent["id"], mine) and waits() is False
+    # An investigation from before may have read it. One that starts later did not.
+    assert accounts.outside(agent["id"], mine, since=before) and not accounts.outside(agent["id"], mine, since=before + 3600)
+
+
+def test_looking_does_not_hold_an_agent_whose_links_are_as_stored(connected, monkeypatch):
+    d, agent, _ = connected  # noqa: F811
+    link(d, agent)
+    assert look()["accounts"][0]["agents"][0]["state"] == "linked"
+    held = []
+    claim = d["store"].claim
+    monkeypatch.setattr(d["store"], "claim", lambda *a: held.append(a) or claim(*a))
+    assert look()["problem"] == "" and not held
+    d["devops"].associations = [a for a in d["devops"].associations if "sourceAws" not in a["configuration"]]
+    assert look()["accounts"][0]["agents"][0]["state"] == "waiting-admin" and held  # only what changed is stored
+
+
+def test_an_agent_that_was_never_started_can_be_ticked_and_stays_so(d):  # noqa: F811
+    call("POST", "/api/repos", {"name": APP})
+    draft = call("POST", "/api/agents", {"name": "Draft", "repos": [APP]})[1]
+    started = agent_on(ORDERS, "Pixel")
+    connect(agents=[started["id"]])
+    d["devops"].calls.clear()
+    status, body, _ = call("PUT", f"/api/accounts/{OTHER}", {"agents": [draft["id"]], "revisions": {draft["id"]: get_agent(draft)["revision"]}})
+    assert status == 200 and [(a["name"], a["started"]) for a in body["account"]["agents"]] == [("Draft", False)]
+    assert not (get_agent(draft).get("applied") or {}).get("agentSpaceId") and not [n for n, _ in d["devops"].calls if n == "create_agent_space"]
+    assert accounts.wanted(get_agent(started)) == []
+    assert call("PUT", f"/api/accounts/{OTHER}", {"agents": ["nobody"]})[0] == 400
+    assert call("PUT", f"/api/accounts/{OTHER}", {"agents": [], "revisions": {draft["id"]: -1}})[0] == 409
+    assert accounts.wanted(get_agent(draft)) == [OTHER]
+
+
+def test_unticking_under_change_takes_the_link_away(connected):
+    d, agent, _ = connected  # noqa: F811
+    extra = link(d, agent)
+    look()
+    status, body, _ = call("PUT", f"/api/accounts/{OTHER}", {"agents": []})
+    assert status == 200 and body["account"]["agents"] == []
+    assert [kw["associationId"] for name, kw in d["devops"].calls if name == "disassociate_service"] == [extra]
+
+
+def test_the_clean_up_text_stays_until_somebody_ran_it(d):  # noqa: F811
+    connect()
+    paste = call("DELETE", f"/api/accounts/{OTHER}")[1]["paste"]
+    assert look()["removed"] == [{"id": OTHER, "name": "Production", "paste": paste}]
+    assert call("DELETE", f"/api/accounts/{OTHER}/removed")[0] == 200 and look()["removed"] == []
+    connect()
+    call("DELETE", f"/api/accounts/{OTHER}")
+    connect()
+    assert look()["removed"] == []  # connected again: deleting the stack now would cut it off
+    call("DELETE", f"/api/accounts/{OTHER}")
+    d["store"].set_fields("ACCOUNT-GONE", OTHER, {"expires_at": 1})
+    assert look()["removed"] == []
+
+
+def test_a_removed_project_no_longer_owns_the_alarms_of_an_account(d):  # noqa: F811
+    call("POST", "/api/repos", {"name": APP})
+    connect(repo=APP)
+    assert call("DELETE", f"/api/repos/{APP}")[0] == 200
+    assert row()["repo"] == ""
+    d["store"].set_fields("ACCOUNT", OTHER, {"repo": APP})  # from before this was cleaned up
+    assert call("PUT", f"/api/accounts/{OTHER}", {"name": "Live", "repo": APP})[0] == 200 and row()["name"] == "Live"
+    assert call("PUT", f"/api/accounts/{OTHER}", {"repo": "another-one"})[0] == 400

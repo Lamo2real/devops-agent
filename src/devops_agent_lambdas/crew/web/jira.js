@@ -6,9 +6,9 @@ import { backButton, part, titleOf } from "./path.js";
 import { api, banner, box, busyButton, clear, copy, focusOn, go, load, put, report, shell, show, toast } from "./ui.js";
 
 const info = box();
-const EMPTY = { site: "", clientId: "", clientSecret: "" };
+const EMPTY = { site: "", clientId: "", clientSecret: "", cloudId: "" };
 const NONE = { repo: "", q: "", projects: null, more: false, projectKey: "", types: null, typeId: "", error: "", loading: false };
-const START = () => ({ at: "", form: { ...EMPTY }, editing: false, leaving: false, busy: "", error: "", pick: { ...NONE }, tryRepo: "", steps: null, checkError: "", made: null });
+const START = () => ({ at: "", form: { ...EMPTY }, editing: false, needsId: false, leaving: false, busy: "", error: "", pick: { ...NONE }, tryRepo: "", steps: null, checkError: "", made: null });
 let s = START();
 let seq = 0; // of the lists asked for: an old answer never replaces a newer one
 let timer = null;
@@ -27,7 +27,7 @@ const PARTS = ["ask", "sign-in", "where", "try"];
 const here = (d) => s.at || (!d.connected ? "ask" : d.problem ? "sign-in" : chosen(d).length ? "try" : "where");
 
 function to(part) {
-  Object.assign(s, { at: part, error: "", leaving: false, editing: false, form: { ...EMPTY }, pick: { ...NONE } });
+  Object.assign(s, { at: part, error: "", leaving: false, editing: false, needsId: false, form: { ...EMPTY }, pick: { ...NONE } });
   clearTimeout(timer); seq++;
   shell.render();
   focusOn("#jira-part");
@@ -38,7 +38,7 @@ async function run(busy, fn, fail) {
   const mine = s;
   Object.assign(s, { busy }); shell.render();
   let ok = true;
-  try { await fn(mine); } catch (e) { ok = false; if (!e.signedOut) { if (fail && mine === s) fail(e.message); else report(e); } }
+  try { await fn(mine); } catch (e) { ok = false; if (!e.signedOut) { if (fail && mine === s) fail(e.message, e); else report(e); } }
   mine.busy = "";
   shell.render();
   return ok && mine === s;
@@ -64,16 +64,19 @@ const FORM = [
   ["clientId", "Client ID", "From your Atlassian admin.", { class: "input mono" }],
   ["clientSecret", "Client secret", "Stored safely and never shown again.", { class: "input mono", type: "password" }],
 ];
+const CLOUD_ID = ["cloudId", "Cloud ID", "On admin.atlassian.com, open Apps, then Sites, then your site. It is the part after /s/ in the address of that page.", { class: "input mono" }];
+const fields = () => (s.needsId ? [...FORM, CLOUD_ID] : FORM); // asked only when Atlassian does not tell us
 
 async function connect(event) {
   event.preventDefault();
-  const missing = FORM.map(([name]) => name).find((name) => !s.form[name].trim());
-  if (missing) { s.error = "Fill in all three."; shell.render(); focusOn(`[name=${missing}]`); return; }
+  const missing = fields().map(([name]) => name).find((name) => !s.form[name].trim());
+  if (missing) { s.error = s.needsId ? "Fill in all four." : "Fill in all three."; shell.render(); focusOn(`[name=${missing}]`); return; }
   s.error = "";
   const ok = await run("connect", async (mine) => {
     put(info, await api("PUT", "/api/jira", Object.fromEntries(Object.entries(mine.form).map(([k, v]) => [k, v.trim()]))));
     mine.form = { ...EMPTY }; // the secret is not kept in the page
-  }, (text) => { s.error = text; });
+  }, (text, e) => { s.error = text; s.needsId ||= e.code === "need-cloud-id"; });
+  if (!ok && s.needsId) focusOn("[name=cloudId]");
   if (ok) { toast("Signed in to Jira.", "good"); to(chosen(info.data).length ? "try" : "where"); }
 }
 
@@ -104,7 +107,7 @@ function signIn(d) {
   }
   return h("form", { class: "guide-form", onsubmit: connect, novalidate: true },
     d.problem ? h("p", { class: "error-text", role: "status" }, `${d.problem} Ask your Atlassian admin for a new client secret.`) : null,
-    FORM.map(([name, label, hint, attrs]) => h("label", { class: "field" }, h("strong", null, label), h("span", { class: "hint" }, hint),
+    fields().map(([name, label, hint, attrs]) => h("label", { class: "field" }, h("strong", null, label), h("span", { class: "hint" }, hint),
       h("input", { class: "input", name, value: s.form[name], "data-keep": `jira-${name}`, autocomplete: "off", spellcheck: "false", maxlength: 500, ...attrs, oninput: (e) => { s.form[name] = e.target.value; } }))),
     s.editing && chosen(d).length ? h("p", { class: "hint" }, "Another site address removes the Jira projects you chose.") : null,
     s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,

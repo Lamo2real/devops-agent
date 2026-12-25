@@ -128,6 +128,14 @@ class ChannelGone(NotDelivered):
         self.name = name
 
 
+class TicketGone(ChannelGone):
+    """Somebody deleted this Jira ticket. The same: nothing is broken, and no other is made for the case."""
+
+    def __init__(self) -> None:
+        NotDelivered.__init__(self, "The Jira ticket is gone.")
+        self.name = ""
+
+
 def redact(text: Any) -> str:
     """The text without what looks like a secret: keys, tokens, passwords, connection strings. It cannot
     know every form ('the password is ...'), and it removes a word too many rather than one too few."""
@@ -267,16 +275,21 @@ def targets(case: dict[str, Any], note: dict[str, Any]) -> list[str]:
 
 
 def _wants_jira(case: dict[str, Any], note: dict[str, Any], repo: dict[str, Any]) -> bool:
-    """A Jira ticket is made when a person has to act, and hears everything from then on. A joined case has
-    none of its own: what is said about it goes to the ticket of the case it follows, if there is one."""
+    """A Jira ticket is made when a person has to act, and hears everything from then on. So does one that may be
+    there without our knowing yet (jiraUnsure). A joined case has none of its own: what is said about it goes to
+    the ticket of the case it follows, if there is one."""
     if not (repo.get("jira") or {}).get("projectKey") or case.get("test") or case.get("jiraGone"):
         return False
-    has = (case.get("jira") or {}).get("key")
+    has = has_ticket(case)
     if not has and case.get("joinedTo"):
-        has = ((table.db().get("CASE", case["joinedTo"]) or {}).get("jira") or {}).get("key")
+        has = has_ticket(table.db().get("CASE", case["joinedTo"]) or {})
         if not has:
             return False
     return bool(has or asks(note)) and bool((table.db().get("SETTING", "jira") or {}).get("site"))
+
+
+def has_ticket(case: dict[str, Any]) -> bool:
+    return bool((case.get("jira") or {}).get("key") or case.get("jiraUnsure"))
 
 
 # --- one message, the same in every channel ----------------------------------------------------

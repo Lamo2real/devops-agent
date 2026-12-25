@@ -33,7 +33,7 @@ Have these ready before the first call.
       [AWS Ops Agent](https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent-supported-regions.html)
       (in Europe: `eu-north-1`, `eu-central-1`, `eu-west-1`, `eu-west-2`, `eu-west-3`), and the
       alarms are in it. Alarms of other Regions are not picked up. Other accounts can be
-      connected later ([More AWS accounts](#more-aws-accounts))
+      connected later ([More AWS accounts](#more-aws-accounts-preview))
 - [ ] A GitHub organization on the Team or Enterprise plan
 - [ ] At least one e-mail address for alerts, best a shared mailbox that somebody reads
 - [ ] A Slack or Teams channel for messages about alarms
@@ -50,7 +50,7 @@ Have these ready before the first call.
 - [ ] That alarm data and, with ServiceNow, ticket text go to AWS Ops Agent
       ([data](#data-what-is-sent-where-and-how-long-it-is-kept))
 - [ ] With Jira: that the case text goes into Jira tickets, where everyone with access to that Jira project can read it
-- [ ] That ServiceNow, Jira and Microsoft Teams are in **Preview**: built from the official
+- [ ] That ServiceNow, Jira, Microsoft Teams, other tools and more AWS accounts are in **Preview**: built from the official
       documentation, not yet proven on a customer's real systems
 
 ## Who is needed
@@ -165,7 +165,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `CREW_ENABLED` | `false` | Off: only alarms with a name from `ALARM_NAME_PREFIXES` start an investigation, in the main Agent Space, and there are no cases. On: every alarm that goes off in this account and Region becomes a case, and so do those of the [accounts you connect](#more-aws-accounts) |
+| `CREW_ENABLED` | `false` | Off: only alarms with a name from `ALARM_NAME_PREFIXES` start an investigation, in the main Agent Space, and there are no cases. On: every alarm that goes off in this account and Region becomes a case, and so do those of the [accounts you connect](#more-aws-accounts-preview) |
 | `ALERT_EMAILS` | empty | Gets everything a person has to act on, and trouble in the setup itself. With no working channel it is the only way to reach people. Each address has to confirm a subscription e-mail |
 | `SLACK_TEAM_ID` | empty | Not needed: **Setup** in the crew room asks for the Slack workspace. A value here is used until one is chosen there |
 | `MAX_INVESTIGATIONS_PER_DAY` | `20` | 1 to 500. See [Limits](#limits) |
@@ -201,7 +201,7 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | ServiceNow | At most 50 groups. New tickets are read every minute |
 | Jira | One site. At most 20 new tickets a day for each project (a day ends at midnight UTC). Above that the case says so, and the project's channel is told once a day |
 
-Not covered: other AWS accounts and Regions, scaling alarms that AWS makes itself, and the
+Not covered: other Regions, AWS accounts that are not connected, scaling alarms that AWS makes itself, and the
 alarms of this setup (those go straight to `ALERT_EMAILS`).
 
 ## Who may do what
@@ -255,11 +255,10 @@ Slack, Microsoft, ServiceNow, Atlassian and GitHub keep what they get by their o
 | Chat lines of the crew room | 30 days |
 | Logs of the Lambda functions | 90 days |
 | Projects, channels, what the agent may do, whose alarm it is | Until someone removes them, or the crew room is turned off |
-| Connected AWS accounts: number, name, project, and the SHA-256 of the key (never the key) | Until someone removes them |
+| Connected AWS accounts: number, name, project, and the SHA-256 of the key (never the key) | Until someone removes them (number and name stay for 30 days, for the text that cleans up) |
 | Events a connected account could not send | 14 days, in a queue in that account |
 | Teams links, ServiceNow and Jira sign-ins, webhook secrets | In AWS Secrets Manager, until someone removes them in the crew room or runs `make destroy` |
 | Keys of other tools | In AWS Ops Agent, until the server is removed in the crew room or by `make destroy`. The crew room keeps only its name, its host and its list of tools |
-| Teams links, ServiceNow and Jira sign-ins, webhook secrets | In AWS Secrets Manager, until someone removes them in the crew room or runs `make destroy` |
 | Investigations and their findings | In the Agent Space, by AWS's rules, at most until that agent is removed |
 | Snapshots of disks that were made bigger | Until someone deletes them |
 
@@ -444,9 +443,10 @@ Each running copy of the crew room's Lambda function keeps its own answer.
 - **Not signed yet:** the installers have no Apple or Microsoft certificate, so a computer asks its
   user to confirm the app once. If your company blocks such apps, use the browser install. Smart App
   Control in Windows allows no exceptions; leave it on.
-## More AWS accounts
 
-The steps are in [START-HERE.md, Part 12.4](START-HERE.md#124-more-aws-accounts). This is what they do.
+## More AWS accounts (Preview)
+
+The steps are in [START-HERE.md, Part 12.4](START-HERE.md#124-more-aws-accounts-preview). This is what they do.
 
 **In the other account**, an admin runs one text in CloudShell. It checks that it is in the right account
 and deploys the CloudFormation stack `<prefix>-crew-account`:
@@ -474,14 +474,22 @@ After **New key** the old key stops within a minute of the first use of the new 
 this order: what a person chose for that alarm, the tags of the alarm when AWS puts them in the event, the
 project of the account, else a person is asked. Tags are never looked up in the other account. The main agent, the full-disk fix and **Check my alarms** stay in the main account.
 A code fix for such an alarm always waits for a person, also with `CODE_FIX_AUTO_MERGE=true`: people outside
-your main account can decide what is in the text of the alarm. The same holds for an agent that uses other tools.
+your main account can decide what is in the text of the alarm. The same holds
+for every fix of an agent that reads other AWS accounts or uses other tools.
 
 **To remove an account**, press **Remove** in the crew room. It first takes the link from every agent, then drops the
-key, then shows a text that deletes the stack in that account. `make destroy` lists the accounts that
+key, then shows a text that deletes the stack in that account. The text stays on the page for 30 days, or until
+somebody presses **Done**. `make destroy` lists the accounts that
 are still connected, and does not delete anything in them.
 
 `SOURCE_ACCOUNT_ROLE_ARNS` is something else: it lets the **main** agent read another account through
 a role you make with Terraform. Both can be used for the same account.
+
+**EKS clusters in the other account:** the agent reads inside a cluster only when an admin of that account adds an
+EKS access entry for the role `DevOpsAgentRole-CrewAccount-<prefix>`, with the policy `AmazonAIOpsAssistantPolicy` and
+the scope of the cluster ([AWS documentation](https://docs.aws.amazon.com/devopsagent/latest/userguide/configuring-integrations-and-knowledge-aws-eks-access-setup.html)).
+The text for that account does not do it.
+
 ## Jira (Preview)
 
 *Preview: tested against an imitation of Jira Cloud, not yet on a customer's site. Begin with
@@ -553,7 +561,7 @@ the agent may post there ([Slack](#slack), step 2).
 ## Other tools
 
 Agents can read other places through MCP servers that take a key. The steps are in
-[START-HERE, Part 12.3](START-HERE.md#123-other-tools). There is nothing to set in `project.env`, and
+[START-HERE, Part 12.3](START-HERE.md#123-other-tools-preview). There is nothing to set in `project.env`, and
 the bootstrap does not have to be run again for it.
 
 - **Which servers:** `https` on port 443, on the public internet, with a bearer token or a key in one

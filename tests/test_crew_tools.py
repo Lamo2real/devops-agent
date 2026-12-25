@@ -368,3 +368,30 @@ def test_the_simulated_aws_refuses_what_boto3_or_aws_would(d):  # noqa: F811
     with pytest.raises(ClientError):
         crew_dev.check_shape("associate_service", {"agentSpaceId": "space-1", "serviceId": "s", "configuration": {"mcpserver": {
             "tools": ["a.b"], "toolDetails": [{"name": "a.b", "toolClassification": "READ_ONLY"}]}}}, patterns=True)
+
+
+def test_a_tool_that_came_and_went_during_an_investigation_still_counts(d, monkeypatch):  # noqa: F811
+    service = connect()[1]["tool"]["id"]
+    agent = ready()
+    began = int(cases.time.time())
+    assert not accounts.outside(agent["id"], "", since=began)
+    call("PUT", f"/api/agents/{agent['id']}", {"tools": [service]})
+    call("PUT", f"/api/agents/{agent['id']}", {"tools": []})
+    assert not links(d) and accounts.outside(agent["id"], "", since=began)
+    assert not accounts.outside(agent["id"], "") and not accounts.outside(agent["id"], "", since=began + 3600)
+
+
+def test_an_agent_can_use_500_tools_over_all_its_servers(d):  # noqa: F811
+    one, two = connect()[1]["tool"]["id"], "svc-big"
+    names = [{"name": f"t{n}", "title": f"t{n}"} for n in range(500)]
+    row = {**d["store"].get("TOOL", one), "sk": two, "name": "Big", "tools": names[:498]}
+    d["store"].put("TOOL", two, {k: v for k, v in row.items() if k not in ("pk", "sk")})
+    agent = ready()
+    count = len(d["store"].get("TOOL", one)["tools"])
+    status, body, _ = call("PUT", f"/api/agents/{agent['id']}", {"tools": [one, two]})
+    assert status == 400 and f"have {498 + count} together" in body["error"]
+    d["store"].set_fields("TOOL", two, {"tools": names[:500 - count]})
+    assert call("PUT", f"/api/agents/{agent['id']}", {"tools": [one, two]})[0] == 200
+    d["store"].set_fields("TOOL", two, {"tools": names[:499]})
+    status, body, _ = call("PUT", f"/api/tools/{one}", {"auth": AUTH, "tools": READS})
+    assert status == 409 and "Pixel would have" in body["error"]

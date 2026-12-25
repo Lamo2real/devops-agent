@@ -462,3 +462,148 @@ def test_the_document_is_plain_text(site):
 
 def test_the_desk_sends_no_jira_job_to_servicenow(world, site):  # noqa: F811
     assert desk._jira() is jira and notify.TICKETS == {"servicenow", "jira"}
+
+
+# --- a ticket somebody closed, and moments that meet ---------------------------------------------------------
+
+def merged_and_back(world, cid):  # noqa: F811
+    """The fix of this case was merged and did not help."""
+    cases.move(cid, (cases.HANDED_OVER,), cases.PR_OPEN, {"links": {"pr": "https://github.com/acme-ab/orders/pull/7"}})
+    cases.move(cid, (cases.PR_OPEN,), cases.MERGED, {"mergedAt": int(world.now)})
+    cases.hand_over(cid, "fix-did-not-help", found="Still full.")
+
+
+@pytest.mark.parametrize("why", ["the fix did not help", "investigated again"])
+def test_a_person_is_asked_again_in_a_new_ticket_when_the_old_one_is_closed(world, site, why):  # noqa: F811
+    cid = asked(world)
+    world.minutes(12)
+    site.issues["SHOP-1"]["status"] = "Done"
+    if why == "investigated again":
+        cases.restart(cid, "Ann")
+        cases.move(cid, (cases.NEW,), cases.INVESTIGATING, {"repo": "orders"})
+        cases.hand_over(cid, "needs-human", found="Still full.")
+    else:
+        merged_and_back(world, cid)
+    world.minutes(8)
+    assert site.made() == 1  # a new ticket always waits the ten minutes
+    world.minutes(5)
+    assert site.made() == 2 and of(cid)["jira"]["key"] == "SHOP-2" and [t["key"] for t in of(cid)["jiraBefore"]] == ["SHOP-1"]
+    from fake_jira import text_of
+    text = json.dumps(site.issues["SHOP-2"]["fields"]["description"])
+    assert "browse/SHOP-1" in text and "Still full." in text_of(site.issues["SHOP-2"]["fields"]["description"])
+    assert "The Jira ticket SHOP-1 is closed, so a new one is needed." in texts(cid) and not jobs(world)
+    assert not [c for c in site.comments("SHOP-1") if "Still full." in c]
+    assert cases.route_of(ARN)["jira"]["key"] == "SHOP-2"
+
+
+def test_the_search_for_a_lost_new_ticket_does_not_find_the_closed_one(world, site):  # noqa: F811
+    cid = asked(world)
+    world.minutes(12)
+    site.issues["SHOP-1"]["status"] = "Done"
+    merged_and_back(world, cid)
+    answer, lost = site._api, []
+
+    def loses_the_new_ticket(method, path, params, body, fault):
+        first = (method, path) == ("POST", "/issue") and not lost
+        lost.extend([path] if first else [])
+        return answer(method, path, params, body, "timeout-after-saving" if first else fault)
+    site._api = loses_the_new_ticket
+    world.minutes(20)
+    assert lost and site.made() == 2 and of(cid)["jira"]["key"] == "SHOP-2"
+
+
+@pytest.mark.parametrize("key", ["reminder", "fix-reminder"])
+def test_news_and_reminders_never_lead_to_a_new_ticket(world, site, key):  # noqa: F811
+    cid = asked(world)
+    world.minutes(12)
+    site.issues["SHOP-1"]["status"] = "Done"
+    cases.say(cid, notify.note("update-1", notify.UPDATE, "Only news."))
+    cases.say(cid, notify.note(key, notify.NEEDS_YOU, "Nobody has taken this yet."))
+    world.minutes(20)
+    assert site.made() == 1 and not jobs(world) and of(cid)["jira"]["key"] == "SHOP-1"
+
+
+def test_the_ticket_hears_that_the_case_is_over_when_its_answer_was_lost(world, site):  # noqa: F811
+    cid = asked(world, "daily-limit", found="", did="")
+    world.minutes(10)
+    site.fail("timeout-after-saving")
+    world.minutes(1)
+    assert site.made() == 1 and of(cid)["jiraUnsure"]
+    assert cases.alarm_ok(ARN) and of(cid)["state"] == cases.SETTLED
+    world.minutes(5)
+    assert site.made() == 1 and of(cid)["jira"]["key"] == "SHOP-1"
+    assert any("is back to normal" in c for c in site.comments("SHOP-1")) and not jobs(world)
+
+
+def test_a_case_that_ends_while_its_ticket_is_made_says_so_there(world, site):  # noqa: F811
+    cid = asked(world, "daily-limit", found="", did="")
+    world.minutes(10)
+    create = FakeJira._create
+
+    def ends(self, fields):
+        cases.alarm_ok(ARN)
+        return create(self, fields)
+    site._create = functools.partial(ends, site)
+    world.minutes(5)
+    assert of(cid)["state"] == cases.SETTLED and site.made() == 1 and of(cid)["jira"]["key"] == "SHOP-1"
+    assert any("is back to normal" in c for c in site.comments("SHOP-1")) and not jobs(world)
+
+
+def test_a_case_that_ends_just_before_its_ticket_is_made_gets_none(world, site, monkeypatch):  # noqa: F811
+    cid = asked(world, "daily-limit", found="", did="")
+    world.minutes(10)
+    count = jira._count
+    monkeypatch.setattr(jira, "_count", lambda case: (cases.alarm_ok(ARN), count(case))[1])
+    world.minutes(10)
+    assert of(cid)["state"] == cases.SETTLED and not site.issues and not jobs(world) and not of(cid).get("jiraUnsure")
+
+
+def test_a_second_hand_over_within_the_first_ten_minutes_waits_its_own_ten(world, site):  # noqa: F811
+    cid = asked(world, "daily-limit", found="", did="")
+    world.minutes(5)
+    cases.alarm_ok(ARN)
+    cases.restart(cid, "Ann")
+    cases.move(cid, (cases.NEW,), cases.INVESTIGATING, {"repo": "orders"})
+    world.minutes(2)
+    cases.hand_over(cid, "needs-human", found="x")
+    world.minutes(8)  # more than ten since the first
+    assert not site.issues
+    world.minutes(4)
+    assert site.made() == 1
+
+
+def test_a_deleted_ticket_is_nobodys_error(world, site):  # noqa: F811
+    cid = asked(world)
+    world.minutes(12)
+    site.issues.clear()
+    cases.say(cid, notify.note("update-1", notify.UPDATE, "More."))
+    assert world.minutes(3) == 0  # the desk's error alarm counts these
+    assert "The Jira ticket is gone." in texts(cid)
+
+
+# --- the Cloud ID ----------------------------------------------------------------------------------------------
+
+def test_a_person_can_tell_the_cloud_id_when_atlassian_does_not(site):
+    site.listed = False
+    client = jira.Client({k: v for k, v in site.secret.items() if k != "cloudId"})
+    with pytest.raises(jira.NeedsCloudId, match="does not tell us the Cloud ID"):
+        client.site_id()
+    for wrong in ("../x", "11111111-2222-3333-4444-000000000000"):
+        with pytest.raises(jira.NeedsCloudId, match="This is not the Cloud ID"):
+            client.site_id(wrong)
+    assert client.site_id(site.secret["cloudId"]) == site.secret["cloudId"] and client.projects()[0]
+
+
+def test_the_cloud_id_of_another_site_is_refused(site, monkeypatch):
+    site.listed = False
+    real = site._answer
+    monkeypatch.setattr(site, "_answer", lambda m, p, *a: site._json(200, {"baseUrl": "https://other.atlassian.net"}) if p == "/serverInfo" else real(m, p, *a))
+    with pytest.raises(jira.NeedsCloudId):
+        jira.Client(site.secret).site_id(site.secret["cloudId"])
+
+
+def test_a_wrong_sign_in_is_not_taken_for_a_missing_cloud_id(site):
+    site.listed = False
+    with pytest.raises(jira.JiraError, match="refused the sign-in") as caught:
+        jira.Client({**site.secret, "clientSecret": "wrong"}).site_id()
+    assert not isinstance(caught.value, jira.NeedsCloudId)

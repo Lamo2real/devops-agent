@@ -468,3 +468,52 @@ def test_with_one_channel_again_the_limit_of_aws_is_forgotten(d, started):  # no
     assert set(linked(started)["slackLinks"]) == {B} and "slackOne" not in linked(started)
     d["devops"].one_slack_link = False
     assert call("PUT", OWNER, {"channels": [SB, SA]})[1]["agentSlack"] == "linked"
+
+
+# --- the same one twice, and a removal that is not finished ----------------------------------------------
+
+def test_the_same_teams_link_again_is_the_same_channel(d):  # noqa: F811
+    first = connect_teams("Ops")
+    status, body, _ = call("POST", "/api/channels", {"kind": "teams", "address": TEAMS_LINK, "name": "On call"})
+    assert status == 200 and body["channel"]["id"] == first and body["channel"]["name"] == "On call" and body["tested"]
+    assert list(by_id()) == [first] and "linkHash" not in json.dumps(body)
+    other = connect_teams("Two", TEAMS_LINK + "2")
+    status, body, _ = call("PUT", f"/api/channels/{other}", {"address": TEAMS_LINK})
+    assert status == 409 and "On call" in body["error"]
+    assert call("PUT", f"/api/channels/{other}", {"address": TEAMS_LINK + "2"})[0] == 200
+
+
+def test_a_teams_link_from_before_is_known_too(d):  # noqa: F811
+    first = connect_teams("Ops")
+    row = channels.known()[first]
+    d["store"].set_fields("CHANNEL", first, {"linkHash": ""})
+    assert row["linkHash"] and call("POST", "/api/channels", {"kind": "teams", "address": TEAMS_LINK})[1]["channel"]["id"] == first
+
+
+@pytest.mark.parametrize("why", ["refused", "busy"])
+def test_a_slack_channel_stays_until_no_agent_posts_there(d, started, monkeypatch, why):  # noqa: F811
+    from devops_agent_lambdas.crew import channel_routes
+    monkeypatch.setattr(channel_routes, "BUSY_WAIT", 0)
+    connect(A, "#ops")
+    assert call("PUT", OWNER, {"channels": [SA]})[0] == 200
+    assert set(linked(started)["slackLinks"]) == {A}
+    if why == "refused":
+        d["devops"].fail_on = "disassociate_service"
+    else:
+        assert d["store"].claim("AGENT", started["id"], "applying", d["now_ms"](), 60_000)
+    for _ in range(2):  # also when it is not chosen anywhere any more
+        status, body, _ = call("DELETE", f"/api/channels/{SA}")
+        assert status == (502 if why == "refused" else 409) and "#ops is not fully removed" in body["error"] and started["name"] in body["error"]
+        assert "not fully removed" in by_id()[SA]["problem"] and by_id()[SA]["usedBy"] == []
+    d["devops"].fail_on = None
+    d["store"].release("AGENT", started["id"], "applying")
+    assert call("DELETE", f"/api/channels/{SA}")[0] == 200 and not linked(started)["slackLinks"] and SA not in by_id()
+
+
+def test_a_channel_that_is_connected_again_is_not_half_removed(d):  # noqa: F811
+    connect(A, "#ops")
+    d["store"].set_fields("CHANNEL", SA, {"removing": True})
+    call("PUT", NOTIFY, {"channels": []})
+    assert by_id()[SA]["problem"]
+    connect(A)
+    assert not by_id()[SA]["problem"]

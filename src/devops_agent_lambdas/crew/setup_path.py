@@ -163,6 +163,12 @@ AGENT_IN_SLACK = {
 }
 
 
+def _just_removed(notices: dict[str, Any]) -> bool:
+    """Was the very last channel removed after somebody last said that e-mail arrives?"""
+    gone = [r["expires_at"] - channels.KEEP_GONE for r in db().query("CHANNEL-GONE")]
+    return bool(gone) and not channels.known() and max(gone) >= notices["emailConfirmedAt"]
+
+
 def _messages(req: Any, row: Step) -> Step:
     notices, fresh = channel_routes.notify_view(), desk_routes.wants_fresh(req.event)
     details = []
@@ -196,6 +202,15 @@ def _messages(req: Any, row: Step) -> Step:
     problem = next((d["plain"] for d in details if d["ok"] is False), "")
     if problem and (row.get("readyAt") or not names):  # on the way one that works is enough
         return _step("problem", ["you"], help=problem, **more)
+    # Once Setup was finished, a way that is gone or was never proven is something to repair. A confirmed e-mail is enough.
+    if row.get("readyAt") and not any(c["confirmedAt"] for c in notices["channels"]):
+        text = ("Nobody has said that messages arrive in the channel for every project. Send a test message there." if notices["channels"] else
+                "The last channel is gone, so messages go by e-mail. Connect a channel, or send a test e-mail and say if it arrived." if mail and _just_removed(notices) else
+                "" if mail else
+                "Alarms without a project go by e-mail only, and nobody has said that it arrives. Choose a channel for every project." if notices["emailsSet"] else
+                "Alarms without a project reach nobody. Choose a channel for every project.")
+        if text:
+            return _step("problem", ["you"], help=text, **more)
     if names:
         return _step("done", ["you"], names[0] if len(names) == 1 else f"{names[0]} and {len(names) - 1} more", **more)
     waiting = next((d["plain"] for d in details if channels.ID.fullmatch(d["id"]) and d["ok"] is None), "")

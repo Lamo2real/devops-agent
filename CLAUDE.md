@@ -15,7 +15,6 @@ details in code, commits, pull requests or log output.
 | Crew room page, plain JS modules, no build step | `src/devops_agent_lambdas/crew/web/` |
 | Cases: every state change and queued message | `src/devops_agent_lambdas/cases.py`; only `desk.py` starts investigations and sends messages |
 | Other tools (MCP servers): routes and rows / the client | `src/devops_agent_lambdas/crew/tools.py` / `src/devops_agent_lambdas/mcp.py` |
-| Alarms, code fixes, disk fix, Slack, Teams, ServiceNow | `src/devops_agent_lambdas/*.py` |
 | Alarms, code fixes, disk fix, Slack, Teams, ServiceNow, Jira | `src/devops_agent_lambdas/*.py` |
 | Main stack (CI deploys it) / bootstrap (an AWS admin applies it) | `terraform/main` / `terraform/bootstrap` |
 | Playbooks | `knowledge/skills/<name>/SKILL.md` |

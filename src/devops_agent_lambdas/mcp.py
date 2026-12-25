@@ -21,7 +21,7 @@ VERSION = "2025-06-18"
 SECONDS = 10  # for all the calls together
 MAX_PAGES = 10
 MAX_TOOLS = 200
-NAME = re.compile(r"[a-zA-Z0-9_-]{1,128}")  # what AssociateService takes
+NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")  # AWS Ops Agent uses no tool with a longer name
 EVENT_END = re.compile(rb"\r\n\r\n|\n\n|\r\r")
 VISIBLE = re.compile(r"[!-~]{1,1024}")
 
@@ -45,6 +45,7 @@ class Found:
     server: str
     tools: list[dict[str, str]]  # {name, title}: only those the server marks as reading only
     left_out: int
+    bad_names: int = 0  # of those left out: they only read, but AWS does not take their name
 
 
 def only_reads(tool: dict[str, Any]) -> bool:
@@ -174,8 +175,8 @@ def look(url: str, headers: dict[str, str], request: Callable[..., outbound.Repl
 
     names = [t.get("name") if isinstance(t, dict) else None for t in tools]
     # Two tools with one name: only one of them may be the one that reads.
-    good = [t for t, name in zip(tools, names) if isinstance(name, str) and NAME.fullmatch(name)
-            and names.count(name) == 1 and only_reads(t)]
+    reads = [t for t, name in zip(tools, names) if isinstance(name, str) and names.count(name) == 1 and only_reads(t)]
+    good = [t for t in reads if NAME.fullmatch(t["name"])]
     info = hello.get("serverInfo")
     return Found(_line(info.get("title") or info.get("name"), 60) if isinstance(info, dict) else "",
-                 [{"name": t["name"], "title": _title(t)} for t in good], len(tools) - len(good))
+                 [{"name": t["name"], "title": _title(t)} for t in good], len(tools) - len(good), len(reads) - len(good))
