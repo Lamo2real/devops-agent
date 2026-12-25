@@ -408,11 +408,12 @@ While the agent is [paused](START-HERE.md#pause-the-agent), notes wait and are w
 
 ## Get the app
 
-*Get the app* in the crew room offers the desktop app, and installing from the browser. For the
-desktop app, the crew room asks GitHub, at most about once an hour and without a credential, for
-the newest release of the repository the product came from (`repository=` in `VERSION`), and links
-to its installers: `Crew-Room.dmg`, `Crew-Room-Setup.exe`, `Crew-Room.deb` and
-`Crew-Room.AppImage`.
+*Get the app* in the crew room offers the desktop app, and installing from the browser. When
+someone opens it, the crew room asks GitHub, without a credential, for the newest release of the
+repository the product came from (`repository=` in `VERSION`), and links to its installers:
+`Crew-Room.dmg`, `Crew-Room-Setup.exe`, `Crew-Room.deb` and `Crew-Room.AppImage`. It keeps the
+answer for an hour, or for 5 minutes if there was nothing to download or GitHub did not answer.
+Each running copy of the crew room's Lambda function keeps its own answer.
 
 - **From another place:** set `CREW_APP_REPOSITORY=owner/repo` in `project.env`. It has to be a
   public GitHub repository. The bootstrap is not run again.

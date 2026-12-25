@@ -4,7 +4,7 @@
 // touch: how many fingers the screen takes. coarse: a finger is the main pointer.
 export function deviceOf({ ua, touch = 0, coarse = false }) {
   if (/iPhone|iPod/.test(ua)) return "iphone";
-  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && touch > 1)) return "ipad"; // an iPad says it is a Mac; no Mac takes fingers
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && touch > 1 && coarse)) return "ipad"; // an iPad says it is a Mac; on a Mac with a touch screen the main pointer is not a finger
   if (/Android/.test(ua)) return "android";
   if (/CrOS/.test(ua)) return "chromebook";
   if (/Windows/.test(ua)) return "windows";
