@@ -170,3 +170,36 @@ def test_a_missing_file_reads_as_none():
 def test_repository_names_are_checked():
     with pytest.raises(gh.GitHubError):
         gh.Repo("acme-ab/../other", "t", FakeGitHub())
+
+
+@pytest.mark.parametrize("secret", [{"token": "t"}, {"app_id": "1", "private_key": "pem"}])
+def test_a_connection_that_may_only_read_sends_no_change(monkeypatch, secret):
+    monkeypatch.setattr(gh, "app_jwt", lambda app_id, pem: "jwt")
+    fake, asked = FakeGitHub(), []
+
+    def call(method, url, token, body=None):
+        if token == "jwt":
+            asked.append(body)
+            return {"id": 99, "token": "t"}
+        if (method, url[-8:]) == ("GET", "/pulls/7"):
+            return {"auto_merge": None}
+        return fake(method, url, token, body)
+    repo = gh.Repo.connect("acme-ab/orders-service", secret, call, read_only=True)
+    assert asked == ([] if "token" in secret else [None, {"repositories": ["orders-service"], "permissions": {"contents": "read"}}])
+    assert repo.read("terraform/disk.tf", "c0") == ("size = 2\n", "100644")
+    for method in ("POST", "PATCH", "PUT", "DELETE"):
+        with pytest.raises(gh.GitHubError, match="this key may only read"):
+            repo.api(method, "/git/refs", {})
+    with pytest.raises(gh.GitHubError, match="this key may only read"):
+        repo.propose("devops-agent/fix-a", "main", "c0", {"a.tf": ("x", "100644")}, "m", "t", "b")
+    assert not repo.auto_merge({"node_id": "PR_1", "number": 7})  # GraphQL is a POST too
+    assert {c[0] for c in fake.calls} == {"GET"}
+
+
+def test_paths_are_the_files_without_links_and_submodules():
+    def call(method, url, token, body=None):
+        assert (method, url) == ("GET", "https://api.github.com/repos/acme-ab/orders-service/git/trees/c0?recursive=1")
+        return {"truncated": True, "tree": [
+            {"path": "a", "mode": "040000"}, {"path": "a/b.tf", "mode": "100644"}, {"path": "a/run", "mode": "100755"},
+            {"path": "a/link", "mode": "120000"}, {"path": "vendor", "mode": "160000"}]}
+    assert gh.Repo("acme-ab/orders-service", "t", call).paths("c0") == (["a/b.tf", "a/run"], True)
