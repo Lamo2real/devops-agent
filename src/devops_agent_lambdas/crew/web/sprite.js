@@ -35,11 +35,13 @@ export function agentSprite({ size = 64, eyes = "square", motion = "idle", ghost
         <g class="look" fill="${eyeFill}">${EYES[eyes] || EYES.square}</g>
       </g>
     </svg>`);
-  if (!ghost) {
-    // Own rhythm per agent: no two blink or glance at the same time.
-    const n = beat(seed);
-    el.style.setProperty("--beat", `-${(n % 50) / 10}s`);
-    el.style.setProperty("--glance", `-${(n % 90) / 10}s`);
-  }
+  if (!ghost) keepTime(el, seed);
   return el;
+}
+
+// Own rhythm per agent: no two blink or glance at the same time.
+export function keepTime(el, seed) {
+  const n = beat(seed);
+  el.style.setProperty("--beat", `-${(n % 50) / 10}s`);
+  el.style.setProperty("--glance", `-${(n % 90) / 10}s`);
 }
