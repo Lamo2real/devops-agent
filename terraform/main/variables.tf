@@ -104,7 +104,7 @@ variable "github_repositories" {
 
 variable "github_code_review" {
   type        = bool
-  description = "Agent reviews every pull request of the connected repositories (code change risk analysis). App mode only."
+  description = "Agent reviews every pull request of the connected repositories (code change risk analysis). New agents of the crew room start with the same. App mode only."
   default     = true
 }
 

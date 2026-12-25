@@ -156,6 +156,7 @@ def world(monkeypatch, db):  # noqa: F811
     monkeypatch.setattr(fixer, "_CLIENTS", {"devops": agent, "chat": agent, "secretsmanager": Secrets()})
     monkeypatch.setattr(alarms, "_CLIENT", [watch])
     store.record(TASK, ALARM, PROJECT, "exec-1")
+    db.items[("AGENT", "a1")] = {"pk": "AGENT", "sk": "a1", "id": "a1", "name": "Pixel"}  # its row in the crew room
     return {"store": store, "github": github, "told": Told(db), "agent": agent, "alarm": watch, "db": db}
 
 
@@ -1696,6 +1697,44 @@ def test_a_policy_changed_after_the_fix_stops_the_merge(world, monkeypatch, poli
     assert not world["store"].case()["autoMerge"]
 
 
+def uses(world, **fields):
+    world["db"].items[("AGENT", "a1")].update(fields)
+
+
+@pytest.mark.parametrize("why", ["chosen", "still linked", "during the investigation", "at the start", "no row"])
+def test_a_fix_of_an_agent_with_other_tools_waits_for_a_person(world, monkeypatch, why):
+    monkeypatch.setenv("AUTO_MERGE", "true")
+    monkeypatch.setattr(fixer.github_app.Repo, "auto_merge", lambda self, pull: pytest.fail("may not merge by itself"))
+    if why == "chosen":
+        uses(world, tools=["svc-1"])
+    elif why == "still linked":
+        uses(world, tools=[], applied={"tools": {"svc-1": {"associationId": "x", "state": "stuck"}}})
+    elif why == "during the investigation":
+        while_asking(world, lambda: uses(world, tools=["svc-1"]))
+    elif why == "at the start":  # and taken off since
+        cases.update(world["store"].case()["sk"], {"outside": True}, attempt=1)
+    else:
+        del world["db"].items[("AGENT", "a1")]
+    assert fixer.handler(finished())["status"] == "pr"
+    assert world["told"][0]["kind"] == "pr_ready" and "press Merge" in world["told"][0]["headline"]
+    assert not world["store"].case()["autoMerge"]
+
+
+def test_a_tool_added_after_the_fix_stops_the_merge(world, monkeypatch):
+    monkeypatch.setenv("AUTO_MERGE", "true")
+    monkeypatch.setattr(fixer.github_app.Repo, "auto_merge", lambda self, pull: True)
+    stopped = []
+    monkeypatch.setattr(fixer.github_app.Repo, "stop_auto_merge",
+                        lambda self, pull: stopped.append(1) or github_says(monkeypatch, auto_merge=None) or True)
+    open_fix(world, monkeypatch, merged=False, state="open", auto_merge={"merge_method": "squash"}, node_id="PR_1", number=7)
+    fixer.sweep()
+    assert not stopped
+    uses(world, tools=["svc-1"])
+    fixer.sweep()
+    fixer.sweep()
+    assert stopped == [1] and "uses other tools" in world["told"][0]["headline"] and not world["store"].case()["autoMerge"]
+
+
 @pytest.mark.parametrize("verdict", ["FIX", "NO_CODE_FIX"])
 def test_investigate_again_while_the_agent_answers_is_not_cancelled(world, verdict):
     cid = world["store"].case()["sk"]
@@ -2558,3 +2597,30 @@ def test_the_steps_of_the_disk_fix_stay_on_the_case(world):
     world["agent"].list_journal_records = lambda **kw: {"records": []}
     ending(world)
     assert step in world["store"].case()["todo"]
+
+
+@pytest.mark.parametrize("why", ["joined", "came and went"])
+def test_a_waiting_merge_stops_when_text_from_outside_was_read(world, monkeypatch, why):
+    github = AutoMerge(world, monkeypatch)
+    ending(world)
+    assert github.on
+    if why == "joined":
+        monkeypatch.setenv("ACCOUNT_ID", "123456789012")
+        other = {**ALARM, "arn": ALARM["arn"].replace("123456789012", "210987654321"), "account": "210987654321"}
+        child, _ = cases.open_alarm(other, 0)
+        assert cases.join(child["sk"], world["store"].case()["sk"])
+    else:
+        uses(world, applied={"agentSpaceId": "space-pixel", "outsideUntil": int(time.time()) + 1})
+    fixer.sweep()
+    assert not github.on and not world["store"].case()["autoMerge"]
+
+
+def test_what_the_first_investigation_read_counts_when_aws_resumes_it(world, monkeypatch):
+    monkeypatch.setenv("AUTO_MERGE", "true")
+    monkeypatch.setattr(fixer.github_app.Repo, "auto_merge", lambda self, pull: pytest.fail("may not merge by itself"))
+    uses(world, applied={"agentSpaceId": "space-pixel", "outsideUntil": int(time.time()) + 1})  # a tool came and went since it began
+    cid = again(world, "investigation-timed-out", status="LINKED", primaryTaskId=TASK)
+    fixer.sweep()
+    assert cases.get(cid)["taskId"] == TASK and cases.get(cid)["outside"] is True
+    uses(world, applied={"agentSpaceId": "space-pixel"})
+    assert ending(world)["status"] == "pr" and not world["store"].case()["autoMerge"]

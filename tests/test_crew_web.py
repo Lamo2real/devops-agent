@@ -65,6 +65,20 @@ assert.doesNotMatch(taken.message, /drag/i);  // a touch screen has no dragging
 // a draft move counts: the map shows ANN on docs before Save changes
 const draftWants = (a) => (a.id === "ann" ? ["docs"] : a.repos);
 assert.equal(rules.holderOf(board.agents, "docs", "bob", draftWants), ann);
+// taken off in this window, never deployed, but still saved: the server refuses to remove the project
+const cid = agent("cid", ["api"], []);
+const offWants = () => [];
+assert.equal(rules.holderOf([cid], "api", "", offWants), cid);
+assert.match(rules.refusal({ ...board, agents: [cid] }, "api", "ann", offWants).message, /CID is still moving away from api/);
+""")
+
+
+@needs_node
+def test_a_project_that_cannot_be_removed_says_what_to_press(tmp_path):
+    run_js(tmp_path, BOARD + """
+const ann = agent("ann", ["shop"], ["shop"]);
+assert.equal(rules.removeFirst(ann, "shop", wants), "Open ANN, take it off shop and press Save changes. Then you can remove shop.");
+assert.equal(rules.removeFirst(ann, "shop", () => []), "ANN is still moving away from shop. Open ANN and press Save changes first.");
 """)
 
 
@@ -89,6 +103,9 @@ assert.deepEqual([moved.addRepos, moved.dropRepos, moved.dropSkills], [["blog"],
 assert.equal(moved.any, true);
 assert.equal(rules.changes({ ...running, status: "error" }, same).any, true);  // Try again is always possible
 assert.equal(rules.changes(running, { ...same, name: " ANN " }).name, false);
+// new standing instructions, for every agent: Save changes brings them too
+assert.deepEqual([rules.changes({ ...running, staleOrders: true }, same).updateOrders, rules.changes({ ...running, staleOrders: true }, same).any], [true, true]);
+assert.equal(rules.changes(running, same).updateOrders, false);
 // a playbook whose text changed since it was saved: Save changes uploads the new version
 const behind = { ...running, staleSkills: ["disk-space"] };
 assert.deepEqual(rules.changes(behind, same).updateSkills, ["disk-space"]);
@@ -141,6 +158,21 @@ assert.match(news.text, /both changed: special instructions\\. Your version is k
 assert.deepEqual(news.theirs, [["special instructions", "Theirs"]]);
 rules.rebase(edit, now, skills);  // the next poll brings nothing new and keeps the note
 assert.deepEqual(rules.editNews(edit, "ANN"), news);
+""")
+
+
+@needs_node
+def test_the_choice_of_other_tools_is_edited_like_the_rest(tmp_path):
+    run_js(tmp_path, EDITS + """
+assert.deepEqual(rules.changes(ann, { ...ann, name: "ANN", tools: undefined }).addTools, []);  // an agent from before there were tools
+const uses = { ...ann, tools: [{ id: "t1", state: "ok" }, { id: "t2", state: "leaving" }] };
+const edit = rules.openEdit(uses, skills);
+assert.deepEqual([edit.draft.tools, rules.edits(edit)], [["t1"], {}]);
+edit.draft.tools = ["t3"];
+const c = rules.changes(uses, edit.draft);
+assert.deepEqual([c.addTools, c.dropTools, c.againTools, rules.edits(edit)], [["t3"], ["t1"], true, { tools: ["t3"] }]);
+rules.rebase(edit, { ...uses, tools: [], revision: 4 }, skills);
+assert.deepEqual([edit.draft.tools, rules.editNews(edit, "ANN").theirs], [["t3"], [["other tools", "none"]]]);
 """)
 
 
@@ -270,45 +302,34 @@ assert.deepEqual(cases.map(playbookBody), python);
 @needs_node
 def test_owner_news_promises_only_what_was_set_up(tmp_path):
     run_js(tmp_path, """
-import { ownerNews, slackGap, slackLeft, slackMoves } from "./rules.mjs";
-const started = { name: "Ann", agentSpaceId: "s", slackChannel: "", slackLinked: "", slackStatus: "", slackOff: false };
-const [none, one, two] = ["", "C1", "C2"].map((slackChannel) => ({ slackChannel }));
-const linked = { ...started, slackChannel: "C1", slackLinked: "C1", slackStatus: "valid" };
-const waiting = { ...linked, slackChannel: "", slackStatus: "pending-confirmation" };
-assert.equal(slackMoves(one, null), false);
-assert.equal(slackMoves(one, { ...started, agentSpaceId: "" }), false);
-for (const [repo, agent, left, gap] of [
-  [one, linked, /^$/, /^$/], [none, started, /^$/, /^$/],
-  [one, started, /isn't linked yet/, /Press Save to try again/],                          // the first link failed
-  [two, linked, /isn't linked yet/, /Press Save to try again/],                           // the move failed
-  [none, linked, /channel you removed/, /channel you removed/],                           // the removal failed
-  [one, waiting, /^$/, /Press Authorize/],
-  [none, waiting, /channel you removed/, /channel you removed/],
-  [two, waiting, /isn't linked yet/, /Press Save to try again/],                          // the message from AWS is in the old channel
-  [one, { ...waiting, slackStatus: "invalid" }, /isn't linked yet/, /Press Save to try again/],
-  [one, { ...started, slackOff: true }, /^$/, /Ask your admin to finish/],                // pressing Save changes would do nothing
-]) {
-  assert.match(slackLeft(repo, agent), left);
-  assert.match(slackGap(repo, agent), gap);
-}
-assert.equal(ownerNews("shop", "C1", "none", "Ann"), "Saved. Updates about shop will go to your Slack channel.");
-assert.match(ownerNews("shop", "C1", "linked", "Ann"), /Ann posts there too\\.$/);
-assert.match(ownerNews("shop", "C1", "waiting", "Ann"), /once somebody presses Authorize/);
-assert.match(ownerNews("shop", "C1", "later", "Ann"), /after you next press Save changes on Ann/);
-assert.match(ownerNews("shop", "C1", "unavailable", "Ann"), /can't post there itself until your admin/);
-assert.doesNotMatch(ownerNews("shop", "C1", "unavailable", "Ann"), /posts there too/);
-assert.equal(ownerNews("shop", "", "linked", "Ann"), "Saved. Updates about shop no longer go to Slack.");
-assert.match(ownerNews("shop", "", "later", "Ann"), /Ann stops posting there/);
-assert.match(ownerNews("shop", "C1", "failed", "Ann"), /Press Save again/);
-assert.doesNotMatch(ownerNews("shop", "C1", "failed", "Ann"), /Save changes on Ann/);
-assert.match(ownerNews("shop", "", "failed", "Ann"), /Press Save again/);
-
-const repo = { slackChannel: "C1" };
-assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "C1" }), "");
-assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "", slackChannel: "" }), "");  // not started yet
-assert.equal(slackGap({ slackChannel: "" }, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), "");
-assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), /^Ann doesn't post in this channel yet/);
-assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "", slackLinked: "C1", slackStatus: "pending-confirmation" }), /Press Authorize/);
+import { ownerNews, slackLeft } from "./rules.mjs";
+const started = { name: "Ann", agentSpaceId: "s", slackLinks: [], slackOne: false, slackOff: false };
+const having = (...ids) => ({ channels: ids.map((id) => ({ id: `slack-${id}`, kind: "slack" })) });
+const [none, one, two, both] = [having(), having("C1"), having("C2"), having("C1", "C2")];
+const linked = { ...started, slackLinks: [{ channel: "C1", status: "valid" }] };
+const waiting = { ...started, slackLinks: [{ channel: "C1", status: "pending-confirmation" }] };
+for (const [repo, agent, left] of [
+  [one, linked, /^$/], [none, started, /^$/], [null, started, /^$/], [one, null, /^$/],
+  [one, { ...started, agentSpaceId: "" }, /^$/],                                  // not started yet
+  [{ channels: [{ id: "teams-1", kind: "teams" }] }, started, /^$/],
+  [one, started, /isn't linked yet/],                                             // the first link failed
+  [both, linked, /isn't linked yet/],
+  [both, { ...linked, slackOne: true }, /^$/],                                    // AWS keeps only one
+  [two, linked, /channel you took off/],                                          // the move failed
+  [none, linked, /channel you took off/],                                         // the removal failed
+  [one, waiting, /^$/], [none, waiting, /channel you took off/],
+  [one, { ...started, slackLinks: [{ channel: "C1", status: "invalid" }] }, /isn't linked yet/],
+  [one, { ...started, slackOff: true }, /^$/],                                    // pressing Save changes would do nothing
+]) assert.match(slackLeft(repo, agent), left);
+assert.equal(ownerNews("shop", 1, "none", "Ann"), "Saved. Updates about shop go to this channel.");
+assert.equal(ownerNews("shop", 2, "linked", "Ann"), "Saved. Updates about shop go to these channels.");
+assert.match(ownerNews("shop", 1, "waiting", "Ann"), /once somebody presses Authorize/);
+assert.match(ownerNews("shop", 1, "later", "Ann"), /after you next press Save changes on Ann/);
+assert.match(ownerNews("shop", 1, "unavailable", "Ann"), /can't post there itself until your admin/);
+assert.match(ownerNews("shop", 2, "one-only", "Ann"), /one Slack channel only: Ann posts in the first one/);
+assert.match(ownerNews("shop", 1, "failed", "Ann"), /Press Save again/);
+assert.equal(ownerNews("shop", 0, "linked", "Ann"), "Saved. Updates about shop go to the channels for every project.");
+assert.equal(ownerNews("shop", 0, "none", "Ann", 0), "Saved. Updates about shop go to the alert e-mail.");
 """)
 
 
@@ -328,7 +349,7 @@ assert.deepEqual(can({ state: "JOINED", outcome: "HANDED_OVER" }), [false, false
 assert.match(caseActions({ state: "FIXED" }, true).againBlocked, /paused/);
 
 const lost = { source: "alarm", state: "HANDED_OVER", reason: "no-project" };
-assert.ok(wantsProject(lost));
+assert.ok(wantsProject(lost) && wantsProject({ ...lost, reason: "lookup-failed" }) && !wantsProject({ ...lost, reason: "other-account" }));
 assert.ok(!wantsProject({ ...lost, source: "ticket" }) && !wantsProject({ ...lost, state: "SETTLED" }) && !wantsProject({ ...lost, reason: "needs-human" }));
 assert.equal(placeToChoose(lost), "#alarms");
 assert.equal(placeToChoose({ ...lost, source: "ticket" }), "#setup/servicenow");
@@ -338,6 +359,12 @@ assert.equal(placeToChoose(placed), "");
 assert.equal(whyOf(placed), "It belongs to shop now. Press Investigate again to have it looked at.");
 assert.equal(whyOf({ ...placed, state: "NEW", reasonText: "" }), "The agent starts in a moment.");
 
+const now = new Date(2026, 11, 25, 12, 0).getTime();
+const held = { state: "NEW", reasonText: "", holdUntil: now / 1000 + 600 };
+assert.match(whyOf(held, now), /^This alarm is muted or held back in CloudWatch\\. The agent looks at 12.10.* if it is still on\\.$/);
+assert.equal(whyOf({ ...held, holdUntil: now / 1000 - 1 }, now), "The agent starts in a moment.");
+assert.equal(whyOf({ ...held, state: "INVESTIGATING" }, now), "The agent is finding out what is wrong.");
+
 assert.equal(whyOf({ state: "PR_OPEN", reasonText: "Said by the server." }), "Said by the server.");
 assert.match(whyOf({ state: "PR_OPEN" }), /merge it/);
 assert.match(whyOf({ state: "PR_OPEN", autoMerge: true }), /when your checks pass/);
@@ -345,6 +372,8 @@ assert.equal(whyOf({ state: "SOMETHING" }), "");
 assert.equal(lookOf("Something new").tone, "working");
 assert.deepEqual(caseMarks({ state: "HANDED_OVER", takenBy: "me", firedCount: 3, delivery: "failed" }, "me").map((m) => m.text), ["Went off 3 times", "You have it", "Nobody was reached"]);
 assert.deepEqual(caseMarks({ state: "SETTLED", takenBy: "x", firedCount: 1 }), []);
+assert.deepEqual(caseMarks({ state: "HANDED_OVER", ticketDelivery: "failed" }), [{ text: "Note on the ticket not sent", bad: true }]);
+assert.deepEqual(caseMarks({ state: "HANDED_OVER", ticketDelivery: "ok" }), []);
 
 assert.deepEqual(safeLinks([["a", "https://x.example/1"], ["b", "javascript:alert(1)"], ["c", "http://x.example"], ["d", "https://x.example/ y"], ["e", undefined]]).map(([l]) => l), ["a"]);
 assert.deepEqual(safeLinks(null), []);
@@ -413,9 +442,28 @@ assert.deepEqual([0.2, 14, 60, 125, 24 * 60, 3 * 24 * 60].map(howLong), ["under 
 
 
 @needs_node
+def test_a_time_has_its_date_unless_it_is_today(tmp_path):
+    run_js(tmp_path, """
+import { shortTime } from "./rules.mjs";
+const now = new Date(2026, 11, 25, 12, 0).getTime();
+assert.doesNotMatch(shortTime(now - 3600e3, now), /25|2026/);
+assert.match(shortTime(now - 24 * 3600e3, now), /24.*2026|2026.*24/);
+assert.equal(shortTime(now / 1000, now), shortTime(now, now));  // seconds and milliseconds
+""")
+
+
+@needs_node
+def test_the_chat_box_says_when_it_is_nearly_full(tmp_path):
+    run_js(tmp_path, """
+import { roomLeft } from "./rules.mjs";
+assert.deepEqual([0, 7500, 7501, 7999, 8000].map((n) => roomLeft("x".repeat(n))), ["", "", "499 characters left", "1 character left", "This is the most for one message."]);
+""")
+
+
+@needs_node
 def test_alarms_of_the_check_join_the_list_once(tmp_path):
     run_js(tmp_path, """
-import { checkWords, needsProject, projectChoices } from "./rules.mjs";
+import { checkWords, noAgentWords, needsProject, projectChoices } from "./rules.mjs";
 const data = { needsProject: [{ arn: "a", why: "Said by the server." }], ignored: [{ arn: "b" }], decided: [{ arn: "c" }],
   lastCheck: { state: "running", unplaced: [{ arn: "a" }, { arn: "b" }, { arn: "c" }, { arn: "d", why: "We do not know." }, { arn: "e", why: "More than one.", candidates: ["x", "y"] }] } };
 const found = needsProject(data);   // also while the next check runs, so nothing jumps away
@@ -426,8 +474,16 @@ assert.deepEqual(needsProject({ needsProject: [], ignored: [], decided: [], last
 
 assert.match(checkWords(null).text, /not been checked/);
 assert.equal(checkWords({ state: "failed" }).tone, "bad");
+assert.match(checkWords({ state: "failed" }).text, /Try again\\. If it happens again, ask your admin/);
 assert.match(checkWords({ state: "done", total: 0, placed: 0 }).text, /no alarms/);
 assert.equal(checkWords({ state: "done", total: 1, placed: 1 }).text, "1 of 1 alarm has a project.");
+assert.equal(checkWords({ state: "done", total: 41, placed: 41, ignored: 3 }).text, "41 of 41 alarms have a project. 3 more are left alone.");
+assert.equal(checkWords({ state: "done", total: 0, placed: 0, ignored: 2 }).text, "No alarm here needs a project. 2 are left alone.");
+const noAgent = [{ name: "shop", count: 2 }, { name: "blog", count: 1 }];
+assert.equal(noAgentWords({ state: "done", noAgent }), "3 alarms belong to a project without an agent at work: shop, blog. Start one on Agents.");
+assert.equal(noAgentWords({ state: "done", noAgent: noAgent.slice(1) }), "1 alarm belongs to a project without an agent at work: blog. Start one on Agents.");
+assert.equal(checkWords({ state: "done", total: 3, placed: 3, noAgent }).tone, "quiet");  // not all is well
+assert.ok(!noAgentWords(null) && !noAgentWords({ state: "done", noAgent: [] }) && !noAgentWords({ state: "done" }));
 assert.deepEqual(projectChoices(["x", "y"], ["y", "gone"]), { likely: ["y"], others: ["x"] });
 """)
 
@@ -446,22 +502,26 @@ assert.deepEqual(["look", "suggest", "auto"].map((p) => policyAllowed(p, "look")
 @needs_node
 def test_only_changed_channels_are_sent(tmp_path):
     run_js(tmp_path, """
-import { channelEdits, channelLine } from "./rules.mjs";
-const saved = { slackChannel: "C1", slackMention: "U1" };
-const typed = { ...saved, teamsUrl: "", teamsLabel: "" };
-assert.deepEqual(channelEdits(saved, typed), {});
-assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "" }), { slackChannel: "", slackMention: "" });
-assert.deepEqual(channelEdits(saved, { ...typed, slackMention: " U2 " }), { slackMention: "U2" });
-assert.deepEqual(channelEdits(saved, { ...typed, teamsLabel: "Ops" }), { teamsLabel: "Ops" });  // the page asks for the link
-assert.deepEqual(channelEdits({ ...saved, teamsLabel: "Ops" }, { ...typed, teamsLabel: "Ops" }), {});
-assert.deepEqual(channelEdits({ ...saved, teamsLabel: "Ops" }, { ...typed, teamsLabel: "Orders" }), { teamsLabel: "Orders" });  // a new name needs no new link
-assert.deepEqual(channelEdits(saved, { ...typed, teamsUrl: " https://t " }), { teamsUrl: "https://t" });  // the server keeps the name it has
-assert.deepEqual(channelEdits(saved, { ...typed, slackLabel: "#ops" }), { slackChannel: "C1", slackLabel: "#ops" });
-assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "C2", slackTeamId: " T1 " }), { slackChannel: "C2", slackTeamId: "T1" });
-assert.deepEqual(channelEdits(saved, { ...typed, slackTeamId: "T1" }), { slackChannel: "C1", slackTeamId: "T1" });  // only the workspace was wrong
+import { channelLine, edits, hear, hearsOf, openEdit } from "./rules.mjs";
+const agent = { name: "Ann", skills: [], orders: "", codeReview: true, repos: ["shop"], tools: [], accounts: [], revision: 1 };
+const repos = [{ name: "shop", channels: [{ id: "slack-C1" }, { id: "teams-1" }], mentions: { "slack-C1": "U1" } }, { name: "blog", channels: [], mentions: {} }];
+const edit = openEdit(agent, []);
+assert.deepEqual(hearsOf(edit.draft, repos), { channels: ["slack-C1", "teams-1"], mentions: { "slack-C1": "U1" } });
+assert.deepEqual(edits(edit), {});
+hear(edit.draft, repos, { channels: ["teams-1"], mentions: {} });
+assert.deepEqual(edits(edit), { channels: ["teams-1"], mentions: {} });
+hear(edit.draft, repos, { channels: ["slack-C1", "teams-1"], mentions: { "slack-C1": "U1" } });  // ticked again: no change
+assert.deepEqual(edits(edit), {});
+hear(edit.draft, repos, { channels: ["slack-C1", "teams-1"], mentions: { "slack-C1": "U2" } });
+assert.deepEqual(edits(edit).mentions, { "slack-C1": "U2" });
+hear(edit.draft, repos);
+assert.deepEqual(edits(edit), {});
+edit.draft.repos = ["blog"];  // another project has channels of its own
+assert.deepEqual(hearsOf(edit.draft, repos), { channels: [], mentions: {} });
+const everyone = [{ kind: "slack", name: "#all", confirmedAt: 5 }];
 assert.deepEqual(channelLine({ channels: [] }), { missing: true, text: "No channel chosen" });
-assert.equal(channelLine({ channels: [{ kind: "slack", confirmedAt: 5 }, { kind: "teams", confirmedAt: 0 }] }).text, "Slack and Teams, not confirmed");
-assert.equal(channelLine({ slackChannel: "C1" }).text, "Slack, not confirmed");  // stored before channels were
+assert.deepEqual(channelLine({ channels: [] }, everyone), { missing: false, text: "#all, as for every project" });
+assert.equal(channelLine({ channels: [{ kind: "slack", confirmedAt: 5 }, { kind: "teams", confirmedAt: 0 }] }, everyone).text, "Slack and Teams, not confirmed");
 """)
 
 
@@ -504,6 +564,33 @@ assert.equal(plain("Pixel could not be deployed: AWS cannot see shop on GitHub. 
 """)
 
 
+@needs_node
+def test_a_name_that_looks_like_jargon_hides_no_message(tmp_path):
+    run_js(tmp_path, """
+import { plain } from "./copy.mjs";
+for (const [repo, agent] of [["infra-terraform", "arn bot"], ["GITHUB_tools", "Terraform"], ["shop", "Ann"]]) for (const said of [
+  `This project is already here as ${repo}. If its name changed on GitHub, remove ${repo} here first, then add new-${repo}.`,
+  `${agent} is still linked to the old ${repo}. Move ${agent} off this project first, then add it again.`,
+  `${agent} still works on ${repo}. Move ${agent} off this project first.`,
+  `An agent was just sent to ${repo}. Move it off this project first.`,
+  `${agent} was changed while you were editing. Look over what changed, then save again.`,
+  `${agent} uses this playbook. Turn it off for ${agent} and press Save changes first.`,
+  `Start ${agent} first, then you can chat.`,
+  `${repo} is not a project in the crew room. Add it first.`,
+  `Check ${repo} was first saved under this name and keeps it. Pick another title.`,
+]) assert.equal(plain(said), said);
+""")
+
+
+def test_those_messages_are_what_the_server_says():
+    """The page knows them by their words, so a new wording has to be changed on both sides."""
+    crew = WEB.parent
+    source = re.sub(r'"\s*\n\s*f?"', "", (crew / "app.py").read_text() + (crew / "desk_routes.py").read_text())
+    for words in ("This project is already here as ", " is still linked to the old ", " still works on ", "An agent was just sent to ", " was changed while you were editing. ",
+                  " uses this playbook. Turn it off ", " first, then you can chat.", " is not a project in the crew room. Add it first.", " was first saved under this name and keeps it. "):
+        assert words in source, words
+
+
 def test_every_step_of_setup_has_its_words_and_its_place():
     from devops_agent_lambdas.crew import assistant_places, setup_path
     js = (WEB / "path.js").read_text()
@@ -538,6 +625,40 @@ def test_a_pasted_link_never_goes_to_the_address_or_the_browser():
 
 
 @needs_node
+def test_a_channel_is_named_and_its_tile_promises_only_what_is_proven(tmp_path):
+    run_js(tmp_path, """
+import * as rules from "./rules.mjs";
+const shop = { id: "slack-C1", kind: "slack", name: "#shop", confirmedAt: 5, problem: "", agentPosts: "valid", mentions: { "": "U1", blog: "U2" } };
+const ops = { id: "teams-1", kind: "teams", name: "Ops", confirmedAt: 5, problem: "", agentPosts: "off", mentions: {} };
+const old = { id: "slack-C0123ABCD", kind: "slack", name: "C0123ABCD", confirmedAt: 5 };
+assert.equal(rules.channelLine({ channels: [shop, ops] }).text, "#shop and Teams: Ops");
+assert.equal(rules.channelLine({ channels: [old, { ...ops, name: "Teams channel" }] }).text, "Slack and Teams");
+assert.equal(rules.channelLine({ channels: [shop, ops, old, { ...shop, name: "#b", confirmedAt: 0 }] }).text, "#shop, Teams: Ops and 2 more, not confirmed");
+assert.deepEqual(rules.tileState(shop, true), { bad: false, note: "Messages arrive here. The agent posts its findings here." });
+assert.equal(rules.tileState(shop, false).note, "Messages arrive here.");
+for (const agentPosts of ["off", "not-registered", "pending-confirmation", "invalid", "one-only"])
+  assert.doesNotMatch(rules.tileState({ ...shop, agentPosts }, true).note, /posts its findings here/);
+assert.equal(rules.tileState({ ...shop, problem: "Gone." }).bad, true);
+assert.equal(rules.tileState({ ...shop, confirmedAt: 0 }).bad, true);
+assert.deepEqual(rules.withChannel(["a", "b"], { a: "U1", b: "U2" }, "a", false), { channels: ["b"], mentions: { b: "U2" } });
+assert.deepEqual(rules.withChannel(["a"], { a: "U1" }, "b", true), { channels: ["a", "b"], mentions: { a: "U1" } });
+assert.equal(rules.defaultsLine([shop, ops], ["slack-C1"]), "Messages go to the channels for every project: #shop.");
+assert.equal(rules.defaultsLine([shop], []), "Messages go to the alert e-mail.");
+assert.equal(rules.defaultsLine([shop], [], false), "Nobody hears it: no channel is chosen, and no alert e-mail is set.");
+assert.match(rules.ownerNews("shop", 0, "none", "Ann", 0, false), /^Saved. Nobody hears about shop now/);
+assert.deepEqual(rules.mentionsOf([shop, ops], "blog"), { "slack-C1": "U2" });
+""")
+
+
+def test_the_channel_screens_keep_the_style_of_the_crew_room():
+    for name in ("picker.js", "channels.js", "guide.js", "sees.js"):
+        js = (WEB / name).read_text()
+        texts = re.findall(r'"([^"\n]*)"|`([^`]*)`', js)
+        assert not [t for pair in texts for t in pair if re.search(r"[a-z]!(\s|$)", t)], name
+        assert "cursor" not in js and "innerHTML" not in js, name
+
+
+@needs_node
 def test_routes_and_history_are_worded(tmp_path):
     run_js(tmp_path, """
 import { historyChanges, routeFor, withRoute } from "./rules.mjs";
@@ -552,6 +673,30 @@ assert.deepEqual(said("", ""), []);
 assert.deepEqual(said({ state: "done", at: 1, doneAt: null }, { state: "running", at: 2, doneAt: 1 }), []);  // Check my alarms: the title says it
 assert.deepEqual(said({ groups: [], enabledAt: null }, { groups: [{ name: "Web" }], enabledAt: 5 }), [["Ticket groups", "nothing", "Web"]]);
 assert.deepEqual(said("not json", "{broken"), [["", "not json", "{broken"]]);  // cut-off text is shown as it is
+""")
+
+
+@needs_node
+def test_another_aws_account_is_checked_worded_and_announced_once(tmp_path):
+    run_js(tmp_path, """
+import * as r from "./rules.mjs";
+const main = "123456789012";
+assert.equal(r.accountProblem({ id: "2109 8765-4321", name: "Production" }, main), null);
+assert.deepEqual([["12", "x"], ["1234 5678 9012", "x"], ["210987654321", " "]].map(([id, name]) => r.accountProblem({ id, name }, main).field), ["account", "account", "name"]);
+const pixel = (state, more = {}) => ({ id: "a1", name: "Pixel", state, problem: "", started: true, ...more });
+const account = (agents, more = {}) => ({ id: "210987654321", name: "Production", state: "connected", seenAt: 5, agents, ...more });
+const says = (a) => Object.values(r.accountLine(a));
+assert.deepEqual(says(account([pixel("linked")])), ["Alarms reach us", "ok"]);
+assert.deepEqual(says(account([])), ["Alarms reach us", "ok"]);
+assert.deepEqual(says(account([pixel("waiting-admin")])), ["Waiting for your AWS admin", "wait"]);
+assert.deepEqual(says(account([pixel("waiting-admin", { started: false })])), ["Alarms reach us", "ok"]);
+assert.deepEqual(says(account([pixel("waiting-admin")], { state: "new", seenAt: 0 })), ["Waits for the first signal", "wait"]);
+assert.deepEqual(says(account([pixel("failed")])), ["An agent cannot read it", "warn"]);
+assert.deepEqual(says(account([pixel("failed")], { state: "removing" })), ["Not fully removed", "warn"]);
+const before = { accounts: [account([pixel("waiting-admin")])] }, now = { accounts: [account([pixel("linked")])] };
+assert.deepEqual(r.newLinks(before, now), ["Pixel is linked to Production."]);
+assert.deepEqual(r.newLinks(now, now), []);
+assert.deepEqual(r.newLinks(null, now), []);
 """)
 
 
@@ -593,6 +738,7 @@ assert.doesNotMatch(addByNameHint(null), /private/i);  // the list is still comi
 assert.equal(addByNameHint(false), "Private projects are not listed. Type the name.");
 assert.match(noProjectsText(false), /public projects/);
 assert.doesNotMatch(noProjectsText(true), /public/);
+for (const words of [addByNameHint(false, true), noProjectsText(false, true)]) assert.match(words, /GitHub refused the key for code fixes.*put in a new key/);
 """)
 
 
@@ -613,6 +759,7 @@ assert.deepEqual(all.map((m) => m.amount), ["17 h left", "1 h left", "0 h left",
 assert.deepEqual(all.map((m) => m.left), [85, 5, 0, null]);
 assert.deepEqual(all.map((m) => m.level), ["", "bad", "bad", ""]);
 assert.equal(all[3].exact, "1.2 h used, no monthly limit");
+assert.doesNotMatch(all[2].about, /changes/);  // AWS counts reviews of changes apart from these hours
 assert.equal(resetWords("2027-01-01T00:00:00+00:00"), "Resets 1 Jan");
 assert.equal(resetWords(undefined, new Date(2026, 11, 16)), "Resets 1 Jan");
 assert.equal(resetWords("not a date"), "");
@@ -656,12 +803,15 @@ assert.equal(kept("paused").tone, "bad");
 def server_messages() -> list[str]:
     """Every error text the crew API can send, with placeholders filled in."""
     crew = WEB.parent
-    sources = [crew / "app.py", crew / "desk_routes.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew.parent / "slack.py"]
+    sources = [crew / "app.py", crew / "desk_routes.py", crew / "channel_routes.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew / "tools.py", crew.parent / "slack.py",
+               crew / "jira_routes.py", crew / "account_routes.py", crew.parent / "jira.py"]
     found = []
     for path in sources:
         for text in re.findall(r'(?:HttpError\(\d+,|refuse\(\d+,|Error\()\s*f?"([^"]+)"', path.read_text()):
             text = re.sub(r"\{MAX_\w+\}", "60", text)
             found.append(re.sub(r"\{[^}]*\}", "Ann", text))
+    for path in (crew.parent / "mcp.py", crew / "tools.py"):  # messages with a name of their own
+        found += re.findall(r'^[A-Z_]+ = "([^"]+ [^"]+)"', path.read_text(), re.M)
     return [m for m in found if m not in ("method not allowed", "not found")]
 
 
@@ -685,15 +835,28 @@ def test_plain_keeps_names_and_hides_aws_codes(tmp_path):
     run_js(tmp_path, """
 import { plain } from "./copy.mjs";
 assert.equal(plain("Ann could not be deployed: ValidationException: bad"),
-  "Ann couldn't get started. Please try again. If it keeps happening, ask your admin.");
+  "Ann couldn't be started or changed. Please try again. If it keeps happening, ask your admin.");
 for (const said of ["GitHub repository 'shop' (ID: 1) is not accessible to this GitHub App installation",
   "Ann could not be deployed: ValidationException: GitHub repository 'shop' (ID: 1) is not accessible to this GitHub App installation"]) {
   assert.match(plain(said), /^AWS can't see this project on GitHub yet.*Repository access.*press Try again\\.$/);
 }
 assert.equal(plain("ValidationException: CreateAgentSpace refused"), "Something went wrong on our side. Please try again in a moment.");
 assert.equal(plain("deploy failed; see the logs"), "Something went wrong on our side. Please try again in a moment.");
+const limit = "ServiceQuotaExceededException: Limit of Agent Spaces reached";
+for (const said of [limit, `Ann could not be deployed: ${limit}`]) assert.match(plain(said), /^Your AWS account has reached a limit, so trying again does not help\\./);
+assert.equal(plain("project.env does not allow this. An admin can set CODE_FIX_AUTO_MERGE=true there."),
+  "Your admin has to change a setting first: CODE_FIX_AUTO_MERGE=true. Please let them know.");
+assert.match(plain("No alert e-mail is set. An admin can set ALERT_EMAILS in project.env."), /first: ALERT_EMAILS\\. /);
+assert.match(plain("ServiceNow is off. An admin can set SERVICENOW_MODE=read in project.env."), /first: SERVICENOW_MODE=read\\. /);
+assert.equal(plain("GitHub could not be reached"), "GitHub didn't answer us. Please try again in a few minutes.");  // the call goes from AWS
+assert.match(plain("GitHub's answer could not be read"), /didn't answer as expected/);
+assert.match(plain("the GitHub key in the secret has a line break or another character that cannot be sent"), /can't be used.*on one line/);
+assert.match(plain("not found on GitHub"), /an organization or a personal account/);
 assert.equal(plain("at most 60 repositories"), "You can have up to 60 projects. Remove one to add another.");
 assert.equal(plain("Projects can't be linked until your admin connects GitHub."), "Projects can't be linked until your admin connects GitHub.");
+assert.equal(plain("Ann could not be deployed: The workspace of this agent was deleted in AWS. Remove this agent here, then add a new one."),
+  "The workspace of this agent was deleted in AWS. Remove this agent here, then add a new one.");
+assert.match(plain("Ann could not be dismissed: AccessDeniedException: no"), /^Ann couldn't be removed just now\\. .*ask your admin to look in the log/);
 assert.equal(plain(""), "");
 """)
 
@@ -724,6 +887,16 @@ answer(400, { __type: "InvalidParameterException", message: "1 validation error 
 const odd = await failure(() => auth.cognito("InitiateAuth", {}));
 assert.equal(odd.message, "That didn't work. Check what you typed and try again.");
 assert.equal(odd.type, "InvalidParameterException");
+for (const type of ["TooManyFailedAttemptsException", "LimitExceededException"]) {
+  answer(400, { __type: type, message: "Attempt limit exceeded" });
+  assert.equal((await failure(() => auth.resetPassword("a@b.c", "1", "x"))).message, "Too many tries. Wait an hour, then try once.");
+}
+answer(400, { __type: "TooManyRequestsException" });
+assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /Wait a minute/);
+answer(400, { __type: "InternalErrorException" });
+assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /sign-in service has a problem/);
+globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => { throw new Error("no JSON"); } });
+assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /sign-in service has a problem/);
 globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
 assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /couldn't reach the sign-in service/);
 """)
@@ -753,6 +926,9 @@ for (const step of ["newpw", "mfasetup", "mfa"]) {
   const back = signInFailure(step, err("NotAuthorizedException"));
   assert.equal(back.step, "signin");
   assert.match(back.error, /timed out/);
+}
+for (const said of ["This account is turned off. Ask your admin.", "Too many tries. Wait a few minutes and try again."]) {
+  assert.deepEqual(signInFailure("mfa", err("NotAuthorizedException", said)), { step: "signin", error: said });
 }
 assert.deepEqual(signInFailure("signin", err("NotAuthorizedException", "That email or password isn't right.")),
   { step: "signin", error: "That email or password isn't right." });
@@ -958,3 +1134,19 @@ def test_the_guide_names_every_main_button_of_setup():
                   "Copy a message for them", "Skip for now", "Add another", "Add a project", "Fix this", "Go through the steps again"):
         assert f"**{label}**" in guide, label
         assert any(f'"{label}' in (WEB / name).read_text() for name in ("path.js", "guide.js", "connected.js", "setup.js", "app.js")), label
+
+
+@needs_node
+def test_names_limits_and_agents_that_still_watch(tmp_path):
+    run_js(tmp_path, BOARD + """
+const named = (...names) => names.map((name) => ({ name }));
+assert.equal(rules.freeName("Pixel", []), "Pixel");
+assert.equal(rules.freeName("Pixel", named("PIXEL", "Bolt")), "Pixel 2");
+assert.equal(rules.freeName("Pixel", named("Pixel", "Pixel 2", "Pixel 4")), "Pixel 3");
+assert.equal(rules.usedToday({ used: 3, limit: 20 }), "3 of 20 investigations used today");
+assert.equal(rules.usedToday(undefined), "");
+const broken = { ...agent("ann", ["shop", "blog"], ["blog"]), error: "Ann could not be deployed: AccessDenied" };
+assert.equal(rules.stillWatches(broken), "blog");
+assert.equal(rules.stillWatches({ ...broken, deployedRepos: [] }), "");
+assert.equal(rules.stillWatches({ ...broken, error: "The workspace of this agent was deleted in AWS. Remove it." }), "");
+""")

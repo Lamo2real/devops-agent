@@ -260,6 +260,7 @@ def test_looking_never_writes(d):
     agent = call("POST", "/api/agents", {"name": "Pixel", "repos": ["devops-agent-demo-app"], "skills": []})[1]
     d["devops"].slack_status = "pending-confirmation"
     d["store"].set_fields("AGENT", agent["id"], {"applied": {"agentSpaceId": "space-1", "slack": {"channel": "C0123ABCD9", "status": "pending-confirmation", "associationId": "as-1"}}})
+    table.db().transact([{"update": ("SETTING", "notify"), "set": {"slackChannel": "C0123ABCD9"}}])  # Help must not migrate old settings
     before, calls, secrets = copy.deepcopy(table.db().items), len(d["devops"].calls), copy.deepcopy(d["secrets"].secrets)
     writes = table.db().writes
     req = desk_routes.Request({}, "ana@example.com", d)

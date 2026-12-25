@@ -351,8 +351,8 @@ def load(env: dict[str, str]) -> Config:
     if values["GITHUB_MODE"] == "token" and values["GITHUB_CODE_REVIEW"] and "GITHUB_CODE_REVIEW" in env:
         warnings.append("GITHUB_CODE_REVIEW needs the GitHub App (GITHUB_MODE=app); it is ignored in token mode")
     if values["GITHUB_MODE"] == "app" and values["CREW_ENABLED"] and not values["GITHUB_CODE_REVIEW"]:
-        warnings.append("GITHUB_CODE_REVIEW=false does not reach the agents made in the crew room. To turn off their reviews "
-                        "too, turn off 'Check every change' on the Setup tab of each agent")
+        warnings.append("GITHUB_CODE_REVIEW=false holds for new agents of the crew room. To turn off the reviews of agents "
+                        "that exist, turn off 'Check every change' on the Setup tab of each agent")
     if values["GITHUB_MODE"] != "app" and values["GITHUB_SERVICE_ID"]:
         warnings.append("GITHUB_SERVICE_ID is ignored unless GITHUB_MODE=app")
     if values["CREW_ENABLED"] and not values["CREW_ADMIN_EMAILS"]:

@@ -28,9 +28,22 @@ export function close() {
   keepFocus("#content h2[tabindex]", "#content"); // the project may be gone
 }
 
+// Set to go live by itself, but its agent reads other tools or accounts, so a person merges.
+function waits(repo) {
+  if (!repo.waitsForPerson) return null;
+  const agent = shell.state.board.agents.find((a) => a.id === repo.agent);
+  const what = agent?.tools?.length || !agent?.accounts?.length ? "uses other tools" : "reads other AWS accounts";
+  return h("span", { class: "hint" }, `Waits for a person while ${agent?.name || "its agent"} ${what}.`);
+}
+
+// Looks like "Look and tell only", but nobody saved that: the server follows the admin's settings, and the disk fix still runs.
+const diskStill = (repo) => repo.policy !== "look" && ceiling() === "look" && shell.state.board.skills.some((k) => k.acts === "fixes");
+
 // The line on a project's card.
 export function line(repo) {
-  return h("div", { class: "owner-line" }, h("span", null, rules.policyTitle(rules.policyNow(repo.policy, ceiling()))),
+  const now = rules.policyNow(repo.policy, ceiling());
+  return h("div", { class: "owner-line" }, h("span", { class: "policy-now" }, h("span", null, rules.policyTitle(now), now === "auto" ? [" ", waits(repo)] : null),
+    diskStill(repo) ? h("span", { class: "hint" }, "A full disk that your admin opted in is still made bigger.") : null),
     h("button", { class: "btn ghost small", type: "button", "data-keep": `policy-${repo.name}`, "aria-label": `Change what the agent may do on ${repo.name}`, onclick: () => open(repo.name) }, "Change"));
 }
 
@@ -55,8 +68,6 @@ export function render() {
   const repo = repoOf(s.repo);
   if (!repo) { s.repo = ""; return null; }
   const { board } = shell.state;
-  // Without a choice of its own a project follows the admin's settings, and the disk fix still runs.
-  const undecided = !repo.policy && ceiling() === "look" && board.skills.some((k) => k.acts === "fixes");
   const model = board.agents.find((a) => a.deployedRepos.includes(repo.name))?.model;
   return drawerBack(close, h("div", { class: "drawer frame policy-dialog", role: "dialog", "aria-modal": modal(), "aria-labelledby": "policy-title" },
     h("header", null, h("h2", { id: "policy-title" }, `What may the agent do on ${repo.name}?`), h("button", { class: "btn ghost small", type: "button", onclick: close }, "Close")),
@@ -68,10 +79,10 @@ export function render() {
             h("input", { type: "radio", name: "policy", value: id, checked: s.picked === id, disabled: !allowed, "data-keep": `policy-pick-${id}`,
               onchange: () => { s.picked = id; } }),
             h("span", null, h("strong", null, label), h("span", { class: "hint" }, about),
-              allowed ? null : h("span", { class: "hint why-off" }, "Your admin has not turned this on.")));
+              allowed ? (id === "auto" ? waits(repo) : null) : h("span", { class: "hint why-off" }, "Your admin has not turned this on.")));
         })),
-      model?.id && !model.fixes ? h("p", { class: "hint" }, MODEL_SAYS.merges) : null,
-      undecided ? banner("", h("p", null, "Nothing is chosen for this project yet, so a full disk that your admin opted in is still made bigger. Press Save to stop that too.")) : null,
+      model?.id ? h("p", { class: "hint" }, MODEL_SAYS.merges) : null,
+      diskStill(repo) ? banner("", h("p", null, "Look and tell only is not saved for this project yet, so a full disk that your admin opted in is still made bigger. Press Save to stop that too.")) : null,
       s.error ? [h("p", { class: "error-text", role: "alert" }, s.error), askAbout({ error: s.error })] : null,
       h("div", { class: "foot-row" }, busyButton({ busy: s.busy, type: "submit", kind: "go", label: "Save", busyLabel: "Saving…", "data-keep": "policy-save" })))));
 }

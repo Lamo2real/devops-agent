@@ -13,10 +13,11 @@ import { ACTS, actsLabel, MODEL_SAYS, plain } from "./copy.js";
 import * as rules from "./rules.js";
 import { renderMarkdownLite } from "./markdown.js";
 import { callApi, config, session, borrowSession, cognito, joinTabs, sendResetCode, resetPassword, tellSignedOut } from "./auth.js";
-import { api, askAbout, copyRow, drawerBack, go, keepFocus, keepFocusHere, modal, refreshTimes, report, shell, stateCard, toast, touchScreen } from "./ui.js";
+import { api, askAbout, copyRow, drawerBack, focusOn, go, keepFocus, keepFocusHere, modal, refreshTimes, report, shell, stateCard, toast, touchScreen } from "./ui.js";
 import * as cases from "./cases.js";
 import * as alarms from "./alarms.js";
 import * as setup from "./setup.js";
+import * as sees from "./sees.js";
 import * as history from "./history.js";
 import * as channels from "./channels.js";
 import * as policy from "./policy.js";
@@ -115,7 +116,10 @@ const emailField = () => h("label", { class: "field" }, h("span", { class: "labe
   h("input", { class: "input", name: "email", type: "email", autocomplete: "username", required: true, value: signin.email, autofocus: true }));
 
 const codeField = (label, autofocus = true, value = "") => h("label", { class: "field" }, h("span", { class: "label" }, label),
-  h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: 6, required: true, autofocus, value }));
+  h("input", { class: "input num", name: "code", inputmode: "numeric", autocomplete: "one-time-code", pattern: "\\s*[0-9]{3}\\s?[0-9]{3}\\s*", maxlength: 10, title: "6 digits", required: true, autofocus, value }));
+
+// Many authenticator apps show the code as "123 456".
+const codeOf = (form) => String(form.get("code")).replace(/\s/g, "");
 
 const newPasswordField = (autofocus) => h("label", { class: "field" }, h("span", { class: "label" }, "New password"),
   h("input", { class: "input", name: "password", type: "password", autocomplete: "new-password", minlength: 12, required: true, autofocus }));
@@ -137,7 +141,7 @@ function signInSteps() {
       h("div", { class: "start-links" },
         h("p", { class: "hint" }, "First time here? Use the temporary password from your invitation email."),
         h("button", { class: "btn ghost small", type: "button", onclick: () => {
-          signin.email = $app.querySelector("input[name=email]")?.value.trim() || signin.email;
+          signInAs($app.querySelector("input[name=email]")?.value.trim() || signin.email);
           goTo("forgot")();
         } }, "Forgot your password?")));
   }
@@ -171,6 +175,7 @@ function signInSteps() {
     return h("form", { onsubmit: submit(onVerifyTotp) },
       h("p", null, "For your safety, we ask for a second step when you sign in: a short code from an app on your phone. Open an authenticator app (like Microsoft Authenticator or Google Authenticator), choose “add account”, then scan this picture."),
       h("div", { class: "qr" }, qrSvg(uri, { label: "Picture to scan with your authenticator app" })),
+      h("p", { class: "hint" }, "Scanned a picture here before? Delete that Crew Room entry in your app first. Only the newest picture works."),
       h("details", { class: "manual-key" },
         h("summary", null, "Can't scan? Type a code instead"),
         h("div", { class: "secret", "aria-label": "Code to type into your authenticator app" }, s.secret.replace(/(.{4})/g, "$1 ").trim()),
@@ -206,7 +211,7 @@ function renderStart() {
 async function handleChallenge(data) {
   if (data.AuthenticationResult) {
     session.save(data.AuthenticationResult, signin.email);
-    Object.assign(signin, { step: "start", notice: "" });
+    Object.assign(signin, { step: "start", notice: "", session: "", secret: "" });
     fx.sound("deploy");
     await startRoom({ wipe: true });
     return;
@@ -236,13 +241,19 @@ const passwordSignIn = (password) => cognito("InitiateAuth", {
   AuthFlow: "USER_PASSWORD_AUTH", ClientId: config.clientId, AuthParameters: { USERNAME: signin.email, PASSWORD: password },
 });
 
+// The secret is kept only for the person who starts over (see "new picture" in handleChallenge).
+function signInAs(email) {
+  if (email !== signin.email) signin.secret = "";
+  signin.email = email;
+}
+
 async function onSignIn(form) {
-  signin.email = String(form.get("email")).trim();
+  signInAs(String(form.get("email")).trim());
   await handleChallenge(await passwordSignIn(String(form.get("password"))));
 }
 
 async function onForgot(form) {
-  signin.email = String(form.get("email")).trim();
+  signInAs(String(form.get("email")).trim());
   signin.code = "";
   await sendResetCode(signin.email);
   signin.step = "reset";
@@ -256,7 +267,7 @@ async function onResendCode() {
 
 async function onReset(form) {
   const password = String(form.get("password"));
-  signin.code = String(form.get("code")).trim(); // a failed try keeps it, so only the password is typed again
+  signin.code = codeOf(form); // a failed try keeps it, so only the password is typed again
   await resetPassword(signin.email, signin.code, password);
   Object.assign(signin, { step: "signin", code: "", notice: "Your new password is saved." });
   await handleChallenge(await passwordSignIn(password));
@@ -271,7 +282,7 @@ async function onNewPassword(form) {
 
 async function onVerifyTotp(form) {
   const verified = await cognito("VerifySoftwareToken", {
-    Session: signin.session, UserCode: String(form.get("code")).trim(), FriendlyDeviceName: "Crew Room",
+    Session: signin.session, UserCode: codeOf(form), FriendlyDeviceName: "Crew Room",
   });
   signin.session = verified.Session || signin.session;
   await handleChallenge(await cognito("RespondToAuthChallenge", {
@@ -283,7 +294,7 @@ async function onVerifyTotp(form) {
 async function onMfa(form) {
   await handleChallenge(await cognito("RespondToAuthChallenge", {
     ClientId: config.clientId, ChallengeName: "SOFTWARE_TOKEN_MFA", Session: signin.session,
-    ChallengeResponses: { USERNAME: signin.email, SOFTWARE_TOKEN_MFA_CODE: String(form.get("code")).trim() },
+    ChallengeResponses: { USERNAME: signin.email, SOFTWARE_TOKEN_MFA_CODE: codeOf(form) },
   }));
 }
 
@@ -351,6 +362,7 @@ const FILTER_FROM = 8;
 // An agent counts with its unsaved draft, exactly as the map draws it.
 const wantsOf = (a) => (state.drafts[a.id]?.draft ?? a).repos;
 const holderOf = (repo, exceptId) => rules.holderOf(state.board.agents, repo, exceptId, wantsOf);
+const removeFirst = (holder, repo) => rules.removeFirst(holder, repo, wantsOf);
 const refusal = (repo, agentId) => rules.refusal(state.board, repo, agentId, wantsOf);
 
 function select(id, tab) {
@@ -364,6 +376,7 @@ function select(id, tab) {
   }
   if (tab) state.tab = tab;
   renderRoom();
+  if (opening) sees.refresh();
   // One column on a phone: bring the sheet into view instead of leaving it below the map.
   if (opening && window.matchMedia("(max-width: 860px)").matches) {
     document.querySelector(".sheet")?.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
@@ -589,6 +602,8 @@ function setStale(why) {
 
 function renderHud() {
   const shown = rules.meters(state.board.usage);
+  const today = rules.usedToday(state.board.today);
+  const used = today ? h("p", { class: "meters-note" }, today) : null;
   const meter = (m) => h("div", { class: `meter ${m.level}`, title: `${m.about}. ${m.exact}.` },
     h("div", { class: "row" }, h("span", { class: "label" }, m.label), h("span", { class: "num" }, m.amount)),
     h("div", { class: `bar ${m.unlimited ? "open" : ""}`, role: m.unlimited ? null : "meter", "aria-valuemin": 0, "aria-valuemax": 100,
@@ -599,8 +614,8 @@ function renderHud() {
     ? h("section", { class: "allowance", "aria-labelledby": "allowance-title" },
       h("div", { class: "allowance-head" }, h("h2", { id: "allowance-title" }, "Agent hours this month"),
         h("span", null, rules.resetWords(state.board.usage.periodEnd))),
-      h("div", { class: "meters" }, shown.map(meter)))
-    : h("p", { class: "meters-note" }, "Agent hours aren't available right now");
+      h("div", { class: "meters" }, shown.map(meter)), used)
+    : h("div", { class: "allowance" }, h("p", { class: "meters-note" }, "Agent hours aren't available right now"), used);
 
   return h("header", { class: "hud" },
     h("div", { class: "brand" }, h("img", { class: "mark", src: "/icons/logo.svg", alt: "", width: 32, height: 32 }),
@@ -697,15 +712,15 @@ function renderMap() {
       h("div", { class: "island-foot" },
         sendHere(selected, repo.name),
         h("button", { class: "btn ghost small", "aria-label": `Remove ${repo.name}`, "aria-disabled": holder ? "true" : null,
-          title: holder ? `Move ${holder.name} off this project first` : null,
-          onclick: () => holder ? toast(`Move ${holder.name} off ${repo.name} first, then you can remove it.`) : removeRepo(repo.name) }, "Remove")),
+          title: holder ? removeFirst(holder, repo.name) : null,
+          onclick: () => holder ? toast(removeFirst(holder, repo.name)) : removeRepo(repo.name) }, "Remove")),
     );
   });
 
   return h("section", { class: "map", "aria-label": "Your projects" },
     h("div", { class: "map-head" },
       h("div", null, h("h2", null, "Your projects"),
-        h("p", null, github.owner ? `Each project gets one agent. ${byHand("Drag an agent onto a project", "Tap an agent, then press Send here on a project")}, choose what it can do, then press Start.` : "Your admin needs to finish connecting GitHub before you can add projects.")),
+        h("p", null, github.owner ? `Each project gets one agent. ${byHand("Drag an agent onto a project", "Tap an agent, then press Send … here on a project")}, choose what it can do, then press Start agent.` : "Your admin needs to finish connecting GitHub before you can add projects.")),
       github.owner ? h("div", { class: "map-actions" },
         h("button", { class: "btn ghost", dataset: { opens: "actions", place: "agents.actions" }, onclick: openActions }, "Connect GitHub Actions"),
         h("button", { class: "btn", dataset: { opens: "import", place: "agents.project" }, onclick: () => openImport() }, svg(ICON.plus), "Add a project")) : null),
@@ -787,6 +802,7 @@ function renderLoadout(agent, draft) {
                 : h("button", { "data-keep": `chip-${name}`, "aria-label": `Keep ${agent.name} on ${name}`, onclick: () => assign(agent.id, name) }, "Undo"));
           }))
         : h("p", { class: "hint" }, `${agent.name} isn't on a project yet. ${byHand("Drag them onto one, or press", "Press")} “Send ${agent.name} here” on a project.`)),
+    sees.render(agent, draft),
     h("section", { class: "section" },
       h("label", { class: "switch" },
         h("input", { type: "checkbox", checked: draft.codeReview, onchange: (e) => { draft.codeReview = e.target.checked; refreshFoot(); } }),
@@ -1080,6 +1096,14 @@ function diffLine(c) {
   if (c.addSkills.length) parts.push(["will learn ", join(c.addSkills.map(titleOf))]);
   if (c.dropSkills.length) parts.push(["will stop ", join(c.dropSkills.map(titleOf))]);
   if (c.updateSkills.length) parts.push(["will follow the new version of ", join(c.updateSkills.map(titleOf))]);
+  if (c.updateOrders && !c.orders) parts.push(["will follow ", "the new standing instructions"]);
+  if (c.addTools.length) parts.push(["will read ", join(c.addTools.map(sees.toolName))]);
+  if (c.dropTools.length) parts.push(["will stop reading ", join(c.dropTools.map(sees.toolName))]);
+  if (c.addAccounts.length) parts.push(["will look at ", join(c.addAccounts.map(sees.accountName))]);
+  if (c.dropAccounts.length) parts.push(["will stop looking at ", join(c.dropAccounts.map(sees.accountName))]);
+  if (c.hears) parts.push(["", "who hears about it"]);
+  if (c.againAccounts) parts.push(["will try again: ", "AWS accounts"]);
+  if (c.againTools) parts.push(["will try again: ", "other tools"]);
   if (c.orders) parts.push(["", "new instructions"]);
   if (c.review) parts.push(["checking every change: ", state.draft.codeReview ? "on" : "off"]);
   if (c.model) parts.push(["will use ", models.nameOf(state.draft.model, agentById(state.selected))]);
@@ -1303,13 +1327,14 @@ function assign(agentId, repo) {
   const leaving = state.draft.repos.filter((r) => r !== repo);
   const arriving = !state.draft.repos.includes(repo);
   state.draft.repos = [repo]; // one repository per agent: assigning moves the agent
+  if (arriving) rules.hear(state.draft, state.board.repos); // this project has its own channels
   state.tab = "loadout";
   renderRoom();
-  // "Send here" is gone once pressed: Start is the next step.
+  // "Send … here" is gone once pressed: starting or saving is the next step.
   if (document.activeElement === document.body) document.querySelector('[data-keep="save"]')?.focus({ preventScroll: true });
   if (arriving) landOn(agentId, repo);
   if (fromSetup !== agentId && (!agent.deployedRepos.includes(repo) || leaving.length)) {
-    toast(`${agent.name} is heading to ${repo}${leaving.length ? ` and leaving ${leaving.join(", ")}` : ""}. Check what it can do, then press Start.`);
+    toast(`${agent.name} is heading to ${repo}${leaving.length ? ` and leaving ${leaving.join(", ")}` : ""}. Check what it can do, then press ${saveLabel(agent)}.`);
   }
 }
 
@@ -1331,6 +1356,7 @@ function unassign(agentId, repo) {
   if (!agentById(agentId)) return;
   if (state.selected !== agentId) select(agentId);
   state.draft.repos = state.draft.repos.filter((r) => r !== repo);
+  rules.hear(state.draft, state.board.repos);
   renderRoom();
 }
 
@@ -1378,7 +1404,7 @@ const FIRST_NAME = "Pixel";
 async function firstAgent(repo, id) {
   let agent = agentById(id);
   if (!agent) {
-    agent = await api("POST", "/api/agents", { name: FIRST_NAME });
+    agent = await api("POST", "/api/agents", { name: rules.freeName(FIRST_NAME, state.board.agents) });
     shell.changes++;
     state.board.agents.push(agent);
   }
@@ -1430,6 +1456,7 @@ async function deploy(agentId) {
     const i = state.board.agents.findIndex((a) => a.id === agentId);
     if (i >= 0) state.board.agents[i] = updated;
     syncDrafts();
+    if (edit.sent.channels || edit.sent.mentions) heardBy(updated, edit);
     edit.sent = {};
     rules.forgetNews(edit);
     if (onlyModel) toast(`Saved. ${MODEL_SAYS.applies}`, "good");
@@ -1439,6 +1466,7 @@ async function deploy(agentId) {
     document.querySelectorAll(`[data-agent="${CSS.escape(agentId)}"] .agent-sprite${shown}`).forEach((el) => el.classList.add("cheer"));
     if (!onlyModel) celebrateDeploy(updated);
     if (state.view === "setup") setup.refresh();
+    if ("tools" in body) refreshBoard(); // the fixes of its project wait for a person now, or no longer
   } catch (e) {
     state.deploying.delete(agentId);
     report(e);
@@ -1447,6 +1475,16 @@ async function deploy(agentId) {
     if (state.view === "setup") setup.refresh();
     if (e.status === 409 && state.selected === agentId) document.getElementById("edit-news")?.scrollIntoView({ block: "center" });
   }
+}
+
+// The project has the channels now. What was ticked while the save ran stays an edit.
+function heardBy(agent, edit) {
+  const { channels: ids, mentions } = edit.sent, typed = rules.hearsOf(edit.draft, state.board.repos);
+  const repo = state.board.repos.find((r) => r.name === agent.repos[0]);
+  if (repo) Object.assign(repo, { channels: ids.map(channels.find).filter(Boolean), mentions });
+  rules.hear(edit.draft, state.board.repos, typed);
+  shell.changes++;
+  sees.refresh();
 }
 
 // The deploy is the big moment: a beam of light drops onto each repository the
@@ -1566,11 +1604,11 @@ function keepRepo(name) {
 // `privateVisible`: GitHub shows private projects too, null until the list has come (see rules.addByNameHint).
 // `askNumber`: GitHub couldn't find the typed name, so the form asks for its number.
 // `then`: Setup waits for one project; the dialog closes once it is added. `added`: something was.
-const importState = { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false, then: null, added: false };
+const importState = { loading: false, repos: null, privateVisible: null, keyRefused: false, error: "", filter: "", name: "", number: "", askNumber: false, then: null, added: false };
 
 function openImport({ then = null } = {}) {
   // Ask GitHub again each time: the list may have changed, or the last try failed.
-  Object.assign(importState, { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false, then, added: false });
+  Object.assign(importState, { loading: false, repos: null, privateVisible: null, keyRefused: false, error: "", filter: "", name: "", number: "", askNumber: false, then, added: false });
   state.importOpen = true;
   renderRoom();
   document.querySelector(".drawer button")?.focus();
@@ -1713,7 +1751,7 @@ function importRows() {
     found.map((r) => h("div", { class: "repo-row" },
       h("div", null, h("strong", null, r.name), h("span", null, r.description || r.language || "No description yet")),
       importAction(r))),
-    importState.repos && !all.length ? h("p", { class: "hint" }, rules.noProjectsText(importState.privateVisible)) : null,
+    importState.repos && !all.length ? h("p", { class: "hint" }, rules.noProjectsText(importState.privateVisible, importState.keyRefused)) : null,
     all.length && !found.length ? h("p", { class: "hint", role: "status" }, `No project matches “${importState.filter.trim()}”.`) : null);
 }
 
@@ -1729,8 +1767,8 @@ function importAction(r) {
   const holder = holderOf(r.name);
   return h("div", { class: "row-added" }, h("span", { class: "label" }, svg(ICON.check), "Added"),
     h("button", { class: "btn ghost small", "aria-label": `Remove ${r.name}`, "data-keep": keep, "aria-disabled": holder ? "true" : null,
-      title: holder ? `Move ${holder.name} off this project first` : null,
-      onclick: () => holder ? toast(`Move ${holder.name} off ${r.name} first, then you can remove it.`) : removeRepo(r.name) }, "Remove"));
+      title: holder ? removeFirst(holder, r.name) : null,
+      onclick: () => holder ? toast(removeFirst(holder, r.name)) : removeRepo(r.name) }, "Remove"));
 }
 
 function renderImport() {
@@ -1763,7 +1801,7 @@ function renderAddByName(owner, first) {
       h("h3", null, first ? "Type its name" : "Not in the list?"),
       h("p", { class: "hint", id: "add-by-name-hint" }, ask
         ? "GitHub can't show this project to us. Add its number, the ID GitHub gives every project, and press Add again."
-        : rules.addByNameHint(importState.privateVisible))),
+        : rules.addByNameHint(importState.privateVisible, importState.keyRefused))),
     h("form", { class: `manual ${ask ? "with-number" : ""}`, onsubmit: addByName },
       h("input", { class: "input", name: "name", placeholder: "Project name", required: true, "aria-label": "Project name",
         "aria-describedby": "add-by-name-hint", autocomplete: "off", spellcheck: "false", value: importState.name, "data-keep": "import-name",
@@ -1798,7 +1836,7 @@ async function loadImportable() {
   importState.loading = true;
   try {
     const found = await api("GET", "/api/github/repos");
-    Object.assign(importState, { repos: found.repos, privateVisible: found.privateVisible, error: "" });
+    Object.assign(importState, { repos: found.repos, privateVisible: found.privateVisible, keyRefused: Boolean(found.keyRefused), error: "" });
   } catch (e) { importState.error = e.message; }
   importState.loading = false;
   if (state.importOpen) renderRoom();
@@ -1835,14 +1873,16 @@ async function importRepo(body, button, settle = () => {}) {
 // ------------------------------------------------------------------ talk
 
 const chatOf = (agentId) => state.chat[agentId]
-  || (state.chat[agentId] = { lines: new Map(), seen: new Set(), draft: "", ready: false, sending: false, clearing: false, pollFailed: false });
+  || (state.chat[agentId] = { lines: new Map(), seen: new Set(), draft: "", ready: false, sending: false, asking: false, clearing: false, pollFailed: false });
 
 // The plain sentence, and what AWS or the server actually said one click away, so an
 // operator can pass it on (or fix it) without opening the logs.
 function errorBanner(agent) {
   const said = plain(agent.error);
   const detail = agent.errorDetail || (said !== agent.error ? agent.error : "");
+  const watches = rules.stillWatches(agent);
   return h("div", { class: "banner bad", role: "alert" }, h("p", null, said),
+    watches ? h("p", null, `${agent.name} still looks into the alarms of ${watches}. Only your last change is missing.`) : null,
     detail ? h("details", { class: "why", "data-keep": `why-${agent.id}` }, h("summary", null, "Details"), h("code", null, detail)) : null,
     askAbout({ error: said, item: agent.id, question: `Why does ${agent.name} need a hand, and what should I do?` }));
 }
@@ -1852,14 +1892,15 @@ function renderTalk(agent) {
   const lines = [...chat.lines.values()];
   const deployed = Boolean(agent.agentSpaceId);
   const waiting = agent.busy || chat.sending;
+  const asking = chat.asking && lines.length > 0;
   const ask = (text) => sendMessage(agent.id, text);
   const quick = ["How are my projects doing?", "What changed since yesterday?", "Take a look at the newest change waiting for review"];
 
-  const runs = lines.map((line, i) => ({ first: lines[i - 1]?.role !== line.role, last: lines[i + 1]?.role !== line.role }));
+  const same = (a, b) => a?.role === b.role && (a.by || "") === (b.by || ""); // everyone shares one chat
+  const runs = lines.map((line, i) => ({ first: !same(lines[i - 1], line), last: !same(lines[i + 1], line) }));
   const dialog = h("div", { class: "dialog", id: "dialog" },
-    lines.length ? lines.map((line, i) => renderLine(agent, line, chat, runs[i])) : h("div", { class: "empty-talk" },
-      models.figure(agent, { size: 72, eyes: deployed ? "square" : "hollow", seed: agent.id }),
-      h("p", null, deployed ? `${agent.name} is ready to chat. Ask anything: how things are going, what went wrong, what to do next.` : `Start ${agent.name} first (under What it does), then you can chat.`)));
+    chat.older && lines.length ? h("p", { class: "hint older" }, "Older messages are not shown.") : null,
+    lines.length ? lines.map((line, i) => renderLine(agent, line, chat, runs[i])) : h("div", { class: "empty-talk" }, renderNoLines(agent, chat)));
 
   const status = chat.clearing ? "Starting over…" : chat.sending ? "Sending…" : agent.busy ? `${agent.name} is answering…` : "";
   return h("div", { class: "sheet-body talk", id: "sheet-panel", role: "tabpanel", "aria-labelledby": "tab-talk" },
@@ -1869,21 +1910,58 @@ function renderTalk(agent) {
       const text = e.target.elements.text.value.trim();
       if (text) ask(text);
     } },
-      lines.length ? null : h("div", { class: "quick" }, quick.map((q) => h("button", { type: "button", class: "chip-ask", onclick: () => ask(q) }, q))),
+      asking ? askNewConversation(agent, chat) : null,
+      lines.length || !chat.ready ? null : h("div", { class: "quick" }, quick.map((q) => h("button", { type: "button", class: "chip-ask", onclick: () => ask(q) }, q))),
       h("div", { class: "composer-box" },
         h("label", { class: "sr", for: "talk" }, `Your message to ${agent.name}`),
-        h("textarea", { id: "talk", name: "text", rows: 1, maxlength: 8000, value: chat.draft, "data-keep": "talk", placeholder: `Message ${agent.name}`,
+        h("textarea", { id: "talk", name: "text", rows: 1, maxlength: rules.MESSAGE_MAX, value: chat.draft, "data-keep": "talk", placeholder: `Message ${agent.name}`,
           readonly: waiting || chat.clearing, "aria-busy": waiting || chat.clearing ? "true" : null, "aria-describedby": "talk-status",
-          oninput: (e) => { chat.draft = e.target.value; fitComposer(e.target); },
+          oninput: (e) => { chat.draft = e.target.value; fitComposer(e.target); if (!status) document.getElementById("talk-status").replaceChildren(composerHint(chat)); },
           // On a phone Enter is a new line and the button sends, as in other messaging apps.
           onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !touchScreen()) { e.preventDefault(); e.target.form.requestSubmit(); } } }),
         h("button", { class: `send ${waiting ? "loading" : ""}`, type: "submit", "aria-disabled": waiting ? "true" : null, "data-keep": "send",
           "aria-label": waiting ? status : `Send to ${agent.name}` }, svg(ICON.send))),
       h("div", { class: "composer-meta" },
-        h("span", { id: "talk-status", role: "status" }, status || h("span", { class: "kbd-hint" }, "Enter to send, Shift+Enter for a new line")),
-        lines.length ? h("button", { class: "link-btn", type: "button", "aria-disabled": waiting || chat.clearing ? "true" : null,
-          title: "Clears this chat and starts over", "data-keep": "new-chat", onclick: () => newConversation(agent.id) }, "New conversation") : null)) : null,
+        h("span", { id: "talk-status", role: "status" }, status || composerHint(chat)),
+        lines.length && !asking ? h("button", { class: "link-btn", type: "button", "aria-disabled": waiting || chat.clearing ? "true" : null,
+          title: "Clears this chat and starts over", "data-keep": "new-chat", onclick: () => askFirst(agent, chat) }, "New conversation") : null)) : null,
   );
+}
+
+const composerHint = (chat) => {
+  const left = rules.roomLeft(chat.draft);
+  return h("span", { class: left ? null : "kbd-hint" }, left || "Enter to send, Shift+Enter for a new line");
+};
+
+// A chat that is on its way, or could not be read, must not look like an empty one.
+function renderNoLines(agent, chat) {
+  const face = (eyes) => models.figure(agent, { size: 72, eyes, seed: agent.id });
+  if (!agent.agentSpaceId) return [face("hollow"), h("p", null, `Start ${agent.name} first (under What it does), then you can chat.`)];
+  if (chat.ready) return [face("square"), h("p", null, `${agent.name} is ready to chat. Ask anything: how things are going, what went wrong, what to do next.`)];
+  if (!chat.pollFailed) return [face("square"), h("p", { role: "status" }, "Loading the chat…")];
+  return [face("dizzy"), h("p", { role: "alert" }, "We couldn't load this chat."),
+    h("button", { class: "btn", type: "button", "data-keep": "load-chat", onclick: async () => {
+      chat.pollFailed = false;
+      renderRoom();
+      await loadChat(agent.id);
+      keepFocus('[data-keep="load-chat"]', "#talk");
+    } }, "Try again")];
+}
+
+function askFirst(agent, chat) {
+  if (chat.clearing) return;
+  if (agent.busy || chat.sending) { toast(`Wait for ${agent.name} to finish answering, then start a new conversation.`); return; }
+  chat.asking = true;
+  renderRoom();
+  focusOn('[data-keep="chat-keep"]');
+}
+
+function askNewConversation(agent, chat) {
+  return h("div", { class: "ask", role: "group", "aria-labelledby": "new-chat-text" },
+    h("p", { id: "new-chat-text" }, `Start a new conversation? This clears the chat with ${agent.name} for everybody.`),
+    h("div", { class: "button-row" },
+      h("button", { class: "btn small", type: "button", "data-keep": "chat-keep", onclick: () => { chat.asking = false; renderRoom(); focusOn('[data-keep="new-chat"]'); } }, "Keep this chat"),
+      h("button", { class: "btn small danger", type: "button", "data-keep": "chat-clear", onclick: () => newConversation(agent.id) }, "New conversation")));
 }
 
 // The message box grows with what is typed, up to a few lines, then scrolls.
@@ -1892,9 +1970,9 @@ function fitComposer(field) {
   field.style.height = `${Math.min(field.scrollHeight, 168)}px`;
 }
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const fullTime = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short" });
 
-// Messaging-app lines: yours on the right, the agent's on the left with its face on the
+// Messaging-app lines: yours and your colleagues' on the right (theirs with their name), the agent's on the left with its face on the
 // last bubble of a run, Crew Room notices in the middle.
 function renderLine(agent, line, chat, run) {
   const fresh = chat.ready && !chat.seen.has(line.key); // arrived since the chat opened
@@ -1906,16 +1984,18 @@ function renderLine(agent, line, chat, run) {
     return h("div", base, h("div", { class: "notice-col" }, h("p", { class: "notice-line", role: "note" }, line.text),
       models.renderChatNote(line, offer ? () => sendMessage(agent.id, question.text, { aws: true }) : null)));
   }
-  const time = run.last && line.at ? h("time", { class: "stamp", datetime: new Date(line.at).toISOString() }, clock.format(line.at)) : null;
+  const time = run.last && line.at ? h("time", { class: "stamp", datetime: new Date(line.at).toISOString(), title: fullTime.format(line.at) }, rules.shortTime(line.at)) : null;
   if (line.role === "operator") {
-    return h("div", base, h("div", { class: "col" }, h("div", { class: "bubble" }, h("span", { class: "sr" }, "You: "), renderMarkdownLite(line.text)), time));
+    const mine = !line.by || line.by === session.email;
+    return h("div", base, h("div", { class: "col" }, !mine && run.first ? h("div", { class: "who-tag", "aria-hidden": "true" }, line.by) : null,
+      h("div", { class: "bubble" }, h("span", { class: "sr" }, mine ? "You: " : `${line.by}: `), renderMarkdownLite(line.text)), time));
   }
   const working = !line.done;
   const face = run.last ? models.figure(agent, { size: 32, eyes: working ? "happy" : "square", seed: agent.id }) : h("span", { class: "face-gap", "aria-hidden": "true" });
   const bubble = line.text
     ? h("div", { class: `bubble ${working ? "typing" : ""}` }, h("span", { class: "sr" }, `${agent.name}: `), renderMarkdownLite(line.text))
     : h("div", { class: "bubble dots", role: "status" }, h("span", { class: "sr" }, `${agent.name} is working on it. `), line.doing ? h("span", { class: "doing" }, line.doing) : null, h("i"), h("i"), h("i"));
-  return h("div", base, face, h("div", { class: "col" }, run.first ? h("div", { class: "who-tag", "aria-hidden": "true" }, agent.name) : null, bubble, models.renderChatNote(line, null), time));
+  return h("div", base, face, h("div", { class: "col" }, run.first ? h("div", { class: "who-tag", "aria-hidden": "true" }, agent.name) : null, bubble, models.renderChatNote(line, null), line.note ? h("p", { class: "notice-line", role: "note" }, line.note) : null, time));
 }
 
 let chatTimer = null;
@@ -1927,21 +2007,26 @@ async function loadChat(agentId) {
     const chat = chatOf(agentId);
     if (chat.clearing) return; // these are the lines being cleared
     const lines = new Map(data.messages.map((m) => [m.key, m]));
-    let changed = lines.size !== chat.lines.size
-      || data.messages.some((m) => { const old = chat.lines.get(m.key); return !old || old.text !== m.text || old.done !== m.done || old.role !== m.role || old.doing !== m.doing || old.code !== m.code; });
+    let changed = !chat.ready || lines.size !== chat.lines.size
+      || data.messages.some((m) => { const old = chat.lines.get(m.key); return !old || old.text !== m.text || old.done !== m.done || old.role !== m.role || old.doing !== m.doing || old.code !== m.code || old.note !== m.note; });
     chat.lines = lines;
+    chat.older = Boolean(data.older);
     const agent = agentById(agentId);
     if (agent && agent.busy !== data.busy) { agent.busy = data.busy; changed = true; }
-    if (changed && state.selected === agentId && state.tab === "talk") renderRoom();
-    for (const key of chat.lines.keys()) chat.seen.add(key);
+    if (!lines.size) chat.asking = false; // cleared in another window
+    if (!chat.ready) for (const key of lines.keys()) chat.seen.add(key); // only what comes later comes in with a move
     chat.ready = true;
     chat.pollFailed = false;
+    if (changed && state.selected === agentId && state.tab === "talk") renderRoom();
+    for (const key of lines.keys()) chat.seen.add(key);
     pollChat(agentId, data.busy, 1500);
   } catch (e) {
     if (e.signedOut) return;
     const chat = chatOf(agentId);
-    if (!chat.pollFailed) report(e); // once per outage; polling goes on quietly
+    const first = !chat.pollFailed;
     chat.pollFailed = true;
+    if (first) report(e); // once per outage; polling goes on quietly
+    if (first && !chat.ready && state.selected === agentId && state.tab === "talk") renderRoom();
     pollChat(agentId, agentById(agentId)?.busy, 3000);
   }
 }
@@ -1981,7 +2066,7 @@ async function newConversation(agentId) {
   const chat = chatOf(agentId);
   if (chat.clearing) return;
   if (agent.busy || chat.sending) { toast(`Wait for ${agent.name} to finish answering, then start a new conversation.`); return; }
-  chat.clearing = true;
+  Object.assign(chat, { clearing: true, asking: false });
   renderRoom();
   try {
     await api("DELETE", `/api/agents/${agentId}/messages`);
@@ -2061,11 +2146,19 @@ function stopPolling() { clearInterval(boardTimer); clearTimeout(chatTimer); }
 // Ambient loops (stars, idle agents) rest while the tab is hidden.
 document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("asleep", document.hidden));
 
+// Back from AWS in another tab: an account the agent waits for may be linked now.
+window.addEventListener("focus", async () => {
+  const agent = state.view === "agents" && state.board && agentById(state.selected);
+  if (agent && session.access && sees.waits(agent)) { await sees.refresh(); refreshBoard(); }
+});
+
 async function boot() {
   try {
-    Object.assign(config, await (await fetch("/api/config")).json());
+    const res = await fetch("/api/config");
+    if (!res.ok) throw new Error();
+    Object.assign(config, await res.json());
   } catch {
-    showBootError("We can't reach your Crew Room", "Check your connection, then try again.", boot);
+    showBootError("We can't reach your Crew Room", "Check your connection, or try again in a minute.", boot);
     return;
   }
   // Local demo server (scripts/crew_dev.py): no Cognito, simulated AWS.

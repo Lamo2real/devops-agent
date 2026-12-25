@@ -25,19 +25,26 @@ It starts with sample projects, and cases in every state (scripts/crew_samples.p
     POST /api/dev/models {"ends"} how the next answers and checks of a chosen model end (scripts/crew_models.py): a code
                                 of models.TEXTS, like busy, needs-admin, day-limit or off; "" is well again
     POST /api/dev/github {"owner"?} the GitHub owner presses Install (another owner: the wrong account)
+    POST /api/dev/account {"id", "step": "paste" | "link" | "alarm" | "ok"}
+                                what happens in AWS after a text was pasted: the other account sends its test
+                                signal, or an alarm; the admin links every agent that waits
     GET  /api/dev/messages      what Slack, Teams, e-mail and the tickets got, newest first
+
+For "Other tools" in Setup, https://docs.example.com/mcp and https://metrics.example.com/mcp are pretend
+tool servers. They take any key without "wrong" in it (tests/fake_tools.py).
 """
 
 from __future__ import annotations
 
 import base64
+import datetime
 import functools
 import hashlib
 import itertools
 import json
 import os
+import re
 import sys
-import datetime
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -45,9 +52,10 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
 
+import botocore
 import botocore.session
-import botocore.validate
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ParamValidationError
+from botocore.validate import ParamValidator
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests"), str(ROOT / "scripts")]
@@ -161,16 +169,44 @@ def aws_model() -> Any:
     return botocore.session.get_session().get_service_model("devops-agent")
 
 
-def check_shape(value: Any, shape: Any, where: str = "") -> None:
+def check_shape(operation: str, request: dict[str, Any], patterns: bool = False) -> None:
+    """A request with a wrong or missing field fails here as it would in boto3. patterns: also what AWS would
+    refuse for the form of a text. operation: as in AWS or as in boto3."""
+    named = {botocore.xform_name(name): name for name in aws_model().operation_names}
+    top = aws_model().operation_model(named.get(operation, operation)).input_shape
+    report = ParamValidator().validate(request, top)
+    if not patterns:  # the made-up ids of this file are shorter than the real ones
+        report._errors = [e for e in report._errors if e[0] != "invalid length"]
+    if report.has_errors():
+        raise ParamValidationError(report=report.generate_report())
+
+    def walk(value: Any, shape: Any, at: str) -> None:
+        if shape.type_name == "structure":
+            for key, inner in value.items():
+                walk(inner, shape.members[key], f"{at}.{key}")
+        elif shape.type_name == "list":
+            for inner in value:
+                walk(inner, shape.member, at)
+        elif shape.type_name == "string":
+            pattern = shape.metadata.get("pattern", "")
+            if shape.enum and value not in shape.enum or len(value) > shape.metadata.get("max", len(value)) \
+                    or (pattern and "\\p{" not in pattern and not re.fullmatch(pattern, value)):
+                raise ClientError({"Error": {"Code": "ValidationException", "Message": f"{at} has the wrong form"}}, operation)
+
+    if patterns:
+        walk(request, top, operation)
+
+
+def check_answer(value: Any, shape: Any, where: str = "") -> None:
     """Raise when a pretend answer has a field or a type that AWS does not send."""
     if shape.type_name == "structure":
         for key, part in value.items():
             assert key in shape.members, f"{where}.{key} is not in the AWS model"
-            check_shape(part, shape.members[key], f"{where}.{key}")
+            check_answer(part, shape.members[key], f"{where}.{key}")
         assert set(shape.required_members) <= set(value), f"{where} misses {set(shape.required_members) - set(value)}"
     elif shape.type_name == "list":
         for part in value:
-            check_shape(part, shape.member, f"{where}[]")
+            check_answer(part, shape.member, f"{where}[]")
     elif shape.type_name == "string":
         assert isinstance(value, str) and (not getattr(shape, "enum", None) or value in shape.enum), f"{where}: {value!r}"
 
@@ -187,9 +223,12 @@ class FakeDevOpsAgent:
         self.associations: list[dict[str, Any]] = []
         self.tokens: dict[Any, str] = {}
         self.assets: dict[str, dict[str, Any]] = {}
+        self.tool_servers: dict[str, dict[str, Any]] = {}  # service id -> what was registered
+        self.more_steps = False                  # a new tool server wants a sign-in window
         self.slack_registered = True
         self.github_owners: list[tuple[str, dict[str, Any]]] = []  # (owner, more details) connected in the AWS console
         self.slack_status = "valid"              # what AWS says about an agent's Slack link
+        self.one_slack_link = False              # a new Slack link takes the place of the one before it
         self.slack_channels: list[str] = []      # channels set up for owner messages
         self.slack_teams: list[str] = []         # and the workspace each was set up for
         self.slack_messages: list[tuple[str, dict[str, Any]]] = []  # (channel, message) sent
@@ -197,6 +236,8 @@ class FakeDevOpsAgent:
         self.alerts: list[tuple[str, bytes, dict[str, str]]] = []  # (url, body, headers) posted to webhooks
 
     def _call(self, name: str, kwargs: dict[str, Any]) -> None:
+        check_shape(name, kwargs, patterns=name in ("register_service", "deregister_service", "list_services")
+                    or "mcpserver" in (kwargs.get("configuration") or {}))
         self.calls.append((name, kwargs))
         if self.delay:
             time.sleep(self.delay)
@@ -229,6 +270,9 @@ class FakeDevOpsAgent:
                 a["serviceId"] == "event_channel" and a["agentSpaceId"] == kw["agentSpaceId"] for a in self.associations):
             raise ClientError({"Error": {"Code": "ConflictException", "Message": "event_channel already registered"}},
                               "AssociateService")
+        if self.one_slack_link and kw["serviceId"] == "svc-slack" or kw["serviceId"] in self.tool_servers:
+            # "It overwrites the existing association of the same service."
+            self.associations = [a for a in self.associations if (a["serviceId"], a["agentSpaceId"]) != (kw["serviceId"], kw["agentSpaceId"])]
         self.associations.append(assoc)
         if kw["serviceId"] != "event_channel":
             return {"association": assoc}
@@ -240,23 +284,47 @@ class FakeDevOpsAgent:
     def list_services(self, **kw: Any) -> dict[str, Any]:
         """One service a page, so that whoever forgets the next page finds out."""
         self._call("list_services", kw)
-        operation = aws_model().operation_model("ListServices")
-        botocore.validate.validate_parameters(kw, operation.input_shape)
         when = {"createdAt": datetime.datetime(2026, 10, 1), "updatedAt": datetime.datetime(2026, 10, 1)}
         found = [{"serviceId": f"svc-github-{owner.lower()}", "serviceType": "github", "name": owner, **when,
                   "additionalServiceDetails": {"github": {"owner": owner, "ownerType": "organization", **more}}} for owner, more in self.github_owners]
         if self.slack_registered:
             found.append({"serviceId": "svc-slack", "serviceType": "slack", **when,
                           "additionalServiceDetails": {"slack": {"teamId": "T0DEVTEAM1", "teamName": "Acme"}}})
+        found += [{"serviceId": sid, "serviceType": "mcpserver", **when, "additionalServiceDetails": {"mcpserver": {
+            "name": s["name"], "endpoint": s["endpoint"], "authorizationMethod": s["how"]}}} for sid, s in self.tool_servers.items()]
         found = [s for s in found if kw.get("filterServiceType") in (None, s["serviceType"])]
         at = int(kw.get("nextToken") or 0)
         answer = {"services": found[at:at + 1], **({"nextToken": str(at + 1)} if at + 1 < len(found) else {})}
-        check_shape(answer, operation.output_shape)
+        check_answer(answer, aws_model().operation_model("ListServices").output_shape)
         return answer
 
     def set_up_slack(self, channel: str, team: str) -> None:
         self.slack_channels.append(channel)
         self.slack_teams.append(team)
+
+    def register_service(self, **kw: Any) -> dict[str, Any]:
+        self._call("register_service", kw)
+        about = kw["serviceDetails"][kw["service"]]
+        if self.more_steps:  # as documented: no service id until the sign-in is done
+            return {"additionalStep": {"oauth": {"authorizationUrl": "https://signin.example.com/authorize"}}}
+        sid = f"svc-tools-{next(self.ids)}"
+        self.add_tool_server(sid, about["name"], about["endpoint"], "bearer-token" if "bearerToken" in about["authorizationConfig"] else "api-key",
+                             kw.get("tags"))
+        return {"serviceId": sid, "tags": kw.get("tags", {})}
+
+    def add_tool_server(self, sid: str, name: str, endpoint: str, how: str = "bearer-token", tags: dict[str, str] | None = None) -> None:
+        """Without tags: as if somebody added it in the AWS console."""
+        self.tool_servers[sid] = {"name": name, "endpoint": endpoint, "how": how, "tags": tags or {}}
+
+    def deregister_service(self, **kw: Any) -> dict[str, Any]:
+        self._call("deregister_service", kw)
+        server = self.tool_servers.get(kw["serviceId"])
+        if not server:
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "no such service"}}, "DeregisterService")
+        if server["tags"].get("devops-agent-crew") != DEV_ENV["NAME_PREFIX"]:  # crew.tf allows only our own
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "not allowed (simulated)"}}, "DeregisterService")
+        del self.tool_servers[kw["serviceId"]]
+        return {}
 
     def list_associations(self, **kw: Any) -> dict[str, Any]:
         self._call("list_associations", kw)
@@ -264,6 +332,9 @@ class FakeDevOpsAgent:
 
     def update_association(self, **kw: Any) -> dict[str, Any]:
         self._call("update_association", kw)
+        for assoc in self.associations:
+            if assoc["associationId"] == kw["associationId"]:
+                assoc["configuration"] = kw["configuration"]
         return {"association": {"associationId": kw["associationId"], "status": self.slack_status}}
 
     def get_association(self, **kw: Any) -> dict[str, Any]:
@@ -314,6 +385,12 @@ class FakeDevOpsAgent:
         self._asset("DeleteAsset", kw)
         del self.assets[kw["assetId"]]
         return {}
+
+    def get_agent_space(self, **kw: Any) -> dict[str, Any]:
+        self._call("get_agent_space", kw)
+        if kw["agentSpaceId"] not in self.spaces:
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "no such agent space"}}, "GetAgentSpace")
+        return {"agentSpace": {"agentSpaceId": kw["agentSpaceId"], "name": self.spaces[kw["agentSpaceId"]].get("name", "")}}
 
     def delete_agent_space(self, **kw: Any) -> dict[str, Any]:
         self._call("delete_agent_space", kw)
@@ -428,6 +505,8 @@ PRIVATE_REPOS = [
 
 def fake_github(method: str, url: str, token: str = "", body: Any = None) -> Any:
     from devops_agent_lambdas.crew.github import GitHubError
+    if url.endswith("/rate_limit"):
+        return {"resources": {}}
     visible = SAMPLE_REPOS + (PRIVATE_REPOS if token else [])
     if "/repos?" in url:
         return visible
@@ -514,22 +593,34 @@ class FakeServiceNowModule:
         return steps
 
 
+def fake_jira_module() -> Any:
+    """The real jira.py against a pretend site (.site): what the crew room checks is checked here too."""
+    import functools
+
+    from devops_agent_lambdas import jira
+    from fake_jira import FakeJira
+    site = FakeJira()
+    return SimpleNamespace(**{**vars(jira), "Client": functools.partial(jira.Client, request=site.request), "site": site})
+
+
 def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     """Point the real handler at the fakes. Returns the dependency dict. With
     private_visible the code-fix secret holds a token, so private projects show."""
     os.environ.update(DEV_ENV)
     from crew_help import help_deps
     from crew_samples import decide_alarm, sample_alarms
-    from devops_agent_lambdas import cases
-    from devops_agent_lambdas.crew import app, desk_routes
+    from devops_agent_lambdas import cases, mcp
+    from devops_agent_lambdas.crew import account_routes, app, desk_routes
     from devops_agent_lambdas.crew.agents import Crew
     from devops_agent_lambdas.crew.skills import available_skills
+    from fake_tools import ToolServers
     from memory_db import MemoryDb
 
     db = MemoryDb()
     cases.use(db)
     desk_routes.forget_numbers()
-    teams, servicenow = FakeTeams(), FakeServiceNowModule()
+    account_routes.forget()
+    teams, servicenow, jira, tool_servers = FakeTeams(), FakeServiceNowModule(), fake_jira_module(), ToolServers()
     store = FakeStore(db)
     devops = FakeDevOpsAgent(delay=delay)
     secrets = FakeSecretsManager()
@@ -548,6 +639,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
             {"Name": "email", "Value": "operator@example.com"}, {"Name": "email_verified", "Value": "true"}]},
         "check_signature": lambda *args: True,  # the dev token is unsigned
         "invoke": lambda payload: app.handler(payload),
+        "hand_on": hand_on,
         "github_call": fake_github,
         "latest_release": fake_release,
         "slack_setup": devops.set_up_slack,
@@ -556,8 +648,11 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
         "alarms": sample_alarms,
         "read_alarms": lambda arns: [a for a in sample_alarms() if a["arn"] in arns],
         "decide_alarm": decide_alarm,
+        "tool_servers": tool_servers,
+        "look_at_tools": lambda url, headers: mcp.look(url, headers, request=tool_servers.request),
         "teams": lambda: teams,
         "servicenow": lambda: servicenow,
+        "jira": lambda: jira,
         "now_ms": lambda: int(time.time() * 1000),
         **help_deps(delay / 8),
     })
@@ -605,6 +700,54 @@ def pretend_servicenow(deps: dict[str, Any], signed_in: bool = True) -> None:
     cases.save("SETTING", "servicenow", {"instanceUrl": snow.secret["instanceUrl"]}, "operator@example.com", "the ServiceNow sign-in")
 
 
+def hand_on(function: str, event: dict[str, Any]) -> None:
+    """The Lambda that gets an alarm of another account, run at once."""
+    from unittest import mock
+
+    from devops_agent_lambdas import alarm_trigger, fixer
+    its_own = {"CREW_TABLE_NAME": DEV_ENV["TABLE_NAME"], "AGENT_SPACE_ID": "space-main", "ASSOCIATION_ID": "assoc-main"}
+    with mock.patch.dict(os.environ, its_own):
+        (alarm_trigger if function == "TRIGGER_FUNCTION_NAME" else fixer).handler(event)
+
+
+def other_account(account: str, step: str) -> tuple[int, Any]:
+    """Plays the part of an admin and of EventBridge in the other account. The key is not known here (only its
+    hash is stored), so the simulation puts one of its own in the place of it."""
+    from devops_agent_lambdas import accounts
+    from devops_agent_lambdas.crew import account_routes, app
+    from devops_agent_lambdas.table import db
+
+    if step == "link":
+        rows = {r["sk"]: r for r in app._DEPS["store"].list("ACCOUNT")}
+        for agent in app._DEPS["store"].list("AGENT"):
+            space = (agent.get("applied") or {}).get("agentSpaceId")
+            for one in accounts.wanted(agent):
+                if space and rows[one]["state"] == accounts.CONNECTED and accounts.link_state(agent, one) == accounts.WAITING:
+                    app._DEPS["devops"].associate_service(agentSpaceId=space, serviceId="aws", configuration={"sourceAws": {
+                        "accountId": one, "accountType": "source", "assumableRoleArn": rows[one]["roleArn"]}})
+        account_routes.forget()
+        return 200, {"ok": True}
+    key = "dev" + "0" * 40
+    db().transact([{"update": ("ACCOUNT", account), "set": {"keyHash": hashlib.sha256(key.encode()).hexdigest()}, "if": [("pk", "exists")]}])
+    account_routes.forget()
+    event: dict[str, Any] = {"account": account, "region": DEV_ENV["AWS_REGION"], "source": "crew-room.check", "detail-type": "Crew room check", "detail": {}}
+    if step in ("alarm", "ok"):
+        name, at = "checkout-errors", datetime.datetime.now(datetime.timezone.utc).isoformat()
+        event.update({"source": "aws.cloudwatch", "detail-type": "CloudWatch Alarm State Change", "time": at,
+                      "resources": [f"arn:aws:cloudwatch:{DEV_ENV['AWS_REGION']}:{account}:alarm:{name}"],
+                      "detail": {"alarmName": name, "state": {"value": "ALARM" if step == "alarm" else "OK", "timestamp": at,
+                                                              "reason": "Threshold Crossed: 12 errors in 5 minutes."}}})
+    result = account_routes.alarm_hook({"headers": {"x-crew-key": key}, "body": json.dumps(event)}, app._DEPS)
+    return 200, {"answer": result["statusCode"]}
+
+
+def pretend_jira(deps: dict[str, Any]) -> None:
+    """The desk's jira.py uses the pretend site too. Sign in with test-client and test-value."""
+    from devops_agent_lambdas import jira
+    jira.Client = deps["jira"]().Client
+    jira._SECRETS[:] = [deps["secrets"]]
+
+
 def dev_route(desk: Any, method: str, path: str, body: str) -> tuple[int, Any]:
     """The calls that exist only here."""
     if (method, path) == ("GET", "/api/dev/messages"):
@@ -612,6 +755,9 @@ def dev_route(desk: Any, method: str, path: str, body: str) -> tuple[int, Any]:
     if (method, path) == ("POST", "/api/dev/github"):
         desk.deps["devops"].github_owners.append((json.loads(body or "{}").get("owner") or DEV_ENV["GITHUB_OWNER"], {}))
         return 202, {}
+    if (method, path) == ("POST", "/api/dev/account"):
+        asked = json.loads(body or "{}")
+        return other_account(str(asked.get("id", "")), str(asked.get("step", "")))
     if method == "POST" and path in ("/api/dev/alarm", "/api/dev/ticket"):
         try:
             ends = json.loads(body or "{}").get("ends", "")
@@ -654,6 +800,7 @@ def main() -> None:
     if empty == "all":
         os.environ.update(GITHUB_SERVICE_ID="", SLACK_TEAM_ID="")
     pretend_servicenow(app._DEPS, signed_in=empty != "all")
+    pretend_jira(app._DEPS)
     if empty not in ("1", "all"):
         os.environ.update(CODE_FIXES="true", CODE_FIX_AUTO_MERGE="true")
         fill(app._DEPS)

@@ -66,15 +66,15 @@ def test_a_colleagues_case_is_taken_over(page):
     expect(page.locator(".story")).to_contain_text("A person took it over.")
 
 
-def test_the_default_channel_is_tested_and_confirmed(page):
+def test_a_channel_is_tested_and_confirmed(page):
     visit(page, "setup")
     page.locator('[data-keep="thing-messages-0"]').click()
-    dialog = page.get_by_role("dialog")
-    dialog.locator("[name=channel]").fill("C0NEWTEAM1")
-    button(page, "Save").click()  # sends a test message
+    dialog = page.get_by_role("dialog", name="#platform")
+    before = get(page, "api/channels")["channels"][0]["confirmedAt"]
+    button(page, "Send a test").click()
     button(page, "Yes, it arrived").click()
-    expect(dialog.get_by_role("region", name="Slack")).to_contain_text("Works, confirmed")
-    assert get(page, "api/settings/notify")["channels"][0]["confirmedAt"]
+    expect(dialog).to_contain_text("Messages arrive here.")
+    assert get(page, "api/channels")["channels"][0]["confirmedAt"] > before
 
 
 def test_checking_the_alarms_finds_those_without_a_project(page):

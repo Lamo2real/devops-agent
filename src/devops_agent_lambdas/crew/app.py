@@ -12,7 +12,8 @@ API (every /api route except /api/config needs a Cognito access token):
     PUT    /api/skills/<name> {same}        change it; agents using it redeploy on Save
     DELETE /api/skills/<name>               delete it (no agent may use it)
     GET    /api/github/repos                repositories that can be imported; privateVisible
-                                            says if private ones are among them
+                                            says if private ones are among them, keyRefused
+                                            if GitHub turned the key for code fixes down
     GET    /api/github/webhook              where GitHub sends Actions runs, if its secret
                                             exists, and the last delivery (never the secret)
     POST   /api/github/webhook              make (or replace) that secret; shown only here
@@ -23,6 +24,7 @@ API (every /api route except /api/config needs a Cognito access token):
     PUT    /api/agents/<id>    {loadout}    save the loadout and apply it to AWS; model: "" (AWS
                                             chooses) or an id of model_routes.py's list, stored
                                             without a deploy when nothing else changes
+                                            channels and mentions are stored on the project
     DELETE /api/agents/<id>                 dismiss: delete its Agent Space
     GET    /api/agents/<id>/messages?after= chat lines
     POST   /api/agents/<id>/messages {text} talk to the agent; aws: true asks AWS's agent for
@@ -31,6 +33,8 @@ API (every /api route except /api/config needs a Cognito access token):
 
 Cases, alarms, who hears about them, pause, history, ServiceNow and setup: desk_routes.py.
 The models an agent can use: model_routes.py.
+Other tools that agents may read: tools.py.
+More AWS accounts, and POST /hooks/alarms where they send their alarms: account_routes.py.
 
 GitHub itself calls POST /hooks/github (no sign-in; each delivery is signed with
 the secret above). A failed workflow run goes to the agent on its repository.
@@ -63,10 +67,10 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .. import alarms, cases, projects, slack
-from . import assistant, auth, desk_routes, github, guides, installers, model_routes, relay, vault
+from .. import alarms, cases, channels, mcp, projects, slack
+from . import account_routes, assistant, auth, channel_routes, desk_routes, github, guides, installers, model_routes, relay, tools, vault
 from ..chat import ChatFailed
-from .agents import CREW_TAG, ApplyError, Crew, skill_digest
+from .agents import CREW_TAG, ApplyError, Crew, orders_digest, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
 from .store import CHAT_TTL_SECONDS, Store
 
@@ -94,6 +98,15 @@ GITHUB_RETRY = 30
 DEPLOY_INTERRUPTED = "Starting up was interrupted. Press Try again."
 DEPLOY_BROKE = "Something went wrong while starting up. Please try again."
 REPLY_CUT_OFF = "This reply was cut off. Please ask again."
+CHAT_LINES = 200           # the newest lines the chat opens with
+ANSWER_LIMIT = 60_000      # characters of one answer that are kept
+ANSWER_CUT = "This answer was too long to keep in full."
+# What AWS says when sending the message again cannot help.
+CHAT_REFUSED = {
+    "AccessDeniedException": "{name} is not allowed to answer. Ask your admin to check the app's permissions.",
+    "ServiceQuotaExceededException": "The limit of your AWS account for agents is reached. Ask your admin.",
+    "ContentSizeExceededException": "This message is too long for {name}. Send a shorter one.",
+}
 
 
 def security_headers() -> dict[str, str]:
@@ -147,6 +160,8 @@ def deps() -> dict[str, Any]:
             "invoke_model": lambda payload: boto3.client("lambda", config=cfg).invoke(
                 FunctionName=os.environ["MODEL_FUNCTION_NAME"], InvocationType="Event",
                 Payload=json.dumps(payload).encode()),
+            "hand_on": lambda function, payload: boto3.client("lambda", config=cfg).invoke(
+                FunctionName=os.environ[function], InvocationType="Event", Payload=json.dumps(payload).encode()),
             "github_call": github.http,
             "latest_release": installers.read_latest,
             "slack_setup": slack.ensure_channel,
@@ -155,10 +170,12 @@ def deps() -> dict[str, Any]:
             "skills": available_skills,
             "alarms": alarms.every,
             "read_alarms": alarms.read,
+            "look_at_tools": mcp.look,
             "decide_alarm": lambda alarm: projects.decide_alarm(alarm),
             # Loaded when first used: most requests need neither.
             "teams": lambda: importlib.import_module("devops_agent_lambdas.teams"),
             "servicenow": lambda: importlib.import_module("devops_agent_lambdas.servicenow"),
+            "jira": lambda: importlib.import_module("devops_agent_lambdas.jira"),
             "now_ms": lambda: int(time.time() * 1000),
             **assistant.aws(),
         })
@@ -167,6 +184,7 @@ def deps() -> dict[str, Any]:
 
 class HttpError(Exception):
     def __init__(self, status: int, message: str, code: str = ""):
+        """code: a word for the page, when it has to do something else than show the message."""
         super().__init__(message)
         self.status = status
         self.message = message
@@ -249,8 +267,11 @@ def stale_skills(deployed: dict[str, Any], known: dict[str, dict[str, Any]]) -> 
     return sorted(name for name, have in deployed.items() if name in known and digest(have) != skill_digest(known[name]))
 
 
-def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]], repos: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """repos: the REPO rows by name, when the caller has them."""
     applied = agent.get("applied") or {}
+    orders_hash = applied.get("ordersHash")
+    links = slack_links(agent, repos)
     deployed_skills = applied.get("skills") or {}
     space = applied.get("agentSpaceId")
     region = os.environ.get("AWS_REGION", "")
@@ -264,6 +285,7 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
         "orders": agent.get("orders", ""),
         "codeReview": bool(agent.get("codeReview", True)),
         "repos": agent.get("repos", []),
+        "tools": tools.of_agent(agent),
         "status": status,
         "error": error,
         # What went wrong in AWS's or Python's words, for the operator's Details and the admin.
@@ -272,15 +294,20 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
         "deployedSkills": sorted(deployed_skills),
         # Running an older text of a playbook it still has: Save changes uploads the new one.
         "staleSkills": stale_skills(deployed_skills, known),
+        # The same for the standing instructions that every agent has (knowledge/AGENTS.md).
+        "staleOrders": bool(orders_hash) and orders_hash != orders_digest(agent.get("orders", "")),
         "agentSpaceId": space or "",
-        "slackChannel": posts_in(applied),
-        "slackStatus": (applied.get("slack") or {}).get("status", ""),
-        "slackLinked": (applied.get("slack") or {}).get("channel", ""),  # also while it does not post there yet
+        "slackChannel": next((link["channel"] for link in links if link["status"] in ("", "valid")), ""),
+        "slackStatus": links[0]["status"] if links else "",
+        "slackLinked": links[0]["channel"] if links else "",  # also while it does not post there yet
+        "slackLinks": links,
+        "slackOne": bool(applied.get("slackOne")),  # AWS keeps one Slack link per agent
         "slackOff": bool(applied.get("slackOff")),  # Slack was not registered for agents at the last try
         "appUrl": applied.get("operatorAppUrl", ""),
         "webhook": bool(applied.get("webhook")),
         "consoleUrl": f"https://{region}.console.aws.amazon.com/aidevops/home?region={region}#/agentspaces/{space}" if space else "",
         "busy": _held(agent, "chatting", CHAT_STALE_MS),
+        "accounts": account_routes.of_agent(agent),
         "createdAt": agent.get("createdAt", 0),
         # Goes up when what the agent is set up to do changes; a save sends the one it started from.
         "revision": agent.get("revision", 0),
@@ -288,17 +315,25 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
     }
 
 
-def posts_in(applied: dict[str, Any]) -> str:
-    """The Slack channel the agent itself posts in, once AWS says that link works (older records
-    do not hold what AWS said)."""
-    link = applied.get("slack") or {}
-    return link.get("channel", "") if link.get("status", "") in ("", "valid") else ""
+def slack_links(agent: dict[str, Any], repos: dict[str, dict[str, Any]] | None = None) -> list[dict[str, str]]:
+    """The Slack channels the agent itself is linked to, the first one of its project first. It posts where the
+    status is 'valid' (older records do not hold what AWS said)."""
+    links = channels.slack_links(agent.get("applied") or {})
+    order: list[str] = []
+    if len(links) > 1:
+        name = next(iter(agent.get("repos") or []), "")
+        order = channels.slack_channels((repos or {}).get(name) or deps()["store"].get("REPO", name))
+    return [{"channel": c, "status": links[c].get("status", "")}
+            for c in sorted(links, key=lambda c: (order.index(c) if c in order else len(order), c))]
 
 
 def settle(line: dict[str, Any], live: str | None) -> dict[str, Any]:
     """An unfinished answer that is not the turn running now was cut off (its
-    Lambda timed out or stopped): show it as a failed line, not as typing."""
+    Lambda timed out or stopped): show what there is of it with a note, or a failed
+    line, and not as typing."""
     if line["role"] == "agent" and not line.get("done") and line["key"] != live:
+        if line["text"]:
+            return {**line, "done": True, "note": REPLY_CUT_OFF}
         cut = {**line, "role": "system", "text": REPLY_CUT_OFF, "done": True}
         return {**cut, "doing": "", "code": "no-answer", "step": ""} if line.get("model") else cut
     return line
@@ -341,20 +376,22 @@ def github_reader() -> github.Reader:
     """GitHub with the code-fix credential when the admin has put one in (private
     repositories show too), else the public API. When the secret cannot be read or the
     App can't sign in, the public API, and the credential is tried again soon."""
+    # _GITHUB["refused"]: GitHub answered that the credential is no good (see key_refused).
     d = deps()
     now = d["now_ms"]() / 1000
     if _GITHUB.get("until", 0) > now:
         return _GITHUB["value"]
     owner, owner_type = github_owner(), os.environ.get("GITHUB_OWNER_TYPE", "user")
-    reader, ttl = github.Reader(owner, owner_type, d["github_call"]), GITHUB_TTL
+    reader, ttl, refused = github.Reader(owner, owner_type, d["github_call"]), GITHUB_TTL, False
     try:
         secret = github_secret()
         if secret:
             reader = github.sign_in(secret, owner, owner_type, d["github_call"])
-    except (ClientError, BotoCoreError, github.GitHubError):
+    except (ClientError, BotoCoreError, github.GitHubError) as exc:
         LOG.warning("the GitHub credential for code fixes is not usable; reading public repositories only", exc_info=True)
         ttl = GITHUB_RETRY
-    _GITHUB.update(until=now + ttl, value=reader)
+        refused = isinstance(exc, github.GitHubError) and exc.status in (401, 403, 404) and not exc.busy
+    _GITHUB.update(until=now + ttl, value=reader, refused=refused)
     return reader
 
 
@@ -370,8 +407,17 @@ def read_github(read: Callable[[github.Reader], T]) -> tuple[github.Reader, T]:
             raise
     LOG.warning("GitHub turned down the credential for code fixes; reading public repositories only")
     public = github.Reader(reader.owner, reader.owner_type, reader.call)
-    _GITHUB.update(until=deps()["now_ms"]() / 1000 + GITHUB_RETRY, value=public)
+    _GITHUB.update(until=deps()["now_ms"]() / 1000 + GITHUB_RETRY, value=public, refused=True)
     return public, read(public)
+
+
+def daily_limit() -> int:
+    return int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20)
+
+
+def key_refused() -> bool:
+    """Did GitHub turn down the key for code fixes when it was last used? Not when GitHub was busy or out of reach."""
+    return bool(_GITHUB.get("refused"))
 
 
 class WrongKey(ValueError):
@@ -417,16 +463,19 @@ def github_look(fresh: bool = False) -> dict[str, Any]:
 def board(fresh: bool = False) -> dict[str, Any]:
     store = deps()["store"]
     agents = sorted(store.list("AGENT"), key=lambda a: a.get("createdAt", 0))
-    known = skills()
+    known, repos = skills(), store.list("REPO")
+    connected = channels.known()
     return {
         **desk_routes.board_fields(deps()),
-        "repos": [desk_routes.public_repo(r) for r in sorted(store.list("REPO"), key=lambda r: r.get("importedAt", 0))],
-        "agents": [public_agent(a, known) for a in agents],
+        "tools": tools.on_board(store),
+        "repos": [desk_routes.public_repo(r, connected, agents) for r in sorted(repos, key=lambda r: r.get("importedAt", 0))],
+        "agents": [public_agent(a, known, {r["name"]: r for r in repos}) for a in agents],
         "skills": [public_skill(s) for s in known.values()],
         "codeFixes": os.environ.get("CODE_FIXES") == "true",
         "github": {"owner": os.environ.get("GITHUB_OWNER", ""), **github_look(fresh),
                    "actionsHook": bool((store.get("HOOK", "github") or {}).get("secretSetAt"))},
-        "slack": {"connected": bool(desk_routes.slack_team())},
+        "slack": {"connected": bool(channel_routes.slack_team())},
+        "channels": channel_routes.for_every(connected),
         "setupReadyAt": cases.setting("setup").get("readyAt") or 0,
         "usage": usage(),
         "help": assistant.available(),
@@ -479,6 +528,8 @@ def validate_loadout(data: dict[str, Any], repos: set[str], skills: set[str], pa
         out["orders"] = orders
     if "codeReview" in data:
         out["codeReview"] = bool(data["codeReview"])
+    if "tools" in data:
+        out["tools"] = tools.wanted(data["tools"], deps()["store"])
     return out
 
 
@@ -523,6 +574,35 @@ def _has_skill(agent: dict[str, Any], name: str) -> bool:
 
 
 # --- one agent per repository -------------------------------------------------------------
+
+def noted(user: str, what: str, old: Any = "", new: Any = "") -> None:
+    """A line of history for a change that is stored already, so it never fails that change."""
+    try:
+        cases.db().transact([cases.log_op(user, what, old, new)])
+    except Exception:  # noqa: BLE001 - see above
+        LOG.warning("no line in the history: %s", what, exc_info=True)
+
+
+def loadout_change(old: dict[str, Any], new: dict[str, Any], known: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """What a save changed about an agent, before and after, for the history. Never the special instructions themselves."""
+    before, after = {}, {}
+    for key, value in new.items():
+        if old.get(key) == value:
+            continue
+        if key == "orders":
+            after[key] = "changed"
+        elif key == "skills":
+            before[key], after[key] = ([known[s]["title"] if s in known else s for s in names] for names in (old.get(key) or [], value))
+        else:
+            before[key], after[key] = old.get(key), value
+    return before, after
+
+
+def refuse_taken_name(name: str, agent_id: str = "") -> None:
+    """Messages name an agent only by its name, so two agents never share one."""
+    if any(a["id"] != agent_id and a["name"].casefold() == name.casefold() for a in deps()["store"].list("AGENT")):
+        raise HttpError(409, "Another agent has this name. Pick another one.")
+
 
 def _on(agent: dict[str, Any], repo: str) -> bool:
     """The agent wants this repository or is still associated with it in AWS."""
@@ -578,49 +658,65 @@ def relink_agent(repo: str) -> str:
         "failed"       AWS refused the move or could not be reached; saving again retries
         "unavailable"  it cannot post: Slack is not registered in AWS DevOps Agent.
                        Plain messages still arrive.
+        "one-only"     AWS keeps one Slack link per agent: it posts in the first channel only
     """
+    agent_id = (deps()["store"].get("REPO", repo) or {}).get("agent")
+    how, applied, repos = move_slack(agent_id) if agent_id else ("none", {}, {})
+    if how != "moved":
+        return how
+    links, wanted = channels.slack_links(applied), channels.slack_channels(repos.get(repo))
+    states = [links[c].get("status", "") if c in links else "missing" for c in wanted]
+    if "pending-confirmation" in states:
+        return "waiting"
+    if applied.get("slackOne") and "missing" in states and "invalid" not in states and set(states) != {"missing"}:
+        return "one-only"
+    return "unavailable" if {"missing", "invalid"} & set(states) else "linked"
+
+
+def move_slack(agent_id: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """Make the Slack links of one agent follow the channels of its project: ("moved", what is applied now, the
+    projects), or "none", "later" and "failed" as relink_agent() says."""
     d = deps()
     store = d["store"]
-    agent_id = (store.get("REPO", repo) or {}).get("agent")
-    agent = store.get("AGENT", agent_id) if agent_id else None
+    agent = store.get("AGENT", agent_id)
     if not agent or not (agent.get("applied") or {}).get("agentSpaceId"):
-        return "none"
+        return "none", {}, {}
     if not store.claim("AGENT", agent_id, "applying", d["now_ms"](), APPLY_STALE_MS):
-        return "later"
+        return "later", {}, {}
     repos = {r["name"]: r for r in store.list("REPO")}
     try:
-        linked_to, status = d["crew"].relink_slack(_clean(store.get("AGENT", agent_id)), repos)
+        return "moved", d["crew"].relink_slack(_clean(store.get("AGENT", agent_id)), repos), repos
     except (ClientError, BotoCoreError):
-        LOG.warning("could not move %s to its new Slack channel", agent.get("name"), exc_info=True)
-        return "failed"
+        LOG.warning("could not move %s to its new Slack channels", agent.get("name"), exc_info=True)
+        return "failed", {}, {}
     finally:
         store.release("AGENT", agent_id, "applying")
-    if status == "pending-confirmation":
-        return "waiting"
-    return "linked" if status != "invalid" and linked_to == repos[repo].get("slackChannel", "") else "unavailable"
 
 
 def refresh_slack(agent: dict[str, Any], again: bool = False) -> dict[str, Any]:
-    """The agent, with what AWS now says about its Slack link: somebody may have pressed Authorize
+    """The agent, with what AWS now says about its Slack links: somebody may have pressed Authorize
     since. An agent that is being deployed is left as it is, and so is a valid link, unless again."""
-    d = deps()
-    link = (agent.get("applied") or {}).get("slack") or {}
-    if not link or (link.get("status") == "valid" and not again):
+    d, links = deps(), channels.slack_links(agent.get("applied") or {})
+    if all(link.get("status") == "valid" and not again for link in links.values()):
         return agent
     try:
-        status = d["crew"].slack_status(agent)
+        said = d["crew"].slack_statuses(agent["applied"], again)
     except (ClientError, BotoCoreError):
-        LOG.warning("no answer about the Slack link of %s", agent.get("name"), exc_info=True)
+        LOG.warning("no answer about the Slack links of %s", agent.get("name"), exc_info=True)
         return agent
+
+    def changed(rows: dict[str, Any]) -> bool:
+        return any(link["associationId"] in said and said[link["associationId"]] != link.get("status", "") for link in rows.values())
     # Asked without the lock: whoever presses Save at that moment must not be refused because somebody looks.
-    if status == link.get("status", "") or not d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
+    if not changed(links) or not d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
         return agent
     try:
         now = d["store"].get("AGENT", agent["id"]) or agent
-        applied = now.get("applied") or {}
-        if (applied.get("slack") or {}).get("associationId") != link["associationId"]:
-            return now  # it was linked anew meanwhile
-        applied = {**applied, "slack": {**applied["slack"], "status": status}}
+        links = channels.slack_links(now.get("applied") or {})
+        if not changed(links):
+            return now  # they were linked anew meanwhile
+        links = {c: {**link, "status": said.get(link["associationId"], link.get("status", ""))} for c, link in links.items()}
+        applied = {**{k: v for k, v in now["applied"].items() if k != "slack"}, "slackLinks": links}
         d["store"].set_fields("AGENT", agent["id"], {"applied": applied})
         return {**now, "applied": applied}
     finally:
@@ -651,7 +747,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         except github.GitHubError as exc:
             raise HttpError(502, str(exc)) from exc
         imported = {r["name"] for r in store.list("REPO")}
-        return respond(200, {"owner": owner, "privateVisible": reader.private_visible,
+        return respond(200, {"owner": owner, "privateVisible": reader.private_visible, "keyRefused": key_refused(),
                              "repos": [{**r, "imported": r["name"] in imported} for r in found]})
 
     if path == "/api/github/webhook" and method == "GET":
@@ -704,7 +800,9 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
                                      f"Move {agent} off this project first, then add it again.")
         repo.update(owner=owner, importedAt=d["now_ms"](), importedBy=user)
         # Importing again refreshes the facts and never touches the "agent" lock.
-        if not store.create("REPO", repo["name"], {**repo, "agent": ""}):
+        if store.create("REPO", repo["name"], {**repo, "agent": ""}):
+            noted(user, f"added the project {repo['name']}")
+        else:
             store.set_fields("REPO", repo["name"], {k: v for k, v in repo.items() if k != "agent"})
         return respond(201, repo)
 
@@ -715,11 +813,12 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         if busy:
             raise HttpError(409, f"{busy[0]} still works on {name}. Move {busy[0]} off this project first.")
         release_left_behind(name)
-        teams = (store.get("REPO", name) or {}).get("teamsLabel")
+        row = store.get("REPO", name) or {}
         if not store.delete_unless_held("REPO", name, "agent"):
             raise HttpError(409, f"An agent was just sent to {name}. Move it off this project first.")
-        if teams:
-            desk_routes.forget_teams_link(d, d["teams"]().secret_name(os.environ["NAME_PREFIX"], name))
+        channel_routes.project_removed(d, name, row, user)
+        account_routes.project_removed(name, user)
+        noted(user, f"removed the project {name}")
         return respond(200, {"removed": name})
 
     if path == "/api/skills" and method == "GET":
@@ -740,6 +839,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             raise HttpError(409, clash_message(playbook["title"], clash))
         if not store.create("SKILL", name, item):
             raise HttpError(409, f"a playbook called {item['title']} already exists")
+        noted(user, f"added the playbook {item['title']}")
         return respond(201, public_skill(skills()[name]))
 
     match = re.fullmatch(r"/api/skills/([a-z0-9-]{1,64})", path)
@@ -747,7 +847,8 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         name = match.group(1)
         if name in d["skills"]():
             raise HttpError(409, "this playbook comes with the app and can't be changed here")
-        if not store.get("SKILL", name):
+        stored = store.get("SKILL", name)
+        if not stored:
             raise HttpError(404, "no such playbook")
         if method == "PUT":
             playbook = validate_playbook(_body(event))
@@ -760,11 +861,14 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
                 if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
                     raise
                 raise HttpError(404, "no such playbook") from exc
+            if any(stored.get(key) != value for key, value in playbook.items()):
+                noted(user, f"changed the playbook {playbook['title']}")
             return respond(200, public_skill(skills()[name]))
         users = [a["name"] for a in store.list("AGENT") if _has_skill(a, name)]
         if users:
             raise HttpError(409, f"{users[0]} uses this playbook. Turn it off for {users[0]} and press Save changes first.")
         store.delete("SKILL", name)
+        noted(user, f"deleted the playbook {stored['title']}")
         return respond(200, {"removed": name})
 
     if path == "/api/agents" and method == "POST":
@@ -773,11 +877,12 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         repos = {r["name"] for r in store.list("REPO")}
         known = skills()
         loadout = validate_loadout(_body(event), repos, set(known), partial=False)
+        refuse_taken_name(loadout["name"])
         agent = {
             "id": uuid.uuid4().hex,
             "skills": sorted(name for name, s in known.items() if s["recommended"]),
             "orders": "",
-            "codeReview": True,
+            "codeReview": os.environ.get("CODE_REVIEW") != "false",  # GITHUB_CODE_REVIEW, for new agents
             "repos": [],
             **loadout,
             "status": "draft",
@@ -795,6 +900,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             store.delete("AGENT", agent["id"])
             free(agent["id"])
             raise
+        noted(user, f"added the agent {agent['name']}")
         return respond(201, public_agent(agent, known))
 
     match = re.fullmatch(r"/api/agents/([^/]+)", path)
@@ -804,7 +910,9 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         data = _body(event)
         # A playbook the agent already has may be deleted since; Save drops it below.
         loadout = validate_loadout(data, set(repo_items), set(skills()) | set(agent.get("skills", [])), partial=True)
-        model_only = model_routes.only_model({**data, **loadout}, agent)
+        hears = channel_routes.of_agent(data)  # refused here when it is wrong, before anything is written
+        loadout.update(account_routes.ticks(data, agent, d))
+        model_only = not hears and model_routes.only_model({**data, **loadout}, agent)
         if loadout.get("repos", agent.get("repos")) and not model_only:
             look = d["crew"].github_service()
             if not look["serviceId"]:
@@ -822,15 +930,27 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
                 store.set_fields("AGENT", agent["id"], {**model, "revision": revision + 1, "updatedBy": user})
                 model_routes.note_choice(stored, model, user)
                 return respond(200, public_agent(get_agent(agent["id"]), skills()))
+            if loadout.get("name", stored["name"]) != stored["name"]:  # two that share a name from before can still be saved
+                refuse_taken_name(loadout["name"], agent["id"])
             agent = {**stored, **loadout}
+            if hears and not agent.get("repos"):
+                raise HttpError(400, "Choose a project first, then who hears about it.")
             known = skills()
             agent["skills"] = [s for s in agent.get("skills", []) if s in known]
             occupy(agent, agent.get("repos", []))
             loadout.update(model, skills=agent["skills"])
-            if any(stored.get(key) != value for key, value in loadout.items()):
+            changed = any(stored.get(key) != value for key, value in loadout.items())
+            if changed:
                 revision += 1
+            if hears:
+                name = agent["repos"][0]
+                channel_routes.choose(name, hears, user)
+                repo_items[name] = store.get("REPO", name) or repo_items[name]
             store.set_fields("AGENT", agent["id"], {**loadout, "revision": revision, "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
             model_routes.note_choice(stored, model, user)
+            if changed:  # stored, also when AWS refuses it below
+                noted(user, f"changed the agent {stored['name']}", *loadout_change(stored, loadout, known))
+            tools.log_choice(user, stored, stored.get("tools", []), agent.get("tools", []), store)
             try:
                 agent = d["crew"].apply(agent, repo_items, known)
             except ApplyError as exc:
@@ -853,11 +973,13 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             d["crew"].dismiss(agent)
             store.delete("AGENT", agent["id"])
         except ApplyError as exc:
+            LOG.warning("agent %s could not be removed: %s", agent["id"], exc)
             raise HttpError(502, f"{agent['name']} could not be dismissed: {exc}") from exc
         finally:
             store.release("AGENT", agent["id"], "applying")  # nothing to release once deleted
         free(agent["id"])
         store.delete_all(f"CHAT#{agent['id']}")
+        noted(user, f"removed the agent {agent['name']}")
         return respond(200, {"dismissed": agent["id"]})
 
     match = re.fullmatch(r"/api/agents/([^/]+)/messages", path)
@@ -866,17 +988,27 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         after = (event.get("queryStringParameters") or {}).get("after") or None
         if after and not re.fullmatch(r"\d{13}-\d{1,6}", after):
             after = None
-        pk = f"CHAT#{agent['id']}"
+        pk, older = f"CHAT#{agent['id']}", False
         if after:
             # The line at `after` may still be growing while the agent streams, so it is
             # sent again; the browser merges by key.
             lines = store.list(pk, since=after, limit=200)
         else:
-            lines = list(reversed(store.list(pk, limit=200, newest_first=True)))
+            newest = store.list(pk, limit=CHAT_LINES + 1, newest_first=True)
+            older = len(newest) > CHAT_LINES
+            lines = list(reversed(newest[:CHAT_LINES]))
         busy = _held(agent, "chatting", CHAT_STALE_MS)
+        lost = not busy and bool(lines) and lines[-1]["role"] == "operator"
+        if lost:  # look again: it may have been sent just after the agent was read
+            agent = get_agent(agent["id"])
+            busy = _held(agent, "chatting", CHAT_STALE_MS)
         live = f"{agent['chatting']:013d}-1" if busy else None
         lines = [settle(_clean(m) | {"key": m["sk"]}, live) for m in lines]
-        return respond(200, {"messages": lines, "busy": busy})
+        if lost and not busy:  # its background run never started
+            asked = lines[-1]
+            lines.append({"key": f"{asked['key'][:13]}-1", "role": "system", "done": True, "at": asked["at"],
+                          "text": f"{agent['name']} did not get this message. Please send it again."})
+        return respond(200, {"messages": lines, "busy": busy, "older": older})
 
     if match and method == "DELETE":
         agent = get_agent(match.group(1))
@@ -900,16 +1032,21 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         now = d["now_ms"]()
         if not store.claim("AGENT", agent["id"], "chatting", now, CHAT_STALE_MS):
             raise HttpError(409, f"{agent['name']} is still answering")
+        pk, key = f"CHAT#{agent['id']}", f"{now:013d}-0"
         try:
-            key = f"{now:013d}-0"
-            store.put(f"CHAT#{agent['id']}", key, {"role": "operator", "text": text, "by": user, "at": now,
+            if agent.get("chatExecutionId") and not store.list(pk, limit=1):
+                store.set_fields("AGENT", agent["id"], {"chatExecutionId": ""})  # an empty chat is a new conversation
+            store.put(pk, key, {"role": "operator", "text": text, "by": user, "at": now,
                                                    "expires_at": now // 1000 + CHAT_TTL_SECONDS})
             if model_routes.takes_chat(agent) and data.get("aws") is not True:
                 d["invoke_model"]({"chat": {"agent_id": agent["id"], "text": text, "at": now}})
             else:
                 d["invoke"]({"crew_task": "chat", "agent_id": agent["id"], "text": text, "at": now})
         except Exception:
-            store.release("AGENT", agent["id"], "chatting")
+            try:
+                store.delete(pk, key)  # nobody answers it, and the page still has the text
+            finally:
+                store.release("AGENT", agent["id"], "chatting")
             raise
         return respond(202, {"key": key})
 
@@ -918,13 +1055,13 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
 
 # --- GitHub Actions runs -------------------------------------------------------------------
 
-def hook_url(event: dict[str, Any]) -> str:
+def hook_url(event: dict[str, Any], path: str = HOOK_PATH) -> str:
     """Where GitHub should send deliveries: the host this request came to. Behind
     CloudFront that is the Lambda function URL, not the CloudFront address; it
     works because the function URL is public and the route checks each signature."""
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     host = (headers.get("x-forwarded-host") or headers.get("host") or "").split(",")[0].strip()
-    return f"https://{host}{HOOK_PATH}"
+    return f"https://{host}{path}"
 
 
 def github_hook(event: dict[str, Any]) -> dict[str, Any]:
@@ -1003,21 +1140,32 @@ def forward(kind: str, payload: dict[str, Any], now: int) -> tuple[int, dict[str
     if not webhook:
         return 200, {"ignored": f"{agent['name']} has no webhook yet"}, None
     alert = {"at": now, "repo": name, "agent": agent["name"]}
+
+    def not_told(exc: Exception) -> tuple[int, dict[str, Any], dict[str, Any]]:
+        LOG.warning("run of %s not passed to %s: %s", name, agent["name"], exc)
+        return 502, {"error": f"{agent['name']} could not be told: {exc}"}, {**alert, "forwarded": False}
     # An error, not a 200: GitHub shows the delivery as failed, and it can be sent again from there.
     if cases.paused():
         return 503, {"error": "the agent is paused"}, {**alert, "forwarded": False, "why": "paused"}
-    limit = int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20)
-    if not cases.count_run(limit, now / 1000):
-        return 503, {"error": f"the limit of {limit} investigations for today is reached"}, {**alert, "forwarded": False, "why": "daily-limit"}
-    try:
+    try:  # before the run is counted: without it nothing can start
         secret = vault.read(d["secrets"], vault.agent_webhook_name(os.environ["NAME_PREFIX"], agent["id"]))
         if secret is None:
             raise relay.RelayError(f"the webhook secret of {agent['name']} is missing")
+    except (relay.RelayError, ClientError, BotoCoreError) as exc:
+        return not_told(exc)
+    limit = daily_limit()
+    if not cases.count_run(limit, now / 1000):
+        return 503, {"error": f"the limit of {limit} investigations for today is reached"}, {**alert, "forwarded": False, "why": "daily-limit"}
+    try:
         relay.send(webhook["url"], secret, relay.incident(payload), d["webhook_post"],
                    datetime.fromtimestamp(now / 1000, timezone.utc))
-    except (relay.RelayError, ClientError, BotoCoreError) as exc:
-        LOG.warning("run of %s not passed to %s: %s", name, agent["name"], exc)
-        return 502, {"error": f"{agent['name']} could not be told: {exc}"}, {**alert, "forwarded": False}
+    except relay.RelayError as exc:
+        if exc.refused:  # after a time-out AWS may have taken it, so its place stays taken
+            try:
+                cases.uncount_run(now / 1000)
+            except Exception:  # noqa: BLE001 - one investigation less today; the answer to GitHub matters more
+                LOG.warning("a run that did not start keeps its place in the daily limit", exc_info=True)
+        return not_told(exc)
     return 202, {"forwarded": agent["name"]}, {**alert, "forwarded": True}
 
 
@@ -1048,14 +1196,23 @@ def chat_task(event: dict[str, Any]) -> None:
     started = int(event.get("at") or d["now_ms"]())
     key = f"{started:013d}-1"
     pk = f"CHAT#{agent_id}"
+    shown = ""  # what the reader has seen of the answer
+
+    def put(role: str, text: str, done: bool, at: str = key, **more: Any) -> None:
+        store.put(pk, at, {"role": role, "text": text, "done": done, "at": d["now_ms"](),
+                           "expires_at": started // 1000 + CHAT_TTL_SECONDS, **more})
 
     def write(text: str, done: bool) -> None:
-        store.put(pk, key, {"role": "agent", "text": text[:60000], "done": done, "at": d["now_ms"](),
-                            "expires_at": started // 1000 + CHAT_TTL_SECONDS})
+        nonlocal shown
+        shown = text if len(text) <= ANSWER_LIMIT else f"{text[:ANSWER_LIMIT]}\n\n{ANSWER_CUT}"
+        put("agent", shown, done)
+
+    def forgot() -> None:  # the key sorts it between the question and the answer
+        put("system", f"The conversation had ended at AWS. {agent['name']} starts fresh, without your earlier messages.", True, f"{started:013d}-01")
 
     try:
         write("", False)
-        d["crew"].chat_turn(agent, event["text"], write)
+        d["crew"].chat_turn(agent, event["text"], write, forgot)
     except Exception as exc:  # report every failure in the chat, never retry a turn
         LOG.exception("chat turn failed for %s", agent_id)
         if isinstance(exc, ApplyError):
@@ -1063,9 +1220,12 @@ def chat_task(event: dict[str, Any]) -> None:
         elif isinstance(exc, ChatFailed):
             message = f"{agent['name']} couldn't answer that. Please try again."
         else:
-            message = f"{agent['name']} couldn't be reached. Please try again in a moment."
-        store.put(pk, key, {"role": "system", "text": message, "done": True, "at": d["now_ms"](),
-                            "expires_at": started // 1000 + CHAT_TTL_SECONDS})
+            code = exc.response["Error"]["Code"] if isinstance(exc, ClientError) else ""
+            message = CHAT_REFUSED.get(code, "{name} couldn't be reached. Please try again in a moment.").format(name=agent["name"])
+        if shown:  # half an answer can still help
+            put("agent", shown, True, note=message)
+        else:
+            put("system", message, True)
     finally:
         store.release("AGENT", agent_id, "chatting")
 
@@ -1093,6 +1253,11 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any] | None
         if method != "POST":
             return respond(405, {"error": "method not allowed"})
         return answered(method, path, lambda: github_hook(event))
+
+    if path == account_routes.HOOK_PATH:
+        if method != "POST":
+            return respond(405, {"error": "method not allowed"})
+        return answered(method, path, lambda: account_routes.alarm_hook(event, deps()))
 
     if not path.startswith("/api/"):
         if method not in ("GET", "HEAD"):

@@ -763,6 +763,9 @@ def test_the_policy_is_never_more_than_the_settings_allow(chosen, fixes, auto, s
     assert order.index(got) <= order.index(ceiling)
     wanted = {"": "auto", "nonsense": "look"}.get(chosen, chosen)  # no choice: whatever is allowed
     assert got == min(wanted, ceiling, key=order.index)
+    # What the agent read outside this AWS account never merges by itself, and changes nothing else.
+    outside = cases.effective_policy({"policy": chosen} if chosen else None, fixes, auto, source, outside=True)
+    assert outside == ("suggest" if got == "auto" else got)
 
 
 def test_people_see_four_states():
@@ -992,6 +995,25 @@ def test_waking_the_desk_never_fails_the_change(db, monkeypatch):  # noqa: F811
 
 
 # --- settings, pause, history --------------------------------------------------------------------------------
+
+def test_long_lists_in_the_history_can_still_be_read(db):  # noqa: F811
+    groups = [{"sysId": f"{n:032x}", "name": f"Operations of department number {n}"} for n in range(50)]
+    routes = [{"kind": "ci", "sysId": f"{n:032x}", "name": f"Server group {n}", "repo": "orders-service"} for n in range(40)]
+    cases.save("SETTING", "servicenow", {"groups": groups, "routes": routes, "minPriority": 2}, "operator", "ticket rules", now=NOW)
+    cases.save("SETTING", "servicenow", {"routes": routes[:-1]}, "operator", "ticket rules", now=NOW + 1)
+    last, first = cases.history(limit=2)
+    assert json.loads(first["new"])["groups"][-1] == {"name": "Operations of department number 49"}
+    assert json.loads(last["old"])["routes"][-1] == {"name": "Server group 39", "repo": "orders-service"}
+    assert json.loads(last["new"])["routes"][-1]["name"] == "Server group 38" and json.loads(first["new"])["minPriority"] == 2
+
+
+def test_a_huge_list_in_the_history_ends_with_how_many_more(db):  # noqa: F811
+    rules = [{"name": f"{n} " + "x" * 200, "repo": "orders-service"} for n in range(500)]
+    line = cases.log_op("operator", "ticket rules", {"routes": rules[:1]}, {"routes": rules, "note": "password=hunter2hunter2"})["put"]
+    kept = json.loads(line["new"])
+    assert len(line["new"]) <= 20_000 and "hunter2" not in line["new"] and kept["note"]
+    assert kept["routes"][-1] == {"name": f"and {500 - (len(kept['routes']) - 1)} more"} and kept["routes"][0] == rules[0]
+
 
 def test_pause_and_settings_are_logged_with_old_and_new(db, monkeypatch, caplog):  # noqa: F811
     cases.set_pause(True, "operator", now=NOW)
@@ -2386,6 +2408,12 @@ def test_failed_runs_and_a_full_day_send_the_warning_too(db):  # noqa: F811
     assert not cases.reserve(opened(at=NOW + DAY), 4, now=NOW + DAY) and len(says(db, "limit-80")) == 2
 
 
+def test_a_run_that_did_not_start_gives_its_place_back(db):  # noqa: F811
+    assert cases.count_run(2, now=NOW) and cases.count_run(2, now=NOW)
+    cases.uncount_run(NOW)
+    assert cases.investigations_today(NOW) == 1 and cases.count_run(2, now=NOW)
+
+
 def test_a_warning_that_cannot_be_stored_does_not_count_a_run_twice(db, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cases, "tell", lambda *a, **k: 1 / 0)
     assert cases.count_run(1, now=NOW)
@@ -2414,3 +2442,21 @@ def test_a_message_another_default_channel_delivered_is_not_mailed(db, monkeypat
     cases.say(cid, note("news", notify.UPDATE), now=NOW)
     cases.sent(claimed(db, "news", "teams-default"), now=NOW)
     assert not cases.fall_back(claimed(db, "news", "slack-default"), now=NOW)
+
+
+@pytest.mark.parametrize("parent", ["INVESTIGATING", "PR_OPEN"])
+@pytest.mark.parametrize("how", ["another account", "marked", "neither"])
+def test_a_case_that_joins_brings_along_that_its_text_is_from_outside(db, monkeypatch, parent, how):  # noqa: F811
+    monkeypatch.setenv("ACCOUNT_ID", "123456789012")
+    first = opened(parent, ARN + "-a")
+    child = opened("INVESTIGATING", (ARN.replace("123456789012", "210987654321") if how == "another account" else ARN) + "-b")
+    if how == "marked":
+        cases.update(child, {"outside": True})
+    assert cases.join(child, first, now=NOW)
+    assert bool(cases.get(first).get("outside")) is (how != "neither")
+
+
+def test_investigate_again_does_not_forget_what_was_read_outside(db):  # noqa: F811
+    cid = opened("HANDED_OVER")
+    cases.update(cid, {"outside": True})
+    assert cases.restart(cid, "operator", now=NOW) == "restarted" and cases.get(cid)["outside"] is True

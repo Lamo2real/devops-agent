@@ -132,6 +132,17 @@ def test_destroy_stops_when_it_cannot_list_slack_channels_and_the_crew_room_is_o
     assert not destroy.commands("terraform", " apply ")
 
 
+def test_destroy_names_the_accounts_that_stay_connected(destroy):
+    prefix = destroy.config("NAME_PREFIX")
+    destroy.respond([("dynamodb query", "210987654321\t333333333333\n", 0)])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    assert f"deletes the CloudFormation stack {prefix}-crew-account there: 210987654321 333333333333" in run.stderr
+    destroy.respond([("dynamodb query", "", 254)])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0 and "cannot see which other AWS accounts are connected" in run.stderr
+
+
 def test_destroy_goes_on_without_the_list_when_the_crew_room_is_off(tmp_path, stub_bin):
     scripts = Scripts(tmp_path, stub_bin)
     scripts.respond([("list-agent-spaces", "", 254)])
@@ -147,7 +158,7 @@ def test_destroy_deletes_the_crew_rooms_own_secrets(destroy):
         ("list-agent-spaces", "", 0),
         ("list-secrets", f"{prefix}-crew-webhook-a1\t{prefix}\n{prefix}-crew-github-webhook\t{prefix}\n"
                          f"{prefix}-crew-copied\tNone\n{prefix}-crew-teams-0123456789abcdef\t{prefix}\n"
-                         f"{prefix}-crew-servicenow\t{prefix}\n{prefix}-crew-x\t{prefix}-crew\n", 0),
+                         f"{prefix}-crew-servicenow\t{prefix}\n{prefix}-crew-jira\t{prefix}\n{prefix}-crew-x\t{prefix}-crew\n", 0),
     ])
     run = destroy.run("destroy.sh", AUTO_APPROVE="1")
     assert run.returncode == 0, run.stderr
@@ -155,12 +166,12 @@ def test_destroy_deletes_the_crew_rooms_own_secrets(destroy):
     assert f"--filters Key=name,Values={prefix}-crew- " in listed
     assert destroy.commands("delete-secret") == [
         f"aws secretsmanager delete-secret --region eu-north-1 --secret-id {prefix}-crew-{name} --force-delete-without-recovery"
-        for name in ("webhook-a1", "github-webhook", "teams-0123456789abcdef", "servicenow")
+        for name in ("webhook-a1", "github-webhook", "teams-0123456789abcdef", "servicenow", "jira")
     ]
     order = [c["command"] for c in destroy.calls()]
     apply = next(i for i, c in enumerate(order) if c.startswith("terraform") and " apply " in c)
     assert order.index(destroy.commands("delete-secret")[-1]) < apply
-    assert "the crew room's 4 secret(s) are deleted too" in run.stderr
+    assert "the crew room's 5 secret(s) are deleted too" in run.stderr
 
 
 def test_destroy_stops_when_it_cannot_list_the_crew_secrets(destroy):
@@ -175,15 +186,39 @@ def test_destroy_says_that_the_cases_and_users_go_too(destroy, tmp_path, stub_bi
     (tmp_path / "plain").mkdir()
     plain = Scripts(tmp_path / "plain", stub_bin)
     assert "all cases" not in plain.run("destroy.sh", answer="no\n").stderr
+def test_destroy_disconnects_the_crew_rooms_own_tool_servers_after_the_agents(destroy):
+    prefix = destroy.config("NAME_PREFIX")
+    destroy.respond([
+        ("list-agent-spaces", "s1\n", 0), ("agentspace/s1", f"{prefix}\n", 0),
+        ("list-services", "t1\tt2\tt3\tt4\n", 0), ("service/t1", f"{prefix}\n", 0), ("service/t2", "another-project\n", 0),
+        ("service/t3", "None\n", 0), ("service/t4", "", 254),
+    ])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    (listed,) = destroy.commands("list-services")
+    assert "--filter-service-type mcpserver" in listed  # never GitHub or Slack
+    assert destroy.commands("deregister-service") == ["aws devops-agent deregister-service --region eu-north-1 --service-id t1"]
+    order = [c["command"] for c in destroy.calls()]
+    apply = next(i for i, c in enumerate(order) if c.startswith("terraform") and " apply " in c)
+    assert order.index(destroy.commands("delete-agent-space")[0]) < order.index(destroy.commands("deregister-service")[0]) < apply
+    assert "1 tool server(s) are disconnected too, with their keys: t1" in run.stderr and "service/t4" in run.stderr
+
+
+def test_destroy_stops_when_it_cannot_list_the_tool_servers(destroy):
+    destroy.respond([("list-agent-spaces", "", 0), ("list-services", "", 254)])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode != 0 and "left behind with their keys" in run.stderr
+    assert not destroy.commands("terraform", "apply")
 
 
 def test_destroy_asks_first_and_deletes_nothing_without_yes(destroy):
     prefix = destroy.config("NAME_PREFIX")
-    destroy.respond([("list-agent-spaces", "s1\n", 0), ("agentspace/s1", f"{prefix}\n", 0)])
+    destroy.respond([("list-agent-spaces", "s1\n", 0), ("agentspace/s1", f"{prefix}\n", 0),
+                     ("list-services", "t1\n", 0), ("service/t1", f"{prefix}\n", 0)])
     run = destroy.run("destroy.sh", answer="no\n")
     assert run.returncode != 0 and "nothing deleted" in run.stderr
     assert not destroy.commands("delete-agent-space") and not destroy.commands("terraform", "apply")
-    assert not destroy.commands("delete-secret")
+    assert not destroy.commands("delete-secret") and not destroy.commands("deregister-service")
 
 
 # --- github_setup.sh -------------------------------------------------------------------
@@ -608,6 +643,24 @@ def test_an_empty_crew_room_can_be_turned_off(deploy):
         assert f"{deploy.config('NAME_PREFIX')}-crew-*" in run.stderr and "all cases and their history" in run.stderr
         assert f"{deploy.config('NAME_PREFIX')}-slack-*" in run.stderr
     assert deploy.commands("terraform", " apply ") and not deploy.commands("aws", "secretsmanager")
+
+
+def test_turning_the_crew_room_off_tells_what_stays_behind_elsewhere(deploy):
+    prefix = deploy.config("NAME_PREFIX")
+    empty = [("state pull", CREW_STATE, 0), ("list-agent-spaces", "", 0)]
+    deploy.respond([*empty, ("list-services", "t1\tt2\tt3\n", 0), ("service/t1", f"{prefix}\n", 0), ("service/t2", "None\n", 0),
+                    ("service/t3", "", 254), ("dynamodb query", "210987654321\t333333333333\n", 0)])
+    run = deploy.run("deploy.sh", PLAN_ONLY="1", CI="true")
+    assert run.returncode == 0, run.stderr
+    assert "2 tool server(s) of the crew room stay in AWS Ops Agent with their keys: t1 t3." in run.stderr
+    assert "2 other AWS account(s) are still connected" in run.stderr and f"{prefix}-crew-account" in run.stderr
+    assert "210987654321" not in run.stderr  # this repository's logs may be public
+    deploy.respond([*empty, ("list-services", "", 254), ("dynamodb query", "", 254)])
+    run = deploy.run("deploy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0 and "cannot list tool servers" in run.stderr and "cannot see which other AWS accounts" in run.stderr
+    deploy.respond([*empty, ("list-services", "None\n", 0), ("dynamodb query", "None\n", 0)])
+    run = deploy.run("deploy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0 and "tool server" not in run.stderr and "other AWS account" not in run.stderr
 
 
 def test_a_stack_without_a_crew_room_hears_nothing_about_its_secrets(deploy):

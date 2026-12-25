@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from .. import cases, notify, slack
 from ..table import db
-from . import app, desk_routes, guides, setup_path
+from . import app, channel_routes, desk_routes, guides, setup_path
 
 # id -> (label, screen). The target on the screen carries data-place="<id>".
 PLACES: dict[str, tuple[str, str]] = {
@@ -42,6 +42,9 @@ PLACES: dict[str, tuple[str, str]] = {
     "setup.try": ("Setup, Try it", "setup/try"),
     "setup.servicenow": ("Setup, ServiceNow", "setup/servicenow"),
     "setup.code-fixes": ("Setup, Fixes as pull requests", "setup/code-fixes"),
+    "setup.jira": ("Setup, Jira tickets", "setup/jira"),
+    "setup.tools": ("Setup, Other tools", "setup/tools"),
+    "setup.accounts": ("Setup, More AWS accounts", "setup/accounts"),
     "setup.pause": ("Setup, Pause the agent", "setup"),
     "setup.help": ("Setup, Help for everybody", "setup"),
     "history.list": ("History", "history"),
@@ -128,8 +131,8 @@ def _case(req: desk_routes.Request, case_id: str) -> Any:
 
 
 def _channels(req: desk_routes.Request, _: str) -> Any:
-    return {"default": desk_routes.notify_view(),
-            "projects": [{"project": r["name"], "channels": desk_routes.channels_of(r)} for r in req.deps["store"].list("REPO")]}
+    return {"default": channel_routes.notify_view(reads_only=True),
+            "projects": [{"project": r["name"], "channels": channel_routes.of_repo(r)["channels"]} for r in req.deps["store"].list("REPO")]}
 
 
 def _number(name: str, otherwise: int) -> int:
@@ -145,7 +148,7 @@ def _settings(req: desk_routes.Request, _: str) -> Any:
         "DISK_REMEDIATION_ENABLED": env("DISK_REMEDIATION", "false"), "SERVICENOW_MODE": desk_routes.servicenow_mode(),
         "MAX_INVESTIGATIONS_PER_DAY": _number("MAX_INVESTIGATIONS_PER_DAY", 20), "ALARM_NAME_PREFIXES": env("ALARM_NAME_PREFIXES", ""),
         "PROJECT_TAG_KEY": env("PROJECT_TAG_KEY", ""), "GITHUB_OWNER": env("GITHUB_OWNER", ""), "awsRegion": env("AWS_REGION", ""),
-        "ALERT_EMAILS is set": desk_routes.emails_set(), "SLACK_TEAM_ID is set": bool(slack.TEAM_ID.match(env("SLACK_TEAM_ID", ""))),
+        "ALERT_EMAILS is set": channel_routes.emails_set(), "SLACK_TEAM_ID is set": bool(slack.TEAM_ID.match(env("SLACK_TEAM_ID", ""))),
         "ASSISTANT_DAILY_USD": _number("ASSISTANT_DAILY_USD", 5), "ASSISTANT_VOICE_REGION": env("ASSISTANT_VOICE_REGION", ""),
         "version": guides.version(),
     }

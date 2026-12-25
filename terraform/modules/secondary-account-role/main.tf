@@ -9,6 +9,10 @@
 #     agent_space_arn = "arn:aws:aidevops:eu-north-1:111111111111:agentspace/abc"
 #     name_suffix     = "acme-orders-pilot"
 #   }
+#
+# This is for the main agent only. Agents of the crew room get other accounts in the
+# app (Setup, More AWS accounts), with a role of another name:
+# DevOpsAgentRole-CrewAccount-<prefix>. Both can be in one account.
 # -----------------------------------------------------------------------------
 
 terraform {

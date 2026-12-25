@@ -80,7 +80,7 @@ export function render() {
   return [
     h("header", { class: "page-head" }, h("div", null,
       h("h2", { tabindex: "-1" }, "Alarms"),
-      h("p", null, "An alarm goes to the agent of the project it belongs to. We read the alarms in this AWS account and Region only.")),
+      h("p", null, "An alarm goes to the agent of the project it belongs to. We read the alarms in your main AWS account and Region. Other accounts you connect send us theirs when they go off.")),
       h("div", { class: "page-actions" }, busyButton({ busy: running, label: "Check my alarms", busyLabel: "Checking…", "data-keep": "check-alarms", "data-place": "alarms.check", onclick: check }))),
     show(alarms, open, draw),
   ];
@@ -96,10 +96,12 @@ function draw(data) {
   for (const d of Object.values(s.decided).sort((a, b) => a.place - b.place)) cards.splice(d.place, 0, [d.alarm.arn, decidedNow(d)]);
   drawn = cards.map(([arn]) => arn);
   const decided = data.decided.filter((a) => !s.decided[a.arn]);
+  const noAgent = rules.noAgentWords(data.lastCheck);
   const ignored = data.ignored.filter((a) => !s.decided[a.arn]);
   return [
     h("p", { class: `check-line ${TONES[words.tone]}`, role: "status" }, h("span", null, words.text,
       data.lastCheck?.at && data.lastCheck.state === "done" ? [" Checked ", when(data.lastCheck.at), "."] : null)),
+    noAgent ? banner("", h("p", null, noAgent, " ", h("a", { href: "#agents" }, "Go to Agents"), ".")) : null,
     h("section", { class: "block", "aria-labelledby": "need-title", dataset: { place: "alarms.decide" } },
       h("h3", { id: "need-title" }, "Needs a project", need.length ? h("span", { class: "count num" }, String(need.length)) : null),
       cards.length ? h("ul", { class: "cards" }, cards.map(([, card]) => card)) : nothingToPlace(data.lastCheck)),
@@ -114,6 +116,9 @@ function draw(data) {
 
 // Good news only after a check that looked at every alarm.
 function nothingToPlace(check) {
+  if (check?.state === "done" && rules.noAgentWords(check)) {
+    return stateCard({ wide: true, title: "No alarm needs a project", text: "But some belong to a project without an agent at work. It is named above." });
+  }
   if (check?.state === "done") {
     return stateCard({ wide: true, eyes: "happy", title: "Every alarm we know has its place", text: "An alarm we cannot place appears here, and your team is told." });
   }
@@ -125,7 +130,9 @@ function nothingToPlace(check) {
 const undoButton = (a) => busyButton({ busy: Boolean(s.busy[a.arn]), label: "Undo", busyLabel: "Undoing…", kind: "ghost small", "aria-label": `Undo for ${a.name}`,
   "data-keep": `undo-${a.arn}`, onclick: () => decide(a, { undo: true }) });
 
-const line = (a, text, undo) => h("li", null, h("div", null, h("strong", null, a.name), h("span", { class: "hint" }, text)), undo ? undoButton(a) : null);
+const from = (a) => (a.account ? ` (in ${a.account.name})` : ""); // an alarm of another AWS account
+
+const line = (a, text, undo) => h("li", null, h("div", null, h("strong", null, a.name, from(a)), h("span", { class: "hint" }, text)), undo ? undoButton(a) : null);
 
 function decidedNow({ alarm, repo }) {
   const paused = shell.state.board.paused?.on;
@@ -144,9 +151,13 @@ function needCard(a) {
   const picked = s.picked[a.arn] ?? (likely.length === 1 ? likely[0] : "");
   const options = (names) => names.map((name) => h("option", { value: name, selected: name === picked }, name));
   const busy = Boolean(s.busy[a.arn]);
-  const save = () => (picked ? decide(a, { repo: picked }) : focusOn(keep(`pick-${a.arn}`)));
+  const save = () => {
+    if (picked) { decide(a, { repo: picked }); return; }
+    toast("Choose a project first.");
+    focusOn(keep(`pick-${a.arn}`));
+  };
   return h("li", { class: "card frame" },
-    h("div", { class: "card-head" }, h("div", null, h("h4", null, a.name), h("p", null, a.why)),
+    h("div", { class: "card-head" }, h("div", null, h("h4", null, a.name, from(a)), h("p", null, a.why)),
       a.lastFiredAt ? h("p", { class: "hint card-when" }, a.firedCount > 1 ? `Went off ${a.firedCount} times, last ` : "Went off ", when(a.lastFiredAt)) : h("p", { class: "hint card-when" }, "Has not gone off yet")),
     repos.length
       ? h("div", { class: "place" },

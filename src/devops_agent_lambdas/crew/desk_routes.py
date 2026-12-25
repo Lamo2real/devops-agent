@@ -11,19 +11,14 @@ a secret: a Teams link and the ServiceNow sign-in are written to Secrets Manager
     POST   /api/alarms/decide {arn, name?, repo | ignore: true | undo: true}
     POST   /api/alarms/check                       looks at every alarm, in the background
     PUT    /api/repos/<name>/policy {policy}       "" | look | suggest | auto
-    PUT    /api/repos/<name>/owner {slackChannel?, slackLabel?, slackTeamId?, slackMention?, teamsUrl?, teamsLabel?}
-    POST   /api/repos/<name>/owner/test {kind?}    and /confirm {kind, arrived, setAt: from the test}
-    GET    /api/settings/notify                    the default channels; PUT, /test and /confirm
-                                                   as for a project, plus alwaysEmail and "email"
+    /api/channels..., /api/repos/<name>/owner and /api/settings/notify: who hears about it, see channel_routes.py
     GET    /api/pause                              PUT {on}
     GET    /api/history?before=<id>
     GET    /api/servicenow                         PUT, DELETE
     GET    /api/servicenow/groups?q=               /choices?kind=service|ci&q=
     POST   /api/servicenow/check {ticket?, writeTest?}
     GET    /api/setup and more                     see setup_path.py
-
-A slackChannel is a link to the channel or its ID. slackTeamId goes with it when the crew room does
-not know the Slack workspace yet: without it the answer is 400 with the code "need-team".
+    /api/jira..., PUT /api/repos/<name>/jira       see jira_routes.py
 """
 
 from __future__ import annotations
@@ -34,6 +29,7 @@ import os
 import re
 import statistics
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -41,16 +37,16 @@ from typing import Any, Callable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .. import alarms, cases, notify, projects, slack
+from .. import accounts, alarms, cases, channels, notify, projects, slack
 from ..table import db
-from . import app, setup_path, vault
+from . import account_routes, app, channel_routes, jira_routes, setup_path, tools, vault
 from .agents import CREW_TAG
 
 LOG = logging.getLogger(__name__)
 
 NOT_SHOWN = {"pk", "sk", "rev", "said", "followed", "newsRev", "copyRev", "noteUnsure", "counted", "countedOn", "reached", "asked", "associationId",
-             "followers", "earlier", "sentTo"}
-NEEDS_PROJECT = cases.UNPLACED | {"conflict"}
+             "followers", "earlier", "sentTo", "jiraUnsure", "jiraFrom", "jiraAgain", "jiraAt"}
+NEEDS_PROJECT = (cases.UNPLACED - {"other-account"}) | {"conflict", "lookup-failed"}  # a person can choose one
 POLICIES = ("", "look", "suggest", "auto")
 CHECK_SECONDS = 15 * 60       # as long as this Lambda may run
 CHECK_KEPT = 300              # alarms listed after a check; the numbers count all of them
@@ -59,19 +55,6 @@ WAITING_TTL, SUMMARY_TTL = 30, 300
 POLL_LATE = 15 * 60
 SYS_ID = re.compile(r"[0-9A-Za-z_-]{1,32}")
 INSTANCE = re.compile(r"(?:https://)?([a-z0-9][a-z0-9-]{0,62})\.service-now\.com/?", re.IGNORECASE)
-CAUSES = {
-    "slack": ["@Amazon Q is not in the channel. Type /invite @Amazon Q there.",
-              "It is the wrong channel. Copy the channel's link again.",
-              "The workspace ID is of another Slack workspace. Copy it again in AWS, from the page where Slack was connected.",
-              "Slack is not connected to AWS yet. An AWS admin and a Slack admin do that once."],
-    "teams": ["The workflow in Teams is turned off or was deleted.",
-              "The link belongs to another channel. Copy it again from the workflow.",
-              "The person who made the workflow left the team. Add a second owner to it."],
-    "email": ["The first e-mail from AWS was not confirmed. Look for 'Subscription Confirmation' and press the link in it.",
-              "It is in the spam folder.",
-              "ALERT_EMAILS in project.env has another address."],
-}
-
 
 @dataclass(frozen=True)
 class Request:
@@ -100,8 +83,7 @@ def wants_fresh(event: dict[str, Any]) -> bool:
 
 
 # Fields as a person knows them, for a text that is too long.
-FIELDS = {"slackChannel": "The Slack channel", "slackMention": "The person to tag", "slackTeamId": "The workspace ID", "slackLabel": "The name of the channel",
-          "teamsUrl": "The link from Teams", "teamsLabel": "The name of the channel", "instanceUrl": "The address",
+FIELDS = {"slackTeamId": "The workspace ID", "address": "The link to the channel", "instanceUrl": "The address",
           "clientId": "The client ID", "clientSecret": "The client secret", "name": "The name"}
 
 
@@ -132,6 +114,9 @@ def public_case(case: dict[str, Any]) -> dict[str, Any]:
     if case["state"] == cases.JOINED:  # it is taken and closed through the case it follows
         parent = cases.root(case)
         out.update({k: parent[k] for k in ("takenBy", "takenAt", "closedBy", "closedAt")})
+        if not (case.get("jira") or {}).get("key") and parent.get("jira"):
+            case = {**case, "jira": parent["jira"]}  # it has no ticket of its own
+            out["jira"] = parent["jira"]
     out["happened"] = notify.redact(slack.reason_of(case["alarm"])) if case.get("alarm") else ""
     return {**out, "id": case["sk"], "shown": cases.shown(case), "links": [list(link) for link in notify.links_of(case)]}
 
@@ -142,7 +127,7 @@ def known_projects(req: Request) -> set[str]:
 
 def decided_repo(req: Request, case: dict[str, Any]) -> str:
     """The project a person chose for this case's alarm since we asked whose it is, or ''."""
-    if case["state"] != cases.HANDED_OVER or case["source"] != "alarm" or case["reason"] not in ("no-project", "conflict", "not-on-board"):
+    if case["state"] != cases.HANDED_OVER or case["source"] != "alarm" or case["reason"] not in NEEDS_PROJECT:
         return ""
     repo = (cases.route_of(case["alarm"]["arn"]).get("decision") or {}).get("repo", "")
     return repo if repo and req.deps["store"].get("REPO", repo) else ""
@@ -245,18 +230,30 @@ def board_fields(d: dict[str, Any]) -> dict[str, Any]:
     now = d["now_ms"]() // 1000
     if _WAITING.get("until", 0) <= now:
         _WAITING.update(until=now + WAITING_TTL, count=cases.count_waiting())
-    return {"paused": pause_view(), "policyCeiling": policy_ceiling(), "waiting": _WAITING["count"]}
+    return {"paused": pause_view(), "policyCeiling": policy_ceiling(), "waiting": _WAITING["count"],
+            "today": {"used": cases.investigations_today(now), "limit": app.daily_limit()}}
 
 
 # --- alarms ----------------------------------------------------------------------------------
 
-def _tag_line(candidates: list[str]) -> str:
+def _tag_line(candidates: list[str], known: set[str]) -> str:
+    """The tag to copy. A name that is no project here is left out: it can be the misspelled tag itself."""
+    candidates = [name for name in candidates if name in known]
     return f"{projects.tag_key()}={candidates[0] if len(candidates) == 1 else 'NAME-OF-YOUR-PROJECT'}"
 
 
-def _why_no_project(route: dict[str, Any], case: dict[str, Any] | None, checked_at: int = 0) -> str:
+def _why_no_project(route: dict[str, Any], case: dict[str, Any] | None, checked_at: int = 0, found: bool = False, said: str = "") -> str:
     """Why this alarm needs a person to say whose it is, or '' when it does not. checked_at: when a check of
-    all alarms last finished; it lists the alarms without a project itself."""
+    all alarms last finished; it lists the alarms without a project itself. found: that check knew its project.
+    said: why it did not."""
+    why = _asks_for_project(route, case, checked_at, said)
+    return FOUND_SINCE if why and found and case and checked_at > case["stateAt"] else why
+
+
+FOUND_SINCE = "The last check found its project. Open its case and press Investigate again."
+
+
+def _asks_for_project(route: dict[str, Any], case: dict[str, Any] | None, checked_at: int, said: str) -> str:
     if case and case["reason"] == "operator-ignore":
         return cases.REASONS["no-project"]  # the decision was taken back
     if not case or route.get("ignoredWhy"):
@@ -269,7 +266,8 @@ def _why_no_project(route: dict[str, Any], case: dict[str, Any] | None, checked_
             and checked_at < case["closedFromAt"]):  # Done is no answer to it
         return cases.REASONS[case["closedFrom"]]
     if case.get("agentSpaceId") and not case["repo"]:
-        return f"{cases.REASONS['no-project']} The main agent looks at it."
+        looks = "looks" if case["state"] in (cases.NEW, cases.INVESTIGATING) else "looked"
+        return f"{said or cases.REASONS['no-project']} The main agent {looks} at it."
     return ""
 
 
@@ -287,11 +285,16 @@ def last_check(now: int, routes: dict[str, dict[str, Any]], known: set[str]) -> 
     unplaced = row.get("unplaced") or []
     since = [decided[a["arn"]] for a in unplaced if a["arn"] in decided]
     fired = lambda arn: {k: routes[arn][k] for k in ("lastFiredAt", "firedCount", "caseId")} if arn in routes else {}  # noqa: E731
-    left = [{**a, **fired(a["arn"]), "why": " ".join(t for t in (cases.REASONS.get(a["code"], ""), a["detail"]) if t), "tag": _tag_line(a["candidates"])}
+    left = [{**a, **fired(a["arn"]), "why": " ".join(t for t in (cases.REASONS.get(a["code"], ""), a["detail"]) if t), "tag": _tag_line(a["candidates"], known)}
             for a in unplaced if a["arn"] not in decided]
     state = "failed" if row["state"] == "running" and row["at"] <= now - CHECK_SECONDS else row["state"]
-    return {"at": row["at"], "state": state, "unplaced": left,
-            "total": row.get("total", 0) - sum(bool(x.get("ignore")) for x in since),
+    by_repo = Counter(row.get("byRepo") or {})
+    by_repo.update(x["repo"] for x in since if x.get("repo"))
+    # Asked now, so it is right as soon as an agent starts or is removed.
+    no_agent = [{"name": name, "count": count} for name, count in sorted(by_repo.items()) if count > 0 and not projects.agent_for(name)]
+    ignored = sum(bool(x.get("ignore")) for x in since)
+    return {"at": row["at"], "state": state, "unplaced": left, "noAgent": no_agent, "ignored": row.get("ignored", 0) + ignored,
+            "total": row.get("total", 0) - ignored,
             "placed": row.get("placed", 0) + sum(bool(x.get("repo")) for x in since)}
 
 
@@ -307,6 +310,9 @@ def list_alarms(req: Request) -> dict[str, Any]:
     known = known_projects(req)
     check = last_check(req.now, {r["sk"]: r for r in rows}, known)
     guesses = {a["arn"]: a.get("candidates") or [] for a in (check or {}).get("unplaced", [])}
+    reasons = {a["arn"]: a["why"] for a in (check or {}).get("unplaced", [])}
+    checked_at = check["at"] if check and check["state"] == "done" else 0
+    found_since = set(cases.setting("alarm-check").get("found") or ()) if checked_at else set()
     needs, ignored, decided = [], [], []
     # A decision already says where its alarm goes, so only the others need their case.
     db()  # made here, not by ten threads at once
@@ -318,7 +324,7 @@ def list_alarms(req: Request) -> dict[str, Any]:
         if decision.get("repo") and not _stands(decision, known):
             candidates = [c for c in guesses.get(route["sk"]) or [] if c != decision["repo"]]
             needs.append({**seen, "why": f"Your team gave it to {decision['repo']}, which is not in the crew room any more.",
-                          "tag": _tag_line(candidates), "candidates": candidates, "caseId": route["caseId"], "firedCount": route["firedCount"]})
+                          "tag": _tag_line(candidates, known), "candidates": candidates, "caseId": route["caseId"], "firedCount": route["firedCount"]})
             continue
         if decision.get("repo"):
             decided.append({k: v for k, v in alarm_row(route).items() if k in ("arn", "name", "repo", "by", "at")})
@@ -326,22 +332,26 @@ def list_alarms(req: Request) -> dict[str, Any]:
         if decision.get("ignore"):
             ignored.append({**seen, "why": cases.REASONS["operator-ignore"], "byPerson": True})
             continue
-        why = _why_no_project(route, case, check["at"] if check and check["state"] == "done" else 0)
+        why = _why_no_project(route, case, checked_at, route["sk"] in found_since, reasons.get(route["sk"], ""))
         code = route.get("ignoredWhy") or ("tag-ignore" if case and case["reason"] == "tag-ignore" else "")
         if why:
             candidates = guesses.get(route["sk"]) or ([case["repo"]] if case and case["repo"] else [])
-            needs.append({**seen, "why": why, "tag": _tag_line(candidates), "candidates": candidates,
+            needs.append({**seen, "why": why, "tag": _tag_line(candidates, known), "candidates": candidates,
                           "caseId": route["caseId"], "firedCount": route["firedCount"]})
         elif code:
             ignored.append({**seen, "why": cases.REASONS[code], "byPerson": False})
+    named = {r["sk"]: {"id": r["sk"], "name": r["name"]} for r in req.deps["store"].list("ACCOUNT")}
+    for row in (*needs, *ignored, *decided):
+        if accounts.account_of(row["arn"]) in named:
+            row["account"] = named[accounts.account_of(row["arn"])]
     return app.respond(200, {"needsProject": needs, "ignored": ignored, "decided": decided, "lastCheck": check})
 
 
 def decide(req: Request) -> dict[str, Any]:
     data = req.body()
     arn, name, repo = _text(data, "arn", 600), _text(data, "name", 255), _text(data, "repo", 100)
-    if not alarms.here(arn):
-        raise refuse(400, "arn: an alarm of this AWS account and Region")
+    if not alarms.here(arn) and not accounts.of(arn):
+        raise refuse(400, "arn: an alarm of a connected AWS account, in our Region")
     choice = [bool(repo), data.get("ignore") is True, data.get("undo") is True]
     if choice.count(True) != 1:
         raise refuse(400, "give one of repo, ignore and undo")
@@ -352,7 +362,7 @@ def decide(req: Request) -> dict[str, Any]:
     cases.decide(arn, req.user, repo=repo, ignore=choice[1], undo=choice[2], name=name)
     if ignored:
         _ours_again(req, arn)
-    if choice[2] and before:
+    if choice[2] and before and alarms.here(arn):  # the check looks at the main account only
         _unplace_again(req, arn, before)
     forget_numbers()
     return app.respond(200, alarm_row(cases.route_of(arn)))
@@ -379,10 +389,10 @@ def _ours_again(req: Request, arn: str) -> None:
 
 
 def _to_place(d: dict[str, Any], alarm: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """The verdict about this alarm, and what the Alarms screen needs when no project is found."""
+    """The verdict about this alarm, and its project or what the Alarms screen needs when none is found."""
     found = d["decide_alarm"](alarm)
     if found.verdict != "unknown":
-        return found.verdict, {}
+        return found.verdict, {"repo": found.repo} if found.verdict == "ours" else {}
     return found.verdict, {"arn": alarm["arn"], "name": alarm["name"], "code": found.code,
                            "detail": notify.clip(found.detail, 300), "candidates": list(found.candidates)[:5]}
 
@@ -402,8 +412,12 @@ def _unplace_again(req: Request, arn: str, before: dict[str, Any]) -> None:
         verdict, entry = "unknown", {"arn": arn, "name": cases.route_of(arn)["name"], "code": "lookup-failed", "detail": "", "candidates": []}
     if verdict != "unknown":
         return
-    counted = bool(before.get("repo")) and before.get("at", 0) <= row["at"]
-    _store_check(unplaced=[entry, *unplaced][:CHECK_KEPT], placed=row["placed"] - counted, total=row["total"] + (not counted))
+    at_check = before.get("at", 0) <= row["at"]
+    counted, by_repo = bool(before.get("repo")) and at_check, dict(row.get("byRepo") or {})
+    if counted and before["repo"] in by_repo:
+        by_repo[before["repo"]] -= 1
+    _store_check(unplaced=[entry, *unplaced][:CHECK_KEPT], placed=row["placed"] - counted, total=row["total"] + (not counted), byRepo=by_repo,
+                 ignored=max(0, row.get("ignored", 0) - (bool(before.get("ignore")) and at_check)), found=[a for a in row.get("found") or [] if a != arn])
 
 
 def check_alarms(req: Request) -> dict[str, Any]:
@@ -417,7 +431,7 @@ def check_alarms(req: Request) -> dict[str, Any]:
         except Exception:
             _store_check(state="failed")
             raise
-    return app.respond(202, {"lastCheck": last_check(req.now, {}, set())})
+    return app.respond(202, {"lastCheck": last_check(req.now, {}, known_projects(req))})
 
 
 def _store_check(**fields: Any) -> None:
@@ -430,7 +444,9 @@ def alarm_check_task(d: dict[str, Any]) -> None:
     if not token:
         return
     try:
-        placed, unplaced, errors = 0, [], 0
+        by_repo: Counter[str] = Counter()
+        unplaced, found, ignored, errors = [], [], 0, 0
+        asked = {r["sk"] for r in cases.routes() if r["caseId"] and not r.get("decision")}  # their card may ask for a project
         for alarm in d["alarms"]():
             try:
                 verdict, entry = _to_place(d, alarm)
@@ -443,10 +459,15 @@ def alarm_check_task(d: dict[str, Any]) -> None:
                 unplaced.append({"arn": alarm["arn"], "name": alarm["name"], "code": "lookup-failed", "detail": "", "candidates": []})
                 continue
             if verdict == "ours":
-                placed += 1
+                by_repo[entry["repo"]] += 1
+                found += [alarm["arn"]] if alarm["arn"] in asked else []
             elif verdict == "unknown":
                 unplaced.append(entry)
-        _store_check(state="done", at=int(time.time()), total=placed + len(unplaced), placed=placed, unplaced=unplaced[:CHECK_KEPT])
+            else:
+                ignored += 1
+        placed = by_repo.total()
+        _store_check(state="done", at=int(time.time()), total=placed + len(unplaced), placed=placed, unplaced=unplaced[:CHECK_KEPT],
+                     byRepo=dict(by_repo), ignored=ignored, found=found[:CHECK_KEPT])
     except Exception:  # noqa: BLE001 - shown in the crew room; raising would only make AWS run it again
         LOG.exception("the check of all alarms failed")
         _store_check(state="failed")
@@ -464,8 +485,14 @@ def policy_ceiling() -> str:
     return cases.effective_policy(None, *_allowed(), "alarm")
 
 
-def public_repo(repo: dict[str, Any]) -> dict[str, Any]:
-    return {**{k: v for k, v in app._clean(repo).items() if k != "channelsSetAt"}, "policy": repo.get("policy", ""), "channels": channels_of(repo)}
+def public_repo(repo: dict[str, Any], connected: dict[str, dict[str, Any]] | None = None, agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """connected: channels.known(), and agents: all of them, when the caller has them. waitsForPerson: its fixes
+    would go live by themselves, but its agent reads other tools or accounts, so they wait (cases.effective_policy)."""
+    mine = repo.get("agent") or ""
+    agent = (db().get("AGENT", mine) if agents is None else next((a for a in agents if a["id"] == mine), None)) if mine else None
+    waits = bool(agent and accounts.reads_outside(agent)) and cases.effective_policy(repo, *_allowed(), "alarm") == "auto"
+    return {**{k: v for k, v in app._clean(repo).items() if k not in channels.OLD_FIELDS}, "policy": repo.get("policy", ""),
+            **channel_routes.of_repo(repo, connected), "waitsForPerson": waits}
 
 
 def _repo(req: Request, name: str) -> dict[str, Any]:
@@ -488,35 +515,9 @@ def set_policy(req: Request, name: str) -> dict[str, Any]:
     return app.respond(200, public_repo(_repo(req, name)))
 
 
-# --- channels: a project's own, or the default ones ------------------------------------------
+# --- secrets a person gives us ---------------------------------------------------------------
 
-@dataclass(frozen=True)
-class Place:
-    """Where channels are stored: a project's row, or the default ones."""
-    pk: str
-    sk: str
-    secret: str  # the name of the secret with the Teams link
-    title: str
-
-    def row(self) -> dict[str, Any]:
-        return db().get(self.pk, self.sk) or {}
-
-
-def _place(req: Request, name: str = "") -> Place:
-    prefix = os.environ["NAME_PREFIX"]
-    if name:
-        _repo(req, name)
-    secret = req.deps["teams"]().secret_name(prefix, name or "default")
-    return Place("REPO", name, secret, name) if name else Place("SETTING", "notify", secret, "projects without a channel")
-
-
-def channels_of(row: dict[str, Any]) -> list[dict[str, Any]]:
-    confirmed = row.get("channelsConfirmedAt") or {}
-    return [{"kind": kind, "label": (kind == "slack" and row.get("slackLabel")) or row[field], "confirmedAt": confirmed.get(kind) or 0}
-            for kind, field in (("slack", "slackChannel"), ("teams", "teamsLabel")) if row.get(field)]
-
-
-def _saved_secret(req: Request, name: str, value: str) -> None:
+def save_secret(req: Request, name: str, value: str) -> None:
     try:
         vault.save(req.deps["secrets"], name, value, {CREW_TAG: os.environ["NAME_PREFIX"]})
     except (ClientError, BotoCoreError) as exc:
@@ -524,251 +525,6 @@ def _saved_secret(req: Request, name: str, value: str) -> None:
         if isinstance(exc, ClientError) and exc.response["Error"]["Code"] == vault.BEING_DELETED:
             raise refuse(502, "AWS is still removing the old one. Try again in a minute.") from exc
         raise refuse(502, "It could not be saved. Ask your admin to check the app's permissions.") from exc
-
-
-def forget_teams_link(d: dict[str, Any], secret: str) -> None:
-    """Nothing uses it any more; one that cannot be deleted now is deleted with the stack."""
-    try:
-        vault.forget(d["secrets"], secret)
-    except (ClientError, BotoCoreError):
-        LOG.warning("a Teams link that is not used any more was not deleted", exc_info=True)
-
-
-def slack_team() -> str:
-    """The Slack workspace of this crew room, or "" while nobody said which."""
-    team = cases.setting("slack").get("teamId") or os.environ.get("SLACK_TEAM_ID", "")
-    return team if slack.TEAM_ID.match(team) else ""
-
-
-def _slack_address(req: Request, place: Place, row: dict[str, Any], data: dict[str, Any]) -> tuple[str, str]:
-    """(channel, workspace) from what a person pasted. A crew room has one workspace; it can only change
-    while no channel of the old one works."""
-    try:
-        address = slack.parse_address(_text(data, "slackChannel", 500))
-    except slack.NotAnAddress as exc:
-        raise refuse(400, str(exc)) from exc
-    given, stored = _text(data, "slackTeamId", 20).upper(), slack_team()
-    if given and not slack.TEAM_ID.match(given):
-        raise refuse(400, "The workspace ID starts with T, like T0123ABCD. AWS shows it on the page where you connected Slack.", "need-team")
-    team = address["team"] or given or stored
-    if not team:
-        raise refuse(400, "We also need the workspace ID of your Slack. It starts with T.", "need-team")
-    if stored and team != stored and _slack_in_use(req, place, row):
-        raise refuse(409, "This channel is in another Slack workspace. One crew room works with one workspace.")
-    return address["channel"], team
-
-
-def _slack_in_use(req: Request, place: Place, row: dict[str, Any]) -> bool:
-    """A Slack channel is connected, not counting the one that is replaced now and never worked."""
-    if row.get("slackChannel") and (row.get("channelsConfirmedAt") or {}).get("slack"):
-        return True
-    others = [("SETTING", "notify", cases.setting("notify")), *(("REPO", r["name"], r) for r in req.deps["store"].list("REPO"))]
-    return any(r.get("slackChannel") for pk, sk, r in others if (pk, sk) != (place.pk, place.sk))
-
-
-def _save_channels(req: Request, place: Place, data: dict[str, Any], also: dict[str, Any]) -> None:
-    """Store what `data` names; a field left out stays. A new or other channel has to be confirmed again."""
-    row = place.row()
-    channel, team = row.get("slackChannel", ""), ""
-    if "slackChannel" in data:
-        channel, team = _slack_address(req, place, row, data) if data["slackChannel"] else ("", "")
-    if channel and "slackLabel" in data:
-        name = _text(data, "slackLabel", 80)
-    else:
-        name = row.get("slackLabel", "") if channel == row.get("slackChannel", "") else ""
-    mention = _text(data, "slackMention", 20).upper() if "slackMention" in data else row.get("slackMention", "") if channel else ""
-    if mention and not slack.USER_ID.match(mention):
-        raise refuse(400, "The person's member ID starts with U, like U0123ABCD. In Slack, open their profile, click ⋮, then Copy member ID.")
-    if mention and not channel:
-        raise refuse(400, "Choose the channel first, then the person to tag.")
-
-    url, label = _text(data, "teamsUrl", 2000), _text(data, "teamsLabel", 80)
-    if url:
-        problem = req.deps["teams"]().check_url(url)
-        if problem:
-            raise refuse(400, problem)
-        label = label or row.get("teamsLabel") or "Teams channel"
-    elif "teamsUrl" in data or ("teamsLabel" in data and not label):
-        label = ""
-    elif label and not row.get("teamsLabel"):
-        raise refuse(400, "Paste the link from Teams first.")
-    else:
-        label = label or row.get("teamsLabel", "")
-
-    moved = bool(team) and team != slack_team()
-    if team:
-        try:
-            req.deps["slack_setup"](channel, team)
-        except slack.SlackSetupError as exc:
-            raise refuse(409, str(exc)) from exc
-        if moved:
-            cases.save("SETTING", "slack", {"teamId": team}, req.user, "the Slack workspace")
-    if url:
-        _saved_secret(req, place.secret, url)
-
-    confirmed, set_at = dict(row.get("channelsConfirmedAt") or {}), dict(row.get("channelsSetAt") or {})
-    for kind, other in (("slack", moved or channel != row.get("slackChannel", "")), ("teams", url or (row.get("teamsLabel") and not label))):
-        if other:
-            confirmed[kind] = 0
-            set_at[kind] = max(req.deps["now_ms"](), set_at.get(kind, 0) + 1)  # an answer to an older test does not count
-    new = {"slackChannel": channel, **({"slackLabel": name} if name or row.get("slackLabel") else {}), "slackMention": mention, "teamsLabel": label, "channelsConfirmedAt": confirmed,
-           "channelsSetAt": set_at, **also}
-    _save_place(req, place, new, f"who hears about {place.title}" + (" (new Teams link)" if url else ""), always=bool(url))
-    if row.get("teamsLabel") and not label:
-        forget_teams_link(req.deps, place.secret)
-
-
-def _save_place(req: Request, place: Place, new: dict[str, Any], what: str, always: bool = False) -> None:
-    """Store what differs. Without a confirmed default channel, e-mail always goes out too."""
-    row = place.row()
-    if place.pk == "SETTING":
-        after = {**row, **new}
-        if after.get("alwaysEmail") is False and not any(c["confirmedAt"] for c in channels_of(after)):
-            new = {**new, "alwaysEmail": True}
-    empty: dict[str, Any] = {"channelsConfirmedAt": {}, "channelsSetAt": {}, "alwaysEmail": True}
-    changed = {k: v for k, v in new.items() if v != row.get(k, empty.get(k, ""))}
-    if not changed:
-        if always:
-            _log(req, what)
-    elif not cases.save(place.pk, place.sk, changed, req.user, what, must_exist=place.pk == "REPO"):
-        raise refuse(404, "no such repository on the map")
-
-
-def _send_test(req: Request, place: Place) -> dict[str, Any]:
-    """A test message to one channel, or to all of them. It reports every one that failed."""
-    kind, row = req.body().get("kind"), place.row()
-    there = [c["kind"] for c in channels_of(row)]
-    if place.pk == "SETTING" and kind == "email":
-        return _test_email(req)
-    if kind not in (None, "slack", "teams"):
-        raise refuse(400, "kind: slack or teams")
-    kinds = [k for k in there if kind in (None, k)]
-    if not kinds:
-        raise refuse(409, "Choose a channel first.")
-    failed = []
-    for one in kinds:
-        try:
-            (_test_slack if one == "slack" else _test_teams)(req, place, row)
-        except Exception as exc:  # noqa: BLE001 - whatever it was, the person has to know it did not go out
-            LOG.warning("test message to %s for %s failed: %s", one, place.title, type(exc).__name__)
-            failed.append(str(exc) if isinstance(exc, notify.NotDelivered) else
-                          f"The test message to {one.capitalize()} could not be sent. Check how the channel is set up.")
-    _log(req, f"test message to {' and '.join(kinds)} for {place.title}")
-    if failed:
-        raise refuse(502, " ".join(failed))
-    return app.respond(200, {"sent": True, "setAt": {k: (row.get("channelsSetAt") or {}).get(k, 0) for k in kinds}})
-
-
-def _test_slack(req: Request, place: Place, row: dict[str, Any]) -> None:
-    message = slack.render(_test_note(place), {"repo": place.title} if place.pk == "REPO" else {}, row.get("slackMention", ""))
-    req.deps["slack_publish"](row["slackChannel"], message)
-
-
-def _test_note(place: Place) -> dict[str, Any]:
-    about = f"about {place.title}" if place.pk == "REPO" else "about every alarm and ticket whose project has no channel of its own"
-    return notify.note("test", notify.TEST, "Test: this is how a message looks. Nothing is wrong.",
-                       happened=f"If you can read this, you will hear here {about}.")
-
-
-def _test_teams(req: Request, place: Place, row: dict[str, Any]) -> None:
-    url = vault.read(req.deps["secrets"], place.secret)
-    if not url:
-        raise notify.NotDelivered("The Teams link is missing. Paste it again.")
-    teams = req.deps["teams"]()
-    teams.post(url, teams.card(_test_note(place), {}))
-
-
-def emails_set() -> bool:
-    return os.environ.get("ALERT_EMAILS_SET") == "true"
-
-
-def _test_email(req: Request) -> dict[str, Any]:
-    """The desk sends it: only the desk may write to the alerts topic."""
-    if not emails_set():
-        raise refuse(409, "No alert e-mail is set. An admin can set ALERT_EMAILS in project.env.")
-    note = notify.note("test", notify.TEST, "Test: this is how a message looks. Nothing is wrong.",
-                       happened="If you can read this, alert e-mails arrive here.")
-    cases.tell(f"test-{req.deps['now_ms']()}", note, to=[notify.EMAIL], also=[cases.log_op(req.user, "test e-mail", "", "")])
-    return app.respond(200, {"sent": True, "setAt": {}})
-
-
-def _confirm(req: Request, place: Place) -> dict[str, Any] | None:
-    """'Did it arrive?' Returns the likely causes when it did not."""
-    data = req.body()
-    kind, arrived, row = data.get("kind"), _flag(data, "arrived"), place.row()
-    at = req.now if arrived else 0
-    if kind == "email" and place.pk == "SETTING":
-        if not emails_set():
-            raise refuse(409, "No alert e-mail is set. An admin can set ALERT_EMAILS in project.env.")
-        new: dict[str, Any] = {"emailConfirmedAt": at}
-    elif kind in ("slack", "teams"):
-        if kind not in [c["kind"] for c in channels_of(row)]:
-            raise refuse(409, "Choose a channel first.")
-        if (data.get("setAt") or 0) != (row.get("channelsSetAt") or {}).get(kind, 0):
-            raise refuse(409, "The channel was changed meanwhile. Send a new test message.")
-        new = {"channelsConfirmedAt": {**(row.get("channelsConfirmedAt") or {}), kind: at}}
-    else:
-        raise refuse(400, "kind: slack or teams" + (" or email" if place.pk == "SETTING" else ""))
-    _save_place(req, place, new, f"test message to {kind} for {place.title}: {'it arrived' if arrived else 'it did not arrive'}", always=True)
-    return None if arrived else app.respond(200, {"causes": CAUSES[kind]})
-
-
-def set_owner(req: Request, name: str) -> dict[str, Any]:
-    place, data = _place(req, name), req.body()
-    _save_channels(req, place, data, {})
-    moved = app.relink_agent(name) if "slackChannel" in data else "none"
-    return app.respond(200, {**public_repo(_repo(req, name)), "agentSlack": moved})
-
-
-def test_owner(req: Request, name: str) -> dict[str, Any]:
-    return _send_test(req, _place(req, name))
-
-
-def confirm_owner(req: Request, name: str) -> dict[str, Any]:
-    return _confirm(req, _place(req, name)) or app.respond(200, public_repo(_repo(req, name)))
-
-
-def notify_view() -> dict[str, Any]:
-    row, failures = cases.setting("notify"), cases.setting("channel-failures")
-
-    def problem(target: str, since: int) -> str:
-        """The last message there failed, and nobody confirmed a test message after that."""
-        failed = failures.get(target) or {}
-        if failed.get("at", 0) <= since:
-            return ""
-        return f"The last message could not be sent: {str(failed.get('error', '')).rstrip('.')}. Send a test message."
-
-    channels = channels_of(row)
-    for c in channels:  # a failure from before this channel was chosen is about another one
-        c["problem"] = problem({"slack": notify.SLACK_DEFAULT, "teams": notify.TEAMS_DEFAULT}[c["kind"]],
-                               max(c["confirmedAt"], (row.get("channelsSetAt") or {}).get(c["kind"], 0) // 1000))
-    confirmed = row.get("emailConfirmedAt", 0)
-    return {"slackChannel": row.get("slackChannel", ""), "slackMention": row.get("slackMention", ""), "channels": channels,
-            "alwaysEmail": row.get("alwaysEmail") is not False, "emailConfirmedAt": confirmed,
-            "emailsSet": emails_set(), "emailProblem": problem(notify.EMAIL, confirmed) if emails_set() else ""}
-
-
-def get_notify(req: Request) -> dict[str, Any]:
-    return app.respond(200, notify_view())
-
-
-def set_notify(req: Request) -> dict[str, Any]:
-    place, data = _place(req), req.body()
-    also: dict[str, Any] = {}
-    if "alwaysEmail" in data:
-        also["alwaysEmail"] = _flag(data, "alwaysEmail")
-        if not also["alwaysEmail"] and not any(c["confirmedAt"] for c in channels_of(place.row())):
-            raise refuse(409, "First confirm that a test message arrived in the default channel.")
-    _save_channels(req, place, data, also)
-    return app.respond(200, notify_view())
-
-
-def test_notify(req: Request) -> dict[str, Any]:
-    return _send_test(req, _place(req))
-
-
-def confirm_notify(req: Request) -> dict[str, Any]:
-    return _confirm(req, _place(req)) or app.respond(200, notify_view())
 
 
 # --- pause and history -----------------------------------------------------------------------
@@ -826,9 +582,11 @@ def servicenow_view(req: Request) -> dict[str, Any]:
     connected, error = _servicenow_secret(req) is not None, poll.get("lastError", "")
     if connected and error == "ServiceNow is not connected.":
         error = ""  # from the last look before the sign-in was saved
+    groups, long_ago = row.get("groups") or [], req.now - POLL_LATE
     return {"mode": servicenow_mode(), "connected": connected, "instanceUrl": row.get("instanceUrl", ""),
-            "groups": row.get("groups") or [], "routes": row.get("routes") or [], "minPriority": row.get("minPriority", 3),
-            "lastGoodPoll": poll.get("lastGoodPoll", 0), "lastError": error}
+            "groups": groups, "routes": row.get("routes") or [], "minPriority": row.get("minPriority", 3),
+            "lastGoodPoll": poll.get("lastGoodPoll", 0), "lastError": error,
+            "late": connected and bool(groups) and poll.get("lastGoodPoll", 0) <= long_ago and (row.get("connectedAt") or 0) <= long_ago}
 
 
 def get_servicenow(req: Request) -> dict[str, Any]:
@@ -861,19 +619,20 @@ def set_servicenow(req: Request) -> dict[str, Any]:
 def _connect(req: Request, data: dict[str, Any]) -> None:
     host = INSTANCE.fullmatch(_text(data, "instanceUrl", 200))
     if not host:
-        raise refuse(400, "the address looks like https://yourcompany.service-now.com")
+        raise refuse(400, "The address looks like https://yourcompany.service-now.com.")
     client, secret = _text(data, "clientId", 200), _text(data, "clientSecret", 500)
     if not client or not secret:
-        raise refuse(400, "give the client ID and the client secret")
+        raise refuse(400, "Fill in the client ID and the client secret.")
     url = f"https://{host[1].lower()}.service-now.com"
-    _saved_secret(req, req.deps["servicenow"]().secret_name(os.environ["NAME_PREFIX"]),
+    save_secret(req, req.deps["servicenow"]().secret_name(os.environ["NAME_PREFIX"]),
                   json.dumps({"instanceUrl": url, "clientId": client, "clientSecret": secret}))
     fields: dict[str, Any] = {"instanceUrl": url}
     if cases.setting("servicenow").get("instanceUrl") not in (None, "", url):
         # Groups of another instance would match nothing here, in silence.
         fields.update(groups=[], routes=[], enabledAt=0)
     cases.save("SETTING", "servicenow", fields, req.user, "the ServiceNow sign-in")
-    db().transact([{"update": ("SETTING", "servicenow"), "set": {"connectedAt": req.now}}])  # the first look has not come yet
+    db().transact([{"update": ("SETTING", "servicenow"), "set": {"connectedAt": req.now}},  # the first look has not come yet
+                   {"update": ("SETTING", "poll"), "set": {"lastError": "", "notBefore": 0}}])  # that was the sign-in before
 
 
 def _ticket_rules(req: Request, data: dict[str, Any]) -> dict[str, Any]:
@@ -881,8 +640,10 @@ def _ticket_rules(req: Request, data: dict[str, Any]) -> dict[str, Any]:
 
     def items(key: str, most: int) -> list[dict[str, Any]]:
         found = data[key]
-        if not isinstance(found, list) or len(found) > most or not all(isinstance(x, dict) for x in found):
+        if not isinstance(found, list) or not all(isinstance(x, dict) for x in found):
             raise refuse(400, f"{key}: a list of at most {most}")
+        if len(found) > most:
+            raise refuse(400, f"You can choose up to {most} groups. Take one out first." if key == "groups" else f"You can have up to {most} rules. Remove one first.")
         for x in found:
             if not SYS_ID.fullmatch(_text(x, "sysId", 32)):
                 raise refuse(400, f"{key}: choose from the list")
@@ -979,25 +740,21 @@ ROUTES: list[tuple[str, dict[str, Callable[..., dict[str, Any]]]]] = [
     (r"/api/alarms/decide", {"POST": decide}),
     (r"/api/alarms/check", {"POST": check_alarms}),
     (rf"/api/repos/{_NAME}/policy", {"PUT": set_policy}),
-    (rf"/api/repos/{_NAME}/owner", {"PUT": set_owner}),
-    (rf"/api/repos/{_NAME}/owner/test", {"POST": test_owner}),
-    (rf"/api/repos/{_NAME}/owner/confirm", {"POST": confirm_owner}),
-    (r"/api/settings/notify", {"GET": get_notify, "PUT": set_notify}),
-    (r"/api/settings/notify/test", {"POST": test_notify}),
-    (r"/api/settings/notify/confirm", {"POST": confirm_notify}),
     (r"/api/pause", {"GET": get_pause, "PUT": set_pause}),
     (r"/api/history", {"GET": history}),
     (r"/api/servicenow", {"GET": get_servicenow, "PUT": set_servicenow, "DELETE": remove_servicenow}),
     (r"/api/servicenow/groups", {"GET": servicenow_groups}),
     (r"/api/servicenow/choices", {"GET": servicenow_choices}),
     (r"/api/servicenow/check", {"POST": check_servicenow}),
-    *setup_path.ROUTES,
 ]
+
+# Looked up when a call comes in: these modules and this one import each other.
+PARTS = (channel_routes, setup_path, jira_routes, tools, account_routes)
 
 
 def route(method: str, path: str, event: dict[str, Any], user: str, deps: dict[str, Any]) -> dict[str, Any] | None:
     """The answer, or None when this path is not one of these."""
-    for pattern, methods in ROUTES:
+    for pattern, methods in (*ROUTES, *(line for part in PARTS for line in part.ROUTES)):
         match = re.fullmatch(pattern, path)
         if not match:
             continue

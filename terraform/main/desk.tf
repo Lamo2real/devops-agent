@@ -4,9 +4,9 @@
 #
 #   alarm-trigger, fixer, disk, crew ── a case and its jobs ──► DynamoDB "crew"
 #            └── invoke ──► desk ◄── every minute (finds jobs a lost call left, reads tickets)
-#                            └──► AWS DevOps Agent, Slack, Teams, e-mail, ServiceNow
+#                            └──► AWS DevOps Agent, Slack, Teams, e-mail, ServiceNow, Jira
 #
-# Only the desk may send messages about cases and read the Teams and ServiceNow secrets.
+# Only the desk may send messages about cases and read the Teams, ServiceNow and Jira secrets.
 # -----------------------------------------------------------------------------
 
 locals {
@@ -74,11 +74,12 @@ data "aws_iam_policy_document" "desk" {
     actions   = ["sns:Publish"]
     resources = concat([aws_sns_topic.alerts.arn], local.slack_count == 1 ? [local.slack_topic_glob] : [])
   }
-  # A Teams link is a password: the crew room stores one per project and one default.
+  # A Teams link is a password: the crew room stores one per project and one default. Jira is
+  # connected in the crew room alone, without a setting, so the desk may always look for its sign-in.
   statement {
     sid     = "ReadTeamsAndServiceNowSecrets"
     actions = ["secretsmanager:GetSecretValue"]
-    resources = concat(["${local.secret_arn}-crew-teams-*"],
+    resources = concat(["${local.secret_arn}-crew-teams-*", "${local.secret_arn}-crew-jira-*"],
     var.servicenow_mode != "off" ? ["${local.secret_arn}-crew-servicenow-*"] : [])
   }
   statement {
