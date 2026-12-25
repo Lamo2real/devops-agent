@@ -352,6 +352,12 @@ assert.equal(placeToChoose(placed), "");
 assert.equal(whyOf(placed), "It belongs to shop now. Press Investigate again to have it looked at.");
 assert.equal(whyOf({ ...placed, state: "NEW", reasonText: "" }), "The agent starts in a moment.");
 
+const now = new Date(2026, 11, 25, 12, 0).getTime();
+const held = { state: "NEW", reasonText: "", holdUntil: now / 1000 + 600 };
+assert.match(whyOf(held, now), /^This alarm is muted or held back in CloudWatch\\. The agent looks at 12.10.* if it is still on\\.$/);
+assert.equal(whyOf({ ...held, holdUntil: now / 1000 - 1 }, now), "The agent starts in a moment.");
+assert.equal(whyOf({ ...held, state: "INVESTIGATING" }, now), "The agent is finding out what is wrong.");
+
 assert.equal(whyOf({ state: "PR_OPEN", reasonText: "Said by the server." }), "Said by the server.");
 assert.match(whyOf({ state: "PR_OPEN" }), /merge it/);
 assert.match(whyOf({ state: "PR_OPEN", autoMerge: true }), /when your checks pass/);
@@ -359,6 +365,8 @@ assert.equal(whyOf({ state: "SOMETHING" }), "");
 assert.equal(lookOf("Something new").tone, "working");
 assert.deepEqual(caseMarks({ state: "HANDED_OVER", takenBy: "me", firedCount: 3, delivery: "failed" }, "me").map((m) => m.text), ["Went off 3 times", "You have it", "Nobody was reached"]);
 assert.deepEqual(caseMarks({ state: "SETTLED", takenBy: "x", firedCount: 1 }), []);
+assert.deepEqual(caseMarks({ state: "HANDED_OVER", ticketDelivery: "failed" }), [{ text: "Note on the ticket not sent", bad: true }]);
+assert.deepEqual(caseMarks({ state: "HANDED_OVER", ticketDelivery: "ok" }), []);
 
 assert.deepEqual(safeLinks([["a", "https://x.example/1"], ["b", "javascript:alert(1)"], ["c", "http://x.example"], ["d", "https://x.example/ y"], ["e", undefined]]).map(([l]) => l), ["a"]);
 assert.deepEqual(safeLinks(null), []);
@@ -459,6 +467,7 @@ assert.deepEqual(needsProject({ needsProject: [], ignored: [], decided: [], last
 
 assert.match(checkWords(null).text, /not been checked/);
 assert.equal(checkWords({ state: "failed" }).tone, "bad");
+assert.match(checkWords({ state: "failed" }).text, /Try again\\. If it happens again, ask your admin/);
 assert.match(checkWords({ state: "done", total: 0, placed: 0 }).text, /no alarms/);
 assert.equal(checkWords({ state: "done", total: 1, placed: 1 }).text, "1 of 1 alarm has a project.");
 assert.deepEqual(projectChoices(["x", "y"], ["y", "gone"]), { likely: ["y"], others: ["x"] });

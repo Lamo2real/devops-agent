@@ -196,12 +196,13 @@ function signIn(d) {
   if (d.connected && !s.editing) {
     if (s.leaving) {
       return h("div", { class: "ask", role: "group", "aria-labelledby": "leave-text" },
-        h("p", { id: "leave-text" }, "Disconnect ServiceNow? No new tickets are read until you sign in again. Your groups and projects are kept."),
+        h("p", { id: "leave-text" }, "Disconnect ServiceNow? No new tickets are read until you sign in again. Your groups and projects are kept for this address."),
         h("div", { class: "button-row" },
           h("button", { class: "btn small", type: "button", "data-keep": "sn-stay", onclick: () => { s.leaving = false; shell.render(); focusOn('[data-keep="sn-leave"]'); } }, "Stay connected"),
           busyButton({ busy: s.busy === "disconnect", label: "Disconnect", busyLabel: "Disconnecting…", kind: "small danger", "data-keep": "sn-leave-now", onclick: disconnect })));
     }
-    return h("div", { class: "signed-in" }, h("p", { class: "notice" }, h("span", null, "Signed in to ", h("b", null, d.instanceUrl))),
+    const works = d.lastGoodPoll && !d.lastError; // Save only stores the sign-in
+    return h("div", { class: "signed-in" }, h("p", { class: works ? "notice" : "hint" }, h("span", null, works ? "Signed in to " : "Sign-in saved for ", h("b", null, d.instanceUrl))),
       h("div", { class: "button-row" },
         h("button", { class: "btn small", type: "button", "data-keep": "sn-edit", onclick: () => { Object.assign(s, { editing: true, error: "", form: { ...EMPTY, instanceUrl: d.instanceUrl } }); shell.render(); focusOn("[name=clientId]"); } }, "Change sign-in"),
         h("button", { class: "btn small ghost", type: "button", "data-keep": "sn-leave", onclick: () => { s.leaving = true; shell.render(); focusOn('[data-keep="sn-stay"]'); } }, "Disconnect")));
@@ -209,6 +210,8 @@ function signIn(d) {
   return h("form", { class: "sn-form", onsubmit: connect, novalidate: true },
     FORM.map(([name, label, hint, attrs]) => h("label", { class: "field" }, h("strong", null, label), h("span", { class: "hint" }, hint),
       h("input", { class: "input", name, value: s.form[name], "data-keep": `sn-${name}`, autocomplete: "off", spellcheck: "false", maxlength: 500, ...attrs, oninput: (e) => { s.form[name] = e.target.value; } }))),
+    d.instanceUrl && (d.groups.length || d.routes.length)
+      ? h("p", { class: "hint" }, `Your groups and project rules belong to ${d.instanceUrl}. When you save another address, they are removed, and you choose them again.`) : null,
     s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,
     h("div", { class: "button-row" },
       busyButton({ busy: s.busy === "connect", type: "submit", kind: "go", label: "Save", busyLabel: "Saving…", "data-keep": "sn-save" }),

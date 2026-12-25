@@ -442,7 +442,10 @@ export const placedSince = (c) => (c.state === "HANDED_OVER" && c.decidedRepo) |
 // Why a case is where it is, in one sentence. Open cases have no reason of their own yet.
 const OPEN_WORDS = { NEW: "The agent starts in a moment.", INVESTIGATING: "The agent is finding out what is wrong.",
   PR_OPEN: "A fix is ready. Review it and merge it.", MERGED: "The fix is merged. Now the alarm has to calm down." };
-export const whyOf = (c) => (placedSince(c) ? `It belongs to ${placedSince(c)} now. Press Investigate again to have it looked at.` : "") || c.reasonText || (c.state === "PR_OPEN" && c.autoMerge ? "A fix is ready. It is merged when your checks pass." : OPEN_WORDS[c.state] || "");
+// A muted alarm, or one that another alarm holds back, is looked at later.
+const heldWords = (c, now) => (c.state === "NEW" && c.holdUntil * 1000 > now
+  ? `This alarm is muted or held back in CloudWatch. The agent looks at ${shortTime(c.holdUntil, now)} if it is still on.` : "");
+export const whyOf = (c, now = Date.now()) => (placedSince(c) ? `It belongs to ${placedSince(c)} now. Press Investigate again to have it looked at.` : "") || c.reasonText || heldWords(c, now) || (c.state === "PR_OPEN" && c.autoMerge ? "A fix is ready. It is merged when your checks pass." : OPEN_WORDS[c.state] || "");
 
 // The case misses a project, which is chosen on the Alarms screen.
 export const wantsProject = (c) => c.source === "alarm" && c.state === "HANDED_OVER" && !c.decidedRepo
@@ -458,6 +461,7 @@ export function caseMarks(c, me = "") {
     c.firedCount > 1 ? { text: `Went off ${c.firedCount} times` } : null,
     c.state === "HANDED_OVER" && c.takenBy ? { text: c.takenBy === me ? "You have it" : `${c.takenBy} has it` } : null,
     c.delivery === "failed" ? { text: "Nobody was reached", bad: true } : null,
+    c.ticketDelivery === "failed" ? { text: "Note on the ticket not sent", bad: true } : null,
   ].filter(Boolean);
 }
 
@@ -475,7 +479,7 @@ export function needsProject(data) {
 export function checkWords(check) {
   if (!check?.state) return { tone: "quiet", text: "Your alarms have not been checked yet." };
   if (check.state === "running") return { tone: "busy", text: "Checking your alarms. This can take a few minutes." };
-  if (check.state === "failed") return { tone: "bad", text: "The last check did not finish. Try again." };
+  if (check.state === "failed") return { tone: "bad", text: "The last check did not finish. Try again. If it happens again, ask your admin to look at the log of the crew room." };
   if (!check.total) return { tone: "quiet", text: "There are no alarms in this account and Region yet." };
   return { tone: check.placed === check.total ? "good" : "quiet", text: `${check.placed} of ${plural(check.total, "alarm")} ${check.total === 1 ? "has" : "have"} a project.` };
 }

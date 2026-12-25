@@ -1054,6 +1054,8 @@ Next to a choice it can say *Your admin has not turned this on.* The second need
 fixes](ONBOARDING.md#code-fixes)). Start with one of the first two. When you choose nothing,
 the agent may do what `project.env` allows. **With `CODE_FIX_AUTO_MERGE=true` that means that fixes
 merge by themselves on every project where nobody chose less.** So choose for each project first.
+The card can say **Look and tell only** before anybody saved it. Then a full disk with the tag is
+still made bigger, and the card says so: press **Change** and **Save** to stop that too.
 
 Fixes that merge by themselves need two things on GitHub, in each project: a protected default
 branch with required checks, and **Allow auto-merge** in its settings.
@@ -1073,7 +1075,7 @@ four states:
 | --- | --- | --- |
 | **Working on it** | The agent is looking, or a fix is going live | Nothing |
 | **Waiting for you** | A person has to act, or a fix is ready to check | Open it. For a fix, press **Review the fix** and merge it on GitHub. Otherwise follow **What to do next** |
-| **Fixed** | A change was made and the alarm is back to normal | Check that your own pipeline finished |
+| **Fixed** | A change was made and the alarm is back to normal | Check that your own pipeline finished. Does the case show **What to do next**? Do that too, for example set the new disk size in Terraform |
 | **Closed** | Nobody has to act. The case says why | Nothing |
 
 The buttons on a case that a person has to handle:
@@ -1082,13 +1084,17 @@ The buttons on a case that a person has to handle:
   again within a day, it stays in this case.
 - **Take it over** appears when a colleague has the case. It is yours from then on.
 - **Done** closes the case. When a colleague has it, you are asked first. If the alarm is still on,
-  you hear nothing until it was normal and goes off again.
+  you hear nothing until it was normal and goes off again. The facts next to the case say if the alarm
+  is back to normal. If its fix was closed on GitHub and somebody opens it again later, this case does
+  not follow it any more.
 - **Investigate again** starts a new investigation. It counts for the daily limit. When it
   cannot start or finds nothing, or when AWS skips it, the case shows what was found before.
 - **Choose its project** appears when the crew room doesn't know whose alarm or ticket it is.
   For an alarm it opens **Alarms**, for a ticket the ServiceNow page.
 
-A case with a fix that waits has none of these buttons. Merge the fix on GitHub, or close it there if
+A case with a fix that waits has only **Review the fix**. After a week, or when we can no longer see
+the fix on GitHub, it has the other buttons too. When the fix was closed on GitHub, **Open the fix**
+leads to it. Merge the fix on GitHub, or close it there if
 you don't want it. The case follows within about 15 minutes. For merging you need rights on the
 project on GitHub, and the link to the investigation needs your own access to AWS.
 
@@ -1275,10 +1281,11 @@ few minutes.
   it.
 
 **From the test instance to the real one:** on the same page, save the new address and sign-in.
-Groups and project rules belong to one ServiceNow, so choose them again. Cases from the old one no
+Groups and project rules belong to one ServiceNow, so they are removed and you choose them again. Cases from the old one no
 longer close by themselves when their ticket is closed.
 
-**To stop:** press **Disconnect** on the same page. Your groups and projects are kept. Notes that
+**To stop:** press **Disconnect** on the same page. Your groups and projects are kept for this
+address. When you sign in to the same address again, the tickets made in between are taken in too. Notes that
 still wait are not sent any more. To stop for a short time only, pause the agent (Part 13): then
 the notes wait. To turn
 it off for good, press **Disconnect** first, then set `SERVICENOW_MODE=off`.
@@ -1492,6 +1499,13 @@ Find the message you see, then do what the right column says.
 | *Nobody was reached* on a case | The message could not be sent anywhere | Read the case and act on it. Then open **Setup** and send a test to each channel. Fill in `ALERT_EMAILS` if it is empty |
 | *Your admin has not turned this on* | A setting in `project.env` limits what the agent may do | Turn on [code fixes](ONBOARDING.md#code-fixes), if you want them |
 | *The agent is paused* | Somebody paused it. **History** shows who | Press **Resume** when it is safe |
+| *The last message could not be sent: …* | The reason is in the same sentence | Repair what it names, then send a test message and answer that it arrived (Part 11.2) |
+| *AWS says this link does not work* | The agent's own app cannot post in that Slack channel any more | In Slack, type `/invite @AWS Ops Agent` in the channel. Then open the channel in **Setup** and send a test |
+| *The GitHub key could not be read* or *… is there, but not in the form we know* | The key for code fixes is missing a right, or was pasted in another form | *Could not be read*: the AWS administrator does Part 6 again. *Not in the form we know*: put the key in again ([Code fixes](ONBOARDING.md#code-fixes)) |
+| *The last check did not finish* | The look at your alarms was cut off | Open **Alarms** and press **Check my alarms** again. If it happens again, an AWS administrator looks at the log of the crew room |
+| *… is not a project in the crew room* or *It names a project that is not in the crew room* | An alarm or a rule names a project that was not added, or was removed | Add the project (Part 11), or correct the tag. Upper and lower case count |
+| *It seems to belong to more than one project* | What the alarm watches has tags of different projects | Choose one on **Alarms**, or put the tag on the alarm itself |
+| *It comes from another AWS account or Region* | The crew room reads only its own account and region | Look at the alarm there |
 | *The limit of investigations for today is reached* | `MAX_INVESTIGATIONS_PER_DAY` | Look at the alarm yourself, or press **Investigate again** tomorrow (a day ends at midnight UTC). If it happens often, first fix the alarm that goes off all the time, then raise the number |
 | *Tickets have used their half of today's investigations* | Tickets may use half of `MAX_INVESTIGATIONS_PER_DAY`, so that alarms are always looked at | The same: look at the ticket yourself, or press **Investigate again** tomorrow |
 | *The fix has not gone live by itself* | A check on GitHub is red or not done, or a review is missing | Open the pull request. When a check is red, do not merge it: find out why first |
@@ -1585,7 +1599,7 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | `project.env not found` | Run `git fetch && git switch settings` (before Part 9) or `git switch main && git pull` (after). In a repository made from v1.0.0, run `gh variable get PROJECT_ENV > project.env` |
 | `SERVICENOW_MODE: read needs CREW_ENABLED=true` | Set `CREW_ENABLED=true`, or `SERVICENOW_MODE=off` |
 | `CREW_RESERVED_CONCURRENCY` is set, and the deploy fails with `ReservedConcurrentExecutions` | Your AWS account's limit is too low. Set it to `0` (Part 5, **One number to look up**) |
-| An e-mail about an alarm whose name ends in `-desk-errors` | A message about an alarm or ticket could not be sent, or ServiceNow could not be read for 15 minutes. Open **Cases** and look for *Nobody was reached* or *could not be sent*, then open **Setup**. When only one of several places failed, the cases can look fine |
+| An e-mail about an alarm whose name ends in `-desk-errors` | A message about an alarm or ticket could not be sent, or ServiceNow could not be read for 15 minutes. Open **Cases** and look for *Nobody was reached*, *Note on the ticket not sent* or *could not be sent*, then open **Setup**. When only one of several places failed, the cases can look fine |
 | An e-mail about an alarm whose name ends in `-alerts-not-sent` | An alert e-mail could not be sent. Open **Setup** and send a test on the line **Alert e-mail** |
 | An e-mail about an alarm whose name ends in `-investigation-hours`, `-agent-hours` or `-usage-limit` | The month used more hours than you set, or 80 % of AWS's limit. See **What it costs** in Part 13 |
 | An e-mail about another alarm of this setup, whose name ends in `-errors` or `-failures` | A part of the setup failed. Look at **Cases** and **Setup** for what is missing. The AWS administrator reads the text in the e-mail, and the log of the function it names in CloudWatch |

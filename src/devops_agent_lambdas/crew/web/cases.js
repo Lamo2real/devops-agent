@@ -136,7 +136,7 @@ function renderSummary() {
       h("ul", { class: "split-key" }, parts.map((p) => h("li", { class: p.key }, h("strong", { class: "num" }, String(p.count)), " ", h("span", null, p.label))))),
     h("dl", { class: "summary-facts" },
       sum.medianMinutesToAnswer != null ? h("div", null, h("dt", null, "Usual time to an answer"), h("dd", { class: "num" }, rules.howLong(sum.medianMinutesToAnswer))) : null,
-      sum.nobodyReached ? h("div", { class: "bad" }, h("dt", null, "Nobody was reached"), h("dd", { class: "num" }, `${sum.nobodyReached} time${sum.nobodyReached === 1 ? "" : "s"}`)) : null));
+      sum.nobodyReached ? h("div", { class: "bad" }, h("dt", null, "Nobody was reached"), h("dd", { class: "num" }, `${sum.nobodyReached} case${sum.nobodyReached === 1 ? "" : "s"}`)) : null));
 }
 
 const EMPTY = {
@@ -225,15 +225,18 @@ function renderActions(c) {
         button("done", "Close the case", "Closing…", "small", { "data-keep": "act-done-now" }))));
   }
   const links = rules.safeLinks(c.links);
-  const fix = c.state === "PR_OPEN" && !c.autoMerge && links.find(([, url]) => /\/pull\/\d+/.test(url));
+  // A person is asked to look at the fix: it waits, or it waited too long, was closed, or we lost sight of it.
+  const back = c.state === "HANDED_OVER" && ["fix-waiting", "fix-closed", "no-github-access"].includes(c.reason);
+  const fix = ((c.state === "PR_OPEN" && !c.autoMerge) || back) && links.find(([, url]) => /\/pull\/\d+/.test(url));
   const place = rules.placeToChoose(c), placed = rules.placedSince(c);
+  const lead = fix || place || placed; // one main button
   const buttons = [
-    fix ? h("a", { class: "btn go", href: fix[1], target: "_blank", rel: "noopener noreferrer", "data-keep": "act-fix" }, "Review the fix") : null,
+    fix ? h("a", { class: "btn go", href: fix[1], target: "_blank", rel: "noopener noreferrer", "data-keep": "act-fix" }, back && c.reason === "fix-closed" ? "Open the fix" : "Review the fix") : null,
     place ? h("a", { class: "btn go", href: place, "data-keep": "act-project" }, "Choose its project") : null,
     placed ? button("investigate", "Investigate again", "Starting…", "go", { blocked: can.againBlocked }) : null,
-    can.take ? button("take", "I've got it", "One moment…", place || placed ? "" : "go") : null,
+    can.take ? button("take", "I've got it", "One moment…", lead ? "" : "go") : null,
     can.over ? button("take", "Take it over", "One moment…", "", { run: () => act("take", { from: c.takenBy }) }) : null,
-    can.done ? button("done", "Done", "Closing…", c.takenBy && !can.over && !place && !placed ? "go" : "",
+    can.done ? button("done", "Done", "Closing…", c.takenBy && !can.over && !lead ? "go" : "",
       can.over ? { run: () => { s.asking = true; shell.render(); focusOn('[data-keep="act-leave"]'); } } : {}) : null,
     can.again && !placed ? button("investigate", "Investigate again", "Starting…", "ghost", { blocked: can.againBlocked }) : null,
   ].filter(Boolean);
@@ -260,11 +263,11 @@ function drawCase(c) {
       renderActions(c)),
     c.delivery === "failed" ? banner("bad", h("p", null, h("strong", null, "Nobody was reached. "), "No message about this case could be sent. ",
       h("a", { href: "#setup" }, "Check who hears about it"), ".")) : null,
-    c.ticketDelivery === "failed" ? banner("", h("p", null, "The note on the ServiceNow ticket could not be sent. ", h("a", { href: "#setup/servicenow" }, "Check the connection"), ".")) : null,
+    c.ticketDelivery === "failed" ? banner("bad", h("p", null, "The note on the ServiceNow ticket could not be sent. ", h("a", { href: "#setup/servicenow" }, "Check the connection"), ".")) : null,
     h("div", { class: "case-body" },
       h("div", { class: "case-main frame" },
         c.happened ? part("What went off", h("p", { dir: "auto" }, c.happened)) : null,
-        c.shown === "Waiting for you" && !rules.placedSince(c) && c.todo?.length ? part("What to do next", h("ol", { class: "next-steps" }, c.todo.map((t) => h("li", { dir: "auto" }, t)))) : null,
+        ["Waiting for you", "Fixed"].includes(c.shown) && !rules.placedSince(c) && c.todo?.length ? part("What to do next", h("ol", { class: "next-steps" }, c.todo.map((t) => h("li", { dir: "auto" }, t)))) : null,
         c.found ? part("What the agent found", text(c.found)) : null,
         did ? part("What was done", text(did)) : null,
         part("What happened", h("ol", { class: "story" }, (c.timeline || []).map((line) =>
@@ -281,6 +284,7 @@ function facts(c) {
     c.agentName ? ["Agent", c.agentName] : null,
     ["Started", exactly(c.createdAt)],
     c.firedCount > 1 ? ["Went off", [`${c.firedCount} times, last `, when(c.lastFiredAt)]] : null,
+    c.source === "alarm" && c.state === "HANDED_OVER" ? ["Alarm", c.okAt ? ["Back to normal since ", exactly(c.okAt)] : "We have not heard that it is back to normal."] : null,
     c.attempt > 1 ? ["Investigated", `${c.attempt} times`] : null,
     c.takenBy ? ["Taken by", [you(c.takenBy), ", ", when(c.takenAt)]] : null,
     c.closedBy ? ["Closed by", [you(c.closedBy), ", ", when(c.closedAt)]] : null,
