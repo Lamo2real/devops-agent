@@ -2532,15 +2532,20 @@ def test_a_message_another_default_channel_delivered_is_not_mailed(db, monkeypat
 
 
 @pytest.mark.parametrize("parent", ["INVESTIGATING", "PR_OPEN"])
-@pytest.mark.parametrize("how", ["another account", "marked", "neither"])
+@pytest.mark.parametrize("how", ["another account", "marked", "neither", "ticket the agent read", "ticket not started"])
 def test_a_case_that_joins_brings_along_that_its_text_is_from_outside(db, monkeypatch, parent, how):  # noqa: F811
     monkeypatch.setenv("ACCOUNT_ID", "123456789012")
     first = opened(parent, ARN + "-a")
-    child = opened("INVESTIGATING", (ARN.replace("123456789012", "210987654321") if how == "another account" else ARN) + "-b")
+    if how.startswith("ticket"):
+        child = cases.open_ticket(ticket(), now=NOW)[0]["sk"]
+        if how == "ticket the agent read":
+            cases.move(child, ("NEW",), "INVESTIGATING", {"taskId": "task-t"}, now=NOW)
+    else:
+        child = opened("INVESTIGATING", (ARN.replace("123456789012", "210987654321") if how == "another account" else ARN) + "-b")
     if how == "marked":
         cases.update(child, {"outside": True})
     assert cases.join(child, first, now=NOW)
-    assert bool(cases.get(first).get("outside")) is (how != "neither")
+    assert bool(cases.get(first).get("outside")) is (how not in ("neither", "ticket not started"))
 
 
 def test_investigate_again_does_not_forget_what_was_read_outside(db):  # noqa: F811

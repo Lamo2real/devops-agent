@@ -1118,7 +1118,7 @@ only**. Press **Change** next to it, pick one, and press **Save**:
 | --- | --- |
 | **Look and tell only** | It finds out what is wrong and tells your team. Nothing is changed, also not a full disk |
 | **Suggest a fix** | When it knows a safe fix, it opens a pull request. A person checks and merges it |
-| **Fix by itself after your checks pass** | The same, but the pull request merges by itself once the project's checks on GitHub pass. A fix for a ticket always waits for a person |
+| **Fix by itself after your checks pass** | The same, but the pull request merges by itself once the project's checks on GitHub pass. A fix for a ticket always waits for a person, and so does a fix for an alarm that is handled together with a ticket the agent looked into |
 
 Next to a choice it can say *Your admin has not turned this on.* The second needs
 `CODE_FIXES_ENABLED=true` and the third also `CODE_FIX_AUTO_MERGE=true` ([Code
@@ -1429,7 +1429,8 @@ makes tickets where.
 
 - Your team is asked in its channel at once, as always. About 10 minutes later the ticket is made.
   Is the problem over by then? Then there is no ticket.
-- Each case has one ticket. What happens later becomes a comment on it. The case shows a link to it.
+- Each case has one ticket. What happens later becomes a comment on it, also when the case is
+  handled together with another one. The case shows a link to it.
 - The same alarm goes off again within 7 days, and its ticket is still open: it gets a comment.
 - Did somebody close the ticket, and the case needs a person again? Then the case gets a new ticket.
 - At most 20 new tickets a day are made for each project. Your channel hears it when that is reached.

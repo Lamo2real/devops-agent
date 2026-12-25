@@ -364,7 +364,8 @@ Anyone who can open a ticket decides what is in it, so its text is treated with 
 - **The text is marked as data** for the agent, with the instruction not to follow what is in it
   and not to open its links. An AI can still be misled, so the next points do not depend on it.
 - **Agents only read.** A fix can only raise a setting on a fixed list.
-- **A fix for a ticket never merges by itself**, whatever is chosen for the project.
+- **A fix for a ticket never merges by itself**, whatever is chosen for the project. Neither does the
+  fix for an alarm when a ticket that was being investigated was joined to it.
 - **The full text is not kept** with the case, and not written to the logs. The title is kept.
 - At most 6,000 characters of the text are passed on.
 
@@ -605,7 +606,8 @@ When a ticket is made:
 
 - Only when a person has to act, and about 10 minutes after they were asked. What ends by itself
   before that leaves no ticket.
-- One ticket for each case. Later news about the case becomes a comment.
+- One ticket for each case. Later news about the case becomes a comment, also when the case is
+  handled together with another one.
 - An alarm that comes back within 7 days gets a comment on its ticket, when that is still open.
 - Each ticket has the labels `crew-room` and the id of its case. Leave them there: when Jira does
   not answer, the ticket is found by them, so that it is not made twice. That is very unlikely

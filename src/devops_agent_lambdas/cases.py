@@ -1205,7 +1205,8 @@ def unplaced(case_id: str, code: str, *, headline: str = "", happened: str = "",
 def join(child_id: str, parent_id: str, why: str = "joined", now: float | None = None) -> bool:
     """The child follows the parent (or the case that one was joined to) from now on. why: a REASONS
     code. False when it cannot: one of them is gone, they are the same, or the child has a fix of its
-    own or has ended in another way than HANDED_OVER. A ticket gets a line in ServiceNow. When the
+    own or has ended in another way than HANDED_OVER. A ticket gets a line in ServiceNow, and so does the child's
+    own Jira ticket. When the
     parent has ended already, the child gets its outcome at once, and people hear about it: what was
     said about the parent was said before. In a storm people hear once that more alarms went off; it is
     also False when no investigation covers the storm any more."""
@@ -1228,15 +1229,19 @@ def join(child_id: str, parent_id: str, why: str = "joined", now: float | None =
         parent["earlier"] = set(parent.get("earlier") or ()) | set(child.get("earlier") or ()) | ({child_id} if own else set())
         if child["links"].get("ticket"):
             parent["links"].setdefault("ticket", child["links"]["ticket"])
-        if child.get("outside") or (child.get("alarm") and not here(child["alarm"]["arn"])):
-            parent["outside"] = True  # its text is part of this investigation now, so a person merges the fix
+        # Its text is part of this investigation now, so a person merges the fix. A ticket that was never
+        # investigated has not reached the agent.
+        if child.get("outside") or (child.get("ticket") and child["taskId"]) or (child.get("alarm") and not here(child["alarm"]["arn"])):
+            parent["outside"] = True
         _line(parent, f"Joined by {child['title']}.", at)
         _enter(child, JOINED, at, why, f"See {parent['title']}.")
         child.update(joinedTo=parent["sk"], followed="")
         ops: list[Op] = []
-        if child.get("ticket") and os.environ.get("SERVICENOW_MODE") == "notes":
+        tickets = _own_tickets(child, parent)
+        # With only a Jira ticket, a storm and a parent that has ended keep their own message: that one goes to Jira too.
+        if notify.SERVICENOW in tickets or (tickets and why != "storm" and parent["state"] not in ENDED):
             ops = _queue(child, notify.note("joined", notify.WORKING, f"This has the same cause as {parent['title']}. "
-                                            "We handle them together."), at, to=(notify.SERVICENOW,))
+                                            "We handle them together."), at, to=tickets)
         elif why == "storm":
             ops = _queue(parent, notify.note(
                 "storm", notify.UPDATE, f"More alarms of {parent['repo'] or 'this project'} went off: {child['title']}. They are handled together.",
@@ -1253,8 +1258,19 @@ def join(child_id: str, parent_id: str, why: str = "joined", now: float | None =
     raise Busy("the cases could not be joined")
 
 
+def _own_tickets(child: dict[str, Any], parent: dict[str, Any]) -> list[str]:
+    """The tickets of a joined case itself, which hear what happens to the case it follows: the one in ServiceNow,
+    and a Jira ticket the other case does not write to."""
+    found = [notify.SERVICENOW] if child.get("ticket") and os.environ.get("SERVICENOW_MODE") == "notes" else []
+    key = (child.get("jira") or {}).get("key")
+    theirs = (parent.get("jira") or {}).get("key")
+    if key and not theirs and parent.get("alarm") and shown(parent) == WAITING_FOR_YOU:
+        theirs = (route_of(parent["alarm"]["arn"]).get("jira") or {}).get("key")  # it goes on in this one, see jira._ticket_of_the_alarm
+    return [*found, notify.JIRA] if key and key != theirs else found
+
+
 def follow(parent_id: str, now: float | None = None) -> int:
-    """The 'follow' job: every joined case gets the parent's outcome, and its ticket the parent's
+    """The 'follow' job: every joined case gets the parent's outcome, and its own tickets the parent's
     message. How many were changed. Can run any number of times, also side by side. An ignored alarm says
     nothing about a ticket that a person wrote: while that is open, it is investigated by itself."""
     at, first = _now(now), get(parent_id)
@@ -1278,15 +1294,15 @@ def follow(parent_id: str, now: float | None = None) -> int:
                     "links": {k: v for k, v in parent["links"].items() if k in ("pr", "repo", "investigation") and v}})
         case.update(outcome=parent["state"], followed=mark, reasonText=parent["reasonText"] or f"{REASONS[case['reason']]} See {parent['title']}.")
         _line(case, _story(case, parent), at)
-        writes = case.get("ticket") and os.environ.get("SERVICENOW_MODE") == "notes"
-        if not writes or parent["state"] not in (*ENDED, PR_OPEN):
+        tickets = _own_tickets(case, parent)
+        if not tickets or parent["state"] not in (*ENDED, PR_OPEN):
             return "moved", []
         ready = parent["state"] == PR_OPEN and not parent["autoMerge"]
         kind = {FIXED: notify.FIXED, HANDED_OVER: notify.NEEDS_YOU, SETTLED: notify.SETTLED, IGNORED: notify.SETTLED}.get(
             parent["state"], notify.PR_READY if ready else notify.UPDATE)
         note = notify.note(f"joined-{news}", kind, parent["reasonText"] or f"There is a fix for {parent['title']}.",
                            found=parent["found"], did=parent["did"], todo=[] if kind == notify.SETTLED else parent["todo"])
-        return "moved", _queue(case, note, at, to=(notify.SERVICENOW,))
+        return "moved", _queue(case, note, at, to=tickets)
     if first["state"] == IGNORED:
         for child in _joined(first):
             if child.get("ticket") and not ticket_closed(child):
