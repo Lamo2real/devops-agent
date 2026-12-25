@@ -21,8 +21,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    name: Version and branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check the version
+        env:
+          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+        run: python3 scripts/package_release.py check-version "$VERSION"
+      - name: Tag must be on main
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          git fetch origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main; tag a commit that is"; exit 1; }
+
+  desktop:
+    name: Apps
+    needs: check # nothing is built or signed from a tag that is not on main
+    uses: ./.github/workflows/desktop.yml
+    with:
+      version: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+    # Without them the apps are not signed (desktop/README.md). desktop.yml uses them for a tag only.
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+
   release:
     name: Test, package and publish
+    # Nothing is published when one of the apps can't be built. No Mac free at GitHub? Press
+    # "Re-run failed jobs" on this run (README.md): no new tag is needed.
+    needs: desktop
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -32,14 +74,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # earlier tags: the bootstrap digest is compared with the last release
-      - name: Check the version
-        run: python3 scripts/package_release.py check-version "$VERSION"
-      - name: Tag must be on main
-        if: ${{ github.event_name == 'push' }}
-        run: |
-          git fetch origin main
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
-            || { echo "::error::$VERSION is not on main; tag a commit that is"; exit 1; }
       - uses: astral-sh/setup-uv@v10.4.2
       - uses: hashicorp/setup-terraform@v4
         with:
@@ -49,6 +83,15 @@ jobs:
         run: make test
       - name: Package
         run: python3 scripts/package_release.py build --version "$VERSION" --out dist
+      # Never straight into dist: what builds the apps must not be able to replace the bundle.
+      - name: Fetch the apps
+        uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/apps
+      - name: Check the apps and add them
+        run: python3 scripts/package_release.py add-apps --from "$RUNNER_TEMP/apps" --out dist
       - name: Show what was built
         run: |
           ls -l dist
@@ -65,6 +108,10 @@ jobs:
             "dist/devops-agent-$VERSION.tar.gz.sha256" \
             "dist/devops-agent-starter-$VERSION.tar.gz" \
             dist/release.json \
+            dist/Crew-Room.dmg dist/Crew-Room.dmg.sha256 \
+            dist/Crew-Room-Setup.exe dist/Crew-Room-Setup.exe.sha256 \
+            dist/Crew-Room.AppImage dist/Crew-Room.AppImage.sha256 \
+            dist/Crew-Room.deb dist/Crew-Room.deb.sha256 \
             --verify-tag --title "$VERSION" \
             --notes-file dist/NOTES.md --generate-notes
       - name: Keep the dry-run build

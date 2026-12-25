@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Licences</title>
+<link rel="stylesheet" href="/licences.css">
+</head>
+<body>
+<h1>Licences</h1>
+<p>The Crew Room app is made with the work of others. These are their licences.</p>
+<h2>Parts that are not Rust packages</h2>
+<ul>
+<li>Inter and Silkscreen (fonts): SIL Open Font License 1.1, in full at the end of this page.</li>
+<li>Windows: the installer is made with NSIS (zlib/libpng licence, nsis.sourceforge.io) and brings Microsoft's own installer of the Edge WebView2 Runtime, which comes with Microsoft's terms.</li>
+<li>Linux, AppImage only: the file also has unchanged libraries of Ubuntu 22.04 in it, among them WebKitGTK and GTK, most under the GNU LGPL. The licence of each is in the file, in usr/share/doc (start the file with <code>--appimage-extract</code> to see them). Their source code is at packages.ubuntu.com, under "jammy".</li>
+</ul>
+<h2>Rust packages</h2>
+{{#each licenses}}
+<h3>{{name}}</h3>
+<ul>
+{{#each used_by}}
+<li>{{crate.name}} {{crate.version}}{{#if crate.repository}} <a href="{{crate.repository}}">source</a>{{/if}}</li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+<h2>Fonts</h2>

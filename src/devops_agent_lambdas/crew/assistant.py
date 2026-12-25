@@ -234,7 +234,7 @@ def setup_step() -> tuple[str, str]:
     """(state, the one next step) for the Setup screen."""
     row = cases.setting("assistant")
     if not model_id():
-        return "off", "Optional. Answers questions about this app. It adds cost and needs an AWS administrator. Part 12.2 of the guide has the steps."
+        return "off", "Optional. Answers questions about this app. It adds cost and needs an AWS administrator. Part 12.5 of the guide has the steps."
     if row.get("on") is False:
         return "off", "It is switched off for everybody. Switch it on here."
     if row.get("problem") == "starting":

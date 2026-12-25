@@ -12,7 +12,7 @@
 # Every Agent Space it creates carries the tag devops-agent-crew=<prefix> and
 # scripts/destroy.sh removes them before the stack is destroyed, together with
 # the secrets the app makes (<prefix>-crew-*, same tag): webhooks, Teams links and
-# the ServiceNow sign-in.
+# the ServiceNow and Jira sign-ins.
 # -----------------------------------------------------------------------------
 
 locals {
@@ -24,7 +24,7 @@ locals {
   crew_function_name = "${local.name_prefix}-crew"
   crew_function_arn  = "arn:${local.partition}:lambda:${var.aws_region}:${local.account_id}:function:${local.crew_function_name}"
   # Secrets the crew app makes itself: webhooks (one per agent and one for GitHub), Teams
-  # links and the ServiceNow sign-in.
+  # links and the ServiceNow and Jira sign-ins.
   crew_secret_glob = "arn:${local.partition}:secretsmanager:${var.aws_region}:${local.account_id}:secret:${local.name_prefix}-crew-*"
   # Help. The bootstrap stack makes the bucket, with this name.
   help_bucket = "${local.name_prefix}-help-${local.account_id}"
@@ -222,6 +222,29 @@ data "aws_iam_policy_document" "crew" {
     ]
     resources = ["*"]
   }
+  # Other tools (MCP servers) an operator connects in Setup. AWS keeps their keys. A new one must carry
+  # the crew tag, and only one with that tag can be removed: GitHub, Slack and what somebody added in
+  # the console stay. The app itself adds nothing but MCP servers (crew/tools.py).
+  statement {
+    sid       = "RegisterTools"
+    actions   = ["aidevops:RegisterService"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
+  statement {
+    sid       = "RemoveTools"
+    actions   = ["aidevops:DeregisterService"]
+    resources = ["arn:${local.partition}:aidevops:${var.aws_region}:${local.account_id}:service/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/devops-agent-crew"
+      values   = [local.name_prefix]
+    }
+  }
   # The Terraform-managed Agent Space is never changed by the app.
   statement {
     sid    = "ProtectMainAgentSpace"
@@ -336,6 +359,12 @@ data "aws_iam_policy_document" "crew" {
     sid       = "WakeTheDesk"
     actions   = ["lambda:InvokeFunction"]
     resources = [local.desk_arn]
+  }
+  # Alarms of other accounts come in at POST /hooks/alarms; the Lambdas for the alarms of this account handle them.
+  statement {
+    sid       = "HandOnAlarms"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [for name in [local.alarm_trigger_name, local.fixer_name] : "arn:${local.partition}:lambda:${var.aws_region}:${local.account_id}:function:${name}"]
   }
   # "Check my alarms": every alarm, its state, and the project it belongs to.
   statement {
@@ -465,6 +494,9 @@ resource "aws_lambda_function" "crew" {
       APP_REPOSITORY    = var.crew_app_repository # "Get the app" looks there for the desktop app
       SLACK_TEAM_ID     = var.slack_team_id
       SLACK_ROLE_ARN    = aws_iam_role.slack[0].arn
+      # An alarm of another account goes to the first of these, its OK to the second.
+      TRIGGER_FUNCTION_NAME = local.alarm_trigger_name
+      FIXER_FUNCTION_NAME   = local.fixer_name
       # What the Setup tab may promise: suggested changes become pull requests, disks grow.
       CODE_FIXES          = tostring(var.code_fixes_enabled)
       CODE_FIX_AUTO_MERGE = tostring(var.code_fix_auto_merge)

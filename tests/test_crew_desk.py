@@ -13,7 +13,7 @@ from botocore.exceptions import ClientError
 import crew_dev
 import crew_samples
 from crew_samples import GAME, PLATFORM, SHOP, alarm, arn_of, ticket
-from devops_agent_lambdas import cases, notify, slack
+from devops_agent_lambdas import cases, channels, notify, slack
 from devops_agent_lambdas.crew import app, desk_routes
 from test_crew import call, d, recruit  # noqa: F401 - d is a fixture
 
@@ -55,10 +55,25 @@ def handed_over(name="storefront-checkout-latency", code="needs-human", **more):
     return case["sk"]
 
 
-def arrived(path, kind, yes=True):
-    """Send a test message and say if it arrived, as the page does."""
-    set_at = call("POST", f"{path}/test", {"kind": kind})[1]["setAt"]
-    return call("POST", f"{path}/confirm", {"kind": kind, "arrived": yes, "setAt": set_at.get(kind, 0)})
+def connect_channel(address, name="", kind="slack", **more):
+    """Connect a channel. Returns its id."""
+    status, body, _ = call("POST", "/api/channels", {"kind": kind, "address": address, "name": name, **more})
+    assert status in (200, 201), body
+    return body["channel"]["id"]
+
+
+def hears(path, *ids, **more):
+    """Who hears about a project (OWNER) or about everything else (NOTIFY)."""
+    status, body, _ = call("PUT", path, {"channels": list(ids), **more})
+    assert status == 200, body
+    return body
+
+
+def arrived(channel="", yes=True):
+    """Send a test message and say if it arrived, as the page does. No channel: the alert e-mail."""
+    path = f"/api/channels/{channel}" if channel else NOTIFY
+    call("POST", f"{path}/test")
+    return call("POST", f"{path}/confirm", {"arrived": yes})
 
 
 def denied(*args, **kwargs):
@@ -68,7 +83,7 @@ def denied(*args, **kwargs):
 # --- every route -----------------------------------------------------------------------------
 
 CASE = "20261030T120000Z-a-0123456789ab"
-CALLS = [(method, re.sub(r"\(\[A-Za.*?\)", GAME, pattern.replace(f"({cases.CASE_ID.pattern})", CASE)))
+CALLS = [(method, re.sub(r"\(\[A-Za.*?\)", GAME, pattern.replace(f"({cases.CASE_ID.pattern})", CASE).replace("([0-9]{12})", "210987654321")))
          for pattern, methods in desk_routes.ROUTES for method in methods]
 
 
@@ -273,7 +288,7 @@ def test_the_board_counts_what_waits_and_shows_the_rest(full):
     assert board["paused"] == {"on": False, "by": "", "at": 0} and board["policyCeiling"] == "auto"
     repos = {r["name"]: r for r in board["repos"]}
     assert repos[PLATFORM]["policy"] == "look" and repos[GAME]["policy"] == ""
-    assert repos[SHOP]["channels"][0]["label"] == "#shop-oncall" and repos[GAME]["channels"] == []
+    assert repos[SHOP]["channels"][0]["name"] == "#shop-oncall" and repos[GAME]["channels"] == []
 
 
 def test_the_numbers_of_30_days_are_not_counted_on_every_look(d, monkeypatch):
@@ -313,7 +328,21 @@ def test_the_browser_tests_answer_as_the_real_backend_does(full):
         same("/api/alarms", lambda x, part=part: x[part][0])
     same("/api/alarms", lambda x: x["lastCheck"])
     same("/api/alarms", lambda x: x["lastCheck"]["unplaced"][0])
+    recruit("Dot", (SHOP,))
+    chat = connect_channel("C0123ABCD9", "#ops", default=True)
+    assert connect_teams() and hears(OWNER, chat, mentions={chat: "U0456EFGH7"})
+    fake.channel("#ops", repos=("orders-service",))["mentions"] = {"orders-service": "U0456EFGH7"}
     same("/api/settings/notify")
+    same("/api/settings/notify", lambda x: x["channels"][0])
+    same("/api/channels")
+    same("/api/channels", lambda x: x["email"])
+    same("/api/channels", lambda x: x["channels"][0])
+    ours, theirs = next(r for r in get("/api/board")["repos"] if r["name"] == GAME), fake.repo("orders-service")
+    assert set(theirs) <= set(ours) and set(theirs["channels"][0]) == set(ours["channels"][0])
+    for path, body in (("/api/channels", {"kind": "slack", "address": "C0999ZZZZ9", "name": "#new"}), (f"/api/channels/{chat}/test", {}),
+                       (f"/api/channels/{chat}/confirm", {"arrived": True}), (f"/api/channels/{chat}/confirm", {"arrived": False})):
+        assert set(call("POST", path, body)[1]) == set(fake.answer("POST", path.replace(chat, fake.rows[0]["id"]), {}, body)[1]), path
+    assert set(call("PUT", OWNER, {"channels": []})[1]) >= set(fake.answer("PUT", OWNER, {}, {"channels": []})[1])
     same("/api/pause")
     same("/api/history")
     same("/api/history", lambda x: x["lines"][0])
@@ -553,210 +582,214 @@ def secrets_named(d, word):
     return [name for name in d["secrets"].secrets if word in name]
 
 
+def connect_teams(name="Game operations", link=TEAMS_LINK, **more):
+    return connect_channel(link, name, kind="teams", **more)
+
+
 def test_a_project_can_have_slack_and_teams(d):
     recruit()
-    call("PUT", OWNER, {"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7"})
-    status, repo, _ = call("PUT", OWNER, {"teamsUrl": TEAMS_LINK, "teamsLabel": "Game operations"})
-    assert status == 200 and repo["slackChannel"] == "C0123ABCD9" and repo["slackMention"] == "U0456EFGH7"
-    assert [(c["kind"], c["label"], c["confirmedAt"]) for c in repo["channels"]] == [
+    chat, ops = connect_channel("C0123ABCD9"), connect_teams()
+    repo = hears(OWNER, chat, ops, mentions={chat: "U0456EFGH7"})
+    assert [(c["kind"], c["name"], c["confirmedAt"]) for c in repo["channels"]] == [
         ("slack", "C0123ABCD9", 0), ("teams", "Game operations", 0)]
+    assert repo["mentions"] == {chat: "U0456EFGH7"}
     name = secrets_named(d, "crew-teams")[0]
     assert d["secrets"].secrets[name] == {"value": TEAMS_LINK, "tags": [{"Key": "devops-agent-crew", "Value": "acme-pilot"}]}
     # removing one keeps the other
-    repo = call("PUT", OWNER, {"slackChannel": ""})[1]
-    assert [c["kind"] for c in repo["channels"]] == ["teams"] and repo["slackMention"] == ""
-    repo = call("PUT", OWNER, {"teamsUrl": ""})[1]
-    assert repo["channels"] == [] and not secrets_named(d, "crew-teams")
+    repo = hears(OWNER, ops)
+    assert [c["kind"] for c in repo["channels"]] == ["teams"] and repo["mentions"] == {}
+    call("DELETE", f"/api/channels/{ops}")
+    assert get("/api/board")["repos"][0]["channels"] == [] and not secrets_named(d, "crew-teams")
 
 
 def test_the_teams_link_is_in_no_answer_history_or_log(d, caplog):
     recruit()
-    answers = [call("PUT", OWNER, {"teamsUrl": TEAMS_LINK})[1], call("PUT", NOTIFY, {"teamsUrl": TEAMS_LINK})[1],
-               call("PUT", OWNER, {"teamsUrl": "https://evil.example/x?sig=topsecret"})[1],
-               call("POST", f"{OWNER}/test")[1], get("/api/board"), get(NOTIFY), get("/api/history"), get("/api/setup")]
+    ops = connect_teams()
+    evil = {"kind": "teams", "name": "x", "address": "https://evil.example/x?sig=topsecret"}
+    answers = [hears(OWNER, ops), hears(NOTIFY, ops), call("POST", "/api/channels", evil)[1],
+               call("PUT", f"/api/channels/{ops}", {"address": evil["address"]})[1], call("PUT", f"/api/channels/{ops}", {"address": TEAMS_LINK})[1],
+               call("POST", f"/api/channels/{ops}/test")[1], get("/api/board"), get(NOTIFY), get("/api/channels"), get("/api/history"), get("/api/setup")]
     d["teams"]().error = OSError(f"no route to {TEAMS_LINK}")
-    answers.append(call("POST", f"{OWNER}/test")[1])
+    answers.append(call("POST", f"/api/channels/{ops}/test")[1])
     stored = {k: v for k, v in d["store"].items.items()}
     assert "topsecret" not in json.dumps([answers, list(stored.values())], default=str) + caplog.text
 
 
 def test_a_link_from_elsewhere_is_refused_with_its_host(d):
-    recruit()
-    status, body, _ = call("PUT", OWNER, {"teamsUrl": "https://evil.example/hook"})
+    status, body, _ = call("POST", "/api/channels", {"kind": "teams", "name": "Ops", "address": "https://evil.example/hook"})
     assert status == 400 and "evil.example" in body["error"]
-    assert not secrets_named(d, "crew-teams") and call("PUT", OWNER, {"teamsLabel": "Ops"})[0] == 400
+    assert not secrets_named(d, "crew-teams") and get("/api/channels")["channels"] == []
+    assert call("POST", "/api/channels", {"kind": "teams", "name": "Ops"})[0] == 400
 
 
 def test_a_teams_link_that_cannot_be_stored_changes_nothing(d):
-    recruit()
     d["secrets"].fail = True
-    status, body, _ = call("PUT", OWNER, {"teamsUrl": TEAMS_LINK})
+    status, body, _ = call("POST", "/api/channels", {"kind": "teams", "name": "Ops", "address": TEAMS_LINK})
     assert status == 502 and "permissions" in body["error"]
-    assert call("GET", "/api/board")[1]["repos"][0]["channels"] == []
-
-
-def test_a_new_channel_or_link_has_to_be_confirmed_again(d):
-    recruit()
-    call("PUT", OWNER, {"slackChannel": "C0123ABCD9", "teamsUrl": TEAMS_LINK})
-    for kind in ("slack", "teams"):
-        repo = arrived(OWNER, kind)[1]
-    assert all(c["confirmedAt"] for c in repo["channels"])
-    repo = call("PUT", OWNER, {"slackChannel": "C0123ABCD9", "teamsLabel": "New name"})[1]  # nothing that matters
-    assert all(c["confirmedAt"] for c in repo["channels"]) and repo["channels"][1]["label"] == "New name"
-    repo = call("PUT", OWNER, {"slackChannel": "C0999ZZZZ9"})[1]
-    assert [bool(c["confirmedAt"]) for c in repo["channels"]] == [False, True]
-    repo = call("PUT", OWNER, {"teamsUrl": TEAMS_LINK})[1]
-    assert [bool(c["confirmedAt"]) for c in repo["channels"]] == [False, False]
+    assert get("/api/channels")["channels"] == []
 
 
 @pytest.mark.parametrize("path", [OWNER, NOTIFY])
-@pytest.mark.parametrize("kind,first,second", [
-    ("slack", {"slackChannel": "C0AAAAAAA1"}, {"slackChannel": "C0BBBBBBB2"}), ("teams", {"teamsUrl": TEAMS_LINK}, {"teamsUrl": TEAMS_LINK + "2"})])
-def test_it_arrived_counts_only_for_the_channel_that_was_tested(d, monkeypatch, path, kind, first, second):
+def test_a_page_from_before_the_lists_is_told_to_reload(d, path):
     recruit()
+    for old in ({"slackChannel": "C0123ABCD9"}, {"slackMention": "U0456EFGH7"}, {"teamsUrl": TEAMS_LINK}, {"teamsLabel": "Ops"}):
+        status, body, _ = call("PUT", path, old)
+        assert status == 400 and "Reload it" in body["error"]
+
+
+def test_a_new_link_has_to_be_confirmed_again_and_a_new_name_does_not(d):
+    chat, ops = connect_channel("C0123ABCD9"), connect_teams()
+    for channel in (chat, ops):
+        assert arrived(channel)[1]["channel"]["confirmedAt"]
+
+    def confirmed():
+        return {c["id"]: bool(c["confirmedAt"]) for c in get("/api/channels")["channels"]}
+    call("PUT", f"/api/channels/{ops}", {"name": "New name"})  # nothing that matters
+    assert confirmed() == {chat: True, ops: True}
+    call("PUT", f"/api/channels/{ops}", {"address": TEAMS_LINK})
+    assert confirmed() == {chat: True, ops: False}
+    assert connect_channel("C0999ZZZZ9") and confirmed()[chat]
+
+
+def test_it_arrived_counts_only_for_the_link_that_was_tested(d, monkeypatch):
     clock = d["now_ms"]()
     monkeypatch.setitem(d, "now_ms", lambda: clock)  # also within one millisecond
-    call("PUT", path, first)
-    tested = call("POST", f"{path}/test", {"kind": kind})[1]["setAt"][kind]
-    call("PUT", path, second)  # a colleague
+    ops = connect_teams()
+    call("PUT", f"/api/channels/{ops}", {"address": TEAMS_LINK + "2"})  # a colleague
     for yes in (True, False):
-        status, body, _ = call("POST", f"{path}/confirm", {"kind": kind, "arrived": yes, "setAt": tested})
-        assert status == 409 and "changed meanwhile" in body["error"]
-    assert call("POST", f"{path}/confirm", {"kind": kind, "arrived": True})[0] == 409
-    assert arrived(path, kind)[1]["channels"][0]["confirmedAt"]
-    shown = json.dumps([get("/api/board"), get(NOTIFY), get("/api/history"), call("PUT", path, second)[1]])
-    assert "channelsSetAt" not in shown
+        status, body, _ = call("POST", f"/api/channels/{ops}/confirm", {"arrived": yes})
+        assert status == 409 and body["error"] == "Send a test message first."
+    assert arrived(ops)[1]["channel"]["confirmedAt"]
+    shown = json.dumps([get("/api/board"), get(NOTIFY), get("/api/channels"), get("/api/history")])
+    assert "setAt" not in shown and "testedAt" not in shown
     changes = [x["new"] for x in get("/api/history")["lines"] if x["new"]]
     assert changes and all(isinstance(json.loads(text), dict) for text in changes)
 
 
 def test_a_channel_from_before_this_release_can_be_confirmed(d):
     cases.save("SETTING", "notify", {"slackChannel": "C0123ABCD9"}, ME, "x")
-    assert arrived(NOTIFY, "slack")[1]["channels"][0]["confirmedAt"]
+    channel = get("/api/channels")["channels"][0]["id"]
+    assert arrived(channel)[1]["channel"]["confirmedAt"]
 
 
 def failing(target, at):
-    cases.db().transact([{"update": ("SETTING", "channel-failures"), "set": {target: {"at": at, "error": "the channel does not exist any more."}}}])
+    job = {"target": target, "caseId": ""}
+    cases.db().transact(cases._went(job, {}, at, "the channel does not exist any more."))
 
 
 def test_a_default_channel_that_fails_is_not_shown_as_working(d, monkeypatch):
-    call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "teamsUrl": TEAMS_LINK})
-    for kind in ("slack", "teams", "email"):
-        arrived(NOTIFY, kind)
-    failing(notify.SLACK_DEFAULT, now() - 60)  # before it was confirmed
+    chat, ops = connect_channel("C0123ABCD9"), connect_teams(default=True)
+    for channel in (chat, ops, ""):
+        arrived(channel)
+    failing(f"{notify.SLACK_DEFAULT}:{chat}", now() - 60)  # before it was confirmed
     assert steps()["messages"]["state"] == "done"
     words = "The last message could not be sent: the channel does not exist any more. Send a test message."
-    failing(notify.TEAMS_DEFAULT, now() + 5)
+    failing(f"{notify.TEAMS_DEFAULT}:{ops}", now() + 5)
     step = steps()["messages"]
     assert (step["state"], step["proof"]) == ("done", "C0123ABCD9 and 1 more")  # on the way one that works is enough
-    assert any(x["ok"] is False and x["plain"] == words for x in step["details"])
+    assert any(x["ok"] is False and words in x["plain"] for x in step["details"])
     cases.db().transact([{"update": ("SETTING", "setup"), "set": {"readyAt": now()}}])
-    assert (steps()["messages"]["state"], steps()["messages"]["help"]) == ("problem", words)
-    assert {x["id"]: x["ok"] for x in steps()["messages"]["details"]} == {"slack": True, "teams": False, "email": True, "slack-agent": None}
+    assert steps()["messages"]["state"] == "problem" and words in steps()["messages"]["help"]
+    assert {x["id"]: x["ok"] for x in steps()["messages"]["details"]} == {chat: True, ops: False, "email": True, "slack-agent": None}
     assert [c["problem"] for c in get(NOTIFY)["channels"]] == ["", words] and get(NOTIFY)["emailProblem"] == ""
     failing(notify.EMAIL, now() + 5)
     assert get(NOTIFY)["emailProblem"] == next(x["plain"] for x in steps()["messages"]["details"] if x["id"] == "email") == words
     later = d["now_ms"]() + 60_000
     monkeypatch.setitem(d, "now_ms", lambda: later)
-    arrived(NOTIFY, "email")
-    call("PUT", NOTIFY, {"teamsUrl": TEAMS_LINK})  # another channel: the old one's failure says nothing about it
+    arrived()
+    call("PUT", f"/api/channels/{ops}", {"address": TEAMS_LINK})  # another link: the old one's failure says nothing about it
     assert get(NOTIFY)["emailProblem"] == "" and [c["problem"] for c in get(NOTIFY)["channels"]] == ["", ""]
 
 
-def test_a_test_message_goes_to_every_channel_or_to_one(d):
-    recruit()
-    assert call("POST", f"{OWNER}/test")[0] == 409
-    call("PUT", OWNER, {"slackChannel": "C0123ABCD9", "teamsUrl": TEAMS_LINK})
-    sent = call("POST", f"{OWNER}/test")[1]
-    assert sent["sent"] is True and set(sent["setAt"]) == {"slack", "teams"}
+def test_a_test_message_goes_to_one_channel(d):
+    assert call("POST", "/api/channels/slack-C0123ABCD9/test")[0] == 404
+    connect_channel("C0123ABCD9", "#shop")
+    ops = connect_teams()
     assert len(d["devops"].slack_messages) == 1 and d["teams"]().posts[0][0] == TEAMS_LINK
-    assert call("POST", f"{OWNER}/test", {"kind": "teams"})[0] == 200
+    assert call("POST", f"/api/channels/{ops}/test")[1] == {"sent": True, "problem": ""}
     assert len(d["devops"].slack_messages) == 1 and len(d["teams"]().posts) == 2
-    assert call("POST", f"{OWNER}/test", {"kind": "email"})[0] == 400
-    assert f"test message to teams for {GAME}" in lines()
+    assert "test message to Game operations in Teams" in lines()
 
 
-def test_one_channel_that_fails_does_not_stop_the_other(d):
-    recruit()
-    call("PUT", OWNER, {"slackChannel": "C0123ABCD9", "teamsUrl": TEAMS_LINK})
+def test_a_test_that_fails_says_what_it_was(d):
+    chat, ops = connect_channel("C0123ABCD9"), connect_teams()
     d["slack_publish"] = denied
-    status, body, _ = call("POST", f"{OWNER}/test")
-    assert status == 502 and "Slack" in body["error"] and len(d["teams"]().posts) == 1
+    assert "Slack" in call("POST", f"/api/channels/{chat}/test")[1]["problem"]
     d["teams"]().error = notify.NotDelivered("Teams says this workflow is gone.")
-    assert call("POST", f"{OWNER}/test", {"kind": "teams"})[1]["error"] == "Teams says this workflow is gone."
+    assert call("POST", f"/api/channels/{ops}/test")[1] == {"sent": False, "problem": "Teams says this workflow is gone."}
     d["secrets"].secrets.clear()
-    assert "missing" in call("POST", f"{OWNER}/test", {"kind": "teams"})[1]["error"]
+    assert "missing" in call("POST", f"/api/channels/{ops}/test")[1]["problem"]
 
 
 def test_a_message_that_did_not_arrive_shows_the_causes(d):
     recruit()
-    assert call("POST", f"{OWNER}/confirm", {"kind": "slack", "arrived": True})[0] == 409  # no channel yet
-    call("PUT", OWNER, {"slackChannel": "C0123ABCD9"})
-    arrived(OWNER, "slack")
-    status, body, _ = arrived(OWNER, "slack", False)
+    assert call("POST", "/api/channels/slack-C0123ABCD9/confirm", {"arrived": True})[0] == 404  # no channel yet
+    channel = connect_channel("C0123ABCD9", "#shop")
+    hears(OWNER, channel)
+    arrived(channel)
+    status, body, _ = arrived(channel, yes=False)
     assert status == 200 and any("@Amazon Q" in cause for cause in body["causes"])
     assert get("/api/board")["repos"][0]["channels"][0]["confirmedAt"] == 0
-    assert f"test message to slack for {GAME}: it did not arrive" in lines()
-    for bad in ({"kind": "slack"}, {"kind": "slack", "arrived": "yes"}, {"kind": "pigeon", "arrived": True}):
-        assert call("POST", f"{OWNER}/confirm", bad)[0] == 400
+    assert "test message to #shop in Slack: it did not arrive" in lines()
+    assert call("POST", f"/api/channels/{channel}/confirm", {"arrived": "yes"})[0] == 400
 
 
 def test_the_default_channel_works_like_a_projects_own(d):
-    status, body, _ = call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7"})
-    assert status == 200 and body == {"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7", "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True, "emailProblem": "",
-                                      "channels": [{"kind": "slack", "label": "C0123ABCD9", "confirmedAt": 0, "problem": ""}]}
-    assert notify.default_targets() == [notify.SLACK_DEFAULT]
-    assert call("POST", f"{NOTIFY}/test", {"kind": "slack"})[0] == 200
-    assert "no channel of its own" in d["devops"].slack_messages[0][1]["content"]["description"]
-    assert arrived(NOTIFY, "slack")[1]["channels"][0]["confirmedAt"]
+    channel = connect_channel("C0123ABCD9")
+    assert hears(NOTIFY, channel, mentions={channel: "U0456EFGH7"}) == {
+        "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True, "emailProblem": "",
+        "channels": [{"id": channel, "kind": "slack", "name": "C0123ABCD9", "confirmedAt": 0, "problem": ""}]}
+    assert get("/api/channels")["channels"][0]["mentions"] == {"": "U0456EFGH7"}
+    assert notify.default_targets() == [f"{notify.SLACK_DEFAULT}:{channel}"]
+    assert get("/api/board")["channels"] == [{"id": channel, "kind": "slack", "name": "C0123ABCD9", "confirmedAt": 0}]
+    assert arrived(channel)[1]["channel"]["default"] is True and get(NOTIFY)["channels"][0]["confirmedAt"]
 
 
 def test_a_slack_problem_with_the_default_channel_is_explained(d):
     def refuse(channel, team):
         raise slack.SlackSetupError("Slack is not connected to this crew room yet.")
     d["slack_setup"] = refuse
-    status, body, _ = call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9"})
+    status, body, _ = call("POST", "/api/channels", {"kind": "slack", "address": "C0123ABCD9"})
     assert status == 409 and "not connected" in body["error"] and get(NOTIFY)["channels"] == []
 
 
 def test_email_stays_on_until_a_channel_is_confirmed(d):
     assert call("PUT", NOTIFY, {"alwaysEmail": False})[0] == 409
-    call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9"})
+    channel = connect_channel("C0123ABCD9")
     assert call("PUT", NOTIFY, {"alwaysEmail": False})[0] == 409
-    arrived(NOTIFY, "slack")
+    arrived(channel)
     assert call("PUT", NOTIFY, {"alwaysEmail": False})[1]["alwaysEmail"] is False
     assert call("PUT", NOTIFY, {"alwaysEmail": "no"})[0] == 400
 
 
-@pytest.mark.parametrize("method,path,body", [
-    ("PUT", NOTIFY, {"slackChannel": ""}), ("PUT", NOTIFY, {"slackChannel": "C0999ZZZZ9"}),
-    ("POST", f"{NOTIFY}/confirm", None)])
-def test_email_comes_back_when_the_confirmed_channel_is_lost(d, method, path, body):
-    call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9"})
-    arrived(NOTIFY, "slack")
+@pytest.mark.parametrize("lose", ["none", "other", "removed", "did-not-arrive"])
+def test_email_comes_back_when_the_confirmed_channel_is_lost(d, lose):
+    channel = connect_channel("C0123ABCD9")
+    arrived(channel)
     call("PUT", NOTIFY, {"alwaysEmail": False})
-    assert (call(method, path, body) if body else arrived(NOTIFY, "slack", False))[0] == 200
+    {"none": lambda: hears(NOTIFY), "other": lambda: hears(NOTIFY, connect_channel("C0999ZZZZ9")),
+     "removed": lambda: call("DELETE", f"/api/channels/{channel}"), "did-not-arrive": lambda: arrived(channel, yes=False)}[lose]()
     assert get(NOTIFY)["alwaysEmail"] is True
 
 
 def test_the_test_email_is_sent_by_the_desk(d, monkeypatch):
-    assert call("POST", f"{NOTIFY}/test", {"kind": "email"})[1] == {"sent": True, "setAt": {}}
+    assert call("POST", f"{NOTIFY}/test")[1] == {"sent": True}
     job = cases.due_jobs()[0]
     assert job["target"] == notify.EMAIL and job["note"]["kind"] == notify.TEST and job["caseId"] == ""
     assert lines() == ["test e-mail"]
-    assert call("POST", f"{NOTIFY}/confirm", {"kind": "email", "arrived": True})[1]["emailConfirmedAt"]
-    assert any("spam" in c for c in call("POST", f"{NOTIFY}/confirm", {"kind": "email", "arrived": False})[1]["causes"])
+    assert call("POST", f"{NOTIFY}/confirm", {"arrived": True})[1]["emailConfirmedAt"]
+    assert any("spam" in c for c in call("POST", f"{NOTIFY}/confirm", {"arrived": False})[1]["causes"])
     monkeypatch.setenv("ALERT_EMAILS_SET", "false")
-    assert call("POST", f"{NOTIFY}/test", {"kind": "email"})[0] == 409
-    assert call("POST", f"{NOTIFY}/confirm", {"kind": "email", "arrived": True})[0] == 409
+    assert call("POST", f"{NOTIFY}/test")[0] == 409
+    assert call("POST", f"{NOTIFY}/confirm", {"arrived": True})[0] == 409
 
 
-def test_removing_a_project_removes_its_teams_link(d):
+def test_removing_a_project_keeps_the_channels_others_use(d):
     call("POST", "/api/repos", {"name": GAME})
-    call("PUT", OWNER, {"teamsUrl": TEAMS_LINK})
-    call("PUT", NOTIFY, {"teamsUrl": TEAMS_LINK})
+    ops = connect_teams(default=True)
+    hears(OWNER, ops)
     assert call("DELETE", f"/api/repos/{GAME}")[0] == 200
-    assert secrets_named(d, "crew-teams") == [d["teams"]().secret_name("acme-pilot", "default")]
+    assert secrets_named(d, "crew-teams") == [channels.secret_name("acme-pilot", ops)]
 
 
 # --- pause and history -----------------------------------------------------------------------
@@ -929,9 +962,8 @@ def test_a_secret_can_be_saved_again_while_aws_still_deletes_the_old_one(d, monk
     status, body, _ = call("DELETE", "/api/servicenow")
     assert status == 200 and not body["connected"] and steps()["servicenow"]["state"] == "todo"
     assert connect()["connected"] and waits == [1, 2]
-    call("PUT", OWNER, {"teamsUrl": TEAMS_LINK})
-    call("PUT", OWNER, {"teamsUrl": ""})
-    assert call("PUT", OWNER, {"teamsUrl": TEAMS_LINK})[0] == 200
+    call("DELETE", f"/api/channels/{connect_teams()}")
+    assert connect_teams()
 
 
 def test_a_secret_aws_goes_on_deleting_asks_to_wait_a_minute(d, monkeypatch):

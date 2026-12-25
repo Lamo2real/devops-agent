@@ -242,6 +242,18 @@
   "history.list": [
    "History",
    "history"
+  ],
+  "setup.jira": [
+   "Setup, Jira tickets",
+   "setup/jira"
+  ],
+  "setup.tools": [
+   "Setup, Other tools",
+   "setup/tools"
+  ],
+  "setup.accounts": [
+   "Setup, More AWS accounts",
+   "setup/accounts"
   ]
  },
  "markers": {

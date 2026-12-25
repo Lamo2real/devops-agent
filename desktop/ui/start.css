@@ -1,0 +1,38 @@
+/* The crew room's look (src/devops_agent_lambdas/crew/web/styles.css), for one small page. */
+@font-face { font-family: "Inter"; font-weight: 400 700; src: url("/fonts/inter-latin.woff2") format("woff2"); }
+@font-face { font-family: "Silkscreen"; font-weight: 700; src: url("/fonts/silkscreen-700-latin.woff2") format("woff2"); }
+
+:root { color-scheme: light; }
+*, *::before, *::after { box-sizing: border-box; cursor: default; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px 20px;
+  color: #2a2622; caret-color: #ec7a47;
+  background: radial-gradient(900px 500px at 85% -10%, #ffe9d9 0, transparent 60%), #faf6f0;
+  font: 400 15px/1.5 "Inter", system-ui, sans-serif; -webkit-font-smoothing: antialiased;
+}
+main { width: min(440px, 100%); display: grid; gap: 24px; padding: 32px 28px 32px; background: #fff; border: 1px solid #e6ded0; border-radius: 20px; box-shadow: 0 2px 4px rgb(60 40 20 / 0.06), 0 12px 32px rgb(60 40 20 / 0.12); }
+header { display: grid; justify-items: center; gap: 14px; }
+h1 { margin: 0; font: 700 32px/1.2 "Silkscreen", system-ui, sans-serif; text-transform: uppercase; }
+p { margin: 0; }
+form, section { display: grid; gap: 12px; }
+#opening { text-align: center; color: #5b5348; }
+label { font-weight: 600; }
+input {
+  width: 100%; min-height: 44px; padding: 8px 14px; font: inherit; color: inherit;
+  background: #faf6f0; border: 1px solid #cdc2b0; border-radius: 8px;
+}
+input:focus { outline: none; border-color: #ec7a47; box-shadow: 0 0 0 2px #b9572c; }
+input[aria-invalid="true"] { border-color: #d6402f; }
+#hint { font-size: 13px; color: #5b5348; }
+.problem { padding: 10px 14px; border-radius: 8px; background: #fdeceb; color: #9c2417; overflow-wrap: anywhere; }
+.problem:empty { display: none; }
+button {
+  min-height: 44px; margin-bottom: 4px; padding: 0 18px; font: 600 14px/1 "Inter", system-ui, sans-serif; color: #2a2622;
+  background: #f4eee5; border: 1px solid #cdc2b0; border-radius: 12px; box-shadow: 0 4px 0 #d9cfbd;
+}
+button:hover { background: #e6ded0; }
+button:active { transform: translateY(4px); box-shadow: none; }
+button.go { color: #111; background: #ec7a47; border-color: #a8461a; box-shadow: 0 4px 0 #b9572c; }
+button.go:hover { background: #f59a6b; }
+:focus-visible { outline: 3px solid #f59a6b; outline-offset: 3px; }

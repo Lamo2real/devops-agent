@@ -1,0 +1,154 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Crew room, extra AWS account. AWS Ops Agent may look at this account, and its CloudWatch alarms are sent to
+  the crew room. Delete this stack to take both back. No short intrinsic tags here: the text is pasted in a shell.
+Parameters:
+  Prefix:
+    Type: String
+    AllowedPattern: "[a-z][a-z0-9-]{1,40}"
+  MainAccount:
+    Type: String
+    AllowedPattern: "[0-9]{12}"
+  CrewAddress:
+    Type: String
+    AllowedPattern: "https://[a-z0-9.:-]+/hooks/alarms"
+  CrewKey:
+    Type: String
+    NoEcho: true
+    AllowedPattern: "[A-Za-z0-9_-]{43}"
+Resources:
+  AgentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: { "Fn::Sub": "DevOpsAgentRole-CrewAccount-${Prefix}" }
+      Description: Read-only access for the agents of the crew room in the main account
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: aidevops.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": { Ref: MainAccount } }
+              ArnLike:
+                "aws:SourceArn": { "Fn::Sub": "arn:${AWS::Partition}:aidevops:${AWS::Region}:${MainAccount}:agentspace/*" }
+      ManagedPolicyArns:
+        - { "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/AIDevOpsAgentAccessPolicy" }
+      Policies:
+        - PolicyName: crew-room
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: AllowCreateResourceExplorerServiceLinkedRole
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/resource-explorer-2.amazonaws.com/AWSServiceRoleForResourceExplorer" }
+              # The same list as DenySecretsAndStoredData in terraform/bootstrap/main.tf.
+              - Sid: DenySecretsAndStoredData
+                Effect: Deny
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:BatchGetSecretValue
+                  - ssm:GetParameter*
+                  - kms:Decrypt
+                  - kms:ReEncrypt*
+                  - kms:GenerateDataKey*
+                  - s3:GetObject*
+                  - dynamodb:GetItem
+                  - dynamodb:BatchGetItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:PartiQL*
+                  - sqs:ReceiveMessage
+                  - rds-data:*
+                  - rds-db:*
+                  - redshift-data:*
+                Resource: "*"
+  Connection:
+    Type: AWS::Events::Connection
+    Properties:
+      Description: The key of this account for the crew room
+      AuthorizationType: API_KEY
+      AuthParameters:
+        ApiKeyAuthParameters:
+          ApiKeyName: x-crew-key
+          ApiKeyValue: { Ref: CrewKey }
+  Destination:
+    Type: AWS::Events::ApiDestination
+    Properties:
+      Description: The crew room
+      ConnectionArn: { "Fn::GetAtt": [Connection, Arn] }
+      HttpMethod: POST
+      InvocationEndpoint: { Ref: CrewAddress }
+      InvocationRateLimitPerSecond: 20
+  SendRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Lets the two rules of the crew room send events to its address, and nothing else
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": { Ref: "AWS::AccountId" } }
+              ArnLike:
+                "aws:SourceArn": { "Fn::Sub": "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${Prefix}-crew-*" }
+      Policies:
+        - PolicyName: send-to-the-crew-room
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: events:InvokeApiDestination
+                Resource: { "Fn::GetAtt": [Destination, Arn] }
+  Missed:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  MissedPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [{ Ref: Missed }]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource: { "Fn::GetAtt": [Missed, Arn] }
+            Condition:
+              ArnLike:
+                "aws:SourceArn": { "Fn::Sub": "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${Prefix}-crew-*" }
+  AlarmRule:
+    Type: AWS::Events::Rule
+    DependsOn: MissedPolicy
+    Properties:
+      Name: { "Fn::Sub": "${Prefix}-crew-alarms" }
+      Description: Sends alarm changes to the crew room
+      EventPattern:
+        source: [aws.cloudwatch]
+        detail-type: ["CloudWatch Alarm State Change", "CloudWatch Alarm Contributor State Change"]
+      Targets:
+        - Id: crew-room
+          Arn: { "Fn::GetAtt": [Destination, Arn] }
+          RoleArn: { "Fn::GetAtt": [SendRole, Arn] }
+          RetryPolicy: { MaximumEventAgeInSeconds: 3600, MaximumRetryAttempts: 185 }
+          DeadLetterConfig: { Arn: { "Fn::GetAtt": [Missed, Arn] } }
+  CheckRule:
+    Type: AWS::Events::Rule
+    DependsOn: MissedPolicy
+    Properties:
+      Name: { "Fn::Sub": "${Prefix}-crew-check" }
+      Description: Sends the test signal to the crew room
+      EventPattern:
+        source: [crew-room.check]
+        detail-type: ["Crew room check"]
+      Targets:
+        - Id: crew-room
+          Arn: { "Fn::GetAtt": [Destination, Arn] }
+          RoleArn: { "Fn::GetAtt": [SendRole, Arn] }
+          RetryPolicy: { MaximumEventAgeInSeconds: 3600, MaximumRetryAttempts: 185 }
+          DeadLetterConfig: { Arn: { "Fn::GetAtt": [Missed, Arn] } }

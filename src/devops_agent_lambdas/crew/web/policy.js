@@ -27,9 +27,18 @@ export function close() {
   keepFocus("#content h2[tabindex]", "#content"); // the project may be gone
 }
 
+// Set to go live by itself, but its agent reads other tools or accounts, so a person merges.
+function waits(repo) {
+  if (!repo.waitsForPerson) return null;
+  const agent = shell.state.board.agents.find((a) => a.id === repo.agent);
+  const what = agent?.tools?.length || !agent?.accounts?.length ? "uses other tools" : "reads other AWS accounts";
+  return h("span", { class: "hint" }, `Waits for a person while ${agent?.name || "its agent"} ${what}.`);
+}
+
 // The line on a project's card.
 export function line(repo) {
-  return h("div", { class: "owner-line" }, h("span", null, rules.policyTitle(rules.policyNow(repo.policy, ceiling()))),
+  const now = rules.policyNow(repo.policy, ceiling());
+  return h("div", { class: "owner-line" }, h("span", null, rules.policyTitle(now), now === "auto" ? [" ", waits(repo)] : null),
     h("button", { class: "btn ghost small", type: "button", "data-keep": `policy-${repo.name}`, "aria-label": `Change what the agent may do on ${repo.name}`, onclick: () => open(repo.name) }, "Change"));
 }
 
@@ -66,7 +75,7 @@ export function render() {
             h("input", { type: "radio", name: "policy", value: id, checked: s.picked === id, disabled: !allowed, "data-keep": `policy-pick-${id}`,
               onchange: () => { s.picked = id; } }),
             h("span", null, h("strong", null, label), h("span", { class: "hint" }, about),
-              allowed ? null : h("span", { class: "hint why-off" }, "Your admin has not turned this on.")));
+              allowed ? (id === "auto" ? waits(repo) : null) : h("span", { class: "hint why-off" }, "Your admin has not turned this on.")));
         })),
       undecided ? banner("", h("p", null, "Nothing is chosen for this project yet, so a full disk that your admin opted in is still made bigger. Press Save to stop that too.")) : null,
       s.error ? [h("p", { class: "error-text", role: "alert" }, s.error), askAbout({ error: s.error })] : null,
