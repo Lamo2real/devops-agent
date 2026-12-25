@@ -530,6 +530,49 @@ assert.ok(slackTeam(" t0123abcd ") && !slackTeam("C0123ABCD") && !slackTeam(""))
 def test_a_pasted_link_never_goes_to_the_address_or_the_browser():
     for file in ("guide.js", "channels.js", "path.js", "setup.js", "connected.js"):
         assert not re.search(r"localStorage|sessionStorage|history\.(push|replace)State", (WEB / file).read_text()), file
+def test_a_channel_is_named_and_its_tile_promises_only_what_is_proven(tmp_path):
+    run_js(tmp_path, """
+import * as rules from "./rules.mjs";
+const shop = { id: "slack-C1", kind: "slack", name: "#shop", confirmedAt: 5, problem: "", agentPosts: "valid", mentions: { "": "U1", blog: "U2" } };
+const ops = { id: "teams-1", kind: "teams", name: "Ops", confirmedAt: 5, problem: "", agentPosts: "off", mentions: {} };
+const old = { id: "slack-C0123ABCD", kind: "slack", name: "C0123ABCD", confirmedAt: 5 };
+assert.equal(rules.channelLine({ channels: [shop, ops] }).text, "#shop and Teams: Ops");
+assert.equal(rules.channelLine({ channels: [old, { ...ops, name: "Teams channel" }] }).text, "Slack and Teams");
+assert.equal(rules.channelLine({ channels: [shop, ops, old, { ...shop, name: "#b", confirmedAt: 0 }] }).text, "#shop, Teams: Ops and 2 more, not confirmed");
+assert.deepEqual(rules.tileState(shop, true), { bad: false, note: "Messages arrive here. The agent posts its findings here." });
+assert.equal(rules.tileState(shop, false).note, "Messages arrive here.");
+for (const agentPosts of ["off", "not-registered", "pending-confirmation", "invalid", "one-only"])
+  assert.doesNotMatch(rules.tileState({ ...shop, agentPosts }, true).note, /posts its findings here/);
+assert.equal(rules.tileState({ ...shop, problem: "Gone." }).bad, true);
+assert.equal(rules.tileState({ ...shop, confirmedAt: 0 }).bad, true);
+assert.deepEqual(rules.withChannel(["a", "b"], { a: "U1", b: "U2" }, "a", false), { channels: ["b"], mentions: { b: "U2" } });
+assert.deepEqual(rules.withChannel(["a"], { a: "U1" }, "b", true), { channels: ["a", "b"], mentions: { a: "U1" } });
+assert.equal(rules.defaultsLine([shop, ops], ["slack-C1"]), "Messages go to the channels for every project: #shop.");
+assert.equal(rules.defaultsLine([shop], []), "Messages go to the alert e-mail.");
+assert.deepEqual(rules.mentionsOf([shop, ops], "blog"), { "slack-C1": "U2" });
+""")
+
+
+@needs_node
+def test_the_page_reads_slack_addresses_as_the_server_does(tmp_path):
+    from test_channels import ADDRESSES
+    run_js(tmp_path, f"""
+import {{ slackAddress }} from "./rules.mjs";
+for (const [text, channel, team] of {json.dumps(ADDRESSES)}) {{
+  const got = slackAddress(text);
+  if (channel === "direct") assert.match(got.problem, /direct message/, text);
+  else if (!channel) assert.match(got.problem, /not a Slack channel/, text);
+  else assert.deepEqual(got, {{ channel, team }}, text);
+}}
+""")
+
+
+def test_the_channel_screens_keep_the_style_of_the_crew_room():
+    for name in ("picker.js", "messages.js"):
+        js = (WEB / name).read_text()
+        texts = re.findall(r'"([^"\n]*)"|`([^`]*)`', js)
+        assert not [t for pair in texts for t in pair if re.search(r"[a-z]!(\s|$)", t)], name
+        assert "cursor" not in js and "innerHTML" not in js, name
 
 
 @needs_node
@@ -649,7 +692,7 @@ assert.equal(kept("paused").tone, "bad");
 def server_messages() -> list[str]:
     """Every error text the crew API can send, with placeholders filled in."""
     crew = WEB.parent
-    sources = [crew / "app.py", crew / "desk_routes.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew.parent / "slack.py"]
+    sources = [crew / "app.py", crew / "desk_routes.py", crew / "channel_routes.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew.parent / "slack.py"]
     found = []
     for path in sources:
         for text in re.findall(r'(?:HttpError\(\d+,|refuse\(\d+,|Error\()\s*f?"([^"]+)"', path.read_text()):

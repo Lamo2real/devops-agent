@@ -46,7 +46,7 @@ from typing import Any, Callable, Iterable
 import boto3
 from botocore.config import Config
 
-from . import notify
+from . import channels, notify
 from .alarms import SUPPRESSED, console_url, epoch
 from .table import Op, db, use  # noqa: F401 - cases.db() and cases.use() are how others reach the table
 
@@ -152,7 +152,6 @@ COPIED = ("found", "did", "todo", "repo", "agentName", "autoMerge")  # what a jo
 # What the timeline adds when the state has no reason of its own.
 STORY = {INVESTIGATING: "The agent started to look at it.", PR_OPEN: "A fix is ready as a pull request.", MERGED: "The fix was merged."}
 CHECK_THE_FIX = ("Check that your pipeline finished putting it live.", "If it did, look at the alarm.")
-SHARED = (notify.SLACK_DEFAULT, notify.TEAMS_DEFAULT, notify.EMAIL)  # Setup shows when one of these fails
 PER_HAND_OVER = ("reminder", "alarm-ok", "settled")  # keys a new hand-over may use again
 
 
@@ -1557,14 +1556,14 @@ def sent(job: dict[str, Any], now: float | None = None) -> bool:
                 case["sentTo"] = {**before, job["key"]: sorted({*(before.get(job["key"]) or ()), job["target"]})}
         _line(case, f"Sent to {_place(job)}: {notify.heading(job['note'])}.", at)
         return "sent"
-    failed = job["target"] in SHARED and job["target"] in setting("channel-failures")
-    return _end_job(job, step, at, [{"update": ("SETTING", "channel-failures"), "remove": [job["target"]]}] if failed else [])
+    return _end_job(job, step, at, lambda case: _went(job, case, at))
 
 
-def gave_up(job: dict[str, Any], error: str, now: float | None = None) -> bool:
+def gave_up(job: dict[str, Any], error: str, now: float | None = None, gone: bool = False) -> bool:
     """The message cannot be sent and is not tried again. The case shows 'Nobody was reached'
     (delivery 'failed') when no other channel got this message or still tries to send it. A default
-    channel or the alert e-mail that fails is also shown in Setup, until a message gets through again."""
+    channel or the alert e-mail that fails is also shown in Setup, until a message gets through again.
+    gone: somebody removed the channel, so nothing is broken."""
     at = _now(now)
 
     def step(case: dict[str, Any]) -> str:
@@ -1576,36 +1575,69 @@ def gave_up(job: dict[str, Any], error: str, now: float | None = None) -> bool:
                 for other in db().query("JOB", prefix=f"{job['caseId']}#{job['attempt']}#{job['key']}#")):
             case["delivery"] = "failed"
         if job["target"] != notify.NOBODY:
-            _line(case, f"Could not send to {_place(job)}: {error}", at)
+            _line(case, error if gone else f"Could not send to {_place(job)}: {error}", at)
         return "gave-up"
-    failure = {"at": at, "error": notify.clip(notify.redact(error), 300)}
-    return _end_job(job, step, at, [{"update": ("SETTING", "channel-failures"), "set": {job["target"]: failure}}] if job["target"] in SHARED else [])
+    return _end_job(job, step, at, lambda case: [] if gone else _went(job, case, at, notify.clip(notify.redact(error), 300) or "no reason given"))
+
+
+def _went(job: dict[str, Any], case: dict[str, Any], at: int, error: str = "") -> list[Op]:
+    """What Setup shows about the place a message went to: with its channel, or in SETTING/channel-failures for
+    the alert e-mail and for default channels from before there could be several."""
+    target = job["target"]
+    channel = _channel_of(job, case)
+    if channel:
+        ops = channels.went(channel, at, error)
+        if ops:
+            return ops
+    if target != notify.EMAIL and not notify.is_default(target):
+        return []
+    if error:
+        return [{"update": ("SETTING", "channel-failures"), "set": {target: {"at": at, "error": error}}}]
+    return [{"update": ("SETTING", "channel-failures"), "remove": [target]}] if target in setting("channel-failures") else []
+
+
+def _channel_of(job: dict[str, Any], case: dict[str, Any]) -> str:
+    """The id of the channel this message goes to; '' for e-mail and the ticket."""
+    kind, named = notify.kind_of(job["target"]), notify.channel_of(job["target"])
+    if named or kind not in (notify.SLACK, notify.TEAMS):
+        return named
+    repo = "" if notify.is_default(job["target"]) else str(case.get("repo") or "")
+    row = (db().get("REPO", repo) if repo else setting("notify")) or {}
+    return next((c["id"] for c in channels.of(row, repo) if c["kind"] == kind), "")
 
 
 def _place(job: dict[str, Any]) -> str:
-    return {notify.SLACK: "Slack", notify.TEAMS: "Teams", notify.EMAIL: "e-mail", notify.SERVICENOW: "the ticket",
-            notify.SLACK_DEFAULT: "the default Slack channel", notify.TEAMS_DEFAULT: "the default Teams channel"}.get(job["target"], job["target"])
+    kind, named = notify.kind_of(job["target"]), notify.channel_of(job["target"])
+    if kind in (notify.SLACK, notify.TEAMS):
+        words = channels.in_words(kind, channels.name_of(named) if named else "")
+        return f"the default {words} channel" if notify.is_default(job["target"]) and words == channels.in_words(kind, "") else words
+    return {notify.EMAIL: "e-mail", notify.SERVICENOW: "the ticket"}.get(kind, kind)
 
 
-def _end_job(job: dict[str, Any], step: Callable[[dict[str, Any]], str], now: int, also: list[Op]) -> bool:
+def _end_job(job: dict[str, Any], step: Callable[[dict[str, Any]], str], now: int, also: Callable[[dict[str, Any]], list[Op]]) -> bool:
     """The job is gone, the case says how it went, and `also` is written: all in one transaction."""
-    ops = [{"delete": ("JOB", job["sk"]), "if": _mine(job)}, *also]
+    def ops(case: dict[str, Any]) -> list[Op]:
+        return [{"delete": ("JOB", job["sk"]), "if": _mine(job)}, *also(case)]
+
 
     def checked(case: dict[str, Any]) -> tuple[str, list[Op] | None]:
         held = db().get("JOB", job["sk"])
         if not held or held["lease"] != job["lease"]:
             return "lost", None
-        return step(case), ops
+        return step(case), ops(case)
     answer = _change(job["caseId"], checked, now) if job["caseId"] else "missing"
-    return db().transact(ops) if answer == "missing" else answer != "lost"
+    if answer != "missing":
+        return answer != "lost"
+    # Once more when it failed: the channel may have been removed in this very moment.
+    return db().transact(ops({})) or db().transact(ops({}))
 
 
 def fall_back(job: dict[str, Any], now: float | None = None) -> bool:
     """A project's own channel failed FALL_BACK_TRIES times: the default channels (or e-mail) get the message too,
     once, whichever of its channels fail. A default channel that failed so often: the alert e-mail gets it, unless
     it did already or another channel reached people. The job itself goes on trying. True when this call queued it."""
-    at, own = _now(now), job["target"] in (notify.SLACK, notify.TEAMS)
-    if not job["caseId"] or not (own or job["target"] in (notify.SLACK_DEFAULT, notify.TEAMS_DEFAULT)):
+    at, own = _now(now), not notify.is_default(job["target"])
+    if not job["caseId"] or notify.kind_of(job["target"]) not in (notify.SLACK, notify.TEAMS):
         return False
 
     def step(case: dict[str, Any]) -> tuple[str, list[Op] | None]:
@@ -1617,7 +1649,7 @@ def fall_back(job: dict[str, Any], now: float | None = None) -> bool:
         case["said"] = said | {mark}
         mailed = notify.asks(job["note"]) and setting("notify").get("alwaysEmail") is not False
         mail = [notify.EMAIL] if os.environ.get("ALERT_EMAILS_SET") == "true" else []
-        targets = [t for t in (notify.default_targets() if own else mail) if not (t == notify.EMAIL and mailed)]
+        targets = [t for t in (notify.default_targets(str(case.get("repo") or "")) if own else mail) if not (t == notify.EMAIL and mailed)]
         jobs = [{"put": {**job, "sk": f"{job['caseId']}#{job['attempt']}#{job['key']}#{t}", "target": t, "dueAt": at, "leaseUntil": 0,
                          "lease": "", "attempts": 0, "lastError": "", "createdAt": at}} for t in targets]
         return "queued" if jobs else "nowhere", jobs

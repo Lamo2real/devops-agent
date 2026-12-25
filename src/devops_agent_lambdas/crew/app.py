@@ -20,7 +20,8 @@ API (every /api route except /api/config needs a Cognito access token):
                                             cannot show private ones)
     DELETE /api/repos/<name>                remove it (no agent may work on it)
     POST   /api/agents         {name, ...}  recruit an agent (not deployed yet)
-    PUT    /api/agents/<id>    {loadout}    save the loadout and apply it to AWS
+    PUT    /api/agents/<id>    {loadout}    save the loadout and apply it to AWS; also channels and
+                                            mentions, which are stored on its project
     DELETE /api/agents/<id>                 dismiss: delete its Agent Space
     GET    /api/agents/<id>/messages?after= chat lines
     POST   /api/agents/<id>/messages {text} talk to the agent
@@ -58,8 +59,9 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .. import alarms, cases, projects, slack
+from .. import alarms, cases, channels, projects, slack
 from . import auth, desk_routes, github, installers, relay, vault
+from . import channel_routes  # after desk_routes, which needs it whole
 from ..chat import ChatFailed
 from .agents import CREW_TAG, ApplyError, Crew, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
@@ -151,6 +153,7 @@ def deps() -> dict[str, Any]:
 
 class HttpError(Exception):
     def __init__(self, status: int, message: str, code: str = ""):
+        """code: a word for the page, when it has to do something else than show the message."""
         super().__init__(message)
         self.status = status
         self.message = message
@@ -232,8 +235,10 @@ def stale_skills(deployed: dict[str, Any], known: dict[str, dict[str, Any]]) -> 
     return sorted(name for name, have in deployed.items() if name in known and digest(have) != skill_digest(known[name]))
 
 
-def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]], repos: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """repos: the REPO rows by name, when the caller has them."""
     applied = agent.get("applied") or {}
+    links = slack_links(agent, repos)
     deployed_skills = applied.get("skills") or {}
     space = applied.get("agentSpaceId")
     region = os.environ.get("AWS_REGION", "")
@@ -256,9 +261,11 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
         # Running an older text of a playbook it still has: Save changes uploads the new one.
         "staleSkills": stale_skills(deployed_skills, known),
         "agentSpaceId": space or "",
-        "slackChannel": posts_in(applied),
-        "slackStatus": (applied.get("slack") or {}).get("status", ""),
-        "slackLinked": (applied.get("slack") or {}).get("channel", ""),  # also while it does not post there yet
+        "slackChannel": next((link["channel"] for link in links if link["status"] in ("", "valid")), ""),
+        "slackStatus": links[0]["status"] if links else "",
+        "slackLinked": links[0]["channel"] if links else "",  # also while it does not post there yet
+        "slackLinks": links,
+        "slackOne": bool(applied.get("slackOne")),  # AWS keeps one Slack link per agent
         "slackOff": bool(applied.get("slackOff")),  # Slack was not registered for agents at the last try
         "appUrl": applied.get("operatorAppUrl", ""),
         "webhook": bool(applied.get("webhook")),
@@ -270,11 +277,16 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
     }
 
 
-def posts_in(applied: dict[str, Any]) -> str:
-    """The Slack channel the agent itself posts in, once AWS says that link works (older records
-    do not hold what AWS said)."""
-    link = applied.get("slack") or {}
-    return link.get("channel", "") if link.get("status", "") in ("", "valid") else ""
+def slack_links(agent: dict[str, Any], repos: dict[str, dict[str, Any]] | None = None) -> list[dict[str, str]]:
+    """The Slack channels the agent itself is linked to, the first one of its project first. It posts where the
+    status is 'valid' (older records do not hold what AWS said)."""
+    links = channels.slack_links(agent.get("applied") or {})
+    order: list[str] = []
+    if len(links) > 1:
+        name = next(iter(agent.get("repos") or []), "")
+        order = channels.slack_channels((repos or {}).get(name) or deps()["store"].get("REPO", name))
+    return [{"channel": c, "status": links[c].get("status", "")}
+            for c in sorted(links, key=lambda c: (order.index(c) if c in order else len(order), c))]
 
 
 def settle(line: dict[str, Any], live: str | None) -> dict[str, Any]:
@@ -398,16 +410,17 @@ def github_look(fresh: bool = False) -> dict[str, Any]:
 def board(fresh: bool = False) -> dict[str, Any]:
     store = deps()["store"]
     agents = sorted(store.list("AGENT"), key=lambda a: a.get("createdAt", 0))
-    known = skills()
+    known, repos = skills(), store.list("REPO")
+    connected = channels.known()
     return {
         **desk_routes.board_fields(deps()),
-        "repos": [desk_routes.public_repo(r) for r in sorted(store.list("REPO"), key=lambda r: r.get("importedAt", 0))],
-        "agents": [public_agent(a, known) for a in agents],
+        "repos": [desk_routes.public_repo(r, connected) for r in sorted(repos, key=lambda r: r.get("importedAt", 0))],
+        "agents": [public_agent(a, known, {r["name"]: r for r in repos}) for a in agents],
         "skills": [public_skill(s) for s in known.values()],
         "codeFixes": os.environ.get("CODE_FIXES") == "true",
         "github": {"owner": os.environ.get("GITHUB_OWNER", ""), **github_look(fresh),
                    "actionsHook": bool((store.get("HOOK", "github") or {}).get("secretSetAt"))},
-        "slack": {"connected": bool(desk_routes.slack_team())},
+        "slack": {"connected": bool(channel_routes.slack_team())},
         "setupReadyAt": cases.setting("setup").get("readyAt") or 0,
         "usage": usage(),
     }
@@ -557,6 +570,7 @@ def relink_agent(repo: str) -> str:
         "failed"       AWS refused the move or could not be reached; saving again retries
         "unavailable"  it cannot post: Slack is not registered in AWS DevOps Agent.
                        Plain messages still arrive.
+        "one-only"     AWS keeps one Slack link per agent: it posts in the first channel only
     """
     d = deps()
     store = d["store"]
@@ -568,38 +582,45 @@ def relink_agent(repo: str) -> str:
         return "later"
     repos = {r["name"]: r for r in store.list("REPO")}
     try:
-        linked_to, status = d["crew"].relink_slack(_clean(store.get("AGENT", agent_id)), repos)
+        applied = d["crew"].relink_slack(_clean(store.get("AGENT", agent_id)), repos)
     except (ClientError, BotoCoreError):
-        LOG.warning("could not move %s to its new Slack channel", agent.get("name"), exc_info=True)
+        LOG.warning("could not move %s to its new Slack channels", agent.get("name"), exc_info=True)
         return "failed"
     finally:
         store.release("AGENT", agent_id, "applying")
-    if status == "pending-confirmation":
+    links, wanted = channels.slack_links(applied), channels.slack_channels(repos.get(repo))
+    states = [links[c].get("status", "") if c in links else "missing" for c in wanted]
+    if "pending-confirmation" in states:
         return "waiting"
-    return "linked" if status != "invalid" and linked_to == repos[repo].get("slackChannel", "") else "unavailable"
+    if applied.get("slackOne") and "missing" in states and "invalid" not in states and set(states) != {"missing"}:
+        return "one-only"
+    return "unavailable" if {"missing", "invalid"} & set(states) else "linked"
 
 
 def refresh_slack(agent: dict[str, Any], again: bool = False) -> dict[str, Any]:
-    """The agent, with what AWS now says about its Slack link: somebody may have pressed Authorize
+    """The agent, with what AWS now says about its Slack links: somebody may have pressed Authorize
     since. An agent that is being deployed is left as it is, and so is a valid link, unless again."""
-    d = deps()
-    link = (agent.get("applied") or {}).get("slack") or {}
-    if not link or (link.get("status") == "valid" and not again):
+    d, links = deps(), channels.slack_links(agent.get("applied") or {})
+    if all(link.get("status") == "valid" and not again for link in links.values()):
         return agent
     try:
-        status = d["crew"].slack_status(agent)
+        said = d["crew"].slack_statuses(agent["applied"], again)
     except (ClientError, BotoCoreError):
-        LOG.warning("no answer about the Slack link of %s", agent.get("name"), exc_info=True)
+        LOG.warning("no answer about the Slack links of %s", agent.get("name"), exc_info=True)
         return agent
+
+    def changed(rows: dict[str, Any]) -> bool:
+        return any(link["associationId"] in said and said[link["associationId"]] != link.get("status", "") for link in rows.values())
     # Asked without the lock: whoever presses Save at that moment must not be refused because somebody looks.
-    if status == link.get("status", "") or not d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
+    if not changed(links) or not d["store"].claim("AGENT", agent["id"], "applying", d["now_ms"](), APPLY_STALE_MS):
         return agent
     try:
         now = d["store"].get("AGENT", agent["id"]) or agent
-        applied = now.get("applied") or {}
-        if (applied.get("slack") or {}).get("associationId") != link["associationId"]:
-            return now  # it was linked anew meanwhile
-        applied = {**applied, "slack": {**applied["slack"], "status": status}}
+        links = channels.slack_links(now.get("applied") or {})
+        if not changed(links):
+            return now  # they were linked anew meanwhile
+        links = {c: {**link, "status": said.get(link["associationId"], link.get("status", ""))} for c, link in links.items()}
+        applied = {**{k: v for k, v in now["applied"].items() if k != "slack"}, "slackLinks": links}
         d["store"].set_fields("AGENT", agent["id"], {"applied": applied})
         return {**now, "applied": applied}
     finally:
@@ -693,11 +714,10 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         if busy:
             raise HttpError(409, f"{busy[0]} still works on {name}. Move {busy[0]} off this project first.")
         release_left_behind(name)
-        teams = (store.get("REPO", name) or {}).get("teamsLabel")
+        row = store.get("REPO", name) or {}
         if not store.delete_unless_held("REPO", name, "agent"):
             raise HttpError(409, f"An agent was just sent to {name}. Move it off this project first.")
-        if teams:
-            desk_routes.forget_teams_link(d, d["teams"]().secret_name(os.environ["NAME_PREFIX"], name))
+        channel_routes.project_removed(d, name, row, user)
         return respond(200, {"removed": name})
 
     if path == "/api/skills" and method == "GET":
@@ -782,6 +802,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         data = _body(event)
         # A playbook the agent already has may be deleted since; Save drops it below.
         loadout = validate_loadout(data, set(repo_items), set(skills()) | set(agent.get("skills", [])), partial=True)
+        hears = channel_routes.of_agent(data)  # refused here when it is wrong, before anything is written
         if loadout.get("repos", agent.get("repos")):
             look = d["crew"].github_service()
             if not look["serviceId"]:
@@ -795,12 +816,18 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             if data.get("revision", revision) != revision:
                 raise HttpError(409, f"{stored['name']} was changed while you were editing. Look over what changed, then save again.")
             agent = {**stored, **loadout}
+            if hears and not agent.get("repos"):
+                raise HttpError(400, "Choose a project first, then who hears about it.")
             known = skills()
             agent["skills"] = [s for s in agent.get("skills", []) if s in known]
             occupy(agent, agent.get("repos", []))
             loadout["skills"] = agent["skills"]
             if any(stored.get(key) != value for key, value in loadout.items()):
                 revision += 1
+            if hears:
+                name = agent["repos"][0]
+                channel_routes.choose(name, hears, user)
+                repo_items[name] = store.get("REPO", name) or repo_items[name]
             store.set_fields("AGENT", agent["id"], {**loadout, "revision": revision, "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
             try:
                 agent = d["crew"].apply(agent, repo_items, known)

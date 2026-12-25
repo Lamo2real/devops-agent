@@ -1061,6 +1061,31 @@ button.thing:hover { text-decoration-color: var(--agent); }
 .island .owner-line + .owner-line { margin-top: var(--sp-1); }
 .island .owner-line .btn { min-width: 76px; }
 
+/* Channels: tiles, the guide that connects one, and the cards */
+.tiles { border: 0; margin: 0; padding: 0; min-width: 0; }
+.tiles legend { padding: 0; margin-bottom: var(--sp-2); font-weight: 600; }
+.tiles .cartridges { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
+.tile { display: grid; gap: var(--sp-1); align-content: start; }
+.tile .link-btn { justify-self: start; }
+.tile-text { display: flex; gap: var(--sp-3); align-items: flex-start; min-width: 0; }
+.tile-text > span { min-width: 0; }
+.tile-text svg, .channel-head svg, .pick-card svg { flex: none; }
+.channel-row { display: grid; gap: var(--sp-2); }
+.connect, .connect-form, .channel-cards, .channel-sheet, .connect-again { display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); justify-items: start; }
+.connect > *, .channel-cards > *, .connect-again > *, .channel-sheet > *, .connect-form > * { width: 100%; }
+.connect-top { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); }
+.connect h3:focus { outline: none; }
+.connect-form { max-width: 520px; }
+.pick-cards { display: grid; gap: var(--sp-3); grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.pick-card { display: grid; gap: var(--sp-3); justify-items: center; padding: var(--sp-5) var(--sp-3); font: inherit; color: inherit; background: var(--night); border: 1px solid var(--stone); border-radius: var(--r-md); }
+.pick-card:hover { border-color: var(--stone-hi); background: var(--night-3); }
+.pick-card svg { width: 56px; height: 56px; }
+.channel-cards ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-3); }
+.channel-card { display: grid; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--stone); border-radius: var(--r-md); background: var(--night); }
+.channel-head { display: flex; gap: var(--sp-3); align-items: flex-start; width: 100%; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.channel-head > span { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.channel-card.bad .hint, .cartridge.bad .about { color: var(--bone); }
+
 /* ServiceNow */
 .sn-block { padding: var(--sp-5); display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); }
 .sn-form { display: grid; gap: var(--sp-4); max-width: 520px; }

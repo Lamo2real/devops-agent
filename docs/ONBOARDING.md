@@ -193,7 +193,7 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | A merged fix | The alarm goes off again, or is still on after 2 hours: a person gets the case. When it goes off after that, a new case goes on from there |
 | The same alarm again | Within `DEDUP_WINDOW_MINUTES` it stays in its case. After that it gets a new one. When nobody had looked into the old case, that one is closed |
 | GitHub does not answer | Three tries, about half an hour apart. Then a person gets the case |
-| Messages | Tried 8 times. After three failures in a project's channel, the default channel gets it too; after three in a default channel, `ALERT_EMAILS` does, unless another default channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a default channel or the alert e-mail failed |
+| Messages | Tried 8 times. Each channel is tried on its own. After three failures in a project's channel, the default channels the project does not already use get it too, once; after three in a default channel, `ALERT_EMAILS` does, unless another channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a default channel or the alert e-mail failed |
 | ServiceNow | At most 50 groups. New tickets are read every minute |
 
 Not covered: other AWS accounts and Regions, scaling alarms that AWS makes itself, and the
@@ -363,9 +363,17 @@ corrected there until a channel works. AWS cannot move a channel configuration t
 the crew room makes a new one, whose name ends in the workspace ID. The old one, with the same name without
 that ending, can be deleted in *Amazon Q Developer in chat applications*.
 
+A crew room works with one Slack workspace. Removing a channel in the crew room stops the
+messages, and leaves its SNS topic and its Amazon Q channel configuration in AWS:
+`scripts/destroy.sh` removes those with the stack.
+
 If step 2 was done, AWS also posts an **AWS Ops Agent authorization request** in the channel.
 Check that it shows your AWS account number and press **Authorize**. Until someone does, the
 agent's own findings do not appear there; the plain messages do.
+
+With several Slack channels on a project, the agent asks for a link to each. AWS may keep only
+one per agent: then the agent posts its own findings in the first channel only. The crew
+room's messages still reach all of them.
 
 A project's channel hears about alarms that belong to the project
 ([how it is found](../README.md#whose-alarm-is-it)). All others go to the default channel.

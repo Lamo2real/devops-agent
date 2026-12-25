@@ -10,7 +10,7 @@ from botocore.stub import ANY, Stubber
 from devops_agent_lambdas import notify, slack
 
 ENV = {"AWS_REGION": "eu-north-1", "ACCOUNT_ID": "123456789012", "NAME_PREFIX": "acme-pilot",
-       "SLACK_TEAM_ID": "T0DEVTEAM1", "SLACK_ROLE_ARN": "arn:aws:iam::123456789012:role/acme-pilot-fn-slack"}
+       "SLACK_ROLE_ARN": "arn:aws:iam::123456789012:role/acme-pilot-fn-slack"}
 TOPIC = "arn:aws:sns:eu-north-1:123456789012:acme-pilot-slack-C0123ABCD9"
 
 

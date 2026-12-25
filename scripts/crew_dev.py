@@ -31,6 +31,7 @@ import json
 import os
 import sys
 import datetime
+import functools
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,8 +40,8 @@ from typing import Any
 from urllib.parse import unquote_plus, urlsplit
 
 import botocore.session
-import botocore.validate
 from botocore.exceptions import ClientError
+from botocore.validate import ParamValidator
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests"), str(ROOT / "scripts")]
@@ -154,16 +155,23 @@ def aws_model() -> Any:
     return botocore.session.get_session().get_service_model("devops-agent")
 
 
-def check_shape(value: Any, shape: Any, where: str = "") -> None:
+def check_shape(operation: str, request: dict[str, Any]) -> None:
+    """A request with a wrong or missing field fails here as it would in AWS."""
+    report = ParamValidator().validate(request, aws_model().operation_model(operation).input_shape)
+    if report.has_errors():
+        raise AssertionError(f"{operation}: {report.generate_report()}")
+
+
+def check_answer(value: Any, shape: Any, where: str = "") -> None:
     """Raise when a pretend answer has a field or a type that AWS does not send."""
     if shape.type_name == "structure":
         for key, part in value.items():
             assert key in shape.members, f"{where}.{key} is not in the AWS model"
-            check_shape(part, shape.members[key], f"{where}.{key}")
+            check_answer(part, shape.members[key], f"{where}.{key}")
         assert set(shape.required_members) <= set(value), f"{where} misses {set(shape.required_members) - set(value)}"
     elif shape.type_name == "list":
         for part in value:
-            check_shape(part, shape.member, f"{where}[]")
+            check_answer(part, shape.member, f"{where}[]")
     elif shape.type_name == "string":
         assert isinstance(value, str) and (not getattr(shape, "enum", None) or value in shape.enum), f"{where}: {value!r}"
 
@@ -183,6 +191,7 @@ class FakeDevOpsAgent:
         self.slack_registered = True
         self.github_owners: list[tuple[str, dict[str, Any]]] = []  # (owner, more details) connected in the AWS console
         self.slack_status = "valid"              # what AWS says about an agent's Slack link
+        self.one_slack_link = False              # a new Slack link takes the place of the one before it
         self.slack_channels: list[str] = []      # channels set up for owner messages
         self.slack_teams: list[str] = []         # and the workspace each was set up for
         self.slack_messages: list[tuple[str, dict[str, Any]]] = []  # (channel, message) sent
@@ -215,6 +224,7 @@ class FakeDevOpsAgent:
 
     def associate_service(self, **kw: Any) -> dict[str, Any]:
         self._call("associate_service", kw)
+        check_shape("AssociateService", kw)
         assoc = {"associationId": f"assoc-{next(self.ids)}", "serviceId": kw["serviceId"],
                  "configuration": kw["configuration"], "agentSpaceId": kw["agentSpaceId"],
                  "status": self.slack_status if kw["serviceId"] == "svc-slack" else "valid"}
@@ -222,6 +232,8 @@ class FakeDevOpsAgent:
                 a["serviceId"] == "event_channel" and a["agentSpaceId"] == kw["agentSpaceId"] for a in self.associations):
             raise ClientError({"Error": {"Code": "ConflictException", "Message": "event_channel already registered"}},
                               "AssociateService")
+        if self.one_slack_link and kw["serviceId"] == "svc-slack":
+            self.associations = [a for a in self.associations if (a["serviceId"], a["agentSpaceId"]) != ("svc-slack", kw["agentSpaceId"])]
         self.associations.append(assoc)
         if kw["serviceId"] != "event_channel":
             return {"association": assoc}
@@ -233,8 +245,7 @@ class FakeDevOpsAgent:
     def list_services(self, **kw: Any) -> dict[str, Any]:
         """One service a page, so that whoever forgets the next page finds out."""
         self._call("list_services", kw)
-        operation = aws_model().operation_model("ListServices")
-        botocore.validate.validate_parameters(kw, operation.input_shape)
+        check_shape("ListServices", kw)
         when = {"createdAt": datetime.datetime(2026, 10, 1), "updatedAt": datetime.datetime(2026, 10, 1)}
         found = [{"serviceId": f"svc-github-{owner.lower()}", "serviceType": "github", "name": owner, **when,
                   "additionalServiceDetails": {"github": {"owner": owner, "ownerType": "organization", **more}}} for owner, more in self.github_owners]
@@ -244,7 +255,7 @@ class FakeDevOpsAgent:
         found = [s for s in found if kw.get("filterServiceType") in (None, s["serviceType"])]
         at = int(kw.get("nextToken") or 0)
         answer = {"services": found[at:at + 1], **({"nextToken": str(at + 1)} if at + 1 < len(found) else {})}
-        check_shape(answer, operation.output_shape)
+        check_answer(answer, aws_model().operation_model("ListServices").output_shape)
         return answer
 
     def set_up_slack(self, channel: str, team: str) -> None:
@@ -257,6 +268,10 @@ class FakeDevOpsAgent:
 
     def update_association(self, **kw: Any) -> dict[str, Any]:
         self._call("update_association", kw)
+        check_shape("UpdateAssociation", kw)
+        for assoc in self.associations:
+            if assoc["associationId"] == kw["associationId"]:
+                assoc["configuration"] = kw["configuration"]
         return {"association": {"associationId": kw["associationId"], "status": self.slack_status}}
 
     def get_association(self, **kw: Any) -> dict[str, Any]:

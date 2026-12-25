@@ -981,7 +981,7 @@ def test_owner_setup_failure_is_explained(d):
     d["slack_setup"] = refuse
     status, body, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
     assert status == 409 and body["error"] == "Slack is not connected yet."
-    assert not d["store"].get("REPO", "devops-agent-demo-app").get("slackChannel")
+    assert not call("GET", "/api/board")[1]["repos"][0]["channels"] and not d["store"].list("CHANNEL")
 
 
 def test_test_message_goes_to_the_owner_channel(d):
@@ -997,7 +997,7 @@ def test_owner_can_be_removed_and_survives_reimport(d):
     recruit()
     call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
     call("POST", "/api/repos", {"name": "devops-agent-demo-app"})
-    assert d["store"].get("REPO", "devops-agent-demo-app")["slackChannel"] == "C0123ABCD9"
+    assert d["store"].get("REPO", "devops-agent-demo-app")["channels"] == ["slack-C0123ABCD9"]
     status, repo, _ = call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": ""})
     assert status == 200 and repo["slackChannel"] == ""
 
@@ -1114,7 +1114,7 @@ def test_slack_registered_later_is_found_without_a_restart(d):
     call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0123ABCD9"})
     d["devops"].slack_registered = True
     call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0999ZZZZ9"})
-    assert d["store"].get("AGENT", agent["id"])["applied"]["slack"]["channel"] == "C0999ZZZZ9"
+    assert d["store"].get("AGENT", agent["id"])["applied"]["slackLinks"].keys() == {"C0999ZZZZ9"}
 
 
 def test_slack_link_removed_outside_the_app_is_made_again(d):
@@ -1129,7 +1129,7 @@ def test_slack_link_removed_outside_the_app_is_made_again(d):
     fake.calls.clear()
     call("PUT", "/api/repos/devops-agent-demo-app/owner", {"slackChannel": "C0999ZZZZ9"})
     assert [c for n, c in fake.calls if n == "associate_service" and c["serviceId"] == "svc-slack"]
-    assert d["store"].get("AGENT", agent["id"])["applied"]["slack"]["channel"] == "C0999ZZZZ9"
+    assert d["store"].get("AGENT", agent["id"])["applied"]["slackLinks"].keys() == {"C0999ZZZZ9"}
 
 
 # --- usage and GitHub listing -------------------------------------------------------------------
