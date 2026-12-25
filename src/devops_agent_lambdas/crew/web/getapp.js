@@ -1,5 +1,5 @@
 // "Get the app": the crew room as an app on this computer or phone, or on another one.
-// In a browser the button is always there. In the app itself it is gone.
+// In a browser the button is there until the app is on this device. In the app itself it is gone.
 
 import { h, svg } from "./dom.js";
 import { qrSvg } from "./qr.js";
@@ -49,7 +49,7 @@ function ownWindow() {
 const insideApp = () => desktopApp(ua) || navigator.standalone === true || ownWindow();
 
 // The browser says when it installed the crew room. It offers installing again only once the
-// app was removed, so that takes the note away.
+// app was removed, so that takes the note away. An iPhone says neither: there the person tells us.
 const INSTALLED = "crew.app";
 const installedHere = () => localStorage.getItem(INSTALLED) === "installed";
 const offered = () => !insideApp() && !installedHere();
@@ -220,32 +220,67 @@ function computerSteps(device) {
     Object.values(ways).map((line) => h("p", null, copyOf(line))), "Open Crew Room from your apps, and sign in if it asks.");
 }
 
-const lastStep = "Open Crew Room from your Home Screen and sign in.";
+// A picture of what to tap: a piece of the phone's own screen, the thing to tap in orange.
+const pic = (...parts) => h("div", { class: "app-pic", "aria-hidden": "true" }, parts);
+const spot = (...parts) => h("span", { class: "app-spot" }, parts);
+const row = (label, mark) => pic(h("span", { class: "app-row app-spot" }, h("span", null, label), sign(mark)));
+const PICS = {
+  bar: () => pic(["menu", "dots", "share"].map((mark, i) => [i ? h("span", { class: "app-or" }, "or") : null, spot(sign(mark))])),
+  share: () => row("Share", "share"),
+  address: (mark) => pic(h("span", { class: "app-address" }, location.host), spot(sign(mark))),
+  home: () => row("Add to Home Screen", "add"),
+  more: () => pic(spot(sign("dots"), "View More")),
+  add: (web) => pic(web ? h("span", { class: "app-row" }, h("span", null, "Open as Web App"), h("span", { class: "app-on" })) : null, h("span", { class: "app-end" }, spot("Add"))),
+  shortcut: () => pic(spot("Install and create shortcut")),
+  install: () => pic(h("span", { class: "app-end" }, spot("Install"))),
+  icon: () => pic(h("span", { class: "app-icon" }, h("img", { src: "/icons/icon-192.png", alt: "", width: 52, height: 52 }), "Crew Room")),
+};
+const step = (picture, line, hint) => [h("p", null, line), hint ? h("p", { class: "hint" }, hint) : null, picture];
+const openIt = () => step(PICS.icon(), ["Go to your Home Screen. Find ", b("Crew Room"), ", tap it and sign in."]);
 
 function appleSteps(device) {
   const own = device === here ? browser : "safari";
-  const add = [b("Add to Home Screen"), " ", sign("add"), "."];
-  const missing = "Not in the list? Tap Edit Actions at the bottom and add it.";
-  const list = device === "ipad"
-    ? [h("span", null, "Tap ", b("View More"), ", then ", add), h("p", { class: "hint" }, `No View More? Tap the three dots, or scroll down the list. ${missing}`)]
-    : [h("span", null, "Scroll down and tap ", add), h("p", { class: "hint" }, missing)];
-  if (own === "safari") {
-    return steps(
-      device === "ipad" ? ["Tap ", b("Share"), " ", sign("share"), " at the top right."]
-        : [h("span", null, "At the bottom of the page, tap the page menu ", sign("menu"), ", then ", b("Share"), " ", sign("share"), "."),
-          h("p", { class: "hint" }, "Do you see three dots ", sign("dots"), " instead? Tap those, then Share. Do you see Share already? Tap it.")],
-      list, ["Leave ", b("Open as Web App"), " on, and tap ", b("Add"), "."], lastStep);
+  // Opened inside Slack, Teams or a mail: such a window has no way to the Home Screen.
+  if (own === "other") {
+    return steps([h("p", null, "Copy this address:"), copyRow(address, "Copy the address of your crew room")],
+      ["Open ", b("Safari"), ", paste the address and sign in."], ["Tap ", b("Get the app"), " there. It shows the next steps."]);
   }
-  return steps(own === "chrome" ? ["Tap ", b("Share"), " ", sign("share"), " to the right of the address."] : ["Open the menu of your browser and tap ", b("Share"), " ", sign("share"), "."],
-    list, ["Tap ", b("Add"), "."], lastStep);
+  const missing = "Not in the list? Tap Edit Actions at the very bottom and add it.";
+  const ipad = device === "ipad";
+  const share = own !== "safari" ? [own === "chrome" ? step(PICS.address("share"), ["Tap ", b("Share"), " to the right of the address."])
+    : step(PICS.share(), ["Open the menu of your browser and tap ", b("Share"), "."])]
+    : ipad ? [step(PICS.address("share"), ["Tap ", b("Share"), " at the top right."])]
+      : [step(PICS.bar(), "Look at the bottom of the screen. Tap the sign you see there:", "Do you see none? Scroll up a little."),
+        step(PICS.share(), ["Tap ", b("Share"), "."], "Did a list with apps and people open already? Go on with step 3.")];
+  return steps(...share,
+    ipad ? step(PICS.more(), ["Tap ", b("View More"), "."], "No View More? Tap the three dots, or go on with the next step.") : null,
+    step(PICS.home(), ["Scroll down in the list. Tap ", b("Add to Home Screen"), "."], missing),
+    step(PICS.add(own === "safari"), own === "safari" ? ["Leave ", b("Open as Web App"), " on. Tap ", b("Add"), " at the top right."] : ["Tap ", b("Add"), "."]),
+    openIt());
 }
 
 function androidSteps(device) {
-  const other = device === here && browser !== "chrome";
-  return steps(other ? ["Open the menu of your browser and tap ", b("Install"), " or ", b("Add to Home screen"), ". If you find neither, open this page in Chrome."]
-    : ["In Chrome, tap the three dots ", sign("dotsUp"), " to the right of the address, then ", b("Install and create shortcut"), "."],
-  other ? null : ["Tap ", b("Install"), ". In an older Chrome, tap Add to Home screen first."], "Open Crew Room from your home screen, and sign in if it asks.");
+  if (device === here && browser !== "chrome") {
+    return steps(["Open the menu of your browser. Tap ", b("Install"), " or ", b("Add to Home screen"), ". If you find neither, open this page in Chrome."], openIt());
+  }
+  return steps(step(PICS.address("dotsUp"), ["In Chrome, tap the ", b("three dots"), " to the right of the address."]),
+    step(PICS.shortcut(), ["Tap ", b("Install and create shortcut"), "."], "In an older Chrome it is called Add to Home screen."),
+    step(PICS.install(), ["Tap ", b("Install"), "."]), openIt());
 }
+
+// An iPhone never tells a page that it was added. So the person says it, and the button goes.
+function added() {
+  localStorage.setItem(INSTALLED, "installed");
+  gone();
+  toast("Get the app is gone from this browser. You find it again at the end of Setup.", "good");
+}
+const finished = () => h("section", { class: "app-part app-done" }, h("h3", null, "Is Crew Room on your Home Screen?"),
+  h("p", null, "Then you don't need this button any more."),
+  h("div", null, h("button", { class: "btn go", type: "button", "data-keep": "app-added", onclick: added }, "Yes, it is there")));
+
+/** At the end of Setup, while the button is hidden in a browser: the app was removed, or the tap was a mistake. */
+export const bringBack = () => (installedHere() && !insideApp()
+  ? h("p", { class: "hint" }, "Crew Room is on this device. ", h("button", { class: "link-btn", type: "button", "data-keep": "app-again", onclick: () => { localStorage.removeItem(INSTALLED); open(); } }, "Not there any more?")) : null);
 
 // The sign-in is kept in sessionStorage (auth.js), which ends with the window.
 const again = () => h("p", { class: "hint" }, "When you close the app, it forgets your sign-in. You sign in again the next time.");
@@ -272,7 +307,11 @@ const scan = (device) => h("section", { class: "app-scan" }, h("div", { class: "
 function body() {
   const { device } = s;
   const handheld = HANDHELD.includes(device);
-  if (handheld) return [device === here ? null : scan(device), browserInstall(device, true)];
+  if (handheld) {
+    const mine = device === here;
+    const byHand = mine && !offer && !s.installing && !(here !== "android" && browser === "other");
+    return [mine ? null : scan(device), browserInstall(device, true), byHand ? finished() : null];
+  }
   const download = DOWNLOADS[device] && !s.files ? part("Download the app", h("p", { class: "hint" }, "Looking for the newest version…")) : DOWNLOADS[device]?.();
   return [device === here || !download ? null : h("p", { class: "hint" }, `Do this on the ${nameOf(device)} computer.`), download, browserInstall(device, !download)];
 }

@@ -15,6 +15,7 @@ import * as tools from "./tools.js";
 import * as accounts from "./accounts.js";
 import * as channels from "./channels.js";
 import { HELP_NAME, HELP_SAYS } from "./copy.js";
+import * as getapp from "./getapp.js";
 import * as help from "./help.js";
 import { api, box, busyButton, clear, drawerBack, focusOn, go, load, modal, put, report, say, shell, show, toast, when } from "./ui.js";
 
@@ -140,7 +141,7 @@ export function render() {
   return [
     h("header", { class: "page-head setup-head" }, h("h2", { tabindex: "-1" }, "Setup"), look.data && showsCards() ? connected.status(look.data) : null),
     show(look, () => check({ quiet: false }), draw, { rows: 7 }),
-    look.data ? [renderModels(look.data.models), renderHelp(look.data.help), renderPause()] : null,
+    look.data ? [renderModels(look.data.models), renderHelp(look.data.help), renderPause(), getapp.bringBack()] : null,
   ];
 }
 
