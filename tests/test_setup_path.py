@@ -153,8 +153,6 @@ def test_done_wins_over_skipped(d, monkeypatch):
     assert steps()["code-fixes"]["state"] == "done"
 
 
-# --- GitHub ----------------------------------------------------------------------------------
-
 def test_a_skip_does_not_hide_that_an_admin_has_to_act(d):
     agent = start_agent()
     assert call("PUT", "/api/setup/skip", {"step": "accounts", "skip": True})[0] == 200
@@ -165,6 +163,8 @@ def test_a_skip_does_not_hide_that_an_admin_has_to_act(d):
     step = steps()["accounts"]
     assert step["state"] == "waiting" and step["adminText"]
 
+
+# --- GitHub ----------------------------------------------------------------------------------
 
 def test_github_is_found_on_a_later_page_and_server_editions_do_not_count(new):
     new["devops"].github_owners += [("acme-ab", {"targetUrl": "https://github.acme.example"}), ("other-org", {}), ("ACME-ab", {})]

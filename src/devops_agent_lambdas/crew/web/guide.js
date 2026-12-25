@@ -140,7 +140,7 @@ async function answer(arrived, room) {
   const all = (channels.now()?.channels || []).filter((c) => c.default);
   g.left = kind === "email" && !all.some(works) ? all : [];
   if (kind === "email" && !g.left.length) { toast(all.length ? "E-mail works." : "E-mail works. Everyone hears about everything there until you choose otherwise.", "good"); end(room); return; }
-  g.at = "after"; shell.render(); focusOn("#guide-title");
+  to("after"); // on a phone the title of the step is shown again, too
 }
 
 const end = (room) => { reset(); room.finish(); };
@@ -187,7 +187,7 @@ const errorLine = () => (g.error ? [h("p", { class: "error-text", role: "alert" 
 function cards() {
   const { email } = channels.now();
   return h("ul", { class: "picks", "aria-label": "Ways to reach your team" }, Object.keys(PATHS).map((kind) => {
-    const have = of(kind), on = kind === "email" ? email.set && email.confirmedAt : have.some(works);
+    const have = of(kind), on = kind === "email" ? email.set && works(email) : have.some(works);
     const state = kind === "email" ? (!email.set || email.confirmedAt ? rules.emailState(email) : "")
       : have.length > 2 ? `${have.length} connected` : rules.listed(have.map((c) => `${rules.channelName(c)}${works(c) ? "" : c.problem ? ", needs a look" : ", not confirmed yet"}`));
     return h("li", null, h("button", { class: `pick ${on ? "on" : ""}`, type: "button", "data-keep": `pick-${kind}`, onclick: () => pick(kind) },

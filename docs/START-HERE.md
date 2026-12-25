@@ -829,8 +829,8 @@ waits for an admin stays in sight.
 
 **You should see:** *You are ready. The rest is optional.* From then on, **Setup** shows cards
 with **What is connected**. A card with an orange edge needs a look. It comes first, says
-what is wrong, and has one button. When somebody else has to help, the button copies a message for them,
-and a second one, like **Show the steps** or **Open <agent>**, leads to the place. To add something, press the button on its card, like
+what is wrong, and has one button. When somebody else has to help, the button copies a message for
+them. A second one, like **Show the steps**, leads to the place. To add something, press the button on its card, like
 **Add a project** or **Add another**. You connect an AWS account, a channel or a tool once here,
 and then choose on each agent which ones it uses. Press a channel or an agent to open it. **Go through the
 steps again** shows the path once more.
@@ -840,7 +840,7 @@ steps again** shows the path once more.
   **Copy a message for them** and send it to your admin.
 - *AWS cannot see … on GitHub*: the GitHub owner adds the project to the AWS app. The step has
   the message for them. Then press **Try again**. After Setup is finished, that button is on the agent:
-  press **Open <agent>** on the card **Agents**.
+  on the card **Agents**, press **Open** with the agent's name.
 - The agent says *… couldn't be started or changed*, or shows **Needs a hand**: see
   [In the crew room](#in-the-crew-room).
 - *We could not reach your team* at the last step: send a test message under **Where your team
