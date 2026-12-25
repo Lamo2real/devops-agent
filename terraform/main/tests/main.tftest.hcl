@@ -322,6 +322,22 @@ run "crew_room" {
     github_service_id   = "svc-existing"
     github_repositories = []
   }
+  # Which roles the crew room may pass is only known with their addresses.
+  override_resource {
+    target          = aws_iam_role.agentspace
+    override_during = plan
+    values          = { arn = "arn:aws:iam::123456789012:role/acme-orders-pilot-agentspace" }
+  }
+  override_resource {
+    target          = aws_iam_role.operator
+    override_during = plan
+    values          = { arn = "arn:aws:iam::123456789012:role/acme-orders-pilot-operator" }
+  }
+  override_resource {
+    target          = aws_iam_role.slack
+    override_during = plan
+    values          = { arn = "arn:aws:iam::123456789012:role/acme-orders-pilot-fn-slack" }
+  }
   assert {
     condition     = length(aws_lambda_function.crew) == 1 && aws_lambda_function.crew[0].handler == "devops_agent_lambdas.crew.app.handler"
     error_message = "The crew room runs in its own Lambda."
