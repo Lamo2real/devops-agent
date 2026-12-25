@@ -392,6 +392,10 @@ def read_github(read: Callable[[github.Reader], T]) -> tuple[github.Reader, T]:
     return public, read(public)
 
 
+def daily_limit() -> int:
+    return int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20)
+
+
 def key_refused() -> bool:
     """Did GitHub turn down the key for code fixes when it was last used? Not when GitHub was busy or out of reach."""
     return bool(_GITHUB.get("refused"))
@@ -1116,7 +1120,7 @@ def forward(kind: str, payload: dict[str, Any], now: int) -> tuple[int, dict[str
             raise relay.RelayError(f"the webhook secret of {agent['name']} is missing")
     except (relay.RelayError, ClientError, BotoCoreError) as exc:
         return not_told(exc)
-    limit = cases.daily_limit()
+    limit = daily_limit()
     if not cases.count_run(limit, now / 1000):
         return 503, {"error": f"the limit of {limit} investigations for today is reached"}, {**alert, "forwarded": False, "why": "daily-limit"}
     try:

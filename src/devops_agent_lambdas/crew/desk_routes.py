@@ -230,7 +230,7 @@ def board_fields(d: dict[str, Any]) -> dict[str, Any]:
     if _WAITING.get("until", 0) <= now:
         _WAITING.update(until=now + WAITING_TTL, count=cases.count_waiting())
     return {"paused": pause_view(), "policyCeiling": policy_ceiling(), "waiting": _WAITING["count"],
-            "today": {"used": cases.investigations_today(now), "limit": cases.daily_limit()}}
+            "today": {"used": cases.investigations_today(now), "limit": app.daily_limit()}}
 
 
 # --- alarms ----------------------------------------------------------------------------------

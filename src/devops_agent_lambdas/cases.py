@@ -1505,10 +1505,6 @@ def investigations_today(now: float | None = None) -> int:
     return int((db().get("COUNT", f"{_day(_now(now))}#investigations") or {}).get("n") or 0)
 
 
-def daily_limit() -> int:
-    return int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20)
-
-
 def count_run(limit: int, now: float | None = None) -> bool:
     """May one more investigation start today that has no case (a failed GitHub Actions run)? Counts it."""
     at = _now(now)

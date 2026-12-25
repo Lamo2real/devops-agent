@@ -433,7 +433,7 @@ def try_it(req: Any) -> dict[str, Any]:
         raise just_now
     if cases.paused():
         raise refuse(409, "The agent is paused. Resume it first.")
-    if cases.investigations_today(req.now) >= cases.daily_limit():
+    if cases.investigations_today(req.now) >= app.daily_limit():
         raise refuse(409, "The limit of investigations for today is reached. Try again tomorrow.")
     if not projects.agent_for(repo):
         raise refuse(409, "This project has no agent at work yet. Start one first.")
