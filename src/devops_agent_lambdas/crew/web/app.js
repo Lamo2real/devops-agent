@@ -17,6 +17,7 @@ import { api, copyRow, drawerBack, focusOn, go, keepFocus, keepFocusHere, refres
 import * as cases from "./cases.js";
 import * as alarms from "./alarms.js";
 import * as setup from "./setup.js";
+import * as sees from "./sees.js";
 import * as history from "./history.js";
 import * as channels from "./channels.js";
 import * as policy from "./policy.js";
@@ -364,6 +365,7 @@ function select(id, tab) {
   }
   if (tab) state.tab = tab;
   renderRoom();
+  if (opening) sees.refresh();
   // One column on a phone: bring the sheet into view instead of leaving it below the map.
   if (opening && window.matchMedia("(max-width: 860px)").matches) {
     document.querySelector(".sheet")?.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
@@ -768,6 +770,7 @@ function renderLoadout(agent, draft) {
                 : h("button", { "data-keep": `chip-${name}`, "aria-label": `Keep ${agent.name} on ${name}`, onclick: () => assign(agent.id, name) }, "Undo"));
           }))
         : h("p", { class: "hint" }, `${agent.name} isn't on a project yet. ${byHand("Drag them onto one, or press", "Press")} “Send ${agent.name} here” on a project.`)),
+    sees.render(agent, draft),
     h("section", { class: "section" },
       h("label", { class: "switch" },
         h("input", { type: "checkbox", checked: draft.codeReview, onchange: (e) => { draft.codeReview = e.target.checked; refreshFoot(); } }),
@@ -1062,6 +1065,13 @@ function diffLine(c) {
   if (c.dropSkills.length) parts.push(["will stop ", join(c.dropSkills.map(titleOf))]);
   if (c.updateSkills.length) parts.push(["will follow the new version of ", join(c.updateSkills.map(titleOf))]);
   if (c.updateOrders && !c.orders) parts.push(["will follow ", "the new standing instructions"]);
+  if (c.addTools.length) parts.push(["will read ", join(c.addTools.map(sees.toolName))]);
+  if (c.dropTools.length) parts.push(["will stop reading ", join(c.dropTools.map(sees.toolName))]);
+  if (c.addAccounts.length) parts.push(["will look at ", join(c.addAccounts.map(sees.accountName))]);
+  if (c.dropAccounts.length) parts.push(["will stop looking at ", join(c.dropAccounts.map(sees.accountName))]);
+  if (c.hears) parts.push(["", "who hears about it"]);
+  if (c.againAccounts) parts.push(["will try again: ", "AWS accounts"]);
+  if (c.againTools) parts.push(["will try again: ", "other tools"]);
   if (c.orders) parts.push(["", "new instructions"]);
   if (c.review) parts.push(["checking every change: ", state.draft.codeReview ? "on" : "off"]);
   if (c.name) parts.push(["new name: ", state.draft.name.trim()]);
@@ -1283,6 +1293,7 @@ function assign(agentId, repo) {
   const leaving = state.draft.repos.filter((r) => r !== repo);
   const arriving = !state.draft.repos.includes(repo);
   state.draft.repos = [repo]; // one repository per agent: assigning moves the agent
+  if (arriving) rules.hear(state.draft, state.board.repos); // this project has its own channels
   state.tab = "loadout";
   renderRoom();
   // "Send … here" is gone once pressed: starting or saving is the next step.
@@ -1311,6 +1322,7 @@ function unassign(agentId, repo) {
   if (!agentById(agentId)) return;
   if (state.selected !== agentId) select(agentId);
   state.draft.repos = state.draft.repos.filter((r) => r !== repo);
+  rules.hear(state.draft, state.board.repos);
   renderRoom();
 }
 
@@ -1408,6 +1420,7 @@ async function deploy(agentId) {
     const i = state.board.agents.findIndex((a) => a.id === agentId);
     if (i >= 0) state.board.agents[i] = updated;
     syncDrafts();
+    if (edit.sent.channels || edit.sent.mentions) heardBy(updated, edit);
     edit.sent = {};
     rules.forgetNews(edit);
     toast(`${updated.name} is ready to help${updated.deployedRepos.length ? ` on ${updated.deployedRepos.join(", ")}` : ""}.`, "good");
@@ -1416,6 +1429,7 @@ async function deploy(agentId) {
     document.querySelectorAll(`[data-agent="${CSS.escape(agentId)}"] .agent-sprite${shown}`).forEach((el) => el.classList.add("cheer"));
     celebrateDeploy(updated);
     if (state.view === "setup") setup.refresh();
+    if ("tools" in body) refreshBoard(); // the fixes of its project wait for a person now, or no longer
   } catch (e) {
     state.deploying.delete(agentId);
     report(e);
@@ -1424,6 +1438,16 @@ async function deploy(agentId) {
     if (state.view === "setup") setup.refresh();
     if (e.status === 409 && state.selected === agentId) document.getElementById("edit-news")?.scrollIntoView({ block: "center" });
   }
+}
+
+// The project has the channels now. What was ticked while the save ran stays an edit.
+function heardBy(agent, edit) {
+  const { channels: ids, mentions } = edit.sent, typed = rules.hearsOf(edit.draft, state.board.repos);
+  const repo = state.board.repos.find((r) => r.name === agent.repos[0]);
+  if (repo) Object.assign(repo, { channels: ids.map(channels.find).filter(Boolean), mentions });
+  rules.hear(edit.draft, state.board.repos, typed);
+  shell.changes++;
+  sees.refresh();
 }
 
 // The deploy is the big moment: a beam of light drops onto each repository the
@@ -2075,6 +2099,12 @@ function stopPolling() { clearInterval(boardTimer); clearTimeout(chatTimer); }
 
 // Ambient loops (stars, idle agents) rest while the tab is hidden.
 document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("asleep", document.hidden));
+
+// Back from AWS in another tab: an account the agent waits for may be linked now.
+window.addEventListener("focus", async () => {
+  const agent = state.view === "agents" && state.board && agentById(state.selected);
+  if (agent && session.access && sees.waits(agent)) { await sees.refresh(); refreshBoard(); }
+});
 
 async function boot() {
   try {

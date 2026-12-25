@@ -17,8 +17,9 @@ from typing import Any, Callable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from .. import accounts, channels
 from ..chat import Answer, ChatFailed
-from . import vault
+from . import account_texts, vault
 from .skills import knowledge_dir
 
 LOG = logging.getLogger(__name__)
@@ -66,6 +67,9 @@ OTHER_PART = re.compile(r"agent[\s_-]?space|service[\s_-]?id|\bservice\b[^.]*\bn
 # A workspace that is gone may answer that we are not allowed: our rights depend on a tag on it.
 MAYBE_GONE = {"ResourceNotFoundException", "AccessDeniedException"}
 SPACE_GONE = "The workspace of this agent was deleted in AWS. Remove this agent here, then add a new one."
+REPLACED = "AWS dropped the agent's link to your main account when this one was added. We made that link again. Press Save changes on the agent to get the text for your AWS admin once more."
+NOT_USABLE = "AWS cannot use the access in that account. Run the text for that account again."
+STILL_LINKED = "The agent can still read this account. Press Save changes on the agent to try again."
 NO_ANSWER = "No answer this time. Try asking another way."
 
 
@@ -139,14 +143,9 @@ class Crew:
             existing = self._finder(space, found)
 
             if not applied.get("monitorAssociationId"):
-                config = {"aws": {
-                    "assumableRoleArn": self.env["AGENTSPACE_ROLE_ARN"],
-                    "accountId": self.env["ACCOUNT_ID"],
-                    "accountType": "monitor",
-                }}
                 applied["monitorAssociationId"] = existing(
                     "aws", lambda c: (c.get("aws") or {}).get("accountId") == self.env["ACCOUNT_ID"]
-                ) or self._associate(space, "aws", config)
+                ) or self._associate(space, "aws", self._main_account())
                 save()
 
             orders = standing_orders(agent.get("orders", ""))
@@ -233,12 +232,26 @@ class Crew:
                 applied["repos"].pop(name)
                 save()
 
-            # The agent posts its own findings in its repository's owner channel.
+            # The agent posts its own findings in its project's Slack channels.
             # Optional, like the operator app: a Slack problem never fails the deploy.
             try:
                 self._link_slack(space, agent, applied, repos, wanted_repos, existing, save)
             except (ClientError, BotoCoreError, ApplyError):
                 LOG.warning("agent %s: Slack link not changed", agent.get("name"), exc_info=True)
+
+            # Other tools it may read. Optional too: what went wrong stays on the tool.
+            try:
+                self._link_tools(space, agent, applied, existing, save)
+            except (ClientError, BotoCoreError):
+                LOG.warning("agent %s: tools not changed", agent.get("name"), exc_info=True)
+
+            # Which extra AWS accounts it may read. An admin makes those links (accounts.py); here
+            # they are looked at, and the ones nobody wants any more are taken away.
+            if "accounts" in agent or accounts.links(agent):
+                try:
+                    self._sort_accounts(agent, applied, save, again=True)
+                except (ClientError, BotoCoreError):
+                    LOG.warning("agent %s: links to other accounts not looked at", agent.get("name"), exc_info=True)
 
             # Failed GitHub Actions runs reach the agent through its webhook. Optional
             # too: without it the agent works, and the next Save tries again.
@@ -260,11 +273,9 @@ class Crew:
         save(status="ready", error="")
         return {**agent, "applied": applied, "status": "ready", "error": ""}
 
-    def relink_slack(self, agent: dict[str, Any], repos: dict[str, dict[str, Any]]) -> tuple[str, str]:
-        """Move only the agent's own Slack link to its repository's owner channel,
-        leaving the rest of its deploy and its status alone. Returns the channel it is
-        now linked to ("" for none) and what AWS says about the link ("valid", "invalid",
-        "pending-confirmation" or ""); raises ClientError or BotoCoreError."""
+    def relink_slack(self, agent: dict[str, Any], repos: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        """Make only the agent's own Slack links follow its project's channels, leaving the rest of its
+        deploy and its status alone. Returns what is applied now; raises ClientError or BotoCoreError."""
         applied: dict[str, Any] = dict(agent.get("applied") or {})
         space = applied["agentSpaceId"]
 
@@ -273,22 +284,122 @@ class Crew:
 
         wanted_repos = [r for r in agent.get("repos", []) if r in repos]
         self._link_slack(space, agent, applied, repos, wanted_repos, self._finder(space, {}), save)
-        link = applied.get("slack") or {}
-        return link.get("channel", ""), link.get("status", "")
+        return applied
 
-    def slack_status(self, agent: dict[str, Any]) -> str:
-        """What AWS says now about the agent's Slack link."""
-        applied = agent["applied"]
-        found = self.client.get_association(agentSpaceId=applied["agentSpaceId"], associationId=applied["slack"]["associationId"])
-        return found["association"].get("status", "")
+    def slack_statuses(self, applied: dict[str, Any], again: bool = False) -> dict[str, str]:
+        """What AWS says now about the agent's Slack links, by association id. A valid one is asked about only again."""
+        asked = [link["associationId"] for link in channels.slack_links(applied).values() if again or link.get("status") != "valid"]
+        return {i: self.client.get_association(agentSpaceId=applied["agentSpaceId"], associationId=i)["association"].get("status", "") for i in asked}
+
+    def relink_tools(self, agent: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """Bring only the agent's other tools in line, leaving the rest of its deploy alone. Returns what
+        is linked now (applied.tools); a tool that could not be changed says so in its state."""
+        applied: dict[str, Any] = dict(agent.get("applied") or {})
+        space = applied["agentSpaceId"]
+
+        def save() -> None:
+            self.store.set_fields("AGENT", agent["id"], {"applied": applied})
+
+        self._link_tools(space, agent, applied, self._finder(space, {}), save)
+        return applied["tools"]
+
+    def _main_account(self) -> dict[str, Any]:
+        return {"aws": {"assumableRoleArn": self.env["AGENTSPACE_ROLE_ARN"], "accountId": self.env["ACCOUNT_ID"], "accountType": "monitor"}}
+
+    def accounts_state(self, agent: dict[str, Any]) -> dict[str, Any]:
+        """The agent, with what AWS now says about its links to other accounts stored on it. The caller holds
+        the agent (applying), and gets ClientError or BotoCoreError when AWS does not answer."""
+        applied = dict(agent.get("applied") or {})
+        self._sort_accounts(agent, applied, lambda: self.store.set_fields("AGENT", agent["id"], {"applied": applied}))
+        return {**agent, "applied": applied}
+
+    def accounts_in_line(self, agent: dict[str, Any]) -> bool:
+        """Is what we stored about its links to other accounts what AWS says, with nothing to take away or to make
+        again? Only looks, so nobody has to hold the agent. Raises as accounts_state does."""
+        applied = agent.get("applied") or {}
+        listed = self._list_associations(applied["agentSpaceId"])
+        extra, main, wanted = self._extra_accounts(listed), self._main_link(listed), accounts.wanted(agent)
+        before = applied.get("accounts")
+        return bool(main and main == applied.get("monitorAssociationId") and before is not None and not set(extra) - set(wanted)
+                    and self._links_now(wanted, extra, before) == before)
+
+    def _main_link(self, listed: list[dict[str, Any]]) -> str:
+        return next((a["associationId"] for a in listed
+                     if ((a.get("configuration") or {}).get("aws") or {}).get("accountId") == self.env["ACCOUNT_ID"]), "")
+
+    @staticmethod
+    def _links_now(wanted: list[str], extra: dict[str, dict[str, Any]], known: dict[str, Any], lost: bool = False) -> dict[str, dict[str, Any]]:
+        """What to store about the accounts an agent wants. One that is not in it waits for an admin."""
+        now: dict[str, dict[str, Any]] = {}
+        for account in wanted:
+            link, had = extra.get(account), known.get(account) or {}
+            if lost and had.get("state") != accounts.LINKED:
+                now[account] = {"associationId": "", "state": accounts.FAILED, "problem": REPLACED}
+            elif not link:
+                if had.get("state") == accounts.FAILED:
+                    now[account] = {**had, "associationId": ""}
+            elif link.get("status") == "invalid":
+                now[account] = {"associationId": link["associationId"], "state": accounts.FAILED, "problem": NOT_USABLE}
+            elif link.get("status") != "pending-confirmation":
+                now[account] = {"associationId": link["associationId"], "state": accounts.LINKED, "problem": ""}
+        return now
+
+    def _sort_accounts(self, agent: dict[str, Any], applied: dict[str, Any], save: Callable[[], None], again: bool = False) -> None:
+        """Never makes a link to another account: AWS would ask for the right to pass every role. An admin does
+        that, with a text from account_texts.link. again: a link that failed may be tried once more."""
+        space, wanted = applied["agentSpaceId"], accounts.wanted(agent)
+        before = {a: dict(link) for a, link in (applied.get("accounts") or {}).items()}
+        known = {a: link for a, link in before.items() if not (again and link["state"] == accounts.FAILED and not link.get("associationId"))}
+        listed = self._list_associations(space)
+        extra = self._extra_accounts(listed)
+        main = self._main_link(listed)
+        lost = not main and bool(applied.get("monitorAssociationId"))
+        if lost:  # the admin's text may have replaced it: without it the agent sees nothing
+            LOG.error("agent %s: its link to the main account was gone, so it is made again", agent.get("name"))
+            main = self._associate(space, "aws", self._main_account())
+        if main and main != applied.get("monitorAssociationId"):
+            applied["monitorAssociationId"] = main
+            save()
+        now = self._links_now(wanted, extra, known, lost)
+        unlinked = False
+        for account, link in extra.items():
+            if account in wanted:
+                continue
+            try:
+                self._disassociate(space, link["associationId"])  # only from _extra_accounts: never the main account's
+            except (ClientError, BotoCoreError):
+                LOG.warning("agent %s: could not be unlinked from another account", agent.get("name"), exc_info=True)
+                now[account] = {"associationId": link["associationId"], "state": accounts.FAILED, "problem": STILL_LINKED}
+            else:
+                unlinked = True
+        gone = unlinked or any(link.get("associationId") and a not in now for a, link in before.items())
+        if gone or now != before or "accounts" not in applied:
+            if gone:
+                applied["outsideUntil"] = int(time.time())
+            applied["accounts"] = now
+            save()
+
+    def _extra_accounts(self, listed: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """The associations with our own role in another account, by account. One that AWS or an admin made for
+        something else, and the link to the main account, are never among them."""
+        out = {}
+        partition = self.env["AGENTSPACE_ROLE_ARN"].split(":")[1]
+        for assoc in listed:
+            config = assoc.get("configuration") or {}
+            source = config.get("sourceAws") or {}
+            account = str(source.get("accountId") or "")
+            if "aws" not in config and accounts.ID.fullmatch(account) and account != self.env["ACCOUNT_ID"] \
+                    and source.get("assumableRoleArn") == account_texts.role_arn(partition, account, self.env["NAME_PREFIX"]):
+                out[account] = assoc
+        return out
 
     def _finder(self, space: str, found: dict[str, list[dict[str, Any]]]) -> Callable[..., str | None]:
         """Looks up an association of the space, listing them once (into found["all"])."""
-        def existing(service: str, match: Callable[[dict[str, Any]], bool]) -> str | None:
+        def existing(service: str, match: Callable[[dict[str, Any]], bool], but: set[str] = frozenset()) -> str | None:
             if "all" not in found:
                 found["all"] = self._list_associations(space)
             for assoc in found["all"]:
-                if assoc.get("serviceId") == service and match(assoc.get("configuration") or {}):
+                if assoc.get("serviceId") == service and assoc["associationId"] not in but and match(assoc.get("configuration") or {}):
                     return assoc["associationId"]
             return None
         return existing
@@ -319,43 +430,96 @@ class Crew:
 
     def _link_slack(self, space: str, agent: dict[str, Any], applied: dict[str, Any], repos: dict[str, Any],
                     wanted_repos: list[str], existing: Callable[..., str | None], save: Callable[..., None]) -> None:
-        channel = next((str(repos[r].get("slackChannel") or "") for r in wanted_repos), "")
-        slack = self._slack_service() if channel else None
-        off = bool(channel and not slack)  # an optional step the admin has not done: nothing to try again here
+        """One link for each Slack channel its project uses, kept in applied["slackLinks"]."""
+        wanted = list(dict.fromkeys(c for r in wanted_repos for c in channels.slack_channels(repos[r])))
+        slack = self._slack_service() if wanted else None
+        off = bool(wanted and not slack)  # an optional step the admin has not done: nothing to try again here
+        links = channels.slack_links(applied)
+
+        def store(**flags: bool) -> None:
+            applied.pop("slack", None)  # the one link of older records
+            applied["slackLinks"] = links
+            for flag, on in flags.items():
+                applied.update({flag: True}) if on else applied.pop(flag, None)
+            save()
+
         if off != bool(applied.get("slackOff")):
-            applied.update(slackOff=True) if off else applied.pop("slackOff")
-            save()
-        have = applied.get("slack") or {}
-        broken = bool(slack and have.get("status") == "invalid")
-        if broken:  # AWS says it does not work: make a new one
-            self._disassociate(space, have["associationId"])
-            applied.pop("slack")
-            save()
-            have = {}
-        if slack and have.get("channel") != channel:
-            config = {"slack": {
-                "workspaceId": slack["teamId"], "workspaceName": slack["teamName"],
-                "transmissionTarget": {"opsOncallTarget": {"channelId": channel}},
-            }}
-            # One Slack link per agent: change the one it has (or one an apply cut off
-            # before saving it left behind), else make it.
-            association = have.get("associationId") or (not broken and existing(slack["serviceId"], lambda c: "slack" in c))
-            if association:
+            store(slackOff=off)
+        if off:
+            return  # what is linked now may work again once Slack is registered
+        if len(wanted) < 2 and applied.get("slackOne"):
+            store(slackOne=False)  # with a second channel again, AWS is asked again
+        removed: set[str] = set()
+        for channel in [c for c in wanted if (links.get(c) or {}).get("status") == "invalid"]:
+            self._disassociate(space, links[channel]["associationId"])  # AWS says it does not work: make a new one
+            removed.add(links.pop(channel)["associationId"])
+            store()
+        for channel in wanted:
+            if channel in links:
+                continue
+            if applied.get("slackOne") and any(c in links for c in wanted):
+                break  # AWS keeps one link per agent, and it has a channel
+            config = self._slack_config(slack, channel)
+            # A link to a channel that is not used any more moves. So does one that an apply cut off before saving
+            # it left behind: AWS knows it, we do not.
+            unused = next((c for c in links if c not in wanted), "")
+            ours = {link["associationId"] for link in links.values()}
+            left = None if unused else self._slack_left(existing, slack["serviceId"], channel, ours | removed)
+            association = links[unused]["associationId"] if unused else left
+            kept = next((c for c in wanted if c in links), "")
+            link = self._moved(space, association, config) if association else None
+            if not link:
                 try:
-                    link = self.client.update_association(
-                        agentSpaceId=space, associationId=association, configuration=config)["association"]
+                    link = self._new_association(space, slack["serviceId"], config)
                 except ClientError as exc:
-                    if exc.response["Error"]["Code"] != "ResourceNotFoundException":
+                    if not kept or exc.response["Error"]["Code"] != "ConflictException":
                         raise
-                    link = self._new_association(space, slack["serviceId"], config)  # removed outside the app
-            else:
-                link = self._new_association(space, slack["serviceId"], config)
-            applied["slack"] = {"associationId": link["associationId"], "channel": channel, "status": link.get("status", "")}
-            save()
-        elif not channel and have.get("associationId"):
-            self._disassociate(space, have["associationId"])
-            applied.pop("slack")
-            save()
+                    store(slackOne=True)
+                    break
+                if kept and self._replaced(space, links[kept]["associationId"], link["associationId"]):
+                    back = self._moved(space, link["associationId"], self._slack_config(slack, kept)) or link
+                    links[kept] = {"associationId": link["associationId"], "status": back.get("status", "")}
+                    store(slackOne=True)
+                    break
+            links.pop(unused, None)
+            links[channel] = {"associationId": link["associationId"], "status": link.get("status", "")}
+            store()
+        for channel in [c for c in links if c not in wanted]:
+            self._disassociate(space, links[channel]["associationId"])
+            links.pop(channel)
+            store()
+
+    @staticmethod
+    def _slack_config(slack: dict[str, str], channel: str) -> dict[str, Any]:
+        return {"slack": {
+            "workspaceId": slack["teamId"], "workspaceName": slack["teamName"],
+            "transmissionTarget": {"opsOncallTarget": {"channelId": channel}},
+        }}
+
+    @staticmethod
+    def _slack_left(existing: Callable[..., str | None], service: str, channel: str, ours: set[str]) -> str | None:
+        """An association AWS has and we do not know: the one to this channel, else any other to Slack."""
+        def target(c: dict[str, Any]) -> str:
+            return (((c.get("slack") or {}).get("transmissionTarget") or {}).get("opsOncallTarget") or {}).get("channelId", "")
+        for match in (lambda c: target(c) == channel, lambda c: "slack" in c):
+            found = existing(service, match, ours)
+            if found:
+                return found
+        return None
+
+    def _moved(self, space: str, association: str, config: dict[str, Any]) -> dict[str, Any] | None:
+        """The link after it was pointed at another channel; None when it was removed outside the app."""
+        try:
+            return self.client.update_association(agentSpaceId=space, associationId=association, configuration=config)["association"]
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ResourceNotFoundException":
+                raise
+            return None
+
+    def _replaced(self, space: str, before: str, now: str) -> bool:
+        """Did the new link take the place of the one before? AWS says a new association "overwrites the existing
+        association of the same service", and not whether that holds for a second Slack channel."""
+        return before == now or before not in {a["associationId"] for a in self._list_associations(space)}
 
     def _add_webhook(self, space: str, agent: dict[str, Any], applied: dict[str, Any],
                      existing: Callable[..., str | None], save: Callable[..., None]) -> None:
@@ -429,6 +593,47 @@ class Crew:
         if look["state"] == "other-owner":
             return f"GitHub is connected, but to {', '.join(look['others'])}. This crew room is set up for {self.env['GITHUB_OWNER']}."
         return {"token": GITHUB_BY_TOKEN, "unknown": GITHUB_UNKNOWN}.get(look["state"], GITHUB_NOT_CONNECTED)
+    def _link_tools(self, space: str, agent: dict[str, Any], applied: dict[str, Any],
+                    existing: Callable[..., str | None], save: Callable[..., None]) -> None:
+        """Link the tool servers this agent uses, each with only its tools that read (TOOL rows, tools.py).
+        One that fails does not stop the others."""
+        linked = applied.setdefault("tools", {})
+        if not linked and not agent.get("tools"):
+            return
+        rows = {row["sk"]: row for row in self.store.list("TOOL")}
+        wanted = [t for t in agent.get("tools", []) if rows.get(t, {}).get("tools")]
+        for service in [t for t in linked if t not in wanted]:  # first what it may not read any more
+            association = linked[service].get("associationId") or existing(service, lambda c: True)
+            try:
+                if association:
+                    self._disassociate(space, association)
+            except (ClientError, BotoCoreError) as exc:
+                LOG.warning("agent %s: a tool server could not be taken off (%s)", agent.get("name"), type(exc).__name__)
+                linked[service] = {**linked[service], "state": "stuck"}
+            else:
+                linked.pop(service)
+                applied["outsideUntil"] = int(time.time())  # an investigation from before may have read it (accounts.outside)
+            save()
+        for service in wanted:
+            names = sorted(t["name"] for t in rows[service]["tools"])
+            digest = hashlib.sha256("\n".join(names).encode()).hexdigest()
+            have = linked.get(service) or {}
+            if have.get("hash") == digest and have.get("state") == "valid":
+                continue
+            # Every tool is sent with its class: AWS asks for it, and none that writes is ever in the list.
+            config = {"mcpserver": {"tools": names, "toolDetails": [
+                {"name": name, "toolClassification": "READ_ONLY"} for name in names]}}
+            # On record before the call, so that its fixes wait for a person whatever becomes of the answer.
+            linked[service] = {"associationId": have.get("associationId", ""), "state": "failed", "hash": ""}
+            save()
+            try:
+                link = self._new_association(space, service, config)  # replaces the one it may have
+            except (ClientError, BotoCoreError) as exc:
+                LOG.warning("agent %s: a tool server could not be linked (%s)", agent.get("name"), _error(exc)
+                            if isinstance(exc, ClientError) else type(exc).__name__)
+                continue
+            linked[service] = {"associationId": link["associationId"], "state": link.get("status") or "valid", "hash": digest}
+            save()
 
     def _slack_service(self) -> dict[str, str] | None:
         """The Slack workspace registered in AWS DevOps Agent (console, once), or None.

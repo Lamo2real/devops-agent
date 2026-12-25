@@ -323,6 +323,22 @@ run "crew_room" {
     github_service_id   = "svc-existing"
     github_repositories = []
   }
+  # Which roles the crew room may pass is only known with their addresses.
+  override_resource {
+    target          = aws_iam_role.agentspace
+    override_during = plan
+    values          = { arn = "arn:aws:iam::123456789012:role/acme-orders-pilot-agentspace" }
+  }
+  override_resource {
+    target          = aws_iam_role.operator
+    override_during = plan
+    values          = { arn = "arn:aws:iam::123456789012:role/acme-orders-pilot-operator" }
+  }
+  override_resource {
+    target          = aws_iam_role.slack
+    override_during = plan
+    values          = { arn = "arn:aws:iam::123456789012:role/acme-orders-pilot-fn-slack" }
+  }
   assert {
     condition     = length(aws_lambda_function.crew) == 1 && aws_lambda_function.crew[0].handler == "devops_agent_lambdas.crew.app.handler"
     error_message = "The crew room runs in its own Lambda."
@@ -396,6 +412,18 @@ run "crew_room" {
     && env.CREW_TABLE_NAME == "acme-orders-pilot-crew"])
     error_message = "Every Lambda that changes a case decides the same way where its message goes."
   }
+  assert {
+    condition     = toset(one([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "HandOnAlarms"]).resources) == toset(["arn:aws:lambda:eu-north-1:123456789012:function:acme-orders-pilot-alarm-trigger", "arn:aws:lambda:eu-north-1:123456789012:function:acme-orders-pilot-fixer"])
+    error_message = "The crew room hands alarms of other accounts to the alarm Lambda and the fixer, and to nothing else."
+  }
+  assert {
+    condition     = aws_lambda_function.crew[0].environment[0].variables.TRIGGER_FUNCTION_NAME == aws_lambda_function.alarm_trigger.function_name && aws_lambda_function.crew[0].environment[0].variables.FIXER_FUNCTION_NAME == aws_lambda_function.fixer[0].function_name
+    error_message = "The crew room has to know the Lambdas that handle alarms."
+  }
+  assert {
+    condition     = length([for st in data.aws_iam_policy_document.crew[0].statement : st if contains(st.actions, "iam:PassRole") && anytrue([for r in st.resources : endswith(r, "role/*")])]) == 0 && length([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "ProtectMainAgentSpace" && st.effect == "Deny"]) == 1
+    error_message = "Linking another account needs the right to pass every role: an admin does it, never the crew room."
+  }
 }
 
 run "desk" {
@@ -451,7 +479,8 @@ run "desk" {
       Cases                            = toset(["arn:aws:dynamodb:eu-north-1:123456789012:table/acme-orders-pilot-crew"])
       WakeTheDesk                      = toset(["arn:aws:lambda:eu-north-1:123456789012:function:acme-orders-pilot-desk"])
       SendMessages                     = toset([aws_sns_topic.alerts.arn, "arn:aws:sns:eu-north-1:123456789012:acme-orders-pilot-slack-*"])
-      ReadTeamsAndServiceNowSecrets = toset(["arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-servicenow-*",
+      ReadTeamsAndServiceNowSecrets = toset(["arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-jira-*",
+        "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-servicenow-*",
       "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-teams-*"])
     })
     error_message = "The desk's rights are limited to this project's own resources; only reading tags and alarm states is account-wide."
@@ -506,7 +535,7 @@ run "fixer_without_code_fixes" {
     error_message = "A pause stops fixes that go live by themselves within a minute."
   }
   assert {
-    condition     = one(one([for st in data.aws_iam_policy_document.desk[0].statement : st if st.sid == "ReadTeamsAndServiceNowSecrets"]).resources) == "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-teams-*"
+    condition     = one([for st in data.aws_iam_policy_document.desk[0].statement : st if st.sid == "ReadTeamsAndServiceNowSecrets"]).resources == toset(["arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-jira-*", "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-teams-*"])
     error_message = "With ServiceNow off the desk cannot read its sign-in."
   }
 }
@@ -709,6 +738,26 @@ run "crew_sign_in_pool_is_valid" {
       && one(st.condition).variable == "aws:RequestTag/devops-agent-crew" && one(one(st.condition).values) == "acme-orders-pilot"
     ])
     error_message = "Every secret the crew app makes carries the crew tag."
+  }
+  assert {
+    condition = anytrue([
+      for st in data.aws_iam_policy_document.crew[0].statement :
+      st.sid == "RegisterTools" && toset(st.actions) == toset(["aidevops:RegisterService"])
+      && one(st.condition).variable == "aws:RequestTag/devops-agent-crew" && one(one(st.condition).values) == "acme-orders-pilot"
+    ])
+    error_message = "The crew role may only add tool servers that carry the crew tag."
+  }
+  assert {
+    condition = anytrue([
+      for st in data.aws_iam_policy_document.crew[0].statement :
+      st.sid == "RemoveTools" && toset(st.actions) == toset(["aidevops:DeregisterService"])
+      && one(st.resources) == "arn:aws:aidevops:eu-north-1:123456789012:service/*"
+      && one(st.condition).variable == "aws:ResourceTag/devops-agent-crew" && one(one(st.condition).values) == "acme-orders-pilot"
+      ]) && length([
+      for st in data.aws_iam_policy_document.crew[0].statement : st
+      if anytrue([for a in st.actions : contains(["aidevops:*", "aidevops:RegisterService", "aidevops:DeregisterService"], a)])
+    ]) == 2
+    error_message = "The crew role may only remove tool servers with the crew tag, never GitHub, Slack or one from the console."
   }
 }
 

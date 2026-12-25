@@ -25,9 +25,14 @@ const PICTURES = {
   list: ["kkkkkkkkkkkk", "kwwwwwwwwwwk", "kwsswsssswwk", "kwwwwwwwwwwk", "kooooooooook", "kowwowwwwook", "kooooooooook", "kwwwwwwwwwwk", "kwsswssswwwk", "kwwwwwwwwwwk", "kkkkkkkkkkkk", "............"],
   tick: ["............", ".........gg.", "........ggg.", ".......ggg..", "......ggg...", ".gg..ggg....", ".gggggg.....", "..gggg......", "...gg.......", "............", "............", "............"],
   button: ["............", "............", ".kkkkkkkkkk.", "kooooooooook", "kowwwwwwwook", "kooooooooook", ".kkkkkkkkkk.", "......kk....", "......kwk...", "......kwwk..", "......kwwwk.", "......kkkkk."],
+  shell: ["............", "kkkkkkkkkkkk", "kkkkkkkkkkkk", "kkokkkkkkkkk", "kkkokkkkkkkk", "kkkkokkkkkkk", "kkkokkkkkkkk", "kkokkwwwwkkk", "kkkkkkkkkkkk", "kkkkkkkkkkkk", "............", "............"],
+  paste: ["....oooo....", ".kkkooookkk.", ".kwwwwwwwwk.", ".kwsssssswk.", ".kwwwwwwwwk.", ".kwsssssswk.", ".kwwwwwwwwk.", ".kwssssswwk.", ".kwwwwwwwwk.", ".kwwwwwwwwk.", ".kkkkkkkkkk.", "............"],
   person: ["............", "....kkkk....", "...kooook...", "...kooook...", "...kooook...", "....kkkk....", "..kkkkkkkk..", ".kooooooook.", ".kooooooook.", ".kooooooook.", ".kkkkkkkkkk.", "............"],
 };
 
 const drawn = (rows) => rows.flatMap((row, y) => [...row].map((c, x) => (COLOURS[c] ? `<path fill="${COLOURS[c]}" d="M${x} ${y}h1v1h-1z"/>` : ""))).join("");
 
 export const picture = (name, size = 72) => svg(`<svg class="picture" width="${size}" height="${size}" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true">${drawn(PICTURES[name])}</svg>`);
+
+// The picture of a way to reach people, by the kind of the channel.
+export const KIND = { slack: "hash", teams: "people", email: "letter" };

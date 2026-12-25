@@ -699,17 +699,21 @@ def test_a_slack_channel_the_agent_could_not_move_to_can_be_tried_again(page):
     expect(page.locator("#sheet-foot")).to_contain_text("Nothing to do")
     sent, answers = [], ["failed", "linked"]
 
+    channel = {"id": "slack-C0123ABCD9", "kind": "slack", "name": "#orders", "confirmedAt": 1766480000}
+
     def board(route):
         body = route.fetch().json()
         body["slack"] = {**(body.get("slack") or {}), "connected": True}
-        body["repos"][0].update(slackChannel="C0123ABCD", channels=[{"kind": "slack", "label": "C0123ABCD", "confirmedAt": 1766480000}])
-        body["agents"][0].update(slackLinked="C0123ABCD", slackStatus="invalid")
+        body["repos"][0].update(channels=[channel], mentions={})
+        body["agents"][0].update(slackLinks=[{"channel": "C0123ABCD9", "status": "invalid"}])
         route.fulfill(json=body)
 
     def owner(route):
         sent.append(route.request.post_data_json)
-        route.fulfill(json={"slackChannel": "C0123ABCD", "slackMention": "", "agentSlack": answers.pop(0), "channels": [{"kind": "slack", "label": "C0123ABCD", "confirmedAt": 1766480000}]})
+        route.fulfill(json={"channels": [channel], "mentions": {}, "agentSlack": answers.pop(0)})
+    rows = [{**channel, "lastOkAt": 0, "problem": "", "usedBy": [PROJECT], "default": False, "mentions": {}, "agentPosts": "invalid"}]
     page.route("**/api/board", board)
+    page.route("**/api/channels", lambda route: route.fulfill(json={"channels": rows, "defaults": [], "slackTeamId": "", "email": {"set": False, "confirmedAt": 0, "problem": "", "always": True}}))
     page.route("**/api/repos/*/owner", owner)
     page.reload()
     button(page, "Scout, ", exact=False).first.click()
@@ -718,10 +722,8 @@ def test_a_slack_channel_the_agent_could_not_move_to_can_be_tried_again(page):
     button(page, f"Change who hears about {PROJECT}").click()
     dialog = page.get_by_role("dialog")
     dialog.get_by_role("button", name="Save", exact=True).click()
-    expect(dialog).to_contain_text("Press Save again to try once more.")
-    expect(dialog).to_contain_text("Press Save to try again")
-    dialog.get_by_role("button", name="Save", exact=True).click()
-    expect(dialog).to_contain_text("Scout posts there too.")
-    assert sent == [{"slackChannel": "C0123ABCD"}] * 2
-    dialog.get_by_role("button", name="Save", exact=True).click()
-    expect(dialog).to_contain_text("Nothing was changed.")
+    expect(page.locator(".toast").last).to_contain_text("Press Save again to try once more.")
+    dialog.get_by_role("button", name="Save", exact=True).click()  # the dialog stays open for that
+    expect(dialog).to_have_count(0)
+    expect(page.locator(".toast").last).to_have_text(f"Saved. Updates about {PROJECT} go to this channel.")
+    assert sent == [{"channels": ["slack-C0123ABCD9"], "mentions": {}}] * 2

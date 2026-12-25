@@ -1,6 +1,6 @@
 """The desk: the one Lambda that runs the jobs of cases (cases.py) and sends messages.
 
-Only the desk may send to Slack, Teams, e-mail and ServiceNow, and only it starts investigations when
+Only the desk may send to Slack, Teams, e-mail, ServiceNow and Jira, and only it starts investigations when
 the crew room is on. Other Lambdas change a case; the jobs that causes are stored with the change.
 
 handler(event, context) gets one of two events:
@@ -34,7 +34,7 @@ from typing import Any
 
 from botocore.exceptions import ClientError
 
-from . import alarm_trigger, alarms, cases, notify, projects, slack
+from . import accounts, alarm_trigger, alarms, cases, notify, projects, slack
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -61,6 +61,11 @@ class DeskFailed(Exception):
 def _servicenow() -> Any:
     from . import servicenow  # only where SERVICENOW_MODE is on
     return servicenow
+
+
+def _jira() -> Any:
+    from . import jira  # only where Jira is connected
+    return jira
 
 
 def _mode() -> str:
@@ -115,7 +120,7 @@ def _poll() -> bool:
 def say(job: dict[str, Any]) -> bool:
     case = cases.get(job["caseId"]) if job["caseId"] else None
     target = job["target"]
-    ticket = target == notify.SERVICENOW
+    ticket = target in notify.TICKETS
     if cases.outdated(job, case):
         cases.finish_job(job)
         return True
@@ -127,21 +132,29 @@ def say(job: dict[str, Any]) -> bool:
     if ticket and cases.paused():
         cases.postpone_job(job, 15 * MINUTE)
         return True
+    final = False
     try:
         wanted = True
         if ticket:
-            wanted = _servicenow().write(case, job["note"])  # False: closed or switched off, and the timeline says so
+            module = _jira() if target == notify.JIRA else _servicenow()
+            wanted = module.write(case, job["note"])  # False: not wanted any more
         else:
             notify.send(case or {}, job["note"], target)
+    except notify.ChannelGone as exc:
+        cases.gave_up(job, str(exc), gone=True)
+        return True
+    except notify.NotYet as exc:
+        cases.postpone_job(job, exc.seconds)
+        return True
     except notify.NotDelivered as exc:
-        error, wait = str(exc), min(exc.retry_after, MAX_WAIT)
+        error, wait, final = str(exc), min(exc.retry_after, MAX_WAIT), exc.final
     except Exception as exc:  # noqa: BLE001 - its text could hold an address, so it stays out of the log and the crew room
         LOG.error("could not send %s: %s", job["sk"], type(exc).__name__)
         error, wait = f"an unexpected error ({type(exc).__name__})", 0
     else:
         _store(cases.sent if wanted else cases.finish_job, job)
         return True
-    if job["attempts"] >= SAY_TRIES:
+    if final or job["attempts"] >= SAY_TRIES:
         return not cases.gave_up(job, error)
     if job["attempts"] >= cases.FALL_BACK_TRIES:
         cases.fall_back(job)
@@ -247,7 +260,8 @@ def _start(job: dict[str, Any], case: dict[str, Any]) -> None:
     agent, todo = decision.agent, []
     if not agent:
         todo = _how_to_place(case, decision)
-        if not alarm or not alarm_trigger.symptom(alarm["name"], _prefixes()):
+        # The main agent cannot read another account, so a person is asked about an alarm from there.
+        if not alarm or not alarms.here(alarm["arn"]) or not alarm_trigger.symptom(alarm["name"], _prefixes()):
             return _unplaced(case, decision, todo)
         if decision.code == "lookup-failed":
             routing_failed(alarm["name"])
@@ -269,13 +283,17 @@ def _start(job: dict[str, Any], case: dict[str, Any]) -> None:
     # Stored before the task is made: a run after a crash looks for the task in this Agent Space.
     # Without an agent of its own the project stays on the case, for its channel. The main agent has no id,
     # and that keeps it away from the project's code (cases.incident_op).
+    unread = accounts.cannot_read(agent["id"], alarm["arn"]) if alarm else ""
+    todo = [f"{unread} Finish the link in the crew room (Setup, More AWS accounts)."] if unread else todo
     cases.update(cid, {
         "agentId": agent["id"], "agentName": agent["name"], "agentSpaceId": agent["agentSpaceId"],
         "associationId": agent["associationId"], "todo": todo,
         "links": {"investigation": agent.get("appUrl") or ""},
-    }, attempt=attempt)
+        # Never taken back: the task may exist since an earlier run of this job, or go on from an earlier attempt.
+        "outside": bool(case.get("outside")) or accounts.outside(agent["id"], alarm["arn"] if alarm else ""),
+    }, line=unread, attempt=attempt)
     try:
-        task = alarm_trigger.client().create_backlog_task(**_task(case, ticket, decision, agent))["task"]
+        task = alarm_trigger.client().create_backlog_task(**_task(case, ticket, decision, agent, unread))["task"]
     except ClientError as exc:
         if exc.response["Error"]["Code"] not in REFUSED:
             raise
@@ -422,11 +440,13 @@ def _joined(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any]) -
     return cases.join(case["sk"], max(found, key=lambda c: (c["state"] in cases.OPEN, c["sk"]))["sk"])
 
 
-def _task(case: dict[str, Any], ticket: dict[str, Any], decision: Any, agent: dict[str, Any]) -> dict[str, Any]:
+def _task(case: dict[str, Any], ticket: dict[str, Any], decision: Any, agent: dict[str, Any],
+          unread: str = "") -> dict[str, Any]:
     ref = cases.ref_of(case)
     if not ticket:
         settings = {"agent_space_id": agent["agentSpaceId"], "association_id": agent["associationId"],
-                    "priority": os.environ.get("INVESTIGATION_PRIORITY") or "HIGH"}
+                    "priority": os.environ.get("INVESTIGATION_PRIORITY") or "HIGH",
+                    **({"note": f"{unread} Work from this alarm and the code, and say what you could not check."} if unread else {})}
         project = {"repo": decision.repo, "how": decision.how, "agent": agent} if decision.agent else None
         return alarm_trigger.build_task(case["alarm"], settings, project, ref=ref)
     title, description, priority = _servicenow().task_text(ticket, decision, ref)
@@ -495,6 +515,8 @@ def _how_to_place(case: dict[str, Any], decision: Any) -> list[str]:
         return [f"Add {repo or 'the project'} in the crew room, or correct the tag {tag}, {again}"]
     if decision.candidates:
         return [f"Add the tag {tag}={NAME_HERE} to the alarm itself, with one of {', '.join(decision.candidates)}, {again}"]
+    if not alarms.here(case["alarm"]["arn"]):
+        return [f"Choose its project in the crew room (Alarms), {again}"]
     where = "the alarm or to what it watches" if projects.can_tell_what_it_watches(case["alarm"]) else "the alarm"
     return [f"Add the tag {tag}={NAME_HERE} to {where}, or choose its project in the crew room, {again}"]
 

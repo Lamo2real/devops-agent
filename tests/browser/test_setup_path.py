@@ -116,7 +116,7 @@ def test_a_new_user_walks_the_whole_path_with_the_keyboard(room):
     expect(page.locator("#setup-try .live li.ok").first).to_contain_text("We saw it")
     expect(page.get_by_text("You are ready. The rest is optional.").first).to_be_visible(timeout=60000)
     expect(page.locator("#content h2").first).to_be_focused()
-    expect(page.locator(".conn")).to_have_count(7)
+    expect(page.locator(".conn")).to_have_count(9)
     expect(page.locator(".ready")).to_contain_text(re.compile(r"alarms of your projects.*\d+ of \d+ alarms have no project yet"))
     assert fits(page)
     page.reload()  # the server remembers, so a colleague sees the cards too
@@ -133,7 +133,7 @@ def test_a_new_user_walks_the_whole_path_with_the_keyboard(room):
     expect(page.locator("[data-keep=setup-line-code-fixes]")).to_be_focused()
     expect(page.locator("[aria-current=step]")).to_have_count(0)
     button(page, "Back to what is connected").click()
-    expect(page.locator(".conn")).to_have_count(7)
+    expect(page.locator(".conn")).to_have_count(9)
 
 
 def test_every_control_can_be_pressed_with_a_thumb(room):
@@ -181,11 +181,11 @@ def test_what_is_typed_stays_while_the_page_looks_again(room, desk):
     page.keyboard.press("Enter")
     expect(page.get_by_role("alert").filter(has_text="direct message")).to_be_visible()  # said without asking the server
     expect(page.locator("[name=link]")).to_be_focused()
-    assert not [s for s in desk.sent if s[0] == "PUT"]
+    assert not desk.sent
     page.locator("[name=link]").fill("https://app.slack.com/client/T0123ABCD9/C0456EFGH1")
     page.keyboard.press("Enter")
     button(page, "Yes, it arrived").wait_for()  # this link names the workspace, so it is not asked for
-    assert ("PUT", "/api/settings/notify", {"slackChannel": "https://app.slack.com/client/T0123ABCD9/C0456EFGH1", "slackLabel": "#ops"}) in desk.sent
+    assert ("POST", "/api/channels", {"kind": "slack", "address": "https://app.slack.com/client/T0123ABCD9/C0456EFGH1", "name": "#ops", "default": True}) in desk.sent
     button(page, "No").click()
     expect(page.locator(".causes li")).to_have_count(2)
     button(page, "Send again").click()
@@ -210,7 +210,7 @@ def test_the_workspace_id_is_kept_where_aws_shows_it_and_can_be_corrected(room, 
     page.locator("[name=name]").fill("#ops")
     button(page, "Send a test message").click()
     button(page, "No").click()
-    assert desk.sent[0][2] == {"slackChannel": "https://acme.slack.com/archives/C0456EFGH1", "slackLabel": "#ops", "slackTeamId": "T0123ABCD9"}
+    assert desk.sent[0][2] == {"kind": "slack", "address": "https://acme.slack.com/archives/C0456EFGH1", "name": "#ops", "slackTeamId": "T0123ABCD9", "default": True}
     button(page, "Paste another link").click()
     expect(team).to_have_value("T0123ABCD9")
     expect(page.locator("[name=name]")).to_have_value("#ops")
@@ -218,7 +218,7 @@ def test_the_workspace_id_is_kept_where_aws_shows_it_and_can_be_corrected(room, 
     page.locator("[name=link]").fill("C0456EFGH1")
     button(page, "Send a test message").click()
     button(page, "Yes, it arrived").wait_for()
-    assert [body["slackTeamId"] for method, _, body in desk.sent if method == "PUT"] == ["T0123ABCD9", "T0456EFGH1"]
+    assert [body["slackTeamId"] for _, path, body in desk.sent if path == "/api/channels"] == ["T0123ABCD9", "T0456EFGH1"]
 
 
 def test_a_channel_that_does_not_work_is_put_away_for_e_mail(room, desk):
@@ -237,7 +237,7 @@ def test_a_channel_that_does_not_work_is_put_away_for_e_mail(room, desk):
     slack_fails()
     button(page, "Do not use this channel").click()
     expect(page.locator(".picks")).to_be_visible()
-    assert desk.notify["channels"] == []
+    assert desk.rows == []
 
     slack_fails()
     button(page, "Back").click()
@@ -252,7 +252,41 @@ def test_a_channel_that_does_not_work_is_put_away_for_e_mail(room, desk):
     desk.step("messages", state="done", proof="E-mail")
     button(page, "Stop using #ops").click()
     next_is(page, "alarms", "Your alarms")
-    assert desk.notify["channels"] == []
+    assert desk.rows == []
+
+
+def test_a_channel_of_a_colleague_is_never_replaced_without_asking(room, desk):
+    page = room
+    desk.new_room("github", "project", "agent")
+    desk.channel("#ops", "slack", confirmed=0, ident="slack-C0000000001")
+    desk.channel("#web", "slack", confirmed=0, ident="slack-C0000000002")
+    visit(page, "setup")
+    page.locator('[data-keep="pick-slack"]').click()
+    expect(page.locator("#guide-title")).to_have_text("Which channel?")
+    button(page, "Test #web").click()
+    expect(page.locator(".guide")).to_contain_text("Then we know that #web works.")
+    assert fits(page)
+    button(page, "Back").click()
+    button(page, "Connect another channel").click()
+    button(page, "It is already connected").click()
+    button(page, "I have done that").click()
+    expect(page.locator("#guide-title")).to_have_text("Paste the channel's link")
+    page.locator("[name=link]").fill("C0456EFGH1")
+    page.locator("[name=name]").fill("#new")
+    button(page, "Send a test message").click()
+    button(page, "Yes, it arrived").wait_for()
+    assert [c["name"] for c in desk.rows] == ["#ops", "#web", "#new"]
+
+    page.reload()
+    page.locator('[data-keep="pick-slack"]').click()
+    button(page, "Test #web").click()
+    button(page, "Paste another link").click()
+    expect(page.locator("#guide-title")).to_have_text("Paste another link for #web")  # the one that goes is named
+    page.locator("[name=link]").fill("C0456EFGH2")
+    page.locator("[name=name]").fill("#shop")
+    button(page, "Send a test message").click()
+    button(page, "Yes, it arrived").wait_for()
+    assert [c["name"] for c in desk.rows] == ["#ops", "#new", "#shop"]
 
 
 def test_a_test_nobody_heard_shows_the_way_to_the_repair(room, desk):
@@ -363,8 +397,9 @@ def test_the_card_with_a_problem_comes_first(room, desk):
     page = room
     desk.step("alarms", data={"total": 41, "placed": 39, "unplaced": 2}, proof="39 of 41 have a project")
     desk.step("messages", state="problem", help="The last message could not be sent.")
-    desk.notify.update(slackChannel="C0DEFAULT", channels=[{"kind": "slack", "label": "#ops", "confirmedAt": 1766480000, "problem": "The last message could not be sent."},
-                                                         {"kind": "teams", "label": "Operations", "confirmedAt": 1766480000, "problem": ""}], emailConfirmedAt=1766480000)
+    desk.channel("Operations", "teams")
+    desk.channel("#ops", problem="The last message could not be sent.")
+    desk.email["confirmedAt"] = 1766480000
     visit(page, "setup")
     cards = page.locator(".conn")
     expect(cards.nth(0)).to_contain_text("Channels")
@@ -374,7 +409,9 @@ def test_the_card_with_a_problem_comes_first(room, desk):
     expect(page.get_by_text("2 things need a look")).to_be_visible()
     assert fits(page)
     cards.nth(0).get_by_role("button", name="Fix this").click()
-    expect(page.get_by_role("dialog").get_by_role("region", name="Slack")).to_contain_text("The last message could not be sent.")
+    dialog = page.get_by_role("dialog", name="#ops")  # the channel that has the problem
+    expect(dialog).to_contain_text("The last message could not be sent.")
+    expect(button(page, "Send a test")).to_be_visible()
     page.keyboard.press("Escape")
     expect(cards.nth(0).get_by_role("button", name="Fix this")).to_be_focused()
     cards.nth(1).get_by_role("button", name="Choose for 2 alarms").click()

@@ -940,7 +940,7 @@ def remediate(alarm: dict[str, Any], cfg: dict[str, Any], now: datetime, clock: 
 def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     cfg = settings()
     alarm = parse_alarm(event, cfg["prefixes"])
-    if not alarm:
+    if not alarm or event.get("crewAccount") or (alarm.get("arn") and not alarms.here(alarm["arn"])):  # never in another account
         return {"action": "ignored"}
     LOG.info("disk alarm %s", json.dumps(alarm))
     alarm.update(event=event, tags=alarms.event_tags(event["detail"]))

@@ -46,8 +46,8 @@ from typing import Any, Callable, Iterable
 import boto3
 from botocore.config import Config
 
-from . import notify
-from .alarms import SUPPRESSED, console_url, epoch
+from . import channels, notify
+from .alarms import SUPPRESSED, console_url, epoch, here
 from .table import Op, db, use  # noqa: F401 - cases.db() and cases.use() are how others reach the table
 
 LOG = logging.getLogger(__name__)
@@ -152,7 +152,8 @@ COPIED = ("found", "did", "todo", "repo", "agentName", "autoMerge")  # what a jo
 # What the timeline adds when the state has no reason of its own.
 STORY = {INVESTIGATING: "The agent started to look at it.", PR_OPEN: "A fix is ready as a pull request.", MERGED: "The fix was merged."}
 CHECK_THE_FIX = ("Check that your pipeline finished putting it live.", "If it did, look at the alarm.")
-SHARED = (notify.SLACK_DEFAULT, notify.TEAMS_DEFAULT, notify.EMAIL)  # Setup shows when one of these fails
+JIRA_DELAY = 10 * 60     # a person was asked this long ago before a Jira ticket is made: much ends by itself
+DELIVERY = {notify.SERVICENOW: "ticketDelivery", notify.JIRA: "jiraDelivery"}  # how the notes on a ticket went
 PER_HAND_OVER = ("reminder", "alarm-ok", "settled")  # keys a new hand-over may use again
 
 
@@ -337,7 +338,14 @@ def _queue(case: dict[str, Any], note: dict[str, Any] | None, now: int, to: Iter
     if notify.NOBODY in targets:
         case["delivery"] = "failed"
         _line(case, "Nobody was reached: no channel and no alert e-mail is set up.", now)
-    return [_job(case, "say", note["key"], t, now, note=note) for t in targets]
+    return [_job(case, "say", note["key"], t, now, _jira_due(case, now) if t == notify.JIRA else 0, note) for t in targets]
+
+
+def _jira_due(case: dict[str, Any], now: int) -> int:
+    """At once when there may be a ticket. A new one waits until a person had ten minutes to act (jira._write)."""
+    if case["state"] in (HANDED_OVER, PR_OPEN):
+        case["jiraAt"] = case.get("jiraAt") or now
+    return now if notify.has_ticket(case) else (case.get("jiraAt") or now) + JIRA_DELAY
 
 
 def _forget(case: dict[str, Any], keys: Iterable[str]) -> None:
@@ -361,6 +369,8 @@ def _enter(case: dict[str, Any], state: str, now: int, reason: str = "", text: s
     if state == HANDED_OVER and case["state"] != HANDED_OVER:  # a new hand-over belongs to nobody yet
         case.update(takenBy="", takenAt=0, flapping=False)
         _forget(case, PER_HAND_OVER)
+    if state not in (HANDED_OVER, PR_OPEN):
+        case["jiraAt"] = 0  # nobody has to act now; the next time counts from its own start
     if state in (MERGED, FIXED):
         case["todo"] = []  # "check the pull request, press Merge": that is done
     if state not in (SETTLED, JOINED):
@@ -454,8 +464,8 @@ def _new_case(source: str, cid: str, title: str, now: int, **fields: Any) -> dic
         "reason": "", "reasonText": "", "repo": "", "how": "", "agentId": "", "agentName": "", "agentSpaceId": "",
         "associationId": "", "taskId": "", "executionId": "", "priority": "", "found": "", "did": "", "todo": [], "links": {},
         "outcome": "", "joinedTo": "", "followed": "", "newsRev": 1, "copyRev": 0, "delivery": "", "ticketDelivery": "",
-        "firedCount": 0, "lastFiredAt": "", "againAt": 0, "flapping": False,
-        "okAt": 0, "mergedAt": 0, "holdUntil": 0, "counted": 0, "autoMerge": False, "asked": False, "settledFrom": "", "takenBy": "", "takenAt": 0, "closedBy": "",
+        "firedCount": 0, "lastFiredAt": "", "againAt": 0, "flapping": False, "jiraDelivery": "", "jiraAt": 0,
+        "okAt": 0, "mergedAt": 0, "holdUntil": 0, "counted": 0, "autoMerge": False, "outside": False, "asked": False, "settledFrom": "", "takenBy": "", "takenAt": 0, "closedBy": "",
         "closedAt": 0, "endedAt": 0, "timeline": [], "createdAt": now, "updatedAt": now, "expires_at": now + KEEP, **fields,
     }
     _tidy(case)
@@ -688,6 +698,21 @@ def ignore_alarm(alarm: dict[str, Any], code: str, now: float | None = None) -> 
 def route_of(arn: str) -> dict[str, Any]:
     """The alarm's row, {} when it never went off. decision: {repo} or {ignore: True}, with by and at."""
     return db().get("ROUTE", arn) or {}
+
+
+def note_state(arn: str, state: str, at: Any, name: str = "") -> bool:
+    """What an event said about an alarm of another account, which we cannot ask about later (alarms.state).
+    An older event changes nothing. False then."""
+    now, since = _now(None), int(epoch(at) * 1000)
+    for turn in range(TRIES):
+        route = db().get("ROUTE", arn)
+        if route and since <= int(route.get("stateAt") or 0):
+            return False
+        fields = {"state": state, "stateAt": since, "name": (route or {}).get("name") or name or arn.split(":", 6)[-1]}
+        if db().transact([_route_op(route, arn, now, **fields)]):
+            return True
+        _pause_between(turn)
+    raise Busy("the state of the alarm could not be stored")
 
 
 def routes(hours: int = 0, now: float | None = None) -> list[dict[str, Any]]:
@@ -1017,6 +1042,23 @@ def update(case_id: str, fields: dict[str, Any], *, line: str = "", attempt: int
     return _change(case_id, step, at) == "saved"
 
 
+def edit(case_id: str, fields: dict[str, Any], *, was: dict[str, Any], line: str = "", route: dict[str, Any] | None = None,
+         now: float | None = None) -> bool:
+    """update(), but only while the case still has these values (empty = none), and with these fields of its
+    alarm's row in the same transaction. False, and nothing is written, when somebody changed them."""
+    at = _now(now)
+
+    def step(case: dict[str, Any]) -> tuple[str, list[Op] | None]:
+        if any((case.get(k) or None) != (v or None) for k, v in was.items()):
+            return "changed", None
+        _set(case, fields)
+        if line:
+            _line(case, line, at)
+        row = db().get("ROUTE", case["alarm"]["arn"]) if route and case.get("alarm") else None
+        return "saved", [_route_op(row, case["alarm"]["arn"], at, **(route or {}))] if row else []
+    return _change(case_id, step, at) == "saved"
+
+
 def _give(case: dict[str, Any], code: str, now: int, *, key: str = "hand-over", headline: str = "", happened: str = "",
           found: str = "", did: str = "", todo: Iterable[str] = (), detail: str = "", tell: bool = True) -> list[Op]:
     """HANDED_OVER, with the one message that asks a person to act. A case can be handed over again in the
@@ -1167,6 +1209,8 @@ def join(child_id: str, parent_id: str, why: str = "joined", now: float | None =
         parent["earlier"] = set(parent.get("earlier") or ()) | set(child.get("earlier") or ()) | ({child_id} if own else set())
         if child["links"].get("ticket"):
             parent["links"].setdefault("ticket", child["links"]["ticket"])
+        if child.get("outside") or (child.get("alarm") and not here(child["alarm"]["arn"])):
+            parent["outside"] = True  # its text is part of this investigation now, so a person merges the fix
         _line(parent, f"Joined by {child['title']}.", at)
         _enter(child, JOINED, at, why, f"See {parent['title']}.")
         child.update(joinedTo=parent["sk"], followed="")
@@ -1268,6 +1312,7 @@ def restart(case_id: str, by: str, now: float | None = None) -> str:
     """Investigate again: a new attempt, back to NEW, with a start job. 'restarted', 'open' (it is being
     worked on), 'other-open' (a newer case of the same alarm is), or 'missing'. A newer case that waits for
     a person is joined to this one: an alarm has one live case, the one its next OK reaches."""
+    # `outside` stays as it is: AWS may go on with the first investigation (fixer.linked), and what that one read counts.
     at = _now(now)
     waiting = ""
 
@@ -1294,7 +1339,7 @@ def restart(case_id: str, by: str, now: float | None = None) -> str:
             case["lastLook"] = {"found": case["found"], "did": case["did"],
                                 "links": {k: v for k, v in case["links"].items() if k in ("pr", "investigation") and v}}
         case.update(attempt=case["attempt"] + 1, restartedAt=at, joinedTo="", taskId="", executionId="", found="", did="", todo=[], closedFrom="",
-                    takenBy="", takenAt=0, delivery="", ticketDelivery="", okAt=0, mergedAt=0, holdUntil=0, againAt=0, flapping=False, autoMerge=False,
+                    takenBy="", takenAt=0, delivery="", ticketDelivery="", jiraDelivery="", okAt=0, mergedAt=0, holdUntil=0, againAt=0, flapping=False, autoMerge=False,
                     disk={}, links={k: v for k, v in case["links"].items() if k not in ("pr", "investigation")})
         _enter(case, NEW, at)
         return "restarted", [_job(case, "start", "start", "desk", at), log_op(by, f"investigate again: {case['title']}", "", "", at),
@@ -1346,12 +1391,13 @@ def done(case_id: str, by: str, now: float | None = None) -> str:
     return _person(case_id, step, at)
 
 
-def effective_policy(repo_item: dict[str, Any] | None, fixes_on: bool, auto_on: bool, source: str) -> str:
+def effective_policy(repo_item: dict[str, Any] | None, fixes_on: bool, auto_on: bool, source: str, outside: bool = False) -> str:
     """What the agent may do here: 'look', 'suggest' or 'auto'. The project's own choice, never more than
-    project.env allows, and never 'auto' for a ticket. No choice = what project.env allows. (The disk
+    project.env allows, and never 'auto' for a ticket or when the agent read something from outside this
+    AWS account (outside): others decide what is written there. No choice = what project.env allows. (The disk
     fix is different: it stops only for a stored 'look'.)"""
     order = ["look", "suggest", "auto"]
-    ceiling = 0 if not fixes_on else 1 if not auto_on or source == "ticket" else 2
+    ceiling = 0 if not fixes_on else 1 if not auto_on or source == "ticket" or outside else 2
     chosen = str((repo_item or {}).get("policy") or "")
     return order[min(ceiling, order.index(chosen) if chosen in order else 0 if chosen else ceiling)]
 
@@ -1558,8 +1604,8 @@ def sent(job: dict[str, Any], now: float | None = None) -> bool:
     at = _now(now)
 
     def step(case: dict[str, Any]) -> str:
-        if job["target"] == notify.SERVICENOW:
-            case["ticketDelivery"] = "ok"
+        if job["target"] in notify.TICKETS:
+            case[DELIVERY[job["target"]]] = "ok"
         else:
             case["reached"] = set(case.get("reached") or set()) | {f"{job['attempt']}:{job['key']}"}
             case["delivery"] = "ok"
@@ -1568,55 +1614,88 @@ def sent(job: dict[str, Any], now: float | None = None) -> bool:
                 case["sentTo"] = {**before, job["key"]: sorted({*(before.get(job["key"]) or ()), job["target"]})}
         _line(case, f"Sent to {_place(job)}: {notify.heading(job['note'])}.", at)
         return "sent"
-    failed = job["target"] in SHARED and job["target"] in setting("channel-failures")
-    return _end_job(job, step, at, [{"update": ("SETTING", "channel-failures"), "remove": [job["target"]]}] if failed else [])
+    return _end_job(job, step, at, lambda case: _went(job, case, at))
 
 
-def gave_up(job: dict[str, Any], error: str, now: float | None = None) -> bool:
+def gave_up(job: dict[str, Any], error: str, now: float | None = None, gone: bool = False) -> bool:
     """The message cannot be sent and is not tried again. The case shows 'Nobody was reached'
     (delivery 'failed') when no other channel got this message or still tries to send it. A default
-    channel or the alert e-mail that fails is also shown in Setup, until a message gets through again."""
+    channel or the alert e-mail that fails is also shown in Setup, until a message gets through again.
+    gone: somebody removed the channel, so nothing is broken."""
     at = _now(now)
 
     def step(case: dict[str, Any]) -> str:
         this = f"{job['attempt']}:{job['key']}"
-        if job["target"] == notify.SERVICENOW:
-            case["ticketDelivery"] = "failed"
+        if job["target"] in notify.TICKETS:
+            case[DELIVERY[job["target"]]] = "failed"
         elif this not in (case.get("reached") or set()) and not any(
-                other["sk"] != job["sk"] and other["target"] != notify.SERVICENOW
+                other["sk"] != job["sk"] and other["target"] not in notify.TICKETS
                 for other in db().query("JOB", prefix=f"{job['caseId']}#{job['attempt']}#{job['key']}#")):
             case["delivery"] = "failed"
         if job["target"] != notify.NOBODY:
-            _line(case, f"Could not send to {_place(job)}: {error}", at)
+            _line(case, error if gone else f"Could not send to {_place(job)}: {error}", at)
         return "gave-up"
-    failure = {"at": at, "error": notify.clip(notify.redact(error), 300)}
-    return _end_job(job, step, at, [{"update": ("SETTING", "channel-failures"), "set": {job["target"]: failure}}] if job["target"] in SHARED else [])
+    return _end_job(job, step, at, lambda case: [] if gone else _went(job, case, at, notify.clip(notify.redact(error), 300) or "no reason given"))
+
+
+def _went(job: dict[str, Any], case: dict[str, Any], at: int, error: str = "") -> list[Op]:
+    """What Setup shows about the place a message went to: with its channel, or in SETTING/channel-failures for
+    the alert e-mail and for default channels from before there could be several."""
+    target = job["target"]
+    channel = _channel_of(job, case)
+    if channel:
+        ops = channels.went(channel, at, error)
+        if ops:
+            return ops
+    if target != notify.EMAIL and not notify.is_default(target):
+        return []
+    if error:
+        return [{"update": ("SETTING", "channel-failures"), "set": {target: {"at": at, "error": error}}}]
+    return [{"update": ("SETTING", "channel-failures"), "remove": [target]}] if target in setting("channel-failures") else []
+
+
+def _channel_of(job: dict[str, Any], case: dict[str, Any]) -> str:
+    """The id of the channel this message goes to; '' for e-mail and the ticket."""
+    kind, named = notify.kind_of(job["target"]), notify.channel_of(job["target"])
+    if named or kind not in (notify.SLACK, notify.TEAMS):
+        return named
+    repo = "" if notify.is_default(job["target"]) else str(case.get("repo") or "")
+    row = (db().get("REPO", repo) if repo else setting("notify")) or {}
+    return next((c["id"] for c in channels.of(row, repo) if c["kind"] == kind), "")
 
 
 def _place(job: dict[str, Any]) -> str:
-    return {notify.SLACK: "Slack", notify.TEAMS: "Teams", notify.EMAIL: "e-mail", notify.SERVICENOW: "the ticket",
-            notify.SLACK_DEFAULT: "the default Slack channel", notify.TEAMS_DEFAULT: "the default Teams channel"}.get(job["target"], job["target"])
+    kind, named = notify.kind_of(job["target"]), notify.channel_of(job["target"])
+    if kind in (notify.SLACK, notify.TEAMS):
+        words = channels.in_words(kind, channels.name_of(named) if named else "")
+        return f"the default {words} channel" if notify.is_default(job["target"]) and words == channels.in_words(kind, "") else words
+    return {notify.EMAIL: "e-mail", notify.SERVICENOW: "the ticket", notify.JIRA: "Jira"}.get(kind, kind)
 
 
-def _end_job(job: dict[str, Any], step: Callable[[dict[str, Any]], str], now: int, also: list[Op]) -> bool:
+def _end_job(job: dict[str, Any], step: Callable[[dict[str, Any]], str], now: int, also: Callable[[dict[str, Any]], list[Op]]) -> bool:
     """The job is gone, the case says how it went, and `also` is written: all in one transaction."""
-    ops = [{"delete": ("JOB", job["sk"]), "if": _mine(job)}, *also]
+    def ops(case: dict[str, Any]) -> list[Op]:
+        return [{"delete": ("JOB", job["sk"]), "if": _mine(job)}, *also(case)]
+
 
     def checked(case: dict[str, Any]) -> tuple[str, list[Op] | None]:
         held = db().get("JOB", job["sk"])
         if not held or held["lease"] != job["lease"]:
             return "lost", None
-        return step(case), ops
+        return step(case), ops(case)
     answer = _change(job["caseId"], checked, now) if job["caseId"] else "missing"
-    return db().transact(ops) if answer == "missing" else answer != "lost"
+    if answer != "missing":
+        return answer != "lost"
+    # Once more when it failed: the channel may have been removed in this very moment.
+    return db().transact(ops({})) or db().transact(ops({}))
 
 
 def fall_back(job: dict[str, Any], now: float | None = None) -> bool:
     """A project's own channel failed FALL_BACK_TRIES times: the default channels (or e-mail) get the message too,
     once, whichever of its channels fail. A default channel that failed so often: the alert e-mail gets it, unless
     it did already or another channel reached people. The job itself goes on trying. True when this call queued it."""
-    at, own = _now(now), job["target"] in (notify.SLACK, notify.TEAMS)
-    if not job["caseId"] or not (own or job["target"] in (notify.SLACK_DEFAULT, notify.TEAMS_DEFAULT)):
+    at, own = _now(now), not notify.is_default(job["target"])
+    if not job["caseId"] or notify.kind_of(job["target"]) not in (notify.SLACK, notify.TEAMS):
         return False
 
     def step(case: dict[str, Any]) -> tuple[str, list[Op] | None]:
@@ -1628,7 +1707,7 @@ def fall_back(job: dict[str, Any], now: float | None = None) -> bool:
         case["said"] = said | {mark}
         mailed = notify.asks(job["note"]) and setting("notify").get("alwaysEmail") is not False
         mail = [notify.EMAIL] if os.environ.get("ALERT_EMAILS_SET") == "true" else []
-        targets = [t for t in (notify.default_targets() if own else mail) if not (t == notify.EMAIL and mailed)]
+        targets = [t for t in (notify.default_targets(str(case.get("repo") or "")) if own else mail) if not (t == notify.EMAIL and mailed)]
         jobs = [{"put": {**job, "sk": f"{job['caseId']}#{job['attempt']}#{job['key']}#{t}", "target": t, "dueAt": at, "leaseUntil": 0,
                          "lease": "", "attempts": 0, "lastError": "", "createdAt": at}} for t in targets]
         return "queued" if jobs else "nowhere", jobs

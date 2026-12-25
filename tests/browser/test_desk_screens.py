@@ -26,7 +26,7 @@ def desk(page):
 
 
 def default_channel(page):
-    """On Setup: the first thing on the card Channels, which opens what is for everything without a channel of its own."""
+    """On Setup: the first thing on the card Channels, which opens the sheet of that channel."""
     return page.locator('[data-keep="thing-messages-0"]')
 
 
@@ -461,89 +461,115 @@ def test_a_card_says_that_a_full_disk_is_still_made_bigger(page, desk):
     assert desk.sent == [("PUT", "/api/repos/orders-service/policy", {"policy": "look"})]
 
 
-def test_slack_and_teams_together_with_a_test_of_each(page, desk):
+def test_a_project_hears_in_slack_and_teams_with_a_test_of_each(page, desk):
+    slack = desk.channel("#orders", default=False, confirmed=0, ident="slack-C0123ABCD9")
+    desk.channel("Orders on call", "teams", default=False, confirmed=0, ident="teams-1")
     button(page, "Choose who hears about orders-service").click()
     dialog = page.get_by_role("dialog")
-    expect(dialog.locator("[name=channel]")).to_be_focused()
-    dialog.locator("[name=channel]").fill("C0123ABCD")
-    dialog.locator("[name=teamsUrl]").fill("https://prod.eu.api.powerplatform.com/secret-part")
-    dialog.locator("[name=teamsLabel]").fill("Orders on call")
+    expect(dialog).to_contain_text("Messages go to the alert e-mail.")
+    for name in ("#orders", "Orders on call"):
+        dialog.locator(".cartridge", has_text=name).click()
+    button(page, "Tag someone: #orders").click()
+    page.keyboard.type("somebody")
     page.keyboard.press("Enter")
-    expect(dialog.get_by_text("Did it arrive?")).to_have_count(2)
-    assert desk.sent == [
-        ("PUT", "/api/repos/orders-service/owner", {"slackChannel": "C0123ABCD", "teamsUrl": "https://prod.eu.api.powerplatform.com/secret-part", "teamsLabel": "Orders on call"}),
-        ("POST", "/api/repos/orders-service/owner/test", {"kind": "slack"}), ("POST", "/api/repos/orders-service/owner/test", {"kind": "teams"})]
-    assert "secret-part" not in page.content()
-    dialog.locator('[data-keep="yes-slack"]').click()
-    expect(dialog.get_by_role("region", name="Slack")).to_contain_text("Works, confirmed")
-    dialog.locator('[data-keep="no-teams"]').click()
-    expect(dialog.get_by_role("region", name="Microsoft Teams")).to_contain_text("@Amazon Q is not in the channel.")
-    expect(dialog.get_by_role("region", name="Microsoft Teams")).to_contain_text("Not confirmed yet")
-    assert fits(page)
-    page.keyboard.press("Escape")
-    card = page.get_by_role("article", name="Project orders-service")
-    expect(card).to_contain_text("Slack and Teams, not confirmed")
-    expect(button(page, "Change who hears about orders-service")).to_be_focused()
-    button(page, "Change who hears about orders-service").click()
-    button(page, "Stop using Slack here").click()
-    expect(button(page, "Keep it")).to_be_focused()  # asked first
-    button(page, "Stop using Slack").click()
-    expect(dialog.get_by_role("region", name="Slack")).to_contain_text("Not used")
-    assert desk.sent[-1][2] == {"slackChannel": "", "slackMention": ""}  # Teams is not touched
-
-
-def test_a_wrong_teams_link_and_a_failed_test_say_why(page, desk):
-    page.expected += ["400", "502"]
-    button(page, "Choose who hears about orders-service").click()
-    dialog = page.get_by_role("dialog")
-    dialog.locator("[name=teamsUrl]").fill("https://hooks.example.com/x")
+    expect(dialog.get_by_role("alert")).to_contain_text("A member ID starts with U")
+    dialog.locator(".ask input").fill("u0456efgh7")
+    page.keyboard.press("Enter")
+    expect(button(page, "Change who is tagged: #orders")).to_be_focused()
+    assert fits(page) and not desk.sent  # nothing is stored before Save
     button(page, "Save").click()
-    expect(dialog.get_by_role("alert")).to_have_text("Give the Teams channel a name, so your team knows it.")
-    dialog.locator("[name=teamsLabel]").fill("Orders on call")
+    expect(dialog).to_have_count(0)
+    assert desk.sent == [("PUT", "/api/repos/orders-service/owner", {"channels": ["slack-C0123ABCD9", "teams-1"], "mentions": {"slack-C0123ABCD9": "U0456EFGH7"}})]
+    card = page.get_by_role("article", name="Project orders-service")
+    expect(card).to_contain_text("#orders and Teams: Orders on call, not confirmed")
+    expect(button(page, "Change who hears about orders-service")).to_be_focused()
+
+    visit(page, "setup")
+    button(page, "#orders, not confirmed").click()
+    expect(dialog).to_contain_text("Used by orders-service.")
+    button(page, "Send a test").click()
+    button(page, "Yes, it arrived").click()
+    expect(dialog).to_contain_text("Messages arrive here.")
+    assert slack["confirmedAt"]
+    expect(button(page, "Send a test")).to_be_visible()
+    page.keyboard.press("Escape")
+    button(page, "Teams: Orders on call, not confirmed").click()
+    button(page, "Send a test").click()
+    button(page, "No").click()
+    expect(dialog).to_contain_text("@Amazon Q is not in the channel.")
+    expect(dialog).to_contain_text("Nobody has confirmed that messages arrive here.")
+    assert fits(page)
+    button(page, "Remove").click()
+    expect(button(page, "Keep it")).to_be_focused()  # asked first
+    dialog.get_by_role("button", name="Remove", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert [c["name"] for c in desk.rows] == ["#orders"]  # Slack is not touched
+
+
+def test_a_new_teams_link_that_is_wrong_and_a_failed_test_say_why(page, desk):
+    page.expected += ["400", "502"]
+    desk.channel("Orders on call", "teams", ident="teams-1")
+    visit(page, "setup")
+    default_channel(page).click()
+    dialog = page.get_by_role("dialog", name="Teams: Orders on call")
+    button(page, "Use another link").click()
+    link = dialog.locator('[data-keep="channel-link"]')
+    expect(link).to_be_focused()
+    link.fill("https://hooks.example.com/x")
+    desk.fail["PUT /api/channels/teams-1"] = (400, "That is not a link from Teams: hooks.example.com is not one of its addresses.")
     button(page, "Save").click()
     expect(dialog.get_by_role("alert")).to_contain_text("hooks.example.com is not one of its addresses")
-    expect(dialog.locator("[name=teamsUrl]")).to_have_value("https://hooks.example.com/x")
-    desk.fail["POST /api/repos/orders-service/owner/test"] = (502, "Teams refused the message: the workflow is turned off.")
-    dialog.locator("[name=teamsUrl]").fill("https://prod.eu.api.powerplatform.com/x")
+    expect(link).to_have_value("https://hooks.example.com/x")
+    desk.fail = {"POST /api/channels/teams-1/test": (502, "Teams refused the message: the workflow is turned off.")}
+    link.fill("https://prod.eu.api.powerplatform.com/secret-part")
     button(page, "Save").click()
-    expect(dialog.get_by_role("region", name="Microsoft Teams").get_by_role("alert")).to_contain_text("the workflow is turned off")
+    expect(link).to_have_count(0)
+    expect(dialog).to_contain_text("Nobody has confirmed that messages arrive here.")
+    assert "secret-part" not in page.content()
+    button(page, "Send a test").click()
+    expect(dialog.get_by_role("alert")).to_contain_text("the workflow is turned off")
     expect(dialog.get_by_text("Did it arrive?")).to_have_count(0)
 
 
-def test_the_default_channel_keeps_what_is_typed(page, desk):
+def every_project(page):
+    return button(page, "For every project: Channels")
+
+
+def test_the_choice_for_every_project_keeps_what_was_ticked(page, desk):
     poll_quickly(page)
-    desk.notify.update(slackChannel="C0DEFAULT", channels=[{"kind": "slack", "label": "C0DEFAULT", "confirmedAt": 0}])
+    platform = desk.channel("#platform", confirmed=0, ident="slack-C0DEFAULT1")
+    desk.channel("Operations", "teams", default=False, ident="teams-1")
     visit(page, "setup")
-    default_channel(page).click()
+    every_project(page).click()
     dialog = page.get_by_role("dialog")
     always = dialog.get_by_role("checkbox", name="Always e-mail what needs a person")
-    expect(always).to_be_disabled()  # no channel is proven yet
-    expect(dialog.locator("[name=channel]")).to_have_value("C0DEFAULT")
-    dialog.locator("[name=teamsLabel]").fill("Operations")
-    button(page, "Send a test to Slack").click()
-    button(page, "Yes, it arrived").click()
+    expect(always).to_be_disabled()  # no channel that is ticked was proven
+    platform["confirmedAt"] = 1766480000
+    dialog.locator(".cartridge", has_text="Operations").click()
     expect(always).to_be_enabled()
     always.uncheck()
-    expect(always).not_to_be_checked()
-    assert desk.sent[-1] == ("PUT", "/api/settings/notify", {"alwaysEmail": False})
     desk.pause = {"on": True, "by": COLLEAGUE, "at": 1766480000}  # the page is drawn again behind the dialog
     expect(page.locator(".paused")).to_have_count(1)
-    expect(dialog.locator("[name=teamsLabel]")).to_have_value("Operations")
-    page.keyboard.press("Escape")
-    expect(default_channel(page)).to_be_focused()
+    expect(always).not_to_be_checked()
+    expect(dialog.get_by_role("checkbox", name="Operations")).to_be_checked()
+    button(page, "Save").click()
+    expect(dialog).to_have_count(0)
+    assert desk.sent[-1] == ("PUT", "/api/settings/notify", {"channels": ["slack-C0DEFAULT1", "teams-1"], "mentions": {}, "alwaysEmail": False})
+    expect(every_project(page)).to_be_focused()
 
 
-def test_the_default_channel_that_cannot_be_read_can_be_tried_again(page, desk):
+def test_channels_that_cannot_be_read_can_be_tried_again(page, desk):
     page.expected += ["500"]
-    desk.fail["GET /api/settings/notify"] = (500, "something broke")
-    visit(page, "setup")
-    default_channel(page).click()
+    desk.channel("#platform")
+    desk.fail["GET /api/channels"] = (500, "something broke")
+    visit(page, "agents")
+    button(page, "Choose who hears about orders-service").click()
     dialog = page.get_by_role("dialog")
     expect(dialog.get_by_role("alert")).to_be_visible()
     expect(button(page, "Save")).to_have_count(0)  # nothing to save over
     desk.fail.clear()
     dialog.get_by_role("button", name="Try again").click()
-    expect(dialog.get_by_role("region", name="Slack")).to_be_visible()
+    expect(dialog.get_by_role("checkbox", name="#platform")).to_be_visible()
 
 
 # --- setup and pause ----------------------------------------------------------------------
@@ -553,9 +579,9 @@ def test_the_alert_email_is_tested_and_confirmed(page, desk):
     button(page, "E-mail, not confirmed").click()
     button(page, "Send a test e-mail").focus()
     page.keyboard.press("Enter")
-    page.get_by_role("dialog").locator('[data-keep="yes-email"]').click()
-    expect(page.get_by_role("region", name="E-mail")).to_contain_text("Works, confirmed")
-    assert [body for _, _, body in desk.sent] == [{"kind": "email"}, {"kind": "email", "arrived": True}]
+    button(page, "Yes, it arrived").click()
+    expect(page.get_by_role("region", name="E-mail")).to_contain_text("Works")
+    assert [(path, body) for _, path, body in desk.sent] == [("/api/settings/notify/test", {}), ("/api/settings/notify/confirm", {"arrived": True})]
 
 
 def test_pausing_is_asked_said_everywhere_and_undone(page, desk):
@@ -709,7 +735,7 @@ def test_history_says_who_changed_what(page, desk):
     expect(lines).to_have_count(3)
     expect(lines.nth(0)).to_contain_text("Look and tell only")
     expect(lines.nth(0)).to_contain_text("You")
-    expect(lines.nth(2)).to_contain_text(f"Slack channel: C0123ABCD{COLLEAGUE}")
+    expect(lines.nth(2)).to_contain_text(f"Channels: #shop-oncall{COLLEAGUE}")
     button(page, "Show older changes").click()
     expect(lines).to_have_count(4)
 
@@ -1025,11 +1051,11 @@ def test_text_typed_with_an_input_method_stays_whole(page, desk):
 
 def test_the_focus_stays_in_the_channels_dialog(page, desk):
     page.expected += ["500"]
-    desk.notify["slackChannel"] = "C0DEFAULT"
-    desk.notify["channels"] = [{"kind": "slack", "label": "C0DEFAULT", "confirmedAt": 1766480000}, {"kind": "teams", "label": "Operations", "confirmedAt": 1766480000}]
-    desk.fail["GET /api/settings/notify"] = (500, "something broke")
-    visit(page, "setup")
-    default_channel(page).click()
+    desk.channel("#platform", ident="slack-C0DEFAULT1")
+    desk.channel("Operations", "teams", ident="teams-1")
+    desk.fail["GET /api/channels"] = (500, "something broke")
+    visit(page, "agents")
+    button(page, "Choose who hears about orders-service").click()
     dialog = page.get_by_role("dialog")
     again = dialog.get_by_role("button", name="Try again")
     again.focus()
@@ -1037,8 +1063,11 @@ def test_the_focus_stays_in_the_channels_dialog(page, desk):
     expect(again).to_be_focused()
     desk.fail.clear()
     page.keyboard.press("Enter")
-    expect(dialog.get_by_role("region", name="Slack")).to_be_visible()
+    expect(dialog.get_by_role("checkbox", name="#platform")).to_be_visible()
     assert dialog.evaluate("el => el.contains(document.activeElement)")
+    page.keyboard.press("Escape")
+    visit(page, "setup")
+    every_project(page).click()
     always = dialog.get_by_role("checkbox", name="Always e-mail what needs a person")
     always.focus()
     page.keyboard.press("Space")
@@ -1046,13 +1075,15 @@ def test_the_focus_stays_in_the_channels_dialog(page, desk):
     expect(always).to_be_focused()
     page.keyboard.press("Space")
     expect(always).to_be_checked()
-    for name, region in (("Stop using Slack here", "Slack"), ("Stop using Teams here", "Microsoft Teams")):
-        button(page, name).focus()
+    page.keyboard.press("Escape")
+    default_channel(page).click()
+    for key, back in (("Rename", "Cancel"), ("Remove", "Keep it")):
+        button(page, key).focus()
         page.keyboard.press("Enter")
-        button(page, name.removesuffix(" here")).focus()
+        assert dialog.evaluate("el => el.contains(document.activeElement)"), key
+        button(page, back).focus()
         page.keyboard.press("Enter")
-        expect(dialog.get_by_role("region", name=region)).to_contain_text("Not used")
-        assert dialog.evaluate("el => el.contains(document.activeElement)"), name
+        expect(button(page, key)).to_be_focused()
 
 
 @pytest.mark.parametrize("screen, path", [("history", "/api/history"), ("alarms", "/api/alarms"), ("cases", "/api/cases"), ("setup", "/api/setup"), ("setup/servicenow", "/api/servicenow")])
@@ -1073,29 +1104,30 @@ def test_try_again_keeps_the_focus(page, desk, screen, path):
 
 def test_a_channel_that_failed_says_why_until_a_new_test_arrives(page, desk):
     why = "The last message could not be sent: the channel does not exist any more. Send a test message."
-    desk.notify.update(slackChannel="C0DEFAULT", channels=[{"kind": "slack", "label": "C0DEFAULT", "confirmedAt": 1766480000, "problem": why}], emailConfirmedAt=1766480000, emailProblem="")
+    desk.channel("#platform", problem=why)
+    desk.email["confirmedAt"] = 1766480000
     visit(page, "setup")
     default_channel(page).click()
-    slack = page.get_by_role("dialog").get_by_role("region", name="Slack")
-    expect(slack).to_contain_text(why)
-    expect(slack).not_to_contain_text("Works, confirmed")
-    button(page, "Send a test to Slack").click()
+    dialog = page.get_by_role("dialog", name="#platform")
+    expect(dialog).to_contain_text(why)
+    expect(dialog).not_to_contain_text("Messages arrive here.")
+    button(page, "Send a test").click()
     button(page, "Yes, it arrived").click()
-    expect(slack).to_contain_text("Works, confirmed")
-    expect(slack).not_to_contain_text("could not be sent")
+    expect(dialog).to_contain_text("Messages arrive here.")
+    expect(dialog).not_to_contain_text("could not be sent")
 
 
-def test_only_the_channel_that_was_tested_is_confirmed(page, desk):
-    slack = {"kind": "slack", "label": "C0DEFAULT", "confirmedAt": 0, "setAt": 111}
-    desk.notify.update(slackChannel="C0DEFAULT", channels=[slack])
+def test_a_channel_a_colleague_removed_is_not_confirmed(page, desk):
+    page.expected += ["404"]
+    row = desk.channel("#platform", confirmed=0, ident="slack-C0DEFAULT1")
     visit(page, "setup")
     default_channel(page).click()
-    button(page, "Send a test to Slack").click()
+    button(page, "Send a test").click()
     expect(button(page, "Yes, it arrived")).to_be_visible()
-    slack.update(label="C0OTHER", setAt=222)
+    desk.fail["POST /api/channels/slack-C0DEFAULT1/confirm"] = (404, "This channel is not connected any more. Reload the page to see the latest.")
     button(page, "Yes, it arrived").click()
-    expect(page.get_by_role("dialog").get_by_role("alert")).to_have_text("The channel was changed meanwhile. Send a new test message.")
-    assert desk.sent[-1][2] == {"kind": "slack", "arrived": True, "setAt": 111}
+    expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("not connected any more")
+    assert not row["confirmedAt"]
 
 
 @pytest.mark.parametrize("opener", ["Add a project", "Connect GitHub Actions", "Add your own playbook", "Remove Scout"], ids=["project", "actions", "playbook", "remove"])

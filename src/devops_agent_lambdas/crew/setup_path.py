@@ -30,15 +30,15 @@ from typing import Any, Callable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .. import cases, notify, projects
+from .. import cases, channels, notify, projects
 from ..table import db
-from . import app, desk_routes, github
+from . import account_routes, app, channel_routes, desk_routes, github, jira_routes, tools
 
 LOG = logging.getLogger(__name__)
 
 Step = dict[str, Any]
 PATH = ("aws", "github", "project", "agent", "messages", "alarms", "try")
-OPTIONAL = ("servicenow", "code-fixes")
+OPTIONAL = ("servicenow", "jira", "tools", "accounts", "code-fixes")
 TRY_AGAIN = 10 * 60          # a second press this soon opens the same test case
 JUST_NOW = 60                # so long a started test may take to have its case
 REAL_CASES = 30 * cases.DAY  # how far back a real case is looked for as proof
@@ -157,23 +157,30 @@ SLACK_TEXT = ("Hi. Our crew room posts in Slack when something is wrong. Please 
 AGENT_IN_SLACK = {
     "off": (None, "Not set up"),
     "pending-confirmation": (None, "Press Authorize on the message from AWS in your channel."),
-    "invalid": (False, "AWS says this link does not work. Save the project's channel again."),
+    "invalid": (False, "AWS says this link does not work. Open the channel here and send a test."),
     "ok": (True, "The agent posts its findings here"),
 }
 
 
+def _just_removed(notices: dict[str, Any]) -> bool:
+    """Was the very last channel removed after somebody last said that e-mail arrives?"""
+    gone = [r["expires_at"] - channels.KEEP_GONE for r in db().query("CHANNEL-GONE")]
+    return bool(gone) and not channels.known() and max(gone) >= notices["emailConfirmedAt"]
+
+
 def _messages(req: Any, row: Step) -> Step:
-    notices, fresh = desk_routes.notify_view(), desk_routes.wants_fresh(req.event)
+    notices, fresh = channel_routes.notify_view(), desk_routes.wants_fresh(req.event)
     details = []
     for c in notices["channels"]:
         plain = c["problem"] or ("" if c["confirmedAt"] else "Send a test message and say if it arrived.")
-        details.append(_detail(c["kind"], False if c["problem"] else bool(c["confirmedAt"]) or None, plain))
-    names = [c["label"] for c in notices["channels"] if c["confirmedAt"] and not c["problem"]]
+        details.append(_detail(c["id"], False if c["problem"] else bool(c["confirmedAt"]) or None, plain))
+    names = [c["name"] for c in notices["channels"] if c["confirmedAt"] and not c["problem"]]
     mail = notices["emailsSet"] and bool(notices["emailConfirmedAt"]) and not notices["emailProblem"]
     # Messages go to the default channels that are saved, and by e-mail only without one (notify.targets).
     if names or not notices["channels"]:
+        known = channels.known()
         for repo in req.deps["store"].list("REPO"):
-            names += [f"{c['label']} for {repo['name']}" for c in desk_routes.channels_of(repo) if c["confirmedAt"]]
+            names += [f"{c['name']} for {repo['name']}" for c in channels.of(repo, repo["name"], known) if c["confirmedAt"]]
         names += ["E-mail"] if mail else []
     if not notices["emailsSet"]:
         details.append(_detail("email", None, "Your admin has not set an address for alerts."))
@@ -184,22 +191,30 @@ def _messages(req: Any, row: Step) -> Step:
 
     with ThreadPoolExecutor(10) as pool:
         agents = list(pool.map(lambda a: app.refresh_slack(a, again=fresh), req.deps["store"].list("AGENT")))
-    links = [(a.get("applied") or {}).get("slack") for a in agents]
-    states = [link.get("status", "") for link in links if link]
+    states = [link.get("status", "") for a in agents for link in channels.slack_links(a.get("applied") or {}).values()]
     mine = "off" if not states else next((s for s in ("pending-confirmation", "invalid") if s in states), "ok")
     details.append(_detail("slack-agent", *AGENT_IN_SLACK[mine], state=mine))
 
-    more: dict[str, Any] = {"details": details, "data": {"slackTeamId": desk_routes.slack_team()}, "adminText": [{"who": "slack-admin", "text": SLACK_TEXT}]}
+    more: dict[str, Any] = {"details": details, "data": {"slackTeamId": channel_routes.slack_team()}, "adminText": [{"who": "slack-admin", "text": SLACK_TEXT}]}
     if not notices["emailsSet"]:
         more["adminText"] += _setting_text("ALERT_EMAILS=team@your-company.example", "The crew room has no address for alert e-mails yet.")
     problem = next((d["plain"] for d in details if d["ok"] is False), "")
     if problem and (row.get("readyAt") or not names):  # on the way one that works is enough
         return _step("problem", ["you"], help=problem, **more)
+    # Once Setup was finished, a way that is gone or was never proven is something to repair. A confirmed e-mail is enough.
+    if row.get("readyAt") and not any(c["confirmedAt"] for c in notices["channels"]):
+        text = ("Nobody has said that messages arrive in the channel for every project. Send a test message there." if notices["channels"] else
+                "The last channel is gone, so messages go by e-mail. Connect a channel, or send a test e-mail and say if it arrived." if mail and _just_removed(notices) else
+                "" if mail else
+                "Alarms without a project go by e-mail only, and nobody has said that it arrives. Choose a channel for every project." if notices["emailsSet"] else
+                "Alarms without a project reach nobody. Choose a channel for every project.")
+        if text:
+            return _step("problem", ["you"], help=text, **more)
     if names:
         return _step("done", ["you"], names[0] if len(names) == 1 else f"{names[0]} and {len(names) - 1} more", **more)
-    waiting = next((d["plain"] for d in details if d["id"] in ("slack", "teams") and d["ok"] is None), "")
+    waiting = next((d["plain"] for d in details if channels.ID.fullmatch(d["id"]) and d["ok"] is None), "")
     if waiting and mail:
-        label = next(c["label"] for c in notices["channels"] if not c["confirmedAt"])
+        label = next(c["name"] for c in notices["channels"] if not c["confirmedAt"])
         waiting = f"Messages go to {label} and not by e-mail. Send a test message there and say if it arrived, or stop using it."
     return _step("todo", ["you", "slack-admin"], help=waiting, **more)
 
@@ -230,16 +245,18 @@ def _proven(repo: str, at: int) -> set[str]:
     that a test arrived, and that have not become another channel since `at`."""
     own, default = (db().get("REPO", repo) or {}) if repo else {}, cases.setting("notify")
 
-    def heard(row: dict[str, Any], kind: str) -> bool:
-        return bool((row.get("channelsConfirmedAt") or {}).get(kind)) and (row.get("channelsSetAt") or {}).get(kind, 0) // 1000 <= at
-    found = {(row_kind, kind): heard(row, kind) for row_kind, row in (("own", own), ("default", default)) for kind in ("slack", "teams")}
-    names = {("own", "slack"): notify.SLACK, ("own", "teams"): notify.TEAMS, ("default", "slack"): notify.SLACK_DEFAULT, ("default", "teams"): notify.TEAMS_DEFAULT}
-    return {names[key] for key, ok in found.items() if ok} | ({notify.EMAIL} if desk_routes.emails_set() and default.get("emailConfirmedAt") else set())
+    found, rows = set(), channels.known()
+    for there, end in ((channels.of(own, repo, rows) if own else [], ""), (channels.of(default, "", rows), "-default")):
+        for c in reversed(there):  # the first of each kind is meant by a target without an id
+            heard = c["confirmedAt"] and c["setAt"] // 1000 <= at
+            found.discard(c["kind"] + end)
+            found |= {c["kind"] + end, f"{c['kind']}{end}:{c['id']}"} if heard else set()
+    return found | ({notify.EMAIL} if channel_routes.emails_set() and default.get("emailConfirmedAt") else set())
 
 
 def _progress(case: dict[str, Any] | None) -> dict[str, Any]:
-    """How far a test case is: over (it ended well), told, went (all the way), and lost: where its messages went
-    when nobody hears them there, "messages" (the default channels) or "agents" (a channel of the project)."""
+    """How far a test case is: over (it ended well), told, went (all the way), and lost ("messages"):
+    it went where nobody hears it."""
     if not case:
         return {"going": False, "over": False, "told": False, "went": False, "lost": ""}
     sent = case.get("sentTo") or {}
@@ -247,8 +264,7 @@ def _progress(case: dict[str, Any] | None) -> dict[str, Any]:
     last = set(sent.get(cases.TEST_END) or ())
     over = case["reason"] == "test-done"
     went = over and bool(last & proven)
-    own = last & {notify.SLACK, notify.TEAMS}
-    lost = "messages" if case.get("delivery") == "failed" else ("agents" if own else "messages") if over and last and not went else ""
+    lost = "messages" if case.get("delivery") == "failed" or over and last and not went else ""
     return {"going": case["state"] in (cases.NEW, cases.INVESTIGATING), "over": over, "went": went, "lost": lost,
             "told": went or bool(set(sent.get(cases.TEST_START) or ()) & proven)}
 
@@ -269,8 +285,7 @@ def _try(req: Any, row: Step) -> Step:
     if case.get("delivery") == "failed":
         return _step("problem", ["you"], help="We could not reach your team. Send a test message under Where your team hears it. Then try again.", data=data)
     if far["lost"]:
-        where = f"on the card of {case['repo']} under Agents" if far["lost"] == "agents" else "under Where your team hears it"
-        return _step("problem", ["you"], help=f"The test is over, but nobody has said that messages arrive where it went. Send a test message {where}, and say if it arrived.", data=data)
+        return _step("problem", ["you"], help="The test is over, but nobody has said that messages arrive where it went. Send a test message under Where your team hears it, and say if it arrived.", data=data)
     if not far["going"] and not far["over"]:
         return _step("problem", ["you"], help=f"The test stopped. {case.get('reasonText') or ''}".strip(), data=data)
     return _step("waiting", ["you"], data=data, help="The agent is done. The last message is on its way." if far["over"] else
@@ -355,7 +370,8 @@ def _code_fixes(req: Any, row: Step) -> Step:
 
 LOOKS: dict[str, Callable[[Any, Step], Step]] = {
     "aws": _aws, "github": _github, "project": _project, "agent": _agent, "messages": _messages, "alarms": _alarms, "try": _try,
-    "servicenow": _servicenow, "code-fixes": _code_fixes,
+    "servicenow": _servicenow, "jira": lambda req, row: jira_routes.setup_step(req, row), "tools": tools.setup_step,
+    "accounts": lambda req, row: account_routes.setup_step(req, row), "code-fixes": _code_fixes,
 }
 
 
@@ -396,7 +412,7 @@ def skip(req: Any) -> dict[str, Any]:
             skipped[step] = req.now
         else:
             skipped.pop(step)
-        title = {"servicenow": "ServiceNow", "code-fixes": "fixes as pull requests"}[step]
+        title = {"servicenow": "ServiceNow", "jira": "Jira", "tools": "other tools", "accounts": "more AWS accounts", "code-fixes": "fixes as pull requests"}[step]
         cases.save("SETTING", "setup", {"skipped": skipped}, req.user, f"{'skipped' if on else 'took up again'} {title} in Setup")
     return get_setup(req)
 

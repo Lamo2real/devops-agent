@@ -35,6 +35,7 @@ const RULES = [
   [/the GitHub key in the secret/i, "The GitHub key for code fixes can't be used. Ask your admin to put it in again, on one line."],
   [/at most \d+ repositories/i, (m) => `You can have up to ${m.match(/\d+/)[0]} projects. Remove one to add another.`],
   [/import these repositories first|no such repository/i, "That project was removed, maybe in another window. Reload the page to see the latest."],
+  [/^accounts must be a list/i, GENERIC],
   [/no such agent/i, "That agent was removed, maybe in another window. Reload the page to see the latest."],
   [/^name: 1 to 24/i, "Names can have letters, numbers, spaces, - and _ (up to 24 characters)."],
   [/^orders: at most/i, "Special instructions can be up to 4000 characters."],

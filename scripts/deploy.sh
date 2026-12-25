@@ -52,8 +52,35 @@ if [[ "$(cfg CREW_ENABLED)" != "true" ]]; then
     fi
     # The app made these secrets, not Terraform, so they stay behind. Said in the plan, while the crew room is still there.
     warn "Turning the crew room off deletes its board, all cases and their history."
-    warn "Sign-ins saved in the crew room (ServiceNow, Teams, GitHub webhook) can stay in Secrets Manager as $(cfg NAME_PREFIX)-crew-*. Disconnect ServiceNow and Teams in the crew room before you merge this, or have an AWS administrator delete those secrets afterwards."
+    warn "Sign-ins saved in the crew room (ServiceNow, Jira, Teams, GitHub webhook) can stay in Secrets Manager as $(cfg NAME_PREFIX)-crew-*. Disconnect ServiceNow, Jira and Teams in the crew room before you merge this, or have an AWS administrator delete those secrets afterwards."
     warn "Slack channels chosen in the crew room can stay behind too: SNS topics and Amazon Q channel configurations named $(cfg NAME_PREFIX)-slack-*. An AWS administrator can delete them."
+    # Only warnings: a pull request's plan role may not read the crew room's table.
+    left=()
+    if tools="$(aws devops-agent list-services --region "$REGION" --filter-service-type mcpserver --query 'services[].serviceId' --output text)"; then
+      for id in $tools; do
+        [[ "$id" == "None" ]] && continue
+        tag="$(aws devops-agent list-tags-for-resource --region "$REGION" --resource-arn "arn:aws:aidevops:$REGION:$ACCOUNT:service/$id" \
+          --query 'tags."devops-agent-crew"' --output text)" || tag="$PREFIX"  # better one too many than a key nobody hears about
+        if [[ "$tag" == "$PREFIX" ]]; then left+=("$id"); fi
+      done
+      if (( ${#left[@]} )); then
+        warn "${#left[@]} tool server(s) of the crew room stay in AWS Ops Agent with their keys: ${left[*]}. Remove them on the crew room's Setup page before you merge this."
+      fi
+    else
+      warn "cannot list tool servers. Remove those on the crew room's Setup page before you merge this, or they stay in AWS Ops Agent with their keys."
+    fi
+    left=()
+    if accounts="$(aws dynamodb query --region "$REGION" --table-name "$PREFIX-crew" --key-condition-expression "pk = :a" \
+        --expression-attribute-values '{":a":{"S":"ACCOUNT"}}' --query "Items[].sk.S" --output text)"; then
+      for id in $accounts; do
+        if [[ "$id" =~ ^[0-9]{12}$ ]]; then left+=("$id"); fi
+      done
+      if (( ${#left[@]} )); then
+        warn "${#left[@]} other AWS account(s) are still connected. Remove them on the crew room's Setup page before you merge this, and run the text it shows. Otherwise an admin has to delete the CloudFormation stack $PREFIX-crew-account in each."
+      fi
+    else
+      warn "cannot see which other AWS accounts are connected. Remove them on the crew room's Setup page before you merge this, or delete the stack $PREFIX-crew-account in each."
+    fi
   fi
 fi
 "${TF[@]}" plan -input=false "${LOCK[@]}" -var-file="$BUILD/terraform.tfvars.json" -out="$BUILD/main.tfplan"

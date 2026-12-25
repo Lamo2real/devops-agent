@@ -265,6 +265,7 @@ function drawCase(c) {
     c.delivery === "failed" ? banner("bad", h("p", null, h("strong", null, "Nobody was reached. "), "No message about this case could be sent. ",
       h("a", { href: "#setup" }, "Check who hears about it"), ".")) : null,
     c.ticketDelivery === "failed" ? banner("bad", h("p", null, "The note on the ServiceNow ticket could not be sent. ", h("a", { href: "#setup/servicenow" }, "Check the connection"), ".")) : null,
+    c.jiraDelivery === "failed" ? banner("", h("p", null, "The Jira ticket of this case could not be made or updated. ", h("a", { href: "#setup/jira" }, "Check the connection"), ".")) : null,
     h("div", { class: "case-body" },
       h("div", { class: "case-main frame" },
         c.happened ? part("What went off", h("p", { dir: "auto" }, c.happened)) : null,

@@ -12,9 +12,10 @@ data "archive_file" "lambda" {
 }
 
 locals {
-  lambda_runtime   = "python3.13"
-  usage_namespace  = "DevOpsAgent/Usage"
-  smoke_alarm_name = "${var.alarm_name_prefixes[0]}${local.name_prefix}-smoke-test"
+  alarm_trigger_name = "${local.name_prefix}-alarm-trigger"
+  lambda_runtime     = "python3.13"
+  usage_namespace    = "DevOpsAgent/Usage"
+  smoke_alarm_name   = "${var.alarm_name_prefixes[0]}${local.name_prefix}-smoke-test"
   # Usage types billed per agent hour: investigations, evaluations and chats
   # (the crew room and the fixer's questions are chats).
   billed_usage = {
@@ -161,7 +162,7 @@ resource "aws_cloudwatch_log_group" "alarm_trigger" {
 }
 
 resource "aws_lambda_function" "alarm_trigger" {
-  function_name    = "${local.name_prefix}-alarm-trigger"
+  function_name    = local.alarm_trigger_name
   description      = "Starts an AWS DevOps Agent investigation when a symptom alarm goes to ALARM"
   role             = aws_iam_role.alarm_trigger.arn
   runtime          = local.lambda_runtime

@@ -8,12 +8,13 @@ import pytest
 import crew_dev
 import crew_samples
 from crew_samples import GAME, SHOP, alarm
-from devops_agent_lambdas import cases, slack
+from devops_agent_lambdas import cases, notify, slack
 from devops_agent_lambdas.crew import app, setup_path
 from devops_agent_lambdas.crew.agents import GITHUB_BY_TOKEN, GITHUB_NOT_CONNECTED, GITHUB_UNKNOWN
 from test_crew import call, d, recruit  # noqa: F401 - d is a fixture
-from test_crew_desk import NOTIFY, OWNER, SIGN_IN, arrived, denied, failing, full, get, lines, now, steps  # noqa: F401 - full is a fixture
+from test_crew_desk import NOTIFY, OWNER, SIGN_IN, arrived, connect_channel, denied, failing, full, get, hears, lines, now, steps  # noqa: F401 - full is a fixture
 
+OPTIONAL = ["servicenow", "jira", "tools", "accounts", "code-fixes"]
 STATES = {"done", "todo", "waiting", "problem", "skipped"}
 WHO = {"you", "aws-admin", "github-owner", "slack-admin", "servicenow-admin", "atlassian-admin", "account-admin", "admin"}
 
@@ -45,8 +46,8 @@ def start_test(repo=GAME):
 
 def test_a_new_crew_room_is_led_through_every_step_and_is_ready_once(new):
     first = get("/api/setup")
-    assert [s["id"] for s in first["steps"]] == ["aws", "github", "project", "agent", "messages", "alarms", "try", "servicenow", "code-fixes"]
-    assert [s["id"] for s in first["steps"] if s["optional"]] == ["servicenow", "code-fixes"]
+    assert [s["id"] for s in first["steps"]] == ["aws", "github", "project", "agent", "messages", "alarms", "try", *OPTIONAL]
+    assert [s["id"] for s in first["steps"] if s["optional"]] == OPTIONAL
     for s in first["steps"]:
         assert set(s) == {"id", "optional", "state", "who", "proof", "help", "details", "adminText", "data"} and s["state"] in STATES
         assert 1 <= len(s["who"]) <= 2 and set(s["who"]) <= WHO and {t["who"] for t in s["adminText"]} <= WHO
@@ -59,9 +60,9 @@ def test_a_new_crew_room_is_led_through_every_step_and_is_ready_once(new):
     assert current() == "agent" and steps()["agent"]["data"]["repo"] == GAME
     assert call("PUT", f"/api/agents/{agent['id']}", {"repos": [GAME]})[0] == 200
     assert current() == "messages" and steps()["agent"]["proof"] == f"Pixel works on {GAME}"
-    assert call("PUT", NOTIFY, {"slackChannel": "https://app.slack.com/client/T0NEWTEAM1/C0123ABCD9", "slackLabel": "#oncall"})[0] == 200
+    oncall = connect_channel("https://app.slack.com/client/T0NEWTEAM1/C0123ABCD9", "#oncall")  # the first one is for everything
     assert current() == "messages" and "Send a test" in steps()["messages"]["help"]
-    arrived(NOTIFY, "slack")
+    arrived(oncall)
     assert current() == "alarms" and steps()["messages"]["proof"] == "#oncall"
     call("POST", "/api/alarms/check")
     assert current() == "try" and re.fullmatch(r"\d+ of \d+ have a project", steps()["alarms"]["proof"])  # some have none: that holds nobody up
@@ -74,14 +75,38 @@ def test_a_new_crew_room_is_led_through_every_step_and_is_ready_once(new):
 
     # Later trouble is a card, and never the way back to the start.
     cases.db().transact([{"update": ("SETTING", "alarm-check"), "remove": ["at"]}])
-    call("PUT", NOTIFY, {"slackChannel": ""})
+    call("DELETE", f"/api/channels/{oncall}")
     later = get("/api/setup")
-    assert (later["readyAt"], later["current"]) == (done["readyAt"], "") and steps()["messages"]["state"] == "todo"
+    assert (later["readyAt"], later["current"]) == (done["readyAt"], "") and steps()["messages"]["state"] == "problem"
+    assert steps()["messages"]["help"] == (
+        "Alarms without a project go by e-mail only, and nobody has said that it arrives. Choose a channel for every project.")
+
+
+def test_the_last_channel_that_goes_is_a_problem_until_e_mail_is_proven(new, monkeypatch):
+    monkeypatch.setenv("ALERT_EMAILS_SET", "true")
+    oncall = connect_channel("https://app.slack.com/client/T0NEWTEAM1/C0123ABCD9", "#oncall")
+    arrived(oncall)
+    cases.save("SETTING", "notify", {"emailConfirmedAt": now() - 100}, "x", "x")
+    says = lambda: (steps()["messages"]["state"], steps()["messages"]["help"])  # noqa: E731
+    call("DELETE", f"/api/channels/{oncall}")
+    assert says()[0] == "done"  # on the way there, e-mail is enough
+    cases.save("SETTING", "setup", {"readyAt": now()}, "x", "x")
+    assert says()[0] == "problem" and "so messages go by e-mail" in says()[1]
+    cases.save("SETTING", "notify", {"emailConfirmedAt": 0}, "x", "x")
+    assert says()[0] == "problem" and "nobody has said that it arrives" in says()[1]
+    cases.save("SETTING", "notify", {"emailConfirmedAt": now() + 100}, "x", "x")
+    assert says() == ("done", "")
+    monkeypatch.setenv("ALERT_EMAILS_SET", "false")
+    assert says() == ("problem", "Alarms without a project reach nobody. Choose a channel for every project.")
+    again = connect_channel("https://app.slack.com/client/T0NEWTEAM1/C0123ABCD8", "#two")
+    assert says()[0] == "problem" and "Send a test message" in says()[1]  # everything goes there now
+    arrived(again)
+    assert says()[0] == "done"
 
 
 def test_the_open_step_is_the_first_one_that_is_not_done(d):
     call("POST", "/api/alarms/check")
-    arrived(NOTIFY, "email")
+    arrived()
     assert current() == "project"  # what is done already stays done, and is passed later
     assert steps()["messages"]["state"] == steps()["alarms"]["state"] == "done"
     assert steps()["messages"]["proof"] == "E-mail"
@@ -108,7 +133,7 @@ def test_whether_private_projects_are_listed_is_said(d):
 
 
 def test_only_the_optional_steps_can_be_left_for_later(d):
-    for bad in ({"step": "github", "skip": True}, {"step": "jira", "skip": True}, {"step": ["servicenow"], "skip": True}, {"step": "servicenow"}):
+    for bad in ({"step": "github", "skip": True}, {"step": "messages", "skip": True}, {"step": ["servicenow"], "skip": True}, {"step": "servicenow"}):
         assert call("PUT", "/api/setup/skip", bad)[0] == 400
     status, body, _ = call("PUT", "/api/setup/skip", {"step": "servicenow", "skip": True})
     assert status == 200 and {s["id"]: s["state"] for s in body["steps"]}["servicenow"] == "skipped"
@@ -204,52 +229,54 @@ def test_a_project_aws_cannot_see_is_said_with_who_can_help(d, monkeypatch):
 # --- Slack -----------------------------------------------------------------------------------
 
 def test_the_workspace_is_asked_for_only_when_nothing_says_it(new):
-    link = "https://acme.slack.com/archives/C0123ABCD9"
-    status, body, _ = call("PUT", NOTIFY, {"slackChannel": link})
+    link = {"kind": "slack", "address": "https://acme.slack.com/archives/C0123ABCD9"}
+    status, body, _ = call("POST", "/api/channels", link)
     assert status == 400 and body["code"] == "need-team" and new["devops"].slack_channels == []
-    assert call("PUT", NOTIFY, {"slackChannel": link, "slackTeamId": "nonsense"})[1]["code"] == "need-team"
-    assert call("PUT", NOTIFY, {"slackChannel": link, "slackTeamId": "t0newteam1"})[0] == 200
+    assert call("POST", "/api/channels", {**link, "slackTeamId": "nonsense"})[1]["code"] == "need-team"
+    assert call("POST", "/api/channels", {**link, "slackTeamId": "t0newteam1"})[0] == 201
     assert (new["devops"].slack_channels, new["devops"].slack_teams) == (["C0123ABCD9"], ["T0NEWTEAM1"])
     assert cases.setting("slack") == {"pk": "SETTING", "sk": "slack", "teamId": "T0NEWTEAM1"} and get("/api/board")["slack"]["connected"]
     assert get("/api/board")["setupReadyAt"] == 0
-    recruit()
-    assert call("PUT", OWNER, {"slackChannel": "C0456EFGH1"})[0] == 200  # known from now on
+    connect_channel("C0456EFGH1")  # known from now on
     assert new["devops"].slack_teams == ["T0NEWTEAM1"] * 2
 
 
 def test_a_wrong_first_workspace_can_be_corrected_until_a_channel_works(new):
-    call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackTeamId": "T0WRONGONE"})
-    assert call("PUT", NOTIFY, {"slackChannel": "https://app.slack.com/client/T0NEWTEAM1/C0123ABCD9"})[0] == 200
+    connect_channel("C0123ABCD9", slackTeamId="T0WRONGONE")
+    first = connect_channel("https://app.slack.com/client/T0NEWTEAM1/C0123ABCD9")
     assert steps()["messages"]["data"]["slackTeamId"] == "T0NEWTEAM1"
-    arrived(NOTIFY, "slack")
-    recruit()
-    status, body, _ = call("PUT", OWNER, {"slackChannel": "https://app.slack.com/client/T0OTHERONE/C0456EFGH1"})
+    arrived(first)
+    status, body, _ = call("POST", "/api/channels", {"kind": "slack", "address": "https://app.slack.com/client/T0OTHERONE/C0456EFGH1"})
     assert status == 409 and body["error"] == "This channel is in another Slack workspace. One crew room works with one workspace."
-    assert call("PUT", OWNER, {"slackChannel": "https://app.slack.com/client/E0ENTERPRIS/C0456EFGH1"})[0] == 200  # an organization is no workspace
+    connect_channel("https://app.slack.com/client/E0ENTERPRIS/C0456EFGH1")  # an organization is no workspace
 
 
-def test_another_workspace_for_the_same_channel_needs_a_new_answer(new):
-    call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackTeamId": "T0WRONGONE"})
-    old = call("POST", f"{NOTIFY}/test", {"kind": "slack"})[1]["setAt"]["slack"]
-    assert "workspace ID" in " ".join(call("POST", f"{NOTIFY}/confirm", {"kind": "slack", "arrived": False, "setAt": old})[1]["causes"])
-    assert call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackTeamId": "T0NEWTEAM1"})[0] == 200
-    assert new["devops"].slack_teams == ["T0WRONGONE", "T0NEWTEAM1"]
-    assert call("POST", f"{NOTIFY}/confirm", {"kind": "slack", "arrived": True, "setAt": old})[0] == 409
+def test_another_workspace_for_the_same_channel_needs_a_new_test(new):
+    channel = connect_channel("C0123ABCD9", slackTeamId="T0WRONGONE")
+    assert "workspace ID" in " ".join(arrived(channel, yes=False)[1]["causes"])
+
+    def silent(*_):
+        raise notify.NotDelivered("Slack is not there.")
+    new["slack_publish"] = silent
+    assert connect_channel("C0123ABCD9", slackTeamId="T0NEWTEAM1") == channel
+    assert new["devops"].slack_teams[0] == "T0WRONGONE" and new["devops"].slack_teams[-1] == "T0NEWTEAM1"
+    status, body, _ = call("POST", f"/api/channels/{channel}/confirm", {"arrived": True})  # that was about the old workspace
+    assert status == 409 and body["error"] == "Send a test message first."
 
 
 def test_the_workspace_of_the_settings_still_counts(d):
-    call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9"})
+    connect_channel("C0123ABCD9")
     assert d["devops"].slack_teams == ["T0DEVTEAM1"] and not cases.setting("slack")
 
 
-def test_a_channel_keeps_its_name_until_it_is_another_channel(d):
-    call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackLabel": "#oncall"})
-    call("PUT", NOTIFY, {"slackMention": "U0123ABCD9"})
-    assert get(NOTIFY)["channels"][0]["label"] == "#oncall"
-    call("PUT", NOTIFY, {"slackLabel": "#shop"})
-    assert get(NOTIFY)["channels"][0]["label"] == "#shop"
-    call("PUT", NOTIFY, {"slackChannel": "C0456EFGH1"})
-    assert get(NOTIFY)["channels"][0]["label"] == "C0456EFGH1"
+def test_a_channel_keeps_its_name_until_a_person_changes_it(d):
+    channel = connect_channel("C0123ABCD9", "#oncall")
+    hears(NOTIFY, channel, mentions={channel: "U0123ABCD9"})
+    assert get(NOTIFY)["channels"][0]["name"] == "#oncall"
+    call("PUT", f"/api/channels/{channel}", {"name": "#shop"})
+    assert get(NOTIFY)["channels"][0]["name"] == "#shop"
+    hears(NOTIFY, connect_channel("C0456EFGH1"))
+    assert get(NOTIFY)["channels"][0]["name"] == "C0456EFGH1"
 
 
 def agent_in_slack(**query):
@@ -261,7 +288,7 @@ def test_an_agent_posts_in_slack_only_after_somebody_authorized_it(d):
     assert agent_in_slack() == ("off", None, "Not set up")
     agent = start_agent()
     d["devops"].slack_status = "pending-confirmation"
-    assert call("PUT", OWNER, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "waiting"
+    assert hears(OWNER, connect_channel("C0123ABCD9"))["agentSlack"] == "waiting"
     shown = get("/api/board")["agents"][0]
     assert shown["slackChannel"] == "" and shown["slackStatus"] == "pending-confirmation"
     assert agent_in_slack() == ("pending-confirmation", None, "Press Authorize on the message from AWS in your channel.")
@@ -278,7 +305,7 @@ def test_an_agent_posts_in_slack_only_after_somebody_authorized_it(d):
 
 def test_looking_at_setup_never_holds_up_a_save(d, monkeypatch):
     agent = start_agent()
-    call("PUT", OWNER, {"slackChannel": "C0123ABCD9"})
+    hears(OWNER, connect_channel("C0123ABCD9"))
     real, seen = d["devops"].get_association, []
 
     def meanwhile(**kw):
@@ -298,21 +325,21 @@ def test_looking_at_setup_never_holds_up_a_save(d, monkeypatch):
 
 def test_a_link_made_anew_while_we_ask_keeps_its_own_status(d, monkeypatch):
     agent = start_agent()
-    call("PUT", OWNER, {"slackChannel": "C0123ABCD9"})
+    hears(OWNER, connect_channel("C0123ABCD9"))
 
     def meanwhile(**kw):
         applied = d["store"].get("AGENT", agent)["applied"]
-        d["store"].set_fields("AGENT", agent, {"applied": {**applied, "slack": {**applied["slack"], "associationId": "assoc-new"}}})
+        d["store"].set_fields("AGENT", agent, {"applied": {**applied, "slackLinks": {"C0123ABCD9": {**applied["slackLinks"]["C0123ABCD9"], "associationId": "assoc-new"}}}})
         return {"association": {"associationId": kw["associationId"], "status": "invalid"}}
     monkeypatch.setattr(d["devops"], "get_association", meanwhile)
     assert agent_in_slack(fresh="1")[0] == "ok"
-    assert d["store"].get("AGENT", agent)["applied"]["slack"]["status"] == "valid"
+    assert d["store"].get("AGENT", agent)["applied"]["slackLinks"]["C0123ABCD9"]["status"] == "valid"
 
 
 def test_setup_works_when_aws_does_not_answer_about_slack(d):
     agent = recruit()
     d["devops"].slack_status = "pending-confirmation"
-    call("PUT", OWNER, {"slackChannel": "C0123ABCD9"})
+    hears(OWNER, connect_channel("C0123ABCD9"))
     call("PUT", f"/api/agents/{agent['id']}", {"repos": [GAME]})
     d["devops"].fail_on = "get_association"
     assert agent_in_slack()[0] == "pending-confirmation"
@@ -322,8 +349,7 @@ def test_setup_works_when_aws_does_not_answer_about_slack(d):
 
 
 def test_a_missing_alert_address_and_what_did_not_arrive_are_said(d, monkeypatch):
-    call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9"})
-    assert arrived(NOTIFY, "slack", yes=False)[1]["causes"][0].startswith("@Amazon Q is not in the channel")
+    assert arrived(connect_channel("C0123ABCD9"), yes=False)[1]["causes"][0].startswith("@Amazon Q is not in the channel")
     assert steps()["messages"]["state"] == "todo"
     monkeypatch.setenv("ALERT_EMAILS_SET", "false")
     step = steps()["messages"]
@@ -480,18 +506,18 @@ def run_desk(d, desk=None):
 def test_a_message_to_a_channel_that_nobody_reads_is_no_proof(d):
     start_agent()
     call("POST", "/api/alarms/check")
-    call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackLabel": "#oncall"})
-    arrived(NOTIFY, "slack", yes=False)
-    arrived(NOTIFY, "email")
+    oncall = connect_channel("C0123ABCD9", "#oncall")
+    arrived(oncall, yes=False)
+    arrived()
     step = steps()["messages"]  # AWS takes what we send to #oncall, so e-mail never gets it
     assert step["state"] == "todo" and "Messages go to #oncall and not by e-mail." in step["help"]
     case_id, desk = start_test()[1]["caseId"], crew_samples.DevDesk(d)
-    assert run_desk(d, desk) == {"slack-default"}
+    assert run_desk(d, desk) == {f"slack-default:{oncall}"}
     step = steps()["try"]
     assert (step["state"], step["data"]["told"], step["data"]["lost"]) == ("problem", False, "messages") and "nobody has said" in step["help"]
     assert get("/api/setup")["readyAt"] == 0 and "sentTo" not in get(f"/api/cases/{case_id}")
 
-    call("PUT", NOTIFY, {"slackChannel": "", "slackMention": ""})  # "Do not use this channel"
+    call("DELETE", f"/api/channels/{oncall}")  # "Do not use this channel"
     assert (steps()["messages"]["state"], steps()["messages"]["proof"]) == ("done", "E-mail") and steps()["try"]["state"] == "problem"
     d["now_ms"] = lambda real=d["now_ms"]: real() + 2000
     assert start_test()[0] == 202
@@ -501,18 +527,19 @@ def test_a_message_to_a_channel_that_nobody_reads_is_no_proof(d):
 
 def test_a_channel_that_is_confirmed_after_the_test_makes_it_count(d):
     start_agent()
-    call("PUT", OWNER, {"slackChannel": "C0456EFGH1"})
-    arrived(NOTIFY, "email")
+    shop = connect_channel("C0456EFGH1", default=False)
+    hears(OWNER, shop)
+    arrived()
     start_test()
     run_desk(d)
-    assert steps()["try"]["data"]["lost"] == "agents" and f"on the card of {GAME}" in steps()["try"]["help"]
-    arrived(OWNER, "slack")
+    assert steps()["try"]["data"]["lost"] == "messages" and "nobody has said" in steps()["try"]["help"]
+    arrived(shop)
     assert steps()["try"]["state"] == "done"
 
 
 def test_a_test_is_done_only_when_its_answer_was_heard(d):
     start_agent()
-    arrived(NOTIFY, "email")
+    arrived()
     start_test()
     desk = crew_samples.DevDesk(d)
     desk.tick(now())
@@ -555,7 +582,7 @@ def test_a_test_that_could_not_be_made_holds_up_nobody_for_long(d, monkeypatch):
 
 
 def test_no_link_or_secret_reaches_the_history(new):
-    call("PUT", NOTIFY, {"slackChannel": "https://acme.slack.com/archives/C0123ABCD9/p17?thread_ts=17", "slackTeamId": "T0NEWTEAM1"})
+    connect_channel("https://acme.slack.com/archives/C0123ABCD9/p17?thread_ts=17", slackTeamId="T0NEWTEAM1")
     call("PUT", "/api/servicenow", SIGN_IN)
     assert not any(word in str(get("/api/history")) for word in ("acme.slack.com", SIGN_IN["clientSecret"]))
 

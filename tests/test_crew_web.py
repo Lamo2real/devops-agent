@@ -162,6 +162,21 @@ assert.deepEqual(rules.editNews(edit, "ANN"), news);
 
 
 @needs_node
+def test_the_choice_of_other_tools_is_edited_like_the_rest(tmp_path):
+    run_js(tmp_path, EDITS + """
+assert.deepEqual(rules.changes(ann, { ...ann, name: "ANN", tools: undefined }).addTools, []);  // an agent from before there were tools
+const uses = { ...ann, tools: [{ id: "t1", state: "ok" }, { id: "t2", state: "leaving" }] };
+const edit = rules.openEdit(uses, skills);
+assert.deepEqual([edit.draft.tools, rules.edits(edit)], [["t1"], {}]);
+edit.draft.tools = ["t3"];
+const c = rules.changes(uses, edit.draft);
+assert.deepEqual([c.addTools, c.dropTools, c.againTools, rules.edits(edit)], [["t3"], ["t1"], true, { tools: ["t3"] }]);
+rules.rebase(edit, { ...uses, tools: [], revision: 4 }, skills);
+assert.deepEqual([edit.draft.tools, rules.editNews(edit, "ANN").theirs], [["t3"], [["other tools", "none"]]]);
+""")
+
+
+@needs_node
 def test_our_own_save_coming_back_is_not_someone_elses(tmp_path):
     run_js(tmp_path, EDITS + """
 const edit = rules.openEdit(ann, skills);
@@ -287,45 +302,34 @@ assert.deepEqual(cases.map(playbookBody), python);
 @needs_node
 def test_owner_news_promises_only_what_was_set_up(tmp_path):
     run_js(tmp_path, """
-import { ownerNews, slackGap, slackLeft, slackMoves } from "./rules.mjs";
-const started = { name: "Ann", agentSpaceId: "s", slackChannel: "", slackLinked: "", slackStatus: "", slackOff: false };
-const [none, one, two] = ["", "C1", "C2"].map((slackChannel) => ({ slackChannel }));
-const linked = { ...started, slackChannel: "C1", slackLinked: "C1", slackStatus: "valid" };
-const waiting = { ...linked, slackChannel: "", slackStatus: "pending-confirmation" };
-assert.equal(slackMoves(one, null), false);
-assert.equal(slackMoves(one, { ...started, agentSpaceId: "" }), false);
-for (const [repo, agent, left, gap] of [
-  [one, linked, /^$/, /^$/], [none, started, /^$/, /^$/],
-  [one, started, /isn't linked yet/, /Press Save to try again/],                          // the first link failed
-  [two, linked, /isn't linked yet/, /Press Save to try again/],                           // the move failed
-  [none, linked, /channel you removed/, /channel you removed/],                           // the removal failed
-  [one, waiting, /^$/, /Press Authorize/],
-  [none, waiting, /channel you removed/, /channel you removed/],
-  [two, waiting, /isn't linked yet/, /Press Save to try again/],                          // the message from AWS is in the old channel
-  [one, { ...waiting, slackStatus: "invalid" }, /isn't linked yet/, /Press Save to try again/],
-  [one, { ...started, slackOff: true }, /^$/, /Ask your admin to finish/],                // pressing Save changes would do nothing
-]) {
-  assert.match(slackLeft(repo, agent), left);
-  assert.match(slackGap(repo, agent), gap);
-}
-assert.equal(ownerNews("shop", "C1", "none", "Ann"), "Saved. Updates about shop will go to your Slack channel.");
-assert.match(ownerNews("shop", "C1", "linked", "Ann"), /Ann posts there too\\.$/);
-assert.match(ownerNews("shop", "C1", "waiting", "Ann"), /once somebody presses Authorize/);
-assert.match(ownerNews("shop", "C1", "later", "Ann"), /after you next press Save changes on Ann/);
-assert.match(ownerNews("shop", "C1", "unavailable", "Ann"), /can't post there itself until your admin/);
-assert.doesNotMatch(ownerNews("shop", "C1", "unavailable", "Ann"), /posts there too/);
-assert.equal(ownerNews("shop", "", "linked", "Ann"), "Saved. Updates about shop no longer go to Slack.");
-assert.match(ownerNews("shop", "", "later", "Ann"), /Ann stops posting there/);
-assert.match(ownerNews("shop", "C1", "failed", "Ann"), /Press Save again/);
-assert.doesNotMatch(ownerNews("shop", "C1", "failed", "Ann"), /Save changes on Ann/);
-assert.match(ownerNews("shop", "", "failed", "Ann"), /Press Save again/);
-
-const repo = { slackChannel: "C1" };
-assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "C1" }), "");
-assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "", slackChannel: "" }), "");  // not started yet
-assert.equal(slackGap({ slackChannel: "" }, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), "");
-assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), /^Ann doesn't post in this channel yet/);
-assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "", slackLinked: "C1", slackStatus: "pending-confirmation" }), /Press Authorize/);
+import { ownerNews, slackLeft } from "./rules.mjs";
+const started = { name: "Ann", agentSpaceId: "s", slackLinks: [], slackOne: false, slackOff: false };
+const having = (...ids) => ({ channels: ids.map((id) => ({ id: `slack-${id}`, kind: "slack" })) });
+const [none, one, two, both] = [having(), having("C1"), having("C2"), having("C1", "C2")];
+const linked = { ...started, slackLinks: [{ channel: "C1", status: "valid" }] };
+const waiting = { ...started, slackLinks: [{ channel: "C1", status: "pending-confirmation" }] };
+for (const [repo, agent, left] of [
+  [one, linked, /^$/], [none, started, /^$/], [null, started, /^$/], [one, null, /^$/],
+  [one, { ...started, agentSpaceId: "" }, /^$/],                                  // not started yet
+  [{ channels: [{ id: "teams-1", kind: "teams" }] }, started, /^$/],
+  [one, started, /isn't linked yet/],                                             // the first link failed
+  [both, linked, /isn't linked yet/],
+  [both, { ...linked, slackOne: true }, /^$/],                                    // AWS keeps only one
+  [two, linked, /channel you took off/],                                          // the move failed
+  [none, linked, /channel you took off/],                                         // the removal failed
+  [one, waiting, /^$/], [none, waiting, /channel you took off/],
+  [one, { ...started, slackLinks: [{ channel: "C1", status: "invalid" }] }, /isn't linked yet/],
+  [one, { ...started, slackOff: true }, /^$/],                                    // pressing Save changes would do nothing
+]) assert.match(slackLeft(repo, agent), left);
+assert.equal(ownerNews("shop", 1, "none", "Ann"), "Saved. Updates about shop go to this channel.");
+assert.equal(ownerNews("shop", 2, "linked", "Ann"), "Saved. Updates about shop go to these channels.");
+assert.match(ownerNews("shop", 1, "waiting", "Ann"), /once somebody presses Authorize/);
+assert.match(ownerNews("shop", 1, "later", "Ann"), /after you next press Save changes on Ann/);
+assert.match(ownerNews("shop", 1, "unavailable", "Ann"), /can't post there itself until your admin/);
+assert.match(ownerNews("shop", 2, "one-only", "Ann"), /one Slack channel only: Ann posts in the first one/);
+assert.match(ownerNews("shop", 1, "failed", "Ann"), /Press Save again/);
+assert.equal(ownerNews("shop", 0, "linked", "Ann"), "Saved. Updates about shop go to the channels for every project.");
+assert.equal(ownerNews("shop", 0, "none", "Ann", 0), "Saved. Updates about shop go to the alert e-mail.");
 """)
 
 
@@ -498,22 +502,26 @@ assert.deepEqual(["look", "suggest", "auto"].map((p) => policyAllowed(p, "look")
 @needs_node
 def test_only_changed_channels_are_sent(tmp_path):
     run_js(tmp_path, """
-import { channelEdits, channelLine } from "./rules.mjs";
-const saved = { slackChannel: "C1", slackMention: "U1" };
-const typed = { ...saved, teamsUrl: "", teamsLabel: "" };
-assert.deepEqual(channelEdits(saved, typed), {});
-assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "" }), { slackChannel: "", slackMention: "" });
-assert.deepEqual(channelEdits(saved, { ...typed, slackMention: " U2 " }), { slackMention: "U2" });
-assert.deepEqual(channelEdits(saved, { ...typed, teamsLabel: "Ops" }), { teamsLabel: "Ops" });  // the page asks for the link
-assert.deepEqual(channelEdits({ ...saved, teamsLabel: "Ops" }, { ...typed, teamsLabel: "Ops" }), {});
-assert.deepEqual(channelEdits({ ...saved, teamsLabel: "Ops" }, { ...typed, teamsLabel: "Orders" }), { teamsLabel: "Orders" });  // a new name needs no new link
-assert.deepEqual(channelEdits(saved, { ...typed, teamsUrl: " https://t " }), { teamsUrl: "https://t" });  // the server keeps the name it has
-assert.deepEqual(channelEdits(saved, { ...typed, slackLabel: "#ops" }), { slackChannel: "C1", slackLabel: "#ops" });
-assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "C2", slackTeamId: " T1 " }), { slackChannel: "C2", slackTeamId: "T1" });
-assert.deepEqual(channelEdits(saved, { ...typed, slackTeamId: "T1" }), { slackChannel: "C1", slackTeamId: "T1" });  // only the workspace was wrong
+import { channelLine, edits, hear, hearsOf, openEdit } from "./rules.mjs";
+const agent = { name: "Ann", skills: [], orders: "", codeReview: true, repos: ["shop"], tools: [], accounts: [], revision: 1 };
+const repos = [{ name: "shop", channels: [{ id: "slack-C1" }, { id: "teams-1" }], mentions: { "slack-C1": "U1" } }, { name: "blog", channels: [], mentions: {} }];
+const edit = openEdit(agent, []);
+assert.deepEqual(hearsOf(edit.draft, repos), { channels: ["slack-C1", "teams-1"], mentions: { "slack-C1": "U1" } });
+assert.deepEqual(edits(edit), {});
+hear(edit.draft, repos, { channels: ["teams-1"], mentions: {} });
+assert.deepEqual(edits(edit), { channels: ["teams-1"], mentions: {} });
+hear(edit.draft, repos, { channels: ["slack-C1", "teams-1"], mentions: { "slack-C1": "U1" } });  // ticked again: no change
+assert.deepEqual(edits(edit), {});
+hear(edit.draft, repos, { channels: ["slack-C1", "teams-1"], mentions: { "slack-C1": "U2" } });
+assert.deepEqual(edits(edit).mentions, { "slack-C1": "U2" });
+hear(edit.draft, repos);
+assert.deepEqual(edits(edit), {});
+edit.draft.repos = ["blog"];  // another project has channels of its own
+assert.deepEqual(hearsOf(edit.draft, repos), { channels: [], mentions: {} });
+const everyone = [{ kind: "slack", name: "#all", confirmedAt: 5 }];
 assert.deepEqual(channelLine({ channels: [] }), { missing: true, text: "No channel chosen" });
-assert.equal(channelLine({ channels: [{ kind: "slack", confirmedAt: 5 }, { kind: "teams", confirmedAt: 0 }] }).text, "Slack and Teams, not confirmed");
-assert.equal(channelLine({ slackChannel: "C1" }).text, "Slack, not confirmed");  // stored before channels were
+assert.deepEqual(channelLine({ channels: [] }, everyone), { missing: false, text: "#all, as for every project" });
+assert.equal(channelLine({ channels: [{ kind: "slack", confirmedAt: 5 }, { kind: "teams", confirmedAt: 0 }] }, everyone).text, "Slack and Teams, not confirmed");
 """)
 
 
@@ -614,6 +622,40 @@ def test_a_pasted_link_never_goes_to_the_address_or_the_browser():
 
 
 @needs_node
+def test_a_channel_is_named_and_its_tile_promises_only_what_is_proven(tmp_path):
+    run_js(tmp_path, """
+import * as rules from "./rules.mjs";
+const shop = { id: "slack-C1", kind: "slack", name: "#shop", confirmedAt: 5, problem: "", agentPosts: "valid", mentions: { "": "U1", blog: "U2" } };
+const ops = { id: "teams-1", kind: "teams", name: "Ops", confirmedAt: 5, problem: "", agentPosts: "off", mentions: {} };
+const old = { id: "slack-C0123ABCD", kind: "slack", name: "C0123ABCD", confirmedAt: 5 };
+assert.equal(rules.channelLine({ channels: [shop, ops] }).text, "#shop and Teams: Ops");
+assert.equal(rules.channelLine({ channels: [old, { ...ops, name: "Teams channel" }] }).text, "Slack and Teams");
+assert.equal(rules.channelLine({ channels: [shop, ops, old, { ...shop, name: "#b", confirmedAt: 0 }] }).text, "#shop, Teams: Ops and 2 more, not confirmed");
+assert.deepEqual(rules.tileState(shop, true), { bad: false, note: "Messages arrive here. The agent posts its findings here." });
+assert.equal(rules.tileState(shop, false).note, "Messages arrive here.");
+for (const agentPosts of ["off", "not-registered", "pending-confirmation", "invalid", "one-only"])
+  assert.doesNotMatch(rules.tileState({ ...shop, agentPosts }, true).note, /posts its findings here/);
+assert.equal(rules.tileState({ ...shop, problem: "Gone." }).bad, true);
+assert.equal(rules.tileState({ ...shop, confirmedAt: 0 }).bad, true);
+assert.deepEqual(rules.withChannel(["a", "b"], { a: "U1", b: "U2" }, "a", false), { channels: ["b"], mentions: { b: "U2" } });
+assert.deepEqual(rules.withChannel(["a"], { a: "U1" }, "b", true), { channels: ["a", "b"], mentions: { a: "U1" } });
+assert.equal(rules.defaultsLine([shop, ops], ["slack-C1"]), "Messages go to the channels for every project: #shop.");
+assert.equal(rules.defaultsLine([shop], []), "Messages go to the alert e-mail.");
+assert.equal(rules.defaultsLine([shop], [], false), "Nobody hears it: no channel is chosen, and no alert e-mail is set.");
+assert.match(rules.ownerNews("shop", 0, "none", "Ann", 0, false), /^Saved. Nobody hears about shop now/);
+assert.deepEqual(rules.mentionsOf([shop, ops], "blog"), { "slack-C1": "U2" });
+""")
+
+
+def test_the_channel_screens_keep_the_style_of_the_crew_room():
+    for name in ("picker.js", "channels.js", "guide.js", "sees.js"):
+        js = (WEB / name).read_text()
+        texts = re.findall(r'"([^"\n]*)"|`([^`]*)`', js)
+        assert not [t for pair in texts for t in pair if re.search(r"[a-z]!(\s|$)", t)], name
+        assert "cursor" not in js and "innerHTML" not in js, name
+
+
+@needs_node
 def test_routes_and_history_are_worded(tmp_path):
     run_js(tmp_path, """
 import { historyChanges, routeFor, withRoute } from "./rules.mjs";
@@ -628,6 +670,30 @@ assert.deepEqual(said("", ""), []);
 assert.deepEqual(said({ state: "done", at: 1, doneAt: null }, { state: "running", at: 2, doneAt: 1 }), []);  // Check my alarms: the title says it
 assert.deepEqual(said({ groups: [], enabledAt: null }, { groups: [{ name: "Web" }], enabledAt: 5 }), [["Ticket groups", "nothing", "Web"]]);
 assert.deepEqual(said("not json", "{broken"), [["", "not json", "{broken"]]);  // cut-off text is shown as it is
+""")
+
+
+@needs_node
+def test_another_aws_account_is_checked_worded_and_announced_once(tmp_path):
+    run_js(tmp_path, """
+import * as r from "./rules.mjs";
+const main = "123456789012";
+assert.equal(r.accountProblem({ id: "2109 8765-4321", name: "Production" }, main), null);
+assert.deepEqual([["12", "x"], ["1234 5678 9012", "x"], ["210987654321", " "]].map(([id, name]) => r.accountProblem({ id, name }, main).field), ["account", "account", "name"]);
+const pixel = (state, more = {}) => ({ id: "a1", name: "Pixel", state, problem: "", started: true, ...more });
+const account = (agents, more = {}) => ({ id: "210987654321", name: "Production", state: "connected", seenAt: 5, agents, ...more });
+const says = (a) => Object.values(r.accountLine(a));
+assert.deepEqual(says(account([pixel("linked")])), ["Alarms reach us", "ok"]);
+assert.deepEqual(says(account([])), ["Alarms reach us", "ok"]);
+assert.deepEqual(says(account([pixel("waiting-admin")])), ["Waiting for your AWS admin", "wait"]);
+assert.deepEqual(says(account([pixel("waiting-admin", { started: false })])), ["Alarms reach us", "ok"]);
+assert.deepEqual(says(account([pixel("waiting-admin")], { state: "new", seenAt: 0 })), ["Waits for the first signal", "wait"]);
+assert.deepEqual(says(account([pixel("failed")])), ["An agent cannot read it", "warn"]);
+assert.deepEqual(says(account([pixel("failed")], { state: "removing" })), ["Not fully removed", "warn"]);
+const before = { accounts: [account([pixel("waiting-admin")])] }, now = { accounts: [account([pixel("linked")])] };
+assert.deepEqual(r.newLinks(before, now), ["Pixel is linked to Production."]);
+assert.deepEqual(r.newLinks(now, now), []);
+assert.deepEqual(r.newLinks(null, now), []);
 """)
 
 
@@ -732,12 +798,15 @@ assert.equal(kept("paused").tone, "bad");
 def server_messages() -> list[str]:
     """Every error text the crew API can send, with placeholders filled in."""
     crew = WEB.parent
-    sources = [crew / "app.py", crew / "desk_routes.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew.parent / "slack.py"]
+    sources = [crew / "app.py", crew / "desk_routes.py", crew / "channel_routes.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew / "tools.py", crew.parent / "slack.py",
+               crew / "jira_routes.py", crew / "account_routes.py", crew.parent / "jira.py"]
     found = []
     for path in sources:
         for text in re.findall(r'(?:HttpError\(\d+,|refuse\(\d+,|Error\()\s*f?"([^"]+)"', path.read_text()):
             text = re.sub(r"\{MAX_\w+\}", "60", text)
             found.append(re.sub(r"\{[^}]*\}", "Ann", text))
+    for path in (crew.parent / "mcp.py", crew / "tools.py"):  # messages with a name of their own
+        found += re.findall(r'^[A-Z_]+ = "([^"]+ [^"]+)"', path.read_text(), re.M)
     return [m for m in found if m not in ("method not allowed", "not found")]
 
 

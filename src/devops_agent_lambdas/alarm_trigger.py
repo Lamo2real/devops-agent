@@ -19,6 +19,9 @@ That is all this Lambda does then: the desk (desk.py) finds the project, starts 
 investigation with build_task() and tells people. Nothing is caught here: when the case
 cannot be stored, Lambda tries again, and then the dead-letter queue and its alarm know.
 Only this stack's own alarm (the smoke test) still goes the way described above.
+
+Alarms of other accounts come from the crew room's POST /hooks/alarms, which has checked them and
+adds "crewAccount". Our own names mean nothing there: every one of them becomes a case.
 """
 
 from __future__ import annotations
@@ -88,10 +91,10 @@ def console_url(region: str, alarm_name: str) -> str:
     return f"https://{region}.console.aws.amazon.com/cloudwatch/home?region={region}#alarmsV2:alarm/{quoted}"
 
 
-STATE_CHANGE = "CloudWatch Alarm State Change"
+STATE_CHANGE = alarms.STATE_CHANGE
 # An alarm over many series (GROUP BY, or a log alarm split by a field) changes its own state only for
 # the first one that fails. Each later one sends just this event, and only this event names the series.
-CONTRIBUTOR_CHANGE = "CloudWatch Alarm Contributor State Change"
+CONTRIBUTOR_CHANGE = alarms.CONTRIBUTOR_CHANGE
 
 
 def parse_alarm_event(event: dict[str, Any]) -> dict[str, Any] | None:
@@ -193,6 +196,7 @@ def build_task(alarm: dict[str, Any], settings: dict[str, Any], project: dict[st
         "",
         "Metrics:",
         _metric_summary(alarm["metrics"]),
+        *([settings["note"]] if settings.get("note") else []),
         "",
         "Investigate the root cause and write a mitigation plan. Correlate with recent deployments, "
         "commits and configuration changes. Say which code or configuration change in the repository "
@@ -283,6 +287,11 @@ def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]:
     alarm = parse_alarm_event(event)
     if alarm is None:
         return {"status": "ignored"}
+    if settings["projects"] and event.get("crewAccount") and not alarms.here(alarm["arn"]):
+        if not cases.note_state(alarm["arn"], alarms.ALARM, alarm["timestamp"], alarm["name"]) and alarms.state(alarm["arn"]) == alarms.OK:
+            LOG.info("alarm %s was OK again before we heard that it went off, ignored", alarm["name"])
+            return {"status": "over", "alarm": alarm["name"]}  # its OK came first, so nothing would ever close a case
+        return open_case(alarm, settings["dedup_minutes"])
     own = os.environ.get("OWN_ALARM_PREFIX", "")
     # This stack's own alarms (the smoke test) always stay with the main Agent Space.
     if settings["projects"] and not (own and alarm["name"].startswith(own)):
