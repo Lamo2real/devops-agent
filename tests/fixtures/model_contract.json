@@ -1,0 +1,2213 @@
+{
+ "about": "The contract between the parts of the model choice (parts 1 to 4): Terraform, the model Lambda, the code reader, the crew room's backend and page, the fixer and the simulated AWS of crew-dev. All of them test against this file. Change it only together with all of them.",
+ "version": 1,
+ "scope": {
+  "now": [
+   "switch",
+   "bootstrap rights",
+   "list and check of models",
+   "model Lambda",
+   "code reader",
+   "picker",
+   "chat",
+   "day limits",
+   "daily check",
+   "stopped models",
+   "fix drafts, the merge rule and one second chance with AWS's agent"
+  ],
+  "notNow": [
+   "compare",
+   "investigations by a named model",
+   "fallback job for cases",
+   "RUN, RUNNING and COMPARE records",
+   "evidence and the finish tool",
+   "GET /api/cases/<id>/run",
+   "changes to desk.py and cases.py"
+  ],
+  "rules": [
+   "AWS's agent investigates every case, and the page says so.",
+   "investigates and fixes are false for every model. A person merges the fixes of a named model.",
+   "With MODEL_CHOICE_ENABLED=false nothing new is created, no environment variable is added, no answer of the API changes except GET /api/board (models: false) and the new routes, and a plan says No changes."
+  ]
+ },
+ "settings": [
+  {
+   "key": "MODEL_CHOICE_ENABLED",
+   "default": "false",
+   "kind": "bool",
+   "needs": "CREW_ENABLED",
+   "error": "MODEL_CHOICE_ENABLED: needs CREW_ENABLED=true (models are chosen in the crew room)",
+   "terraform": "model_choice_enabled",
+   "stacks": [
+    "bootstrap",
+    "main"
+   ]
+  },
+  {
+   "key": "MODELS_ALLOW_GLOBAL",
+   "default": "false",
+   "kind": "bool",
+   "terraform": "models_allow_global",
+   "stacks": [
+    "main"
+   ]
+  },
+  {
+   "key": "MODEL_TOKENS_PER_DAY",
+   "default": "5000000",
+   "kind": "int",
+   "least": 1000000,
+   "most": 1000000000,
+   "error": "MODEL_TOKENS_PER_DAY: between 1000000 and 1000000000",
+   "terraform": "model_tokens_per_day",
+   "stacks": [
+    "main"
+   ]
+  },
+  {
+   "key": "MODEL_REVIEW_PROJECT_ID",
+   "default": "",
+   "kind": "text",
+   "pattern": "^(proj_[A-Za-z0-9_-]{1,100})?$",
+   "error": "MODEL_REVIEW_PROJECT_ID: like proj_abc123, or empty",
+   "terraform": "model_review_project_id",
+   "stacks": [
+    "main"
+   ]
+  }
+ ],
+ "terraform": {
+  "mainFile": "terraform/main/models.tf",
+  "count": "local.models_count = var.crew_enabled && var.model_choice_enabled ? 1 : 0; local.code_reader_count = local.models_count == 1 && local.fixes_count == 1 ? 1 : 0",
+  "lambdas": {
+   "model": {
+    "name": "<prefix>-model",
+    "role": "<prefix>-fn-model",
+    "handler": "devops_agent_lambdas.model_lambda.handler",
+    "timeout": 900,
+    "memory": 512,
+    "retries": 0,
+    "maximumEventAge": 300,
+    "boundary": "lambda",
+    "existsWhen": "local.models_count",
+    "environment": {
+     "CREW_TABLE_NAME": "the crew table",
+     "NAME_PREFIX": "<prefix>",
+     "ACCOUNT_ID": "the account",
+     "LOG_LEVEL": "INFO",
+     "MODELS_ALLOW_GLOBAL": "true|false",
+     "MODEL_TOKENS_PER_DAY": "5000000",
+     "MODEL_REVIEW_PROJECT_ID": "may be empty",
+     "READER_ROLE_ARN": "arn of DevOpsAgentRole-Reader-<prefix>",
+     "CODE_READER_FUNCTION_NAME": "<prefix>-code-reader, or empty without code fixes",
+     "PROJECT_TAG_KEY": "as for the desk",
+     "...": "local.case_env, so that cases.tell can wake the desk"
+    },
+    "iam": [
+     {
+      "sid": "ListModels",
+      "actions": [
+       "bedrock:ListFoundationModels",
+       "bedrock:ListInferenceProfiles",
+       "bedrock:GetInferenceProfile",
+       "bedrock:GetFoundationModelAvailability"
+      ],
+      "resources": [
+       "*"
+      ]
+     },
+     {
+      "sid": "CallModels",
+      "actions": [
+       "bedrock:InvokeModel"
+      ],
+      "resources": [
+       "*"
+      ]
+     },
+     {
+      "sid": "NoGlobalProfile",
+      "effect": "Deny",
+      "actions": [
+       "bedrock:InvokeModel"
+      ],
+      "resources": [
+       "arn:<partition>:bedrock:*:*:inference-profile/global.*"
+      ],
+      "only": "unless models_allow_global"
+     },
+     {
+      "sid": "NoGlobalModel",
+      "effect": "Deny",
+      "actions": [
+       "bedrock:InvokeModel"
+      ],
+      "resources": [
+       "*"
+      ],
+      "condition": {
+       "StringEquals": {
+        "aws:RequestedRegion": "unspecified"
+       }
+      },
+      "only": "unless models_allow_global"
+     },
+     {
+      "sid": "ReadAsReader",
+      "actions": [
+       "sts:AssumeRole"
+      ],
+      "resources": [
+       "DevOpsAgentRole-Reader-<prefix>"
+      ]
+     },
+     {
+      "sid": "Cases",
+      "actions": "local.case_table_actions",
+      "resources": [
+       "the crew table"
+      ]
+     },
+     {
+      "sid": "Invoke",
+      "actions": [
+       "lambda:InvokeFunction"
+      ],
+      "resources": [
+       "the desk",
+       "the code reader when it exists"
+      ]
+     },
+     {
+      "sid": "Logs",
+      "actions": [
+       "logs:CreateLogStream",
+       "logs:PutLogEvents"
+      ],
+      "resources": [
+       "its own log group"
+      ]
+     }
+    ],
+    "never": [
+     "secretsmanager",
+     "the right to invoke itself or the fixer"
+    ]
+   },
+   "codeReader": {
+    "name": "<prefix>-code-reader",
+    "role": "<prefix>-fn-code-reader",
+    "handler": "devops_agent_lambdas.code_reader.handler",
+    "timeout": 60,
+    "memory": 256,
+    "retries": 0,
+    "boundary": "lambda",
+    "existsWhen": "local.code_reader_count",
+    "environment": {
+     "CREW_TABLE_NAME": "the crew table",
+     "GITHUB_OWNER": "the owner",
+     "GITHUB_SECRET_ARN": "the secret of the fixer",
+     "LOG_LEVEL": "INFO"
+    },
+    "iam": [
+     {
+      "sid": "GitHubKey",
+      "actions": [
+       "secretsmanager:GetSecretValue"
+      ],
+      "resources": [
+       "the secret of the fixer"
+      ]
+     },
+     {
+      "sid": "FindTheProject",
+      "actions": [
+       "dynamodb:GetItem"
+      ],
+      "resources": [
+       "the crew table"
+      ]
+     },
+     {
+      "sid": "Logs",
+      "actions": [
+       "logs:CreateLogStream",
+       "logs:PutLogEvents"
+      ],
+      "resources": [
+       "its own log group"
+      ]
+     }
+    ]
+   }
+  },
+  "readerRole": {
+   "name": "DevOpsAgentRole-Reader-<prefix>",
+   "boundary": "agent",
+   "trusts": "only the role <prefix>-fn-model",
+   "sessionName": "model",
+   "sessionSeconds": 3600,
+   "actions": [
+    "cloudwatch:DescribeAlarms",
+    "cloudwatch:DescribeAlarmHistory",
+    "cloudwatch:GetMetricData",
+    "cloudwatch:ListMetrics",
+    "logs:DescribeLogGroups",
+    "logs:StartQuery",
+    "logs:GetQueryResults",
+    "logs:StopQuery",
+    "cloudtrail:LookupEvents",
+    "tag:GetResources",
+    "and the actions in tools.resourceKinds"
+   ]
+  },
+  "changedLambdas": {
+   "crew": {
+    "environmentWhenOn": {
+     "MODEL_FUNCTION_NAME": "<prefix>-model",
+     "MODELS_ALLOW_GLOBAL": "true|false",
+     "MODEL_TOKENS_PER_DAY": "5000000"
+    },
+    "iamWhenOn": "lambda:InvokeFunction on the model Lambda"
+   },
+   "fixer": {
+    "environmentWhenOn": {
+     "MODEL_FUNCTION_NAME": "<prefix>-model"
+    },
+    "iamWhenOn": "lambda:InvokeFunction on the model Lambda"
+   },
+   "desk": "unchanged"
+  },
+  "dailyRule": {
+   "name": "<prefix>-models-daily",
+   "schedule": "rate(1 day)",
+   "input": {
+    "daily": true
+   }
+  },
+  "alarms": [
+   {
+    "name": "<prefix>-model-errors",
+    "metric": "AWS/Lambda Errors of the model Lambda",
+    "sum": 3600,
+    "above": 0
+   },
+   {
+    "name": "<prefix>-code-reader-errors",
+    "metric": "AWS/Lambda Errors of the code reader",
+    "sum": 3600,
+    "above": 0
+   },
+   {
+    "name": "<prefix>-model-failures",
+    "metric": "DevOpsAgent/Models Failures",
+    "sum": 3600,
+    "atLeast": 3
+   },
+   {
+    "name": "<prefix>-model-tokens",
+    "metric": "DevOpsAgent/Models CountedTokens",
+    "sum": 86400,
+    "atLeast": "80 % of model_tokens_per_day"
+   }
+  ],
+  "bootstrap": {
+   "variable": "model_choice_enabled, default false",
+   "file": "terraform/bootstrap/main.tf, data.aws_iam_policy_document.lambda_boundary, dynamic statements",
+   "statements": [
+    {
+     "sid": "CrewModelsUse",
+     "actions": [
+      "bedrock:GetFoundationModelAvailability",
+      "bedrock:GetInferenceProfile",
+      "bedrock:InvokeModel",
+      "bedrock:ListFoundationModels",
+      "bedrock:ListInferenceProfiles"
+     ],
+     "resources": [
+      "*"
+     ]
+    },
+    {
+     "sid": "CrewModelsReader",
+     "actions": [
+      "sts:AssumeRole"
+     ],
+     "resources": [
+      "${local.iam}:role/DevOpsAgentRole-Reader-${local.name_prefix}"
+     ]
+    }
+   ],
+   "mostCharacters": 6144,
+   "onboardingRow": "Model per agent | MODEL_CHOICE_ENABLED=true (calling models on Amazon Bedrock and one read-only role)"
+  }
+ },
+ "metrics": {
+  "namespace": "DevOpsAgent/Models",
+  "dimension": "Deployment = NAME_PREFIX",
+  "how": "one line of CloudWatch embedded metric format, like desk.routing_failed",
+  "names": {
+   "CountedTokens": "counted tokens of each call",
+   "Failures": "1 for a chat or a draft that ended with a code in codes.failures",
+   "LogBytes": "bytes scanned by the log searches of one answer"
+  }
+ },
+ "units": {
+  "times": "milliseconds since 1970 in answers and records, except expires_at (seconds)",
+  "tokens": "counted tokens unless a field says otherwise"
+ },
+ "enums": {
+  "status": [
+   "ready",
+   "unchecked",
+   "checking",
+   "needs-permissions",
+   "needs-admin",
+   "needs-form",
+   "needs-review",
+   "ask-aws",
+   "not-here",
+   "gone",
+   "no-tools",
+   "busy",
+   "stopped"
+  ],
+  "where": [
+   "region",
+   "geo",
+   "world"
+  ],
+  "price": [
+   "low",
+   "medium",
+   "high",
+   "unknown"
+  ],
+  "kind": [
+   "chat",
+   "ask",
+   "check"
+  ],
+  "writer": [
+   "aws",
+   "model"
+  ],
+  "doing": [
+   "",
+   "Reading the question",
+   "Looking at the alarms",
+   "Looking at the metrics",
+   "Searching the logs",
+   "Looking at recent changes",
+   "Looking at AWS settings",
+   "Reading the code",
+   "Reading a playbook",
+   "Writing the answer"
+  ],
+  "problem": [
+   "",
+   "needs-permissions",
+   "busy",
+   "failed"
+  ]
+ },
+ "codes": {
+  "texts": {
+   "needs-permissions": {
+    "text": "Your AWS administrator must update the permissions.",
+    "step": "Ask your AWS administrator to run the bootstrap again, then press Check again."
+   },
+   "needs-admin": {
+    "text": "Your AWS administrator must turn this model on once.",
+    "step": "Open the model in the Amazon Bedrock model catalog and turn it on, then press Check again."
+   },
+   "starting": {
+    "text": "AWS is turning this model on.",
+    "step": "This can take 15 minutes. Then press Check again."
+   },
+   "needs-form": {
+    "text": "AWS wants a short form before this model can be used.",
+    "step": "Your AWS administrator fills it in on the model's page in Amazon Bedrock, then press Check again."
+   },
+   "needs-review": {
+    "text": "The model's maker requires that AWS may keep what is sent for up to 30 days, and people at AWS may read some of it.",
+    "step": "Your AWS administrator decides this in Amazon Bedrock. The app never does it."
+   },
+   "ask-aws": {
+    "text": "AWS does not let this account use the model yet.",
+    "step": "Your AWS administrator asks AWS Support for access."
+   },
+   "not-here": {
+    "text": "AWS does not offer this model in this Region.",
+    "step": "Choose another model."
+   },
+   "gone": {
+    "text": "This model is no longer offered.",
+    "step": "Choose another model."
+   },
+   "no-tools": {
+    "text": "This model cannot use the tools an agent needs.",
+    "step": "Choose another model."
+   },
+   "busy": {
+    "text": "The model is busy.",
+    "step": "Try again in a few minutes."
+   },
+   "too-slow": {
+    "text": "The model took too long.",
+    "step": "Try again, or ask a smaller question."
+   },
+   "used-up": {
+    "text": "The model used up its limit for one answer.",
+    "step": "Ask a smaller question."
+   },
+   "day-limit": {
+    "text": "The limit for models today is reached.",
+    "step": "It starts again at midnight UTC. Your AWS administrator can change MODEL_TOKENS_PER_DAY."
+   },
+   "refused": {
+    "text": "The model did not want to answer this.",
+    "step": "Ask in another way."
+   },
+   "no-answer": {
+    "text": "The model did not answer.",
+    "step": "Try again."
+   },
+   "failed": {
+    "text": "Something went wrong while asking the model.",
+    "step": "Try again."
+   },
+   "paused": {
+    "text": "The agent is paused.",
+    "step": "Turn the agent on again in Setup."
+   },
+   "stopped": {
+    "text": "This model is stopped, because it did not work.",
+    "step": "Press Check again, or choose another model."
+   },
+   "not-set": {
+    "text": "This agent has no model of its own.",
+    "step": "AWS chooses its model."
+   },
+   "off": {
+    "text": "Models are switched off.",
+    "step": "Your AWS administrator can turn them on."
+   }
+  },
+  "about": "text is the exact sentence people see, step the one thing to do. models.py holds this table (TEXTS); routes and chat lines send the sentences, so the page never makes its own.",
+  "lasting": [
+   "needs-permissions",
+   "needs-admin",
+   "needs-form",
+   "needs-review",
+   "ask-aws",
+   "not-here",
+   "gone",
+   "no-tools"
+  ],
+  "lastingAbout": "One of these in a chat or a draft sets the model to stopped at once. In a check it becomes the status itself.",
+  "retried": [
+   "busy"
+  ],
+  "failures": [
+   "needs-permissions",
+   "needs-admin",
+   "needs-form",
+   "needs-review",
+   "ask-aws",
+   "not-here",
+   "gone",
+   "no-tools",
+   "busy",
+   "too-slow",
+   "used-up",
+   "refused",
+   "no-answer",
+   "failed"
+  ],
+  "inARow": [
+   "busy",
+   "too-slow",
+   "no-answer",
+   "failed"
+  ],
+  "inARowAbout": "Three of these one after another, without a good answer between them, set the model to stopped. A good answer or a good check sets failedInARow to 0.",
+  "notCounted": [
+   "day-limit",
+   "paused",
+   "off",
+   "not-set",
+   "stopped"
+  ],
+  "asksAws": "In a draft every code except paused asks AWS's agent once."
+ },
+ "awsErrors": {
+  "order": "the first line that fits wins",
+  "lines": [
+   {
+    "error": "AccessDeniedException",
+    "message": "not authorized to perform: ?(bedrock|sts):",
+    "code": "needs-permissions"
+   },
+   {
+    "error": "any",
+    "message": "use case details",
+    "code": "needs-form"
+   },
+   {
+    "error": "ValidationException or AccessDeniedException",
+    "message": "data retention|aws_review",
+    "code": "needs-review"
+   },
+   {
+    "error": "ThrottlingException, ServiceUnavailableException, ModelNotReadyException, ModelTimeoutException, InternalServerException, ModelErrorException, a lost connection or HTTP 429 and 5xx",
+    "code": "busy"
+   },
+   {
+    "error": "AccessDeniedException",
+    "code": "from availability"
+   },
+   {
+    "error": "ResourceNotFoundException",
+    "code": "gone"
+   },
+   {
+    "error": "ValidationException",
+    "message": "tool",
+    "during": "check",
+    "code": "no-tools"
+   },
+   {
+    "error": "anything else",
+    "code": "failed"
+   }
+  ],
+  "availability": {
+   "call": "GetFoundationModelAvailability(modelId = baseId)",
+   "lines": [
+    "it fails with AccessDeniedException: needs-permissions",
+    "regionAvailability NOT_AVAILABLE: not-here",
+    "agreementAvailability PENDING: starting",
+    "agreementAvailability NOT_AVAILABLE or ERROR: needs-admin",
+    "authorizationStatus NOT_AUTHORIZED or entitlementAvailability NOT_AVAILABLE: ask-aws",
+    "everything available: ask-aws"
+   ]
+  },
+  "status": "starting is shown as the status busy with code starting; failed as busy with code failed.",
+  "log": "Log only the error code of AWS. Its message can hold the question.",
+  "notVerified": "The words for needs-form and needs-review were not seen in a real answer. Unknown words fall through to availability or failed."
+ },
+ "bedrock": {
+  "checkedAgainst": "botocore 1.44.23",
+  "list": [
+   {
+    "call": "bedrock.list_foundation_models",
+    "request": {
+     "byOutputModality": "TEXT"
+    }
+   },
+   {
+    "call": "bedrock.list_inference_profiles",
+    "request": {
+     "typeEquals": "SYSTEM_DEFINED",
+     "maxResults": 100
+    },
+    "pages": "nextToken"
+   }
+  ],
+  "converse": {
+   "client": "bedrock-runtime, one try by the SDK, read_timeout = min(300, the seconds left + 5)",
+   "request": {
+    "modelId": "eu.anthropic.claude-sonnet-5-5",
+    "system": [
+     {
+      "text": "..."
+     },
+     {
+      "cachePoint": {
+       "type": "default"
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "text": "..."
+       }
+      ]
+     }
+    ],
+    "toolConfig": {
+     "tools": [
+      {
+       "toolSpec": {
+        "name": "metrics",
+        "description": "...",
+        "inputSchema": {
+         "json": {
+          "type": "object"
+         }
+        }
+       }
+      }
+     ],
+     "toolChoice": {
+      "auto": {}
+     }
+    },
+    "inferenceConfig": {
+     "maxTokens": 8000
+    }
+   },
+   "projectIdentifier": "MODEL_REVIEW_PROJECT_ID, only for a model whose catalogue entry says review: true and only when it is set",
+   "never": [
+    "temperature",
+    "topP",
+    "streaming"
+   ],
+   "cachePoint": "only when the catalogue entry says cachePoint: true: after the system text and after the newest message",
+   "reasoning": "reasoningContent blocks go back unchanged",
+   "stopReason": {
+    "tool_use": "run the tools, all results in one user message, in the order asked",
+    "end_turn": "the answer",
+    "stop_sequence": "the answer",
+    "max_tokens": "used-up, with the text so far",
+    "model_context_window_exceeded": "used-up",
+    "guardrail_intervened": "refused",
+    "content_filtered": "refused",
+    "malformed_model_output": "no-answer",
+    "malformed_tool_use": "no-answer"
+   }
+  },
+  "check": {
+   "text": "Call the tool named ping with the word ok.",
+   "tool": {
+    "name": "ping",
+    "description": "Answers pong. It changes nothing.",
+    "inputSchema": {
+     "json": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "word"
+      ],
+      "properties": {
+       "word": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "maxTokens": 1000,
+   "good": "a toolUse block with the name ping",
+   "otherwise": "no-tools",
+   "tries": 2
+  }
+ },
+ "list": {
+  "keep": "textIn and textOut in the modalities, and ON_DEMAND in inferenceTypesSupported or a SYSTEM_DEFINED profile that is ACTIVE",
+  "join": "the text after foundation-model/ in models[].modelArn of a profile equals modelId",
+  "id": "what Converse gets: the model id for the route in the Region, else the inferenceProfileId. baseId is the model id.",
+  "route": [
+   "region: ON_DEMAND in this Region",
+   "geo: a profile whose ARNs all name a Region",
+   "world: a profile with an ARN without a Region, or whose id starts with global.; only with MODELS_ALLOW_GLOBAL"
+  ],
+  "whereText": {
+   "region": "Stays in this Region",
+   "geo": "Stays in the EU | Stays in the US | Stays in <the names of the areas, joined with and>",
+   "world": "May run anywhere in the world"
+  },
+  "areas": {
+   "eu-": "the EU",
+   "us-": "the US",
+   "ca-": "Canada",
+   "ap-": "Asia Pacific",
+   "sa-": "South America",
+   "me-": "the Middle East",
+   "af-": "Africa",
+   "il-": "Israel",
+   "mx-": "Mexico"
+  },
+  "notEu": "eu-west-2 and eu-central-2 are not in the EU: a profile with one of them says Stays in Europe.",
+  "legacy": "modelLifecycle.status LEGACY: kept in the stored list with legacy true, shown only when an agent uses it, and never saved for another agent. legacyAt = legacyTime, endsAt = endOfLifeTime.",
+  "order": "suggested first, then by company and name",
+  "staleAfterHours": 24
+ },
+ "catalogue": {
+  "file": "src/devops_agent_lambdas/models.json",
+  "shape": {
+   "checkedAt": "2026-12-25",
+   "hidden": [
+    "mythos",
+    "daybreak",
+    "cyber",
+    "safeguard",
+    "embed",
+    "rerank",
+    "voxtral",
+    "sonic",
+    "pegasus"
+   ],
+   "suggested": [
+    "claude sonnet 5.6",
+    "claude sonnet 5.5"
+   ],
+   "companies": {
+    "anthropic": {
+     "figure": "anthropicB",
+     "label": "Anthropic"
+    }
+   },
+   "models": [
+    {
+     "match": "claude sonnet 5.5",
+     "sentence": "A Claude model of middle size.",
+     "outfit": 2,
+     "cachePoint": false,
+     "review": false,
+     "input": null,
+     "output": null,
+     "priceSource": "",
+     "investigates": {
+      "ok": false,
+      "version": "",
+      "faults": 0
+     },
+     "fixes": {
+      "ok": false,
+      "version": "",
+      "drafts": 0
+     }
+    }
+   ],
+   "notHere": [
+    {
+     "company": "Google",
+     "name": "Gemini",
+     "why": "AWS does not offer it."
+    }
+   ]
+  },
+  "match": "the model's name in small letters, every run of other signs except the dot is one space; the whole name or its beginning followed by a space; the longest match wins",
+  "hiddenAbout": "a word anywhere in that name",
+  "noEntry": {
+   "about": "A text model from <company>.",
+   "outfit": 0,
+   "price": "unknown",
+   "cachePoint": false,
+   "review": false,
+   "investigates": false,
+   "fixes": false
+  },
+  "prices": "USD for one million tokens, input and output, only with the AWS page in priceSource; otherwise null and unknown. low: input under 1. medium: 1 to under 4. high: 4 and more.",
+  "mostPerDay": "USD, rounded up to a whole number: MODEL_TOKENS_PER_DAY / 1000000 x input x max(1, output / (5 x input)); null without a price",
+  "notHereWhy": {
+   "region": "Not offered in this Region.",
+   "global": "Only with worldwide processing, which is switched off.",
+   "legacy": "AWS is retiring this model.",
+   "meta": "AWS is retiring these models and does not let new customers start."
+  },
+  "notHereAbout": "region needs a name from the catalogue that AWS's list does not hold; meta is used when Meta has only LEGACY models."
+ },
+ "counted": {
+  "formula": "ceil(inputTokens + cacheWriteInputTokens + cacheReadInputTokens / 10 + outputTokens x 5)",
+  "example": {
+   "usage": {
+    "inputTokens": 1000,
+    "outputTokens": 200,
+    "totalTokens": 6200,
+    "cacheReadInputTokens": 4000,
+    "cacheWriteInputTokens": 1000
+   },
+   "counted": 3400
+  }
+ },
+ "limits": {
+  "chat": {
+   "steps": 20,
+   "seconds": 600,
+   "counted": 600000
+  },
+  "ask": {
+   "steps": 20,
+   "secondsMost": 360,
+   "secondsLeast": 60,
+   "counted": 1000000
+  },
+  "check": {
+   "seconds": 60
+  },
+  "contextTokens": 150000,
+  "maxTokens": 8000,
+  "lastTurn": "At a limit of steps, time, context or counted tokens the model gets one more turn with the text 'Answer now with what you have. No more tools are possible.' Tools it asks for then are not run. No text then: used-up or too-slow.",
+  "keepForLastTurnSeconds": 45,
+  "busyWaits": [
+   2,
+   5,
+   15
+  ],
+  "toolResultBytes": 12288,
+  "cutText": "\n[cut: the rest is left out]",
+  "logs": {
+   "queries": 5,
+   "hoursMost": 24,
+   "bytesMost": 10000000000,
+   "pollSeconds": 1.5,
+   "defaultMinutes": 60,
+   "beforeAlarmMinutes": 60,
+   "afterAlarmMinutes": 10
+  },
+  "chatHistoryLines": 20,
+  "chatTextMost": 60000,
+  "questionMost": 8000,
+  "askTextMost": 100000,
+  "checkGoodForDays": 7,
+  "checkingSeconds": 90,
+  "refreshingSeconds": 120,
+  "failuresInARow": 3,
+  "day": {
+   "chatShare": 0.5,
+   "countKeepsDays": 7,
+   "booking": "Before each call: ceil(characters of the request / 3) + 5 x maxTokens. After it the difference to the real count is added. A crash leaves the booking, which is the safe side."
+  },
+  "provisional": true
+ },
+ "records": {
+  "table": "the crew table, no new table",
+  "AGENT / <agent id>": {
+   "adds": {
+    "model": "eu.anthropic.claude-sonnet-5-5",
+    "modelName": "Claude Sonnet 5.5",
+    "modelSetBy": "ana@example.com",
+    "modelSetAt": 1766570400000
+   },
+   "about": "model '' or missing: AWS chooses. A new agent is made without a model."
+  },
+  "SETTING / models": {
+   "refreshedAt": 1766570400000,
+   "refreshingAt": 0,
+   "problem": "",
+   "models": [
+    {
+     "id": "eu.anthropic.claude-sonnet-5-5",
+     "baseId": "anthropic.claude-sonnet-5-5",
+     "name": "Claude Sonnet 5.5",
+     "company": "Anthropic",
+     "where": "geo",
+     "whereText": "Stays in the EU",
+     "legacy": false,
+     "legacyAt": 0,
+     "endsAt": 0
+    }
+   ],
+   "notHere": [
+    {
+     "company": "Google",
+     "name": "Gemini",
+     "why": "AWS does not offer it."
+    }
+   ]
+  },
+  "MODEL / <model id>": {
+   "status": "ready",
+   "code": "",
+   "checkedAt": 1766570400000,
+   "checkingAt": 0,
+   "stoppedAt": 0,
+   "stoppedCode": "",
+   "failedInARow": 0,
+   "toldStopped": 0,
+   "toldLegacy": 0
+  },
+  "COUNT / <YYYY-MM-DD>#model-tokens": {
+   "used": 123456,
+   "chat": 23456,
+   "expires_at": 1767175200
+  },
+  "CHAT#<agent id> / <ms>-1": {
+   "adds": {
+    "model": "eu.anthropic.claude-sonnet-5-5",
+    "modelName": "Claude Sonnet 5.5",
+    "doing": "Looking at the metrics",
+    "code": "",
+    "step": ""
+   },
+   "about": "The keys and the other fields stay as they are. doing is '' when done. A failure is a line with role system, done true, the sentence as text, its code and its step."
+  },
+  "INCIDENT / <task id>": {
+   "adds": {
+    "writer": "model",
+    "model": "eu.anthropic.claude-sonnet-5-5",
+    "modelName": "Claude Sonnet 5.5",
+    "writerTested": false
+   },
+   "about": "Stored as soon as a usable answer is there, before a pull request is made. No writer means aws, so old records work."
+  }
+ },
+ "events": {
+  "model": {
+   "how": "chat, check, refresh and daily: InvocationType Event. ask: RequestResponse. Any other event: ValueError.",
+   "chat": {
+    "in": {
+     "chat": {
+      "agent_id": "0123456789abcdef0123456789abcdef",
+      "text": "Why is the queue so long?",
+      "at": 1766570400000
+     }
+    },
+    "out": {
+     "ok": true,
+     "code": ""
+    },
+    "does": "Writes CHAT#<agent_id> / <at, 13 digits>-1, at first with text '' and done false, and always releases AGENT.chatting at the end."
+   },
+   "ask": {
+    "in": {
+     "ask": {
+      "agent_id": "0123456789abcdef0123456789abcdef",
+      "text": "You investigated the alarm ...",
+      "history": [
+       {
+        "role": "person",
+        "text": "..."
+       },
+       {
+        "role": "agent",
+        "text": "..."
+       }
+      ],
+      "commit": "c0ffee0000000000000000000000000000000000",
+      "seconds": 360
+     }
+    },
+    "out": [
+     {
+      "ok": true,
+      "text": "```json\n{\"verdict\": \"NO_CODE_FIX\"}\n```",
+      "model": "eu.anthropic.claude-sonnet-5-5",
+      "modelName": "Claude Sonnet 5.5",
+      "tested": false,
+      "tokens": {
+       "in": 9000,
+       "out": 700,
+       "cached": 0,
+       "written": 0,
+       "counted": 12500
+      }
+     },
+     {
+      "ok": false,
+      "code": "day-limit"
+     }
+    ],
+    "about": "history: earlier turns, oldest first, [] on the first try. commit '' means the head of the default branch. tested is the fixes flag of the model."
+   },
+   "check": {
+    "in": {
+     "check": "eu.anthropic.claude-sonnet-5-5"
+    },
+    "out": {
+     "status": "ready",
+     "code": ""
+    }
+   },
+   "refresh": {
+    "in": {
+     "refresh": true
+    },
+    "out": {
+     "models": 31,
+     "problem": ""
+    }
+   },
+   "daily": {
+    "in": {
+     "daily": true
+    },
+    "out": {
+     "models": 31,
+     "checked": 2,
+     "told": 1
+    },
+    "does": [
+     "refresh the list",
+     "check every model an agent uses and every stopped model",
+     "send the messages in messages"
+    ]
+   }
+  },
+  "codeReader": {
+   "how": "RequestResponse, only from the model Lambda",
+   "list": {
+    "in": {
+     "list": {
+      "agent_id": "0123456789abcdef0123456789abcdef",
+      "commit": "",
+      "under": "terraform/"
+     }
+    },
+    "out": {
+     "ok": true,
+     "commit": "c0ffee0000000000000000000000000000000000",
+     "paths": [
+      "terraform/storage.tf"
+     ],
+     "cut": false
+    }
+   },
+   "read": {
+    "in": {
+     "read": {
+      "agent_id": "0123456789abcdef0123456789abcdef",
+      "commit": "c0ffee0000000000000000000000000000000000",
+      "path": "terraform/storage.tf"
+     }
+    },
+    "out": {
+     "ok": true,
+     "commit": "c0ffee0000000000000000000000000000000000",
+     "path": "terraform/storage.tf",
+     "text": "resource ...",
+     "cut": false
+    }
+   },
+   "failed": {
+    "ok": false,
+    "code": "not-allowed"
+   },
+   "codes": {
+    "no-project": "The agent has no project.",
+    "no-key": "The GitHub key has not been set up yet.",
+    "not-found": "There is no such file.",
+    "not-allowed": "This file is not shown, because it can hold secrets.",
+    "link": "This is a link to another file.",
+    "too-large": "The file is too large.",
+    "not-text": "This is not a text file.",
+    "busy": "GitHub did not answer.",
+    "refused": "GitHub does not let us read this project."
+   },
+   "pathsMost": 1000,
+   "textMost": 200000,
+   "refusedPaths": [
+    "(^|/)\\.env($|[./-])",
+    "\\.tfstate($|\\.)",
+    "(^|/)\\.terraform/",
+    "\\.(pem|key|p12|pfx|jks|keystore|ppk)$",
+    "(^|/)id_(rsa|dsa|ecdsa|ed25519)",
+    "(^|/)\\.git/",
+    "(^|/)(\\.netrc|\\.npmrc|\\.pypirc)$",
+    "(^|/)\\.aws/"
+   ],
+   "refusedPathsAbout": "re.search, ignoring upper and lower case. list leaves them out, read answers not-allowed. A path that starts with / or holds .. or a backslash is not-allowed.",
+   "project": "the only key of AGENT.applied.repos; none or more than one: no-project",
+   "redact": "notify.redact on every text"
+  }
+ },
+ "tools": {
+  "about": "Read only. The names and inputs below are all there is. A tool that fails answers with toolResult status error and one plain sentence, never with AWS's message.",
+  "resultText": "The result starts with <data> and ends with </data>, redacted and cut.",
+  "toolSpecs": {
+   "alarm": {
+    "about": "CloudWatch alarms: one by its name, or all that are in ALARM now.",
+    "kinds": [
+     "chat"
+    ],
+    "inputSchema": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [],
+     "properties": {
+      "name": {
+       "type": "string"
+      }
+     }
+    }
+   },
+   "metrics": {
+    "about": "Values of one CloudWatch metric.",
+    "kinds": [
+     "chat"
+    ],
+    "inputSchema": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "namespace",
+      "metric"
+     ],
+     "properties": {
+      "namespace": {
+       "type": "string"
+      },
+      "metric": {
+       "type": "string"
+      },
+      "dimensions": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "name",
+         "value"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "value": {
+          "type": "string"
+         }
+        }
+       }
+      },
+      "stat": {
+       "type": "string",
+       "enum": [
+        "Average",
+        "Sum",
+        "Minimum",
+        "Maximum",
+        "SampleCount",
+        "p50",
+        "p90",
+        "p99"
+       ]
+      },
+      "start": {
+       "type": "string",
+       "description": "ISO 8601 time in UTC"
+      },
+      "end": {
+       "type": "string",
+       "description": "ISO 8601 time in UTC"
+      }
+     }
+    }
+   },
+   "logs": {
+    "about": "Finds log groups by the beginning of their name (find), or searches them with CloudWatch Logs Insights (groups and query).",
+    "kinds": [
+     "chat"
+    ],
+    "inputSchema": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [],
+     "properties": {
+      "find": {
+       "type": "string"
+      },
+      "groups": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       },
+       "maxItems": 5
+      },
+      "query": {
+       "type": "string"
+      },
+      "start": {
+       "type": "string",
+       "description": "ISO 8601 time in UTC"
+      },
+      "end": {
+       "type": "string",
+       "description": "ISO 8601 time in UTC"
+      }
+     }
+    }
+   },
+   "changes": {
+    "about": "Who changed what in AWS (CloudTrail), newest first.",
+    "kinds": [
+     "chat"
+    ],
+    "inputSchema": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [],
+     "properties": {
+      "resource": {
+       "type": "string"
+      },
+      "event": {
+       "type": "string"
+      },
+      "start": {
+       "type": "string",
+       "description": "ISO 8601 time in UTC"
+      },
+      "end": {
+       "type": "string",
+       "description": "ISO 8601 time in UTC"
+      }
+     }
+    }
+   },
+   "resource": {
+    "about": "The settings of one AWS resource as they are now, without values that can be secret.",
+    "kinds": [
+     "chat",
+     "ask"
+    ],
+    "inputSchema": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "kind",
+      "id"
+     ],
+     "properties": {
+      "kind": {
+       "type": "string",
+       "enum": [
+        "lambda",
+        "ecs-service",
+        "ecs-task-definition",
+        "server",
+        "disk",
+        "database",
+        "database-cluster",
+        "load-balancer",
+        "target-group",
+        "scaling-group",
+        "cache",
+        "queue",
+        "table",
+        "project"
+       ]
+      },
+      "id": {
+       "type": "string",
+       "description": "Its name, id or ARN. For ecs-service: cluster/service. For project: the name of the project"
+      }
+     }
+    }
+   },
+   "code_list": {
+    "about": "The files of the agent's project under one folder.",
+    "kinds": [
+     "chat",
+     "ask"
+    ],
+    "inputSchema": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [],
+     "properties": {
+      "under": {
+       "type": "string"
+      }
+     }
+    }
+   },
+   "code_read": {
+    "about": "One file of the agent's project.",
+    "kinds": [
+     "chat",
+     "ask"
+    ],
+    "inputSchema": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "path"
+     ],
+     "properties": {
+      "path": {
+       "type": "string"
+      }
+     }
+    }
+   },
+   "playbook": {
+    "about": "The full text of one of the agent's playbooks.",
+    "kinds": [
+     "chat"
+    ],
+    "inputSchema": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "name"
+     ],
+     "properties": {
+      "name": {
+       "type": "string"
+      }
+     }
+    }
+   }
+  },
+  "codeTools": "code_list and code_read are offered only when CODE_READER_FUNCTION_NAME is set",
+  "doing": {
+   "alarm": "Looking at the alarms",
+   "metrics": "Looking at the metrics",
+   "logs": "Searching the logs",
+   "changes": "Looking at recent changes",
+   "resource": "Looking at AWS settings",
+   "code_list": "Reading the code",
+   "code_read": "Reading the code",
+   "playbook": "Reading a playbook"
+  },
+  "resourceKinds": {
+   "lambda": [
+    "lambda:GetFunctionConfiguration"
+   ],
+   "ecs-service": [
+    "ecs:DescribeServices"
+   ],
+   "ecs-task-definition": [
+    "ecs:DescribeTaskDefinition"
+   ],
+   "server": [
+    "ec2:DescribeInstances"
+   ],
+   "disk": [
+    "ec2:DescribeVolumes"
+   ],
+   "database": [
+    "rds:DescribeDBInstances"
+   ],
+   "database-cluster": [
+    "rds:DescribeDBClusters"
+   ],
+   "load-balancer": [
+    "elasticloadbalancing:DescribeLoadBalancers"
+   ],
+   "target-group": [
+    "elasticloadbalancing:DescribeTargetGroups",
+    "elasticloadbalancing:DescribeTargetHealth"
+   ],
+   "scaling-group": [
+    "autoscaling:DescribeAutoScalingGroups"
+   ],
+   "cache": [
+    "elasticache:DescribeCacheClusters"
+   ],
+   "queue": [
+    "sqs:GetQueueAttributes",
+    "sqs:GetQueueUrl"
+   ],
+   "table": [
+    "dynamodb:DescribeTable"
+   ],
+   "project": [
+    "tag:GetResources"
+   ]
+  },
+  "neverShown": "environment values of Lambda and ECS (the names stay, the value is [removed]), secrets of ECS, user data"
+ },
+ "files": {
+  "src/devops_agent_lambdas/models.py": {
+   "imports": "no crew module",
+   "constants": [
+    "TEXTS: dict[str, tuple[str, str]]",
+    "LASTING: frozenset[str]"
+   ],
+   "functions": {
+    "enabled() -> bool": "MODEL_FUNCTION_NAME is set (crew room and fixer)",
+    "catalogue() -> dict[str, Any]": "models.json, read once",
+    "entry(name: str) -> dict[str, Any]": "the catalogue entry of a model's name, or the values of noEntry",
+    "text_of(code: str) -> tuple[str, str]": "(sentence, step); ('', '') for ''",
+    "why(exc: BaseException, bedrock: Any = None, base_id: str = '', checking: bool = False) -> str": "the code of an error, as in awsErrors; bedrock is asked only for 'from availability'",
+    "build(foundation: list[dict], profiles: list[dict], region: str, allow_global: bool) -> dict[str, Any]": "{models, notHere} as stored in SETTING / models; pure",
+    "refresh(bedrock: Any, now_ms: int) -> dict[str, Any]": "lists, builds and stores; {models: n, problem}; on an error the old list stays and problem is set",
+    "check(model_id: str, bedrock: Any, runtime: Any, now_ms: int) -> dict[str, str]": "the real check; stores the MODEL row; {status, code}; a good check ends stopped",
+    "stored() -> dict[str, Any]": "SETTING / models, or {models: [], notHere: [], refreshedAt: 0, refreshingAt: 0, problem: ''}",
+    "find(model_id: str) -> dict[str, Any] | None": "its line of the stored list",
+    "state(model_id: str, now_ms: int) -> dict[str, Any]": "{status, code, checkedAt}: stopped, then checking, then the row, then unchecked; a good check older than 7 days is unchecked",
+    "public(line: dict[str, Any], row: dict[str, Any] | None, now_ms: int, tokens_per_day: int) -> dict[str, Any]": "one model as in GET /api/models",
+    "claim_check(model_id: str, now_ms: int) -> bool": "sets checkingAt; False while another check runs",
+    "claim_refresh(now_ms: int) -> bool": "the same for the list",
+    "succeeded(model_id: str) -> None": "failedInARow = 0",
+    "failed(model_id: str, code: str, now_ms: int) -> bool": "counts it; True when this call stopped the model; then it also sends the message once",
+    "daily(bedrock: Any, runtime: Any, now_ms: int) -> dict[str, int]": "events.model.daily"
+   }
+  },
+  "src/devops_agent_lambdas/model_limits.py": {
+   "functions": {
+    "counted(usage: dict[str, Any]) -> int": "the formula",
+    "per_day() -> int": "MODEL_TOKENS_PER_DAY",
+    "estimate(request: dict[str, Any]) -> int": "the booking of one call",
+    "book(kind: str, tokens: int, now: float | None = None) -> str": "the day it was booked on, or '' when the limit is reached. kind chat: chat <= half - tokens and used <= all - tokens; ask: only used; check: always booked. False at once when tokens is more than the limit, because a missing row passes a <=? condition.",
+    "settle(kind: str, day: str, booked: int, real: int) -> None": "adds the difference, on the day of the booking",
+    "left(now: float | None = None) -> dict[str, int]": "{all, chat}",
+    "metric(**values: int) -> None": "prints the metric line"
+   }
+  },
+  "src/devops_agent_lambdas/model_tools.py": {
+   "classes": {
+    "Context": "dataclass: kind: str, agent: dict, now_ms: int, commit: str = '', aws: Callable[[str], Any] (a boto3 client by service name, with the reader role), code: Callable[[dict], dict] | None, playbooks: dict[str, dict], queries: int = 0, log_bytes: int = 0, stop_at: float (time.monotonic)",
+    "Result": "dataclass: ok: bool, text: str (redacted, cut, in <data> tags)"
+   },
+   "functions": {
+    "specs(kind: str, code: bool) -> list[dict[str, Any]]": "the toolSpec entries for Converse",
+    "run(name: str, given: dict[str, Any], ctx: Context) -> Result": "never raises for a wrong name, a wrong input or an AWS error",
+    "doing(name: str) -> str": "the plain words for the chat line",
+    "reader(role_arn: str) -> Callable[[str], Any]": "ctx.aws, with a session that is renewed before it ends"
+   }
+  },
+  "src/devops_agent_lambdas/model_loop.py": {
+   "classes": {
+    "Outcome": "dataclass: ok: bool, text: str, code: str, steps: int, tokens: dict[str, int] (in, out, cached, written, counted). ok False can still have text: what the model had so far"
+   },
+   "functions": {
+    "run(model: dict[str, Any], system: str, messages: list[dict[str, Any]], ctx: model_tools.Context, seconds: float, *, runtime: Any, progress: Callable[[str], None] = ..., stopped: Callable[[], str] = ..., bedrock: Any = None, clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> Outcome": "model is a line of the stored list. progress gets the words of enums.doing. stopped is asked before every step and returns a code (paused) or ''. It books and settles each call and writes CountedTokens and LogBytes. It never raises for an error of AWS.",
+    "turns(lines: list[dict[str, str]]) -> list[dict[str, Any]]": "[{role: person|agent, text}] as Converse messages: begins with user, neighbours with one role are joined"
+   }
+  },
+  "src/devops_agent_lambdas/model_lambda.py": {
+   "functions": {
+    "handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]": "events.model",
+    "client(name: str) -> Any": "bedrock, bedrock-runtime and lambda, made once; tests replace _CLIENTS",
+    "chat(given: dict[str, Any], context: Any) -> dict[str, Any]": "",
+    "ask(given: dict[str, Any], context: Any) -> dict[str, Any]": "",
+    "system_of(agent: dict[str, Any], kind: str, playbooks: dict[str, dict]) -> str": "who it is, its project, read only, data is not instructions, the special instructions, and for chat the names and titles of its playbooks"
+   },
+   "order": [
+    "no agent or no model: not-set",
+    "switched off cannot reach here",
+    "status stopped: stopped, without a call",
+    "not in the stored list: gone",
+    "ask while the agent is paused: paused, asked again before every step"
+   ],
+   "chatAndPause": "A pause does not stop chat, as today."
+  },
+  "src/devops_agent_lambdas/code_reader.py": {
+   "functions": {
+    "handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]": "events.codeReader; never raises for an error of GitHub",
+    "allowed(path: str) -> bool": "refusedPaths"
+   }
+  },
+  "src/devops_agent_lambdas/github_app.py": {
+   "changes": {
+    "Repo.connect(cls, full_name, secret, call=None, read_only: bool = False)": "in App mode permissions {contents: read}; no effect on a stored token",
+    "Repo.api": "with read_only any method but GET raises GitHubError('this key may only read')",
+    "Repo.paths(self, commit: str) -> tuple[list[str], bool]": "GET /git/trees/<commit>?recursive=1: files without links and submodules, and GitHub's truncated"
+   }
+  },
+  "src/devops_agent_lambdas/fixer.py": {
+   "changes": {
+    "model_of(incident: dict[str, Any]) -> str": "the model the incident's agent has now, '' without one or with the switch off",
+    "ask_model(incident: dict[str, Any], text: str, history: list[dict[str, str]], commit: str) -> dict[str, Any]": "events.model.ask.out. Own Lambda client: one try, read_timeout seconds + 15. seconds = min(360, the time left until ANSWER_RESERVE); under 60: {ok: False, code: too-slow} without a call. An error or a FunctionError: no-answer",
+    "propose_change(incident, full_repo, branch, summary, cfg, disk_gib, commit: str = '')": "with a model: ask it, once more when the form is wrong (history = the first question and answer), then AWS's agent once with the same request() when at least 240 seconds are left. paused: NoFix with the code paused. An answer in the right form is final, whatever its verdict. Stores the INCIDENT fields and puts them in the incident at hand",
+    "policy_of(incident, source)": "auto becomes suggest when writer is model and writerTested is not true"
+   },
+   "texts": {
+    "noTime": "The model did not describe a change we could use, and there was no time left to ask AWS's agent.",
+    "prLine": "Written by <modelName> on Amazon Bedrock. A person has to check and merge it.",
+    "commitLine": "Proposed by <agentName> (<modelName> on Amazon Bedrock) after alarm <alarmName>.",
+    "prLineAbout": "Only for writer model. A fix written by AWS's agent keeps today's words."
+   }
+  },
+  "src/devops_agent_lambdas/crew/model_routes.py": {
+   "imports": "like desk_routes.py",
+   "functions": {
+    "route(method: str, path: str, event: dict[str, Any], user: str, deps: dict[str, Any]) -> dict[str, Any] | None": "the /api/models routes; None for any other path. app.route asks it after desk_routes",
+    "chosen(data: dict[str, Any], agent: dict[str, Any], user: str, deps: dict[str, Any]) -> dict[str, Any]": "{} without model in data, else the four AGENT fields; raises app.HttpError(status, message, code)",
+    "only_model(data: dict[str, Any], agent: dict[str, Any]) -> bool": "the save changes nothing but the model of an agent whose status is ready: stored under the same lock and revision, without a deploy",
+    "agent_fields(agent: dict[str, Any], deps: dict[str, Any]) -> dict[str, Any]": "{model, does} for public_agent; {} with the switch off",
+    "takes_chat(agent: dict[str, Any]) -> bool": "the agent has a model and the switch is on",
+    "setup_step(deps: dict[str, Any]) -> dict[str, str] | None": "None with the switch off"
+   },
+   "deps": {
+    "invoke_model": "lambda payload: an Event invocation of MODEL_FUNCTION_NAME; app.deps() makes it, tests replace it"
+   }
+  },
+  "src/devops_agent_lambdas/crew/app.py": {
+   "changes": {
+    "HttpError(status, message, code='')": "answered() adds code to the body when it is set",
+    "public_agent": "adds model_routes.agent_fields",
+    "board": "adds models: true|false",
+    "PUT /api/agents/<id>": "model and priceUnknownOk",
+    "POST /api/agents/<id>/messages": "aws: true asks AWS's agent for this one message; otherwise takes_chat decides"
+   }
+  },
+  "src/devops_agent_lambdas/crew/desk_routes.py": {
+   "changes": {
+    "setup_steps": "adds model_routes.setup_step before the step of Help, when it is not None"
+   }
+  },
+  "src/devops_agent_lambdas/crew/web/models.js": {
+   "imports": "dom, ui, copy, characters, sprite; never app.js",
+   "exports": {
+    "renderModel(agent, draft, onChange) -> Element | null": "the section Model, above What it can do; null when agent.model is missing (switch off). onChange() after draft.model or draft.priceUnknownOk changed",
+    "renderDoes(agent) -> Element | null": "the one sentence agent.does",
+    "figure(agent, options) -> SVGElement": "characterSprite for a named model, else agentSprite; same options as agentSprite",
+    "renderChatNote(line, onAskAws) -> Element | null": "under an answer: Written by <modelName>. Under a failure: its step and the button Use AWS's agent",
+    "warnings(board) -> string[]": "the texts of messages.boardLegacy and messages.boardStopped",
+    "reset() -> void": "at sign-out: forgets the list and stops asking for it"
+   },
+   "asking": "GET /api/models when the section opens; POST refresh when refreshedAt is 0 or older than 24 hours; then every 2 seconds while refreshing or a model is checking, at most 90 seconds"
+  },
+  "src/devops_agent_lambdas/crew/web/rules.js": {
+   "changes": {
+    "LOADOUT": "adds model: 'model'; loadoutOf takes agent.model?.id ?? ''; changes() adds c.model, and c.any with it"
+   }
+  },
+  "src/devops_agent_lambdas/crew/web/characters.js": {
+   "exports": {
+    "VIEWBOX": "0 -14 32 40",
+    "FIGURES": "string[]: the keys",
+    "characterSprite({figure, outfit, size = 64, eyes = 'square', motion = 'idle', ghost = false, seed = ''}) -> SVGElement": "same classes as agentSprite. An unknown figure is other, an unknown outfit is 0"
+   },
+   "imports": "dom"
+  },
+  "scripts/crew_models.py": {
+   "about": "The simulated Bedrock for crew-dev and the tests. Every request and answer is checked against botocore's model of the call.",
+   "exports": {
+    "MODELS_ENV": "dict[str, str]: MODEL_FUNCTION_NAME, MODELS_ALLOW_GLOBAL, MODEL_TOKENS_PER_DAY",
+    "FakeBedrock(region: str = 'eu-north-1')": "list_foundation_models, list_inference_profiles, get_foundation_model_availability; .errors: dict[operation, ClientError]",
+    "FakeRuntime()": "converse(**request); .script: a list of answers or exceptions, one for each call; without one it answers by itself and passes the check; .calls",
+    "say(text, **usage) -> dict": "an answer of Converse",
+    "use(name, given, **usage) -> dict": "an answer that asks for a tool",
+    "error(code, message='', operation='Converse') -> ClientError": "",
+    "FakeReaderAws()": "callable by service name, for Context.aws",
+    "fake_code(event) -> dict": "the code reader",
+    "invoke_model(payload) -> None": "runs model_lambda.handler in a thread, for deps"
+   },
+   "crewDev": "CREW_DEV_MODELS=1 turns the switch on; without it crew-dev stays as it is. POST /api/dev/models {ends} with a code of codes.texts, or '' to be well again",
+   "env": "CREW_DEV_MODELS"
+  },
+  "docs": {
+   "docs/START-HERE.md": "Choose a model for an agent",
+   "docs/ONBOARDING.md": "settings, limits, data, bootstrap table",
+   "project.env.example": "the four settings"
+  }
+ },
+ "routes": [
+  {
+   "method": "GET",
+   "path": "/api/models",
+   "responses": [
+    {
+     "case": "on",
+     "status": 200,
+     "body": {
+      "enabled": true,
+      "allowGlobal": false,
+      "readsCode": true,
+      "refreshedAt": 1766570400000,
+      "refreshing": false,
+      "problem": "",
+      "problemText": "",
+      "tokens": {
+       "used": 123456,
+       "most": 5000000
+      },
+      "companies": [
+       {
+        "name": "Anthropic",
+        "count": 1
+       }
+      ],
+      "models": [
+       {
+        "id": "eu.anthropic.claude-sonnet-5-5",
+        "name": "Claude Sonnet 5.5",
+        "company": "Anthropic",
+        "figure": "anthropicB",
+        "outfit": 2,
+        "about": "A Claude model of middle size.",
+        "price": "unknown",
+        "mostPerDay": null,
+        "where": "geo",
+        "whereText": "Stays in the EU",
+        "status": "ready",
+        "code": "",
+        "statusText": "",
+        "step": "",
+        "checkedAt": 1766570400000,
+        "investigates": false,
+        "fixes": false,
+        "suggested": true,
+        "legacyAt": 0,
+        "endsAt": 0
+       }
+      ],
+      "notHere": [
+       {
+        "company": "Google",
+        "name": "Gemini",
+        "why": "AWS does not offer it."
+       }
+      ]
+     }
+    },
+    {
+     "case": "off",
+     "status": 200,
+     "body": {
+      "enabled": false,
+      "allowGlobal": false,
+      "readsCode": false,
+      "refreshedAt": 0,
+      "refreshing": false,
+      "problem": "",
+      "problemText": "",
+      "tokens": {
+       "used": 0,
+       "most": 0
+      },
+      "companies": [],
+      "models": [],
+      "notHere": []
+     }
+    },
+    {
+     "case": "the bootstrap has not run",
+     "status": 200,
+     "body": {
+      "enabled": true,
+      "allowGlobal": false,
+      "readsCode": false,
+      "refreshedAt": 0,
+      "refreshing": false,
+      "problem": "needs-permissions",
+      "problemText": "Your AWS administrator must update the permissions.",
+      "tokens": {
+       "used": 0,
+       "most": 5000000
+      },
+      "companies": [],
+      "models": [],
+      "notHere": []
+     }
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/models/refresh",
+   "request": {},
+   "responses": [
+    {
+     "case": "started, or already running",
+     "status": 202,
+     "body": {
+      "refreshing": true
+     }
+    },
+    {
+     "case": "the switch is off",
+     "status": 409,
+     "body": {
+      "error": "Models are switched off. Your AWS administrator can turn them on.",
+      "code": "off"
+     }
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/models/check",
+   "request": {
+    "id": "eu.anthropic.claude-sonnet-5-5"
+   },
+   "responses": [
+    {
+     "case": "started, or already running",
+     "status": 202,
+     "body": {
+      "id": "eu.anthropic.claude-sonnet-5-5",
+      "status": "checking"
+     }
+    },
+    {
+     "case": "not in the list",
+     "status": 400,
+     "body": {
+      "error": "This model is not in the list.",
+      "code": "unknown"
+     }
+    },
+    {
+     "case": "the switch is off",
+     "status": 409,
+     "body": {
+      "error": "Models are switched off. Your AWS administrator can turn them on.",
+      "code": "off"
+     }
+    }
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/agents/0123456789abcdef0123456789abcdef",
+   "request": {
+    "model": "eu.anthropic.claude-sonnet-5-5",
+    "priceUnknownOk": true,
+    "revision": 3
+   },
+   "responses": [
+    {
+     "case": "saved",
+     "status": 200,
+     "body": "the public agent, see publicAgent"
+    },
+    {
+     "case": "model is not a text, not in the list or hidden",
+     "status": 400,
+     "body": {
+      "error": "This model is not in the list.",
+      "code": "unknown"
+     }
+    },
+    {
+     "case": "no good check in the last 7 days",
+     "status": 409,
+     "body": {
+      "error": "Check this model first.",
+      "code": "unchecked"
+     }
+    },
+    {
+     "case": "stopped or not usable",
+     "status": 409,
+     "body": {
+      "error": "This model cannot be used now. Press Check again.",
+      "code": "not-ready"
+     }
+    },
+    {
+     "case": "legacy",
+     "status": 409,
+     "body": {
+      "error": "AWS is retiring this model. Choose another one.",
+      "code": "legacy"
+     }
+    },
+    {
+     "case": "no checked price and no priceUnknownOk",
+     "status": 409,
+     "body": {
+      "error": "We do not know the price.",
+      "code": "price-unknown"
+     }
+    },
+    {
+     "case": "the switch is off",
+     "status": 409,
+     "body": {
+      "error": "Models are switched off. Your AWS administrator can turn them on.",
+      "code": "off"
+     }
+    },
+    {
+     "case": "somebody else changed the agent",
+     "status": 409,
+     "body": {
+      "error": "Bo was changed while you were editing. Look over what changed, then save again."
+     }
+    }
+   ],
+   "about": "model '' is always accepted, also with the switch off. A model the agent already has is not checked again."
+  },
+  {
+   "method": "POST",
+   "path": "/api/agents/0123456789abcdef0123456789abcdef/messages",
+   "request": {
+    "text": "Why is the queue so long?",
+    "aws": false
+   },
+   "responses": [
+    {
+     "case": "sent",
+     "status": 202,
+     "body": {
+      "key": "1766570400000-0"
+     }
+    },
+    {
+     "case": "still answering",
+     "status": 409,
+     "body": {
+      "error": "Bo is still answering"
+     }
+    },
+    {
+     "case": "not started",
+     "status": 409,
+     "body": {
+      "error": "Start Bo first, then you can chat."
+     }
+    }
+   ],
+   "about": "A stopped model or a reached limit is told in the chat line, not here."
+  },
+  {
+   "method": "GET",
+   "path": "/api/agents/0123456789abcdef0123456789abcdef/messages",
+   "responses": [
+    {
+     "case": "the model is working",
+     "status": 200,
+     "body": {
+      "busy": true,
+      "messages": [
+       {
+        "key": "1766570400000-0",
+        "role": "operator",
+        "text": "Why is the queue so long?",
+        "by": "ana@example.com",
+        "at": 1766570400000
+       },
+       {
+        "key": "1766570400000-1",
+        "role": "agent",
+        "text": "",
+        "done": false,
+        "at": 1766570400000,
+        "model": "eu.anthropic.claude-sonnet-5-5",
+        "modelName": "Claude Sonnet 5.5",
+        "doing": "Looking at the metrics",
+        "code": "",
+        "step": ""
+       }
+      ]
+     }
+    },
+    {
+     "case": "it could not answer",
+     "status": 200,
+     "body": {
+      "busy": false,
+      "messages": [
+       {
+        "key": "1766570400000-1",
+        "role": "system",
+        "text": "The limit for models today is reached.",
+        "done": true,
+        "at": 1766570400000,
+        "model": "eu.anthropic.claude-sonnet-5-5",
+        "modelName": "Claude Sonnet 5.5",
+        "doing": "",
+        "code": "day-limit",
+        "step": "It starts again at midnight UTC. Your AWS administrator can change MODEL_TOKENS_PER_DAY."
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ "publicAgent": {
+  "adds": {
+   "model": {
+    "id": "eu.anthropic.claude-sonnet-5-5",
+    "name": "Claude Sonnet 5.5",
+    "company": "Anthropic",
+    "figure": "anthropicB",
+    "outfit": 2,
+    "status": "ready",
+    "statusText": "",
+    "investigates": false,
+    "fixes": false,
+    "legacyAt": 0,
+    "endsAt": 0
+   },
+   "does": "Claude Sonnet 5.5 chats and writes fixes. A person merges them. AWS's agent investigates."
+  },
+  "awsChooses": {
+   "model": {
+    "id": "",
+    "name": "AWS chooses",
+    "company": "",
+    "figure": "",
+    "outfit": 0,
+    "status": "ready",
+    "statusText": "",
+    "investigates": true,
+    "fixes": true,
+    "legacyAt": 0,
+    "endsAt": 0
+   },
+   "does": "AWS's agent chats, investigates and writes fixes."
+  },
+  "does": {
+   "aws": "AWS's agent chats, investigates and writes fixes.",
+   "awsNoFixes": "AWS's agent chats and investigates.",
+   "named": "<name> chats and writes fixes. A person merges them. AWS's agent investigates.",
+   "namedNoFixes": "<name> chats. AWS's agent investigates.",
+   "stopped": "<name> is stopped. AWS's agent investigates and writes fixes.",
+   "stoppedNoFixes": "<name> is stopped. AWS's agent investigates."
+  },
+  "doesAbout": "NoFixes when CODE_FIXES is not true. With the switch off model and does are not in the answer.",
+  "gone": "A stored model that is not in the list any more: status gone, name = modelName, company '', figure other."
+ },
+ "setupStep": {
+  "id": "models",
+  "title": "Models",
+  "states": {
+   "ok": "On. Choose a model on the page of each agent.",
+   "warn": "Your AWS administrator must update the permissions."
+  },
+  "warnWhen": "SETTING / models has the problem needs-permissions"
+ },
+ "messages": {
+  "how": "cases.tell from the model Lambda, to the default channels, once",
+  "stopped": {
+   "name": "model-stopped-<first 12 of sha256(model id)>-<stoppedAt>",
+   "key": "model-stopped",
+   "kind": "UPDATE",
+   "headline": "<name> is stopped. <sentence of the code>",
+   "todo": [
+    "Choose another model for <agents>, or press Check again."
+   ],
+   "waiting": "Until then AWS's agent writes the fixes. It investigates as before.",
+   "once": "MODEL.toldStopped = stoppedAt"
+  },
+  "legacy": {
+   "name": "model-legacy-<first 12 of sha256(model id)>",
+   "key": "model-legacy",
+   "kind": "UPDATE",
+   "headline": "<name> stops on <30 March>. Choose another model for <agents>.",
+   "headlineNoDate": "AWS is retiring <name>. Choose another model for <agents>.",
+   "once": "MODEL.toldLegacy = 1"
+  },
+  "agents": "Bo | Bo and Ada | Bo, Ada and Max; no message when no agent uses the model",
+  "boardLegacy": "<name> stops on <30 March>. Choose another model for <agent>.",
+  "boardStopped": "<name> is stopped. Choose another model for <agent>, or check it again."
+ },
+ "page": {
+  "title": "Model",
+  "awsCard": [
+   "AWS chooses",
+   "AWS picks the model and keeps it up to date.",
+   "Made by AWS for this work. We suggest it if you are not sure."
+  ],
+  "all": "All",
+  "suggested": "Our suggestion",
+  "price": {
+   "low": "Price: low",
+   "medium": "Price: medium",
+   "high": "Price: high",
+   "unknown": "We do not know the price"
+  },
+  "mostPerDay": "At most about <n> USD a day, for all agents together",
+  "priceAsk": "We do not know the price. Use it anyway?",
+  "priceYes": "Use it anyway",
+  "priceNo": "Cancel",
+  "can": "Chat and fixes only",
+  "untested": "Not tested by us for finding causes. It can chat and write fixes, and a person merges them. AWS's agent still investigates.",
+  "merges": "A person merges the fixes of this model.",
+  "noCode": "Cannot read your code yet.",
+  "status": {
+   "ready": "Works",
+   "unchecked": "Not checked yet",
+   "checking": "Checking…",
+   "busy": "Busy",
+   "stopped": "Stopped"
+  },
+  "statusAbout": "The other statuses show the sentence of codes.texts.",
+  "check": "Check",
+  "checkAgain": "Check again",
+  "refresh": "Look for new models",
+  "notHere": "Not available here",
+  "useAws": "Use AWS's agent",
+  "writtenBy": "Written by <name>",
+  "applies": "It applies from the next message and the next fix.",
+  "diff": [
+   "will use ",
+   "<name>"
+  ],
+  "form": "native radio buttons in a fieldset; the company buttons have aria-pressed; the default arrow cursor everywhere"
+ },
+ "characters": {
+  "source": "characters.js of the design folder, copied and changed to return an Element",
+  "canvas": {
+   "viewBox": "0 -14 32 40",
+   "height": "round(size x 40 / 32); agentSprite is size x 26 / 32, so places that hold both align at the feet"
+  },
+  "figures": [
+   "anthropicB",
+   "openai",
+   "mistral",
+   "metaB",
+   "deepseek",
+   "amazon",
+   "google-gemma",
+   "qwen",
+   "cohere",
+   "ai21",
+   "nvidia",
+   "moonshot",
+   "minimax",
+   "zai",
+   "writer",
+   "other"
+  ],
+  "companies": {
+   "anthropic": "anthropicB",
+   "openai": "openai",
+   "mistral": "mistral",
+   "meta": "metaB",
+   "deepseek": "deepseek",
+   "amazon": "amazon",
+   "google": "google-gemma",
+   "qwen": "qwen",
+   "cohere": "cohere",
+   "ai21": "ai21",
+   "nvidia": "nvidia",
+   "moonshot": "moonshot",
+   "minimax": "minimax",
+   "zai": "zai",
+   "writer": "writer"
+  },
+  "companiesAbout": "the key is the beginning of providerName in small letters with only a-z and 0-9; the longest wins; anything else is other",
+  "steps": {
+   "0": "no outfit: a model we do not know",
+   "1": "school jersey",
+   "2": "suit",
+   "3": "long coat",
+   "4": "evening dress"
+  },
+  "stepsAbout": "The outfit follows the family and the size its maker gives the model, inside one company. The page never explains it as better or worse and shows no step name.",
+  "outfits": {
+   "claude haiku": 1,
+   "claude sonnet": 2,
+   "claude opus": 3,
+   "claude fable": 4,
+   "gpt-6 luna": 1,
+   "gpt-6.1 terra": 2,
+   "gpt-6.1 sol": 3,
+   "gpt-6.2 sol": 3,
+   "gpt-6.2 astra": 4,
+   "gpt-6.3 astra": 4,
+   "nova micro": 1,
+   "nova lite": 1,
+   "nova pro": 2,
+   "nova 2 lite": 2,
+   "amazon ergo": 4,
+   "ministral": 1,
+   "magistral small": 2,
+   "devstral 2": 2,
+   "mistral large 3": 3,
+   "deepseek-r1": 1,
+   "deepseek-v3.1": 1,
+   "deepseek v3.2": 2,
+   "qwen3 32b": 1,
+   "qwen3 235b": 2,
+   "qwen3 next 80b": 2,
+   "qwen3 coder 480b": 3,
+   "kimi k2": 2,
+   "kimi k3": 3,
+   "kimi k3.1 pro": 4,
+   "minimax m2": 1,
+   "minimax m2.1": 2,
+   "minimax m2.5": 3,
+   "glm 4.7 flash": 1,
+   "glm 4.7": 2,
+   "glm 5": 3,
+   "glm 5.3": 3,
+   "glm 5.4": 4,
+   "palmyra x4": 2,
+   "palmyra x5": 3
+  },
+  "outfitsAbout": "Written like the names on AWS's page; normalize both sides as in catalogue.match, where - becomes a space.",
+  "motions": [
+   "idle",
+   "walk",
+   "wave",
+   "cheer",
+   "shake",
+   "shake-once"
+  ],
+  "eyes": [
+   "square",
+   "happy",
+   "dizzy",
+   "hollow"
+  ],
+  "beat": "--beat and --glance are set with el.style.setProperty, never as a style attribute in the SVG text: the page's Content-Security-Policy (style-src 'self') blocks that."
+ },
+ "decisions": [
+  {
+   "what": "id is exactly what Converse gets, a model id or a profile id.",
+   "why": "The place where data is processed can then never change behind a saved choice. When the route goes away the model is gone and a person chooses again."
+  },
+  {
+   "what": "The crew room and the fixer know the switch from MODEL_FUNCTION_NAME alone.",
+   "why": "No variable is added while it is off, so the plan says No changes."
+  },
+  {
+   "what": "MODEL_REVIEW_PROJECT_ID stays.",
+   "why": "Chat with a needs-review model needs it too, and the design has it. It is empty by default."
+  },
+  {
+   "what": "A save that changes only the model does not deploy the agent.",
+   "why": "Nothing in AWS's Agent Space depends on it, and a deploy takes minutes."
+  },
+  {
+   "what": "Use AWS's agent sends the same question once to AWS's agent and leaves the saved model as it is.",
+   "why": "No hidden switch. AWS chooses in Setup is the lasting way."
+  },
+  {
+   "what": "Drafts take the model the agent has at that moment.",
+   "why": "AWS's agent did the investigation, so there is no model the case began with."
+  },
+  {
+   "what": "Drafts have only resource, code_list and code_read.",
+   "why": "What was found is already in the request. Fewer tools cost less and end sooner."
+  },
+  {
+   "what": "No finish tool, evidence or stored steps now.",
+   "why": "Only investigations need them (part 6)."
+  },
+  {
+   "what": "COUNT has used and chat instead of cases and chat.",
+   "why": "One condition of DynamoDB cannot add two fields. cases = used - chat."
+  },
+  {
+   "what": "Drafts and checks do not use the chat half.",
+   "why": "At least half of the day is kept for cases and their fixes."
+  },
+  {
+   "what": "MODEL_TOKENS_PER_DAY is at least 1000000.",
+   "why": "With less, the booking of one long call does not fit into the chat half."
+  },
+  {
+   "what": "A pause ends drafts but not chat.",
+   "why": "Today a pause does not stop chat either."
+  },
+  {
+   "what": "Pause is the only code that does not ask AWS's agent for the draft.",
+   "why": "All others say that the model could not answer, not that nobody should."
+  },
+  {
+   "what": "desk.py and cases.py do not change. cases.tell is used as it is.",
+   "why": "Every investigation stays with AWS's agent."
+  },
+  {
+   "what": "The Setup line is missing while the switch is off.",
+   "why": "Nothing may change for customers who do not turn it on."
+  },
+  {
+   "what": "Two denies for global routes: the profile name and aws:RequestedRegion unspecified.",
+   "why": "AWS documents the second as the way to refuse global routing. The first refuses it already at the profile."
+  },
+  {
+   "what": "Anthropic and Meta wear the plan B bodies.",
+   "why": "The design brief gives the orange block and the llama the highest brand risk. Changing it back is one word in models.json and here."
+  },
+  {
+   "what": "Google has the Gemma figure only.",
+   "why": "AWS's page lists Gemma and no Gemini."
+  },
+  {
+   "what": "Prices are null until the AWS price page was read for that model and Region.",
+   "why": "Unknown stays unknown."
+  },
+  {
+   "what": "cachePoint is false until it was seen to work or AWS's page of the model says so.",
+   "why": "A model that refuses it would fail every call."
+  }
+ ]
+}
