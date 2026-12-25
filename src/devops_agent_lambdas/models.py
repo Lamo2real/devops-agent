@@ -133,8 +133,8 @@ def _plain(name: str) -> str:
 
 
 def _fits(name: str, match: str) -> bool:
-    """match is the whole name or its beginning. AWS writes both 'Nova Pro' and 'Amazon Nova Pro'."""
-    return any(f"{n} ".startswith(f"{match} ") for n in (_plain(name), _plain(name).removeprefix("amazon ")))
+    """match is the whole name or its beginning. AWS writes both 'Nova Pro' and 'Amazon Nova Pro', and so for NVIDIA."""
+    return any(f"{n} ".startswith(f"{match} ") for n in (_plain(name), re.sub(r"^(amazon|nvidia) ", "", _plain(name))))
 
 
 def entry(name: str) -> dict[str, Any]:
@@ -142,7 +142,13 @@ def entry(name: str) -> dict[str, Any]:
     found = [m for m in catalogue()["models"] if _fits(name, m["match"])]
     return max(found, key=lambda m: len(m["match"])) if found else {
         "match": "", "name": "", "company": "", "sentence": "", "outfit": 0, "cachePoint": False, "review": False,
+        "context": 32_000, "maxOutput": 4_000,  # careful: the least of the models that take tools
         "input": None, "output": None, "priceSource": "", "investigates": {**NO_TEST, "faults": 0}, "fixes": {**NO_TEST, "drafts": 0}}
+
+
+def most_out(known: dict[str, Any], wanted: int) -> int:
+    """How many tokens of answer to ask for: not more than the model can give, and room for the question stays."""
+    return min(wanted, known["maxOutput"], known["context"] // 4)
 
 
 def figure(company: str) -> str:

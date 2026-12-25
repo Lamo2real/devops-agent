@@ -197,6 +197,24 @@ def test_the_longest_match_wins_and_only_whole_words_match():
     assert models.entry("Claude Opus 5.6")["review"] and not models.entry("Claude Opus 5.5")["review"]
 
 
+def test_models_of_every_company_have_a_size():
+    """The names as AWS writes them."""
+    for name, outfit in {"Qwen3-Coder-30B-A3B-Instruct": 1, "Kimi K2.5": 2, "Kimi K2 Thinking": 2, "gpt-oss-20b": 1, "gpt-oss-120b": 2,
+                         "GPT-6 Astra": 4, "GPT-6 Sol": 3, "GPT-5.6 Sol": 3, "GPT-5.6 Terra": 2, "GPT-5.6 Luna": 1, "Pixtral Large": 3,
+                         "NVIDIA Nemotron 3 Super 120B": 3, "Nemotron 3 Super 120B": 3, "NVIDIA Nemotron Nano 9B v2": 1,
+                         "Nemotron Nano 3 30B": 2, "Grok 4.7": 3, "Grok 4.6": 3, "Gemma 4 31B": 3, "Command R+": 2,
+                         "Llama 3.1 405B Instruct": 3, "Mistral Large": 3}.items():
+        assert models.entry(name)["outfit"] == outfit, name
+
+
+def test_every_model_says_how_much_it_can_hold_and_write():
+    for known in [*models.catalogue()["models"], models.entry("nobody knows it")]:
+        assert 0 < known["maxOutput"] <= known["context"], known["match"]
+    assert (models.entry("Qwen3 32B")["context"], models.entry("Mistral Large (24.02)")["maxOutput"]) == (32_000, 4_000)
+    none = CONTRACT["catalogue"]["noEntry"]
+    assert {k: models.entry("nobody knows it")[k] for k in ("context", "maxOutput")} == {k: none[k] for k in ("context", "maxOutput")}
+
+
 def test_the_figure_follows_the_beginning_of_the_companys_name():
     assert [models.figure(c) for c in ("Mistral AI", "Z.AI", "AI21 Labs", "Meta", "xAI")] == ["mistral", "zai", "ai21", "metaB", "other"]
 
