@@ -491,6 +491,8 @@ const text = "See https://attacker.example/login and [here](https://attacker.exa
 const tags = (options) => JSON.stringify(renderMarkdownLite(text, options)).match(/"tag":"a"/g);
 assert.ok(tags());
 assert.equal(tags({ links: false }), null);
+assert.equal(tags({ links: () => false }), null);
+assert.equal(tags({ links: (url) => url.endsWith("/login") }).length, 1);
 """)
 
 
@@ -832,6 +834,8 @@ assert.equal(rules.moneyLeft(budget(4), HELP_SAYS), "About 1.00 of 5 USD left to
 assert.equal(rules.moneyLeft(budget(5), HELP_SAYS), "");
 assert.equal(rules.usedUp(budget(5), 999), true);
 assert.equal(rules.usedUp(budget(5), 1000), false);  // a new day
+assert.equal(rules.usedUp(budget(4.6), 999), false);
+assert.equal(rules.usedUp({ ...budget(4.6), full: true }, 999), true);  // the server knows what a question needs
 const limits = { pictures: 2, documents: 1, documentBytes: 45, totalBytes: 100 };
 const over = (...cards) => rules.overLimits(cards.map(([kind, size]) => ({ kind, size })), limits);
 assert.deepEqual(over(["picture", 10], ["picture", 10], ["picture", 10], ["text", 46], ["document", 45], ["document", 1], ["text", 40]), ["", "", "pictures", "size", "", "documents", "together"]);

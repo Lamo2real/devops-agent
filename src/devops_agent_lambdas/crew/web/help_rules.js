@@ -28,6 +28,11 @@ export function answerParts(text) {
   return parts.map((part) => ("admin" in part ? { admin: part.admin.trim() } : part)).filter((part) => (part.admin ?? part.text).trim());
 }
 
+// Which addresses of an answer may be links: only those the server found in the guide. The text is a model's,
+// which read tickets and logs, so what it wrote does not decide it.
+const end = (url) => url.replace(/[.,;:!?*_]+$/, "").replace(/\/+$/, "");
+export const onlyLinks = (known) => (url) => (known || []).includes(end(url));
+
 const bare = (text) => text.replace(/\s*\[\[[^\]\n]*\]\]/g, "").replace(/\*\*|`/g, "").replace(/\s+/g, " ").trim();
 
 // The numbered steps of an answer, each with the place its "Show me" opens.
@@ -102,7 +107,8 @@ export function moneyLeft(budget, says) {
   return limit && used < limit && used >= limit * 0.8 ? says.low((limit - used).toFixed(2), limit) : "";
 }
 
-export const usedUp = (budget, now) => Boolean(budget && budget.usedUsd >= budget.limitUsd && now < budget.resetsAt);
+// `full`: the server says that not even a short question fits any more.
+export const usedUp = (budget, now) => Boolean(budget && (budget.full || budget.usedUsd >= budget.limitUsd) && now < budget.resetsAt);
 
 // ------------------------------------------------------------------ files
 

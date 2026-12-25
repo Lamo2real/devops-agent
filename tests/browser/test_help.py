@@ -261,6 +261,7 @@ def test_show_me_leaves_the_target_free_and_walks_through_the_steps(page, helper
     expect(panel(page)).to_be_hidden()
     expect(strip.get_by_text("1. Open ServiceNow.")).to_be_visible()
     page.wait_for_timeout(300)
+    assert page.evaluate("document.activeElement !== document.body")
     free = lambda t: page.evaluate("""(el) => { const at = el.getBoundingClientRect(); return at.top >= 64 && at.bottom <= document.querySelector(".help-strip").getBoundingClientRect().top; }""", t.element_handle())  # noqa: E731
     assert free(target)
     button(page, "Next step").click()
@@ -270,6 +271,7 @@ def test_show_me_leaves_the_target_free_and_walks_through_the_steps(page, helper
     page.wait_for_timeout(300)
     assert free(page.locator('[data-place="setup.pause"]'))
     expect(button(page, "Next step")).to_have_count(0)
+    assert page.evaluate("document.activeElement !== document.body")
     button(page, "Back to Help").click()
     expect(panel(page).get_by_text("How do I connect ServiceNow?")).to_be_visible()
 
@@ -461,6 +463,133 @@ def test_an_answer_can_be_stopped_and_a_cut_one_goes_on(page, helper):
     expect(panel(page).get_by_text("The rest.")).to_be_visible()
 
 
+def test_an_answer_that_was_lost_on_its_way_is_found_and_not_paid_twice(page, helper):
+    page.expected += ["ERR_FAILED", "ERR_INTERNET_DISCONNECTED"]
+    helper.will("The first answer.", "A second answer.")
+    lost = []
+
+    def lose(route):
+        if route.request.method != "POST":
+            route.fallback()
+            return
+        lost.append(route.fetch().status)  # the server has it, the browser never hears of it
+        route.abort()
+    page.route("**/api/assistant/messages", lose)
+    open_help(page)
+    give(page, ("notes.txt", "text/plain", b"notes"))
+    expect(page.locator(".help-file")).to_contain_text("Ready")
+    ask(page, "A costly question")
+    expect(panel(page).get_by_text("The first answer.")).to_be_visible(timeout=10000)
+    expect(box(page)).to_have_value("")
+    expect(page.locator(".help-file")).to_have_count(0)
+    expect(panel(page).get_by_text("No connection.")).to_have_count(0)
+    assert lost == [202]
+    # Pressed again before the page could look: the same question has the same number.
+    page.route(re.compile(r"/api/assistant(\?.*)?$"), lambda route: route.abort())
+    ask(page, "Another one")
+    expect(panel(page).get_by_text("No connection.").first).to_be_visible()
+    page.unroute("**/api/assistant/messages")
+    button(page, "Try again").click()
+    until(page, lambda: len(helper.asked) == 3)
+    page.unroute(re.compile(r"/api/assistant(\?.*)?$"))
+    expect(panel(page).get_by_text("A second answer.")).to_be_visible(timeout=10000)
+    assert helper.asked[1]["ask"] == helper.asked[2]["ask"] != helper.asked[0]["ask"]
+    assert [m["text"] for m in helper.state()["messages"] if m["role"] == "person"] == ["A costly question", "Another one"]
+
+
+def test_files_added_or_taken_away_while_a_question_waits(page, helper):
+    page.expected.append("429")
+    helper.will("I read it.")
+    helper.dev(full=True)
+    open_help(page)
+    give(page, ("a.txt", "text/plain", b"a"), ("b.txt", "text/plain", b"b"))
+    expect(page.locator(".help-file").nth(1)).to_contain_text("Ready")
+    ask(page, "Read this")
+    expect(panel(page).get_by_text("Help is answering others.", exact=False)).to_be_visible()
+    give(page, ("later.txt", "text/plain", b"later"))
+    expect(page.locator(".help-file").nth(2)).to_contain_text("Ready")
+    button(page, "Remove a.txt").click()
+    helper.dev(full=False)
+    expect(panel(page).get_by_text("I read it.")).to_be_visible(timeout=12000)
+    expect(page.locator(".help-file")).to_have_count(1)
+    expect(page.locator(".help-file")).to_contain_text("later.txt")
+    assert [f["name"] for f in helper.sent_files()] == ["b.txt"]
+
+
+def test_go_on_leaves_the_next_question_and_its_files_alone(page, helper):
+    helper.will("cut", "The rest.")
+    open_help(page)
+    ask(page, "Long one")
+    expect(button(page, "Go on")).to_be_visible()
+    box(page).fill("my own next question")
+    give(page, ("notes.txt", "text/plain", b"notes"))
+    expect(page.locator(".help-file")).to_contain_text("Ready")
+    button(page, "Go on").click()
+    expect(panel(page).get_by_text("The rest.")).to_be_visible()
+    assert helper.asked[1]["files"] == []
+    expect(page.locator(".help-file")).to_contain_text("notes.txt")
+    expect(box(page)).to_have_value("my own next question")
+
+
+def test_a_document_over_the_limit_of_a_day_is_refused_without_a_price(page, helper):
+    page.expected.append("413")
+    helper.will("Yes, it does.")
+    open_help(page)
+    give(page, ("book.pdf", "application/pdf", b"%PDF-1.7\n" + b"<< /Type /Page >>\n" * 200 + b"%%EOF"))
+    expect(page.locator(".help-file")).to_contain_text("Ready")
+    ask(page, "Read this")
+    expect(panel(page).get_by_text("This is too long for the limit of 5 USD a day", exact=False)).to_be_visible()
+    expect(panel(page).get_by_text("Help has used today's", exact=False)).to_have_count(0)
+    button(page, "Remove book.pdf").click()
+    button(page, "Send").click()
+    expect(panel(page).get_by_text("Yes, it does.")).to_be_visible()
+
+
+def test_the_first_time_help_opens_the_box_takes_the_words(page, helper):
+    page.route(re.compile(r"/api/assistant$"), lambda route: (time.sleep(0.4), route.fallback()))
+    open_help(page)
+    if phone(page):  # the keyboard would cover what is there to read
+        expect(page.locator("#help-title")).to_be_focused()
+        return
+    expect(box(page)).to_be_focused()
+    page.keyboard.type("hello")
+    expect(box(page)).to_have_value("hello")
+
+
+def test_the_open_guide_stays_open(page, helper):
+    helper.will("failed")
+    open_help(page)
+    ask(page, "Hello?")
+    panel(page).get_by_text("Open the guide").click()
+    part = panel(page).locator(".help-guide li button").first
+    expect(part).to_be_visible()
+    page.evaluate("import('/ui.js').then((m) => { m.failures.push({ at: Date.now(), shown: 'x' }); })")
+    give(page, ("a.txt", "text/plain", b"a"))
+    expect(page.locator(".help-file")).to_contain_text("Ready")
+    expect(part).to_be_visible()
+
+
+def test_a_low_window_leaves_room_to_read_and_reaches_every_button(page, helper):
+    helper.had("Where?", STEPS)
+    for width, height in ((640, 360), (844, 390)):
+        page.set_viewport_size({"width": width, "height": height})
+        if not panel(page).is_visible():
+            open_help(page)
+        room = lambda: page.locator(".help-body").bounding_box()["height"]  # noqa: E731
+        assert room() >= 100, (width, height)
+        if not page.locator(".help-file").count():
+            give(page, ("a.txt", "text/plain", b"a"), ("b.txt", "text/plain", b"b"))
+        expect(page.locator(".help-file").nth(1)).to_contain_text("Ready")
+        assert room() >= 90 and page.locator(".help-foot").bounding_box()["y"] + page.locator(".help-foot").bounding_box()["height"] <= height
+        button(page, "Add").click()
+        send = page.locator(".help-send")
+        send.scroll_into_view_if_needed()
+        at = send.bounding_box()
+        assert at["y"] >= 0 and at["y"] + at["height"] <= height and room() >= 90
+        page.keyboard.press("Escape")
+        assert fits(page)
+
+
 def test_a_costly_file_is_sent_only_after_a_yes(page, helper):
     helper.will("I read it.")
     open_help(page)
@@ -569,6 +698,21 @@ def test_the_switch_on_setup_turns_help_off_for_everybody(page, helper, desk):
     expect(button(page, "Help")).to_be_visible()
 
 
+def test_help_switched_off_by_somebody_else_keeps_what_is_typed(page, helper):
+    poll_quickly(page)
+    open_help(page)
+    box(page).fill("a long question I am writing")
+    page.request.put(helper.home + "api/assistant/switch", data={"on": False})
+    expect(panel(page)).to_be_hidden(timeout=15000)
+    expect(page.locator(".toast")).to_contain_text("Help was switched off for everybody. Your question is kept")
+    assert page.evaluate("document.activeElement.id") == "content"
+    assert "a long question" not in page.content()
+    page.request.put(helper.home + "api/assistant/switch", data={"on": True})
+    expect(button(page, "Help")).to_be_visible(timeout=15000)
+    open_help(page)
+    expect(box(page)).to_have_value("a long question I am writing")
+
+
 def test_help_is_checked_from_setup(page, helper, desk):
     helper.will("starting", "Ready now.")
     desk.steps[-1].update(state="warn", help="Press Check Help to see if it works.")
@@ -664,6 +808,9 @@ def test_only_the_edited_picture_leaves_the_device(page, helper):
     button(page, "Cut or cover").click()
     stage = page.locator(".edit-stage canvas")
     expect(stage).to_be_visible()
+    for keys in ("Shift+Tab", "Shift+Tab", "Shift+Tab"):  # what is under the editor can't be reached
+        page.keyboard.press(keys)
+        assert page.evaluate("!document.activeElement.closest('#help') || document.activeElement.closest('.help-editor') !== null")
     at = stage.bounding_box()
     page.mouse.move(at["x"] + at["width"] * 0.7, at["y"] + 1)
     page.mouse.down()
@@ -675,6 +822,7 @@ def test_only_the_edited_picture_leaves_the_device(page, helper):
     expect(page.locator(".edit-box")).to_be_visible()
     button(page, "Use this picture").click()
     expect(page.locator(".help-editor")).to_have_count(0)
+    assert page.evaluate("document.querySelectorAll('#help [inert]').length") == 0
     ask(page, "What is this?")
     until(page, lambda: helper.asked and not helper.state()["busy"])
     seen = pixels(page, helper.sent_files()[0]["data"])
@@ -729,6 +877,7 @@ def test_a_picture_of_the_screen_or_how_to_take_one(page, helper):
     if phone(page):
         expect(button(page, "Take a picture of my screen")).to_have_count(0)
         button(page, "Hide Help").click()
+        expect(button(page, "Back to Help")).to_be_focused()
         expect(page.locator(".help-strip")).to_contain_text("Take the picture with your phone's buttons.")
         button(page, "Back to Help").click()
         expect(panel(page)).to_be_visible()

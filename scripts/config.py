@@ -61,6 +61,8 @@ ASSISTANT_MODELS = {
     "opus": "anthropic.claude-opus-5-5",
     "haiku": "anthropic.claude-haiku-5-5",
 }
+# USD a day: with less, a question's highest price would not fit (a test holds it against the size of the guides).
+ASSISTANT_DAILY_LEAST = {"sonnet": 2, "opus": 3, "haiku": 1}
 ASSISTANT_CLEAN_MODEL = "haiku"  # takes the "um" out of dictated text
 # The Regional profile of a Region: the model runs in Regions of that part of the world only.
 ASSISTANT_PROFILES = {
@@ -434,6 +436,10 @@ def _assistant_errors(values: dict[str, Any]) -> list[str]:
     if region.startswith("us-gov-"):
         errors.append("ASSISTANT_ENABLED: Help is not available in AWS GovCloud, where AWS turns models on in another way")
         return errors
+    least = ASSISTANT_DAILY_LEAST[values["ASSISTANT_MODEL"]]
+    if 1 <= values["ASSISTANT_DAILY_USD"] < least:
+        errors.append(f"ASSISTANT_DAILY_USD: at least {least} with ASSISTANT_MODEL={values['ASSISTANT_MODEL']}. Help books the highest price of a "
+                      "question before it asks, so with less it could not answer")
     needed = dict.fromkeys((values["ASSISTANT_MODEL"], ASSISTANT_CLEAN_MODEL))
     missing = [m for m in needed if not assistant_model_id(m, region, values["ASSISTANT_GLOBAL"])]
     if missing:

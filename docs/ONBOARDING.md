@@ -174,7 +174,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 | `ASSISTANT_ENABLED` | `false` | Help in the crew room: Claude, through Amazon Bedrock, answers questions about the app. Turning it on accepts Anthropic's terms in AWS and adds cost ([how](START-HERE.md#122-turn-on-help)) |
 | `ASSISTANT_MODEL` | `sonnet` | `opus` costs about twice as much, `haiku` much less. The AWS administrator turns each model on separately |
 | `ASSISTANT_GLOBAL` | `false` | `true` allows AWS's global routing where a model has nothing else: data can then be processed in any Region. Not needed in the EU |
-| `ASSISTANT_DAILY_USD` | `5` | 1 to 1000, for the whole team, a day is UTC. See [Limits](#limits) |
+| `ASSISTANT_DAILY_USD` | `5` | 1 to 1000, for the whole team, a day is UTC. At least 2 with `sonnet` and 3 with `opus`. See [Limits](#limits) |
 | `ASSISTANT_VOICE_REGION` | empty | Where AWS turns speech into text and back: `eu-central-1`, `eu-west-1` or `eu-west-2`. Empty: no voice |
 | `CREW_RESERVED_CONCURRENCY` | `0` | How many copies of the crew room may run at once. `0` is no limit: a flood of visits to its public address can then slow down the other Lambdas of the account in that Region. Set `20` when the account's limit is 120 or more |
 
@@ -199,7 +199,7 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | The same alarm again | Within `DEDUP_WINDOW_MINUTES` it stays in its case. After that it gets a new one. When nobody had looked into the old case, that one is closed |
 | GitHub does not answer | Three tries, about half an hour apart. Then a person gets the case |
 | Messages | Tried 8 times. After three failures in a project's channel, the default channel gets it too; after three in a default channel, `ALERT_EMAILS` does, unless another default channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a default channel or the alert e-mail failed |
-| Cost of Help | `ASSISTANT_DAILY_USD` in a day (UTC). The app estimates each question before it asks, so a day can end slightly above; at the default that is at most about USD 150 a month. A simple question costs about USD 0.03 to 0.14, more with long documents (estimates, not yet measured). For a hard stop, make an AWS Budget. Pausing the agent does not stop Help |
+| Cost of Help | `ASSISTANT_DAILY_USD` in a day (UTC). The app estimates each question before it asks, so a day can end slightly above; at the default that is at most about USD 150 a month. A simple question costs about USD 0.03 to 0.14, more with long documents (estimates, not yet measured). A long document can need more than the limit; Help then says so and does not read it. For voice the limit relies on the page: it says when it stopped listening. For a hard stop, make an AWS Budget. Pausing the agent does not stop Help |
 | ServiceNow | At most 50 groups. New tickets are read every minute |
 
 Not covered: other AWS accounts and Regions, scaling alarms that AWS makes itself, and the
@@ -242,7 +242,6 @@ from the vendor is the release, from GitHub.
 | **E-mail**, through Amazon SNS | The same | When a person has to act, and when no channel is set |
 | **ServiceNow** | The same as a work note on the ticket | Only with `SERVICENOW_MODE=notes` |
 | **GitHub** | A pull request with the changed setting and why. For a ticket only the change, the ticket number and its link: no text from the ticket and nothing the agent wrote about it | With code fixes on |
-
 | **Amazon Bedrock** (Claude models) | The question, the pictures and files sent with it, the last questions and answers, and what the crew room shows about it. From an EU Region it is processed in Frankfurt, Stockholm, Milan, Spain, Ireland and Paris; in London, in London only; with `ASSISTANT_GLOBAL=true`, possibly in any Region | With `ASSISTANT_ENABLED=true`, when somebody asks Help |
 | **Amazon Transcribe** and **Amazon Polly**, in `ASSISTANT_VOICE_REGION` | The sound while somebody dictates or talks, and the text that is read aloud. AWS may use it to improve its services unless your organization has an AI services opt-out policy | Only with a voice Region |
 
@@ -638,6 +637,7 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | Switches the bootstrap knows | Changing `DISK_REMEDIATION_ENABLED` or `CREW_CDN_ENABLED`, before that change is merged | v1.2.0 |
 | GitHub token mode | Changing `GITHUB_MODE` to or from `token`. To `token`: run the bootstrap **before** that change is merged, so pull requests cannot read the token in the Terraform state. Away from `token`: revoke the old token on GitHub first, then run the bootstrap on the branch of that change, re-run its checks and merge. (Without the bootstrap its plan fails with AccessDenied, and `Verify release` with it. Between the two the main agent cannot read GitHub) | v1.0.0 |
 | Alarms on Auto Scaling groups | Reading the project tag of an Auto Scaling group. Until the bootstrap is run, such an alarm finds no project unless the alarm itself has the tag; the message says so | v1.2.0 |
+| The upgrade to this release | Everyone, once, before the upgrade is merged. The bootstrap learned to set Help up. While `ASSISTANT_ENABLED=false` it changes no permission and creates nothing | next release |
 | Help in the crew room | `ASSISTANT_ENABLED=true` (the Claude models, a private bucket for files people send, voice), before that change is merged. Turning it off: merge and deploy first, **then** run the bootstrap, which deletes the bucket. Choosing a voice Region later needs nothing | next release |
 | Another model for Help | Changing `ASSISTANT_MODEL`, or a release that changes the default model (its notes say so): only `make bootstrap ONLY=help-models` | next release |
 

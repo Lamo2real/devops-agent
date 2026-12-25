@@ -225,6 +225,7 @@ class Trouble extends Error {
 
 function apiTrouble(e) {
   if (e instanceof Trouble) return e;
+  if (e.status === 429 && ["queue", "busy"].includes(e.code)) return new Trouble("busy", e); // not today's limit
   return new Trouble(e.status === 429 ? "budget" : e.status ? "failed" : "lost", e);
 }
 

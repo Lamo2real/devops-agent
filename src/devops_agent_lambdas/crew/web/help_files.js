@@ -11,7 +11,7 @@ const MOST_PIXELS = 2576; // the longest side the model reads
 export const LIMITS = { pictures: 20, pictureBytes: 3750000, documents: 5, documentBytes: 4500000, totalBytes: 14000000, text: 8000, partBytes: 3000000 };
 
 // What help.js gives: where to draw, what to do when the cards change, and how to say something aloud.
-const on = { changed() {}, say() {}, limits: () => LIMITS };
+const on = { changed() {}, removed() {}, say() {}, limits: () => LIMITS };
 export const setUp = (given) => Object.assign(on, given);
 
 // A card: {n, name, kind, size, blob, state, problem, note, id, sent, thumb, gone, stop}.
@@ -79,13 +79,18 @@ export function remove(card) {
   card.gone = true;
   card.stop?.abort();
   cards = cards.filter((c) => c !== card);
-  if (card.id) api("DELETE", `/api/assistant/files/${encodeURIComponent(card.id)}`).catch(() => {}); // it also goes by itself within a day
-  for (const other of cards.filter(isOver)) { other.state = "reading"; settle(other); } // there may be room now
+  if (card.id) { api("DELETE", `/api/assistant/files/${encodeURIComponent(card.id)}`).catch(() => {}); on.removed(card.id); } // it also goes by itself within a day
+  makeRoom();
   on.changed();
 }
 
-// The question took them along: the files belong to it now.
-export function letGo() { cards = []; }
+function makeRoom() { for (const other of cards.filter(isOver)) { other.state = "reading"; settle(other); } }
+
+// The question took these along: they belong to it now. What was added since stays for the next one.
+export function letGo(ids) {
+  cards = cards.filter((c) => c.state === "failed" ? isOver(c) : !ids.includes(c.id));
+  makeRoom();
+}
 
 export function reset() {
   for (const card of cards) { card.gone = true; card.stop?.abort(); }
@@ -137,7 +142,8 @@ export async function ready() {
   const mine = good();
   await Promise.all(mine.map((card) => (card.state === "ready" ? null : upload(card))));
   on.changed();
-  return mine.every((card) => card.state === "ready") ? mine.map((card) => card.id) : null;
+  const left = mine.filter((card) => !card.gone);
+  return left.every((card) => card.state === "ready") ? left.map((card) => card.id) : null;
 }
 
 // The server no longer has them (a day has passed): they go up again with the next try.
@@ -214,6 +220,7 @@ export function closeEditor() {
   if (!editor) return;
   const { el, back } = editor;
   editor = null;
+  for (const other of el.parentElement?.children || []) other.inert = false;
   el.remove();
   if (back) document.querySelector(`#help [data-keep="${back}"]`)?.focus();
 }
@@ -275,7 +282,9 @@ export async function openEditor(card) {
     h("div", { class: "edit-foot" }, words, h("div", { class: "button-row" }, only, cover, undo, done),
       h("p", { class: "hint" }, "The picture as it was never leaves this device.")));
   if (card.gone) return;
-  document.querySelector("#help .help-panel").append(el);
+  const under = document.querySelector("#help .help-panel");
+  for (const other of under.children) other.inert = true; // it is covered: the keyboard must not go there
+  under.append(el);
   editor = { el, back: `edit-file-${card.n}` };
   setBox(null);
   show();

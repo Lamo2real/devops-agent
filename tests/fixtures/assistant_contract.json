@@ -96,7 +96,8 @@
    "answering",
    "confirm",
    "budget",
-   "queue"
+   "queue",
+   "busy"
   ],
   "fileKind": [
    "picture",
@@ -108,7 +109,8 @@
    "heic",
    "folder",
    "program",
-   "unreadable"
+   "unreadable",
+   "length"
   ],
   "look": [
    "setup",
@@ -141,7 +143,8 @@
   "answersAtOnce": 3,
   "historyQuestions": 10,
   "filesWaitingMost": 60,
-  "partBodyMost": 3100000
+  "partBodyMost": 3100000,
+  "listensPerHourMost": 40
  },
  "places": {
   "agents.add": [
@@ -345,7 +348,9 @@
         "places": [],
         "sources": [],
         "cut": false,
-        "code": ""
+        "code": "",
+        "ask": "6f1c0a52-0b5e-4a5e-9d0e-3f0f6f1c0a52",
+        "links": []
        },
        {
         "key": "1766570400000-1",
@@ -372,14 +377,17 @@
          }
         ],
         "cut": false,
-        "code": ""
+        "code": "",
+        "ask": "",
+        "links": []
        }
       ],
       "busy": false,
       "budget": {
        "limitUsd": 5,
        "usedUsd": 1.24,
-       "resetsAt": 1766574000000
+       "resetsAt": 1766574000000,
+       "full": false
       },
       "limits": {
        "pictures": 20,
@@ -471,7 +479,8 @@
       "budget": {
        "limitUsd": 5,
        "usedUsd": 0,
-       "resetsAt": 1766570400000
+       "resetsAt": 1766570400000,
+       "full": false
       },
       "limits": {
        "pictures": 20,
@@ -498,7 +507,8 @@
       "budget": {
        "limitUsd": 5,
        "usedUsd": 0,
-       "resetsAt": 1766570400000
+       "resetsAt": 1766570400000,
+       "full": false
       },
       "limits": {
        "pictures": 20,
@@ -525,7 +535,8 @@
       "budget": {
        "limitUsd": 5,
        "usedUsd": 1.24,
-       "resetsAt": 1766574000000
+       "resetsAt": 1766574000000,
+       "full": false
       },
       "limits": {
        "pictures": 20,
@@ -634,7 +645,9 @@
         "places": [],
         "sources": [],
         "cut": false,
-        "code": ""
+        "code": "",
+        "ask": "6f1c0a52-0b5e-4a5e-9d0e-3f0f6f1c0a52",
+        "links": []
        },
        {
         "key": "1766570400000-1",
@@ -650,14 +663,17 @@
         "places": [],
         "sources": [],
         "cut": false,
-        "code": ""
+        "code": "",
+        "ask": "",
+        "links": []
        }
       ],
       "busy": true,
       "budget": {
        "limitUsd": 5,
        "usedUsd": 1.24,
-       "resetsAt": 1766574000000
+       "resetsAt": 1766574000000,
+       "full": false
       },
       "limits": {
        "pictures": 20,
@@ -766,7 +782,9 @@
         "places": [],
         "sources": [],
         "cut": false,
-        "code": ""
+        "code": "",
+        "ask": "6f1c0a52-0b5e-4a5e-9d0e-3f0f6f1c0a52",
+        "links": []
        },
        {
         "key": "1766570400000-1",
@@ -782,14 +800,17 @@
         "places": [],
         "sources": [],
         "cut": false,
-        "code": "budget"
+        "code": "budget",
+        "ask": "",
+        "links": []
        }
       ],
       "busy": false,
       "budget": {
        "limitUsd": 5,
        "usedUsd": 5,
-       "resetsAt": 1766574000000
+       "resetsAt": 1766574000000,
+       "full": true
       },
       "limits": {
        "pictures": 20,
@@ -906,7 +927,8 @@
       "status": 502,
       "ref": "r-1"
      }
-    ]
+    ],
+    "ask": "6f1c0a52-0b5e-4a5e-9d0e-3f0f6f1c0a52"
    },
    "responses": [
     {
@@ -941,7 +963,7 @@
      }
     },
     {
-     "case": "over the file limits",
+     "case": "over the file limits, or more than a whole day may cost",
      "status": 413,
      "body": {
       "error": "..."
@@ -956,11 +978,18 @@
      }
     },
     {
-     "case": "three answers at once",
+     "case": "three answers at once, or the money is booked for answers that are being written",
      "status": 429,
      "body": {
       "error": "...",
       "code": "queue"
+     }
+    },
+    {
+     "case": "more than what is left today, though a short question still fits",
+     "status": 429,
+     "body": {
+      "error": "..."
      }
     }
    ]
@@ -1037,8 +1066,16 @@
      "case": "over today's limit",
      "status": 429,
      "body": {
-      "error": "Help has used today's 5 USD, or this needs more than is left.",
+      "error": "Help has used today's 5 USD.",
       "code": "budget"
+     }
+    },
+    {
+     "case": "the money is booked for answers that are being written",
+     "status": 429,
+     "body": {
+      "error": "...",
+      "code": "queue"
      }
     }
    ]
@@ -1197,6 +1234,14 @@
      "body": {
       "error": "...",
       "code": "budget"
+     }
+    },
+    {
+     "case": "started very often in the last hour; queue: the money is booked for answers that are being written",
+     "status": 429,
+     "body": {
+      "error": "...",
+      "code": "busy"
      }
     }
    ]

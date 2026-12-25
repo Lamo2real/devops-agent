@@ -780,7 +780,8 @@ Who: anyone who can sign in to the crew room.
    on GitHub, capital letters too. Private projects are only in the list with
    [code fixes](ONBOARDING.md#code-fixes) set up, and archived ones never are.
 2. **Make an agent.** Under **Your agents**, press **Add an agent**, give it a name,
-   and press **Add**.
+   and press **Add**. A name can have the letters a to z, numbers, spaces, `-` and `_`, up to 24
+   characters. Letters such as å, ä, ö and é do not work.
 3. **Put the agent on the project.** Drag the agent onto the project card. (On a phone
    or tablet, or without a mouse: tap or click the agent, then press **Send <agent>
    here** on the project.) A new agent says **Not started yet** until step 5.
@@ -1265,7 +1266,7 @@ questions, pictures and files are processed in several EU regions of AWS, not on
    | Setting | What to write |
    | --- | --- |
    | `ASSISTANT_ENABLED` | `true` |
-   | `ASSISTANT_DAILY_USD` | About how many USD Help may cost in a day. `5` is a good start |
+   | `ASSISTANT_DAILY_USD` | About how many USD Help may cost in a day. `5` is a good start. With `ASSISTANT_MODEL=sonnet`, the default, at least `2`; with `opus` at least `3` |
    | `ASSISTANT_VOICE_REGION` | Leave it empty for no voice. To let people dictate and talk: `eu-central-1` (Frankfurt), `eu-west-1` (Ireland) or `eu-west-2` (London). AWS turns the speech into text there, and may use the sound to improve its services unless your organization opted out |
 
 2. The **AWS administrator** does Part 6 again, on that pull request's branch. After *Bootstrap
@@ -1377,6 +1378,9 @@ your agents know your projects. It changes nothing.
 | --- | --- |
 | *Help has used today's 5 USD* | It works again at the time it says. Your admin can raise `ASSISTANT_DAILY_USD` |
 | *Help is answering others* | Wait. Your question is sent by itself |
+| *This is too long for the limit of 5 USD a day* or *This can need about …* | Send a part of the document, or a picture of the page |
+| *This is more than Help can read at once* | Send a smaller part of the file |
+| *Help was switched off for everybody* | Somebody used the switch on **Setup**. What you typed is there again if it is switched on before you close the page |
 | *AWS is busy* or *That didn't work* | Press **Try again** after a minute |
 | *This answer was cut off* | Press **Go on** |
 | *No connection* | Your question is kept. Press **Try again** when you are online |
@@ -1389,7 +1393,8 @@ your agents know your projects. It changes nothing.
 | *Voice can't connect* | Your network may block it. Ask your network team to allow secure connections to `transcribestreaming` in your voice region, on port 8443. Typing still works |
 | *Voice is busy right now* | Try again in a minute, or type |
 
-Don't send passwords or keys. **What is kept** in Help says who answers and how long things stay.
+Don't send passwords or keys. Common forms of them are taken out of text and text files, but never
+out of pictures, PDF, Word or Excel files. **What is kept** in Help says who answers and how long things stay.
 **Setup** has a switch, **Help for everybody**, that turns it off for the whole team. Can't sign in?
 Press **Trouble signing in?** below the form.
 
@@ -1459,6 +1464,8 @@ The board, the chats, all cases and their history are deleted. Do it in this ord
    deleted and what can stay behind.
    **Is `GITHUB_REPOS=` empty, as in Part 5?** Then also set `GITHUB_MODE=off` in the same change, or
    write the names of the projects the main agent may read after `GITHUB_REPOS=`.
+3. **Was Help on?** After the deploy, the AWS administrator runs Part 6 again on `main`. That
+   deletes the files people sent to Help, and takes back the permission to use the Claude models.
 
 From then on only alarms whose name starts with `symptom-` are looked into, by the main
 agent.

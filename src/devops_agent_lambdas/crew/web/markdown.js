@@ -10,11 +10,13 @@ const ITEM = /^\s*(?:[-*]|(\d{1,3})[.)])\s+(.+)$/;
 
 const link = (href, label) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label);
 
+const may = (links, url) => (typeof links === "function" ? links(url) : links);
+
 // A bare address, without the full stop or bracket that ends the sentence around it.
-function bareLink(text) {
+function bareLink(text, links) {
   const end = text.match(text.includes("(") ? /[.,;:!?'"\]*_]+$/ : /[.,;:!?'"\])*_]+$/)?.[0] || "";
   const url = text.slice(0, text.length - end.length);
-  return [link(url, url), end];
+  return may(links, url) ? [link(url, url), end] : text;
 }
 
 function inline(text, links = true) {
@@ -23,9 +25,9 @@ function inline(text, links = true) {
     if (tok.startsWith("`")) return h("code", null, tok.slice(1, -1));
     if (tok.startsWith("**")) return h("strong", null, inline(tok.slice(2, -2), links));
     if (!links) return tok;
-    if (!tok.startsWith("[")) return bareLink(tok);
-    const cut = tok.indexOf("](");
-    return link(tok.slice(cut + 2, -1), inline(tok.slice(1, cut), false));
+    if (!tok.startsWith("[")) return bareLink(tok, links);
+    const cut = tok.indexOf("]("), url = tok.slice(cut + 2, -1), words = inline(tok.slice(1, cut), false);
+    return may(links, url) ? link(url, words) : words;
   });
 }
 
@@ -55,7 +57,8 @@ function prose(block, links) {
   return out;
 }
 
-// `links: false`: for text that may quote a ticket or a log, where an address is somebody else's.
+// `links: false`: for text that may quote a ticket or a log, where an address is somebody else's. It can also be
+// a function that says for each address whether it may be a link.
 export function renderMarkdownLite(text, { links = true } = {}) {
   return text.split(/```[a-zA-Z0-9_-]*\n?/).flatMap((block, i) => (i % 2 ? h("pre", null, block.replace(/\n$/, "")) : prose(block, links)));
 }

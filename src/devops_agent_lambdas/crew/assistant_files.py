@@ -13,7 +13,10 @@ import re
 import struct
 import zipfile
 import zlib
+from array import array
+from collections import deque
 from dataclasses import dataclass
+from typing import Iterator
 
 from .. import notify
 
@@ -24,7 +27,9 @@ PICTURE_TOKENS_MOST = 5_000
 PICTURE_SIDE_MOST = 8_000     # pixels; Claude refuses more
 LONG_TEXT = 100_000           # characters; more is sent as start, end and the lines around errors
 LONG_ENDS, LONG_ERRORS, AROUND = 30_000, 40_000, 3
-UNPACK_MOST = 40_000_000      # bytes unpacked from one file, so that a small one cannot fill the memory
+UNPACK_MOST = 40_000_000      # bytes unpacked from one file, so that a small one cannot keep us busy for long
+BLOCK = 1_000_000             # and never more than this at once: the whole app has 512 MB
+TOKENS_MOST = PDF_PAGES_MOST * PDF_PAGE_TOKENS  # more than any question can hold
 
 # Refused by name before anything is uploaded. The content is checked again afterwards.
 PROGRAMS = frozenset("""zip 7z rar gz tgz bz2 xz tar zst jar war exe msi dll com scr bat cmd ps1 vbs app dmg pkg deb rpm apk iso bin so
@@ -39,7 +44,7 @@ _HEIC_BRANDS = (b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1", b
 
 
 class BadFile(Exception):
-    """code: password, heic, folder, program or unreadable (415), or big (413)."""
+    """code: password, heic, folder, program, unreadable or length (415), or big (413)."""
 
     def __init__(self, code: str):
         super().__init__(code)
@@ -147,54 +152,108 @@ def _pdf(data: bytes) -> Checked:
         raise BadFile("unreadable")
     pages = _pdf_pages(data) or min(PDF_PAGES_MOST, math.ceil(len(data) / 20_000))
     if pages > PDF_PAGES_MOST:
-        raise BadFile("big")
+        raise BadFile("length")
     return Checked(DOCUMENT, "pdf", data, pages * PDF_PAGE_TOKENS, pages)
 
 
 def _pdf_pages(data: bytes) -> int:
-    """How many pages, or 0. Newer files keep the page list in packed objects."""
-    parts, left = [data], UNPACK_MOST
-    for found in re.finditer(rb"/ObjStm\b.{0,400}?stream\r?\n", data, re.DOTALL):
+    """How many pages, or 0. Newer files keep the page list in packed objects. Every byte is read once: a small file
+    made to be slow stays quick."""
+    found, left, at = _pages_in(data), UNPACK_MOST, 0
+    while left > 0 and (at := data.find(b"/ObjStm", at)) >= 0:
+        start = data.find(b"stream", at, at + 410)
+        if start < 0:
+            at += 7
+            continue
+        start = re.compile(rb"stream\r?\n?").match(data, start).end()
+        at = data.find(b"endstream", start)
+        at = len(data) if at < 0 else at
         try:
-            unpacked = zlib.decompressobj().decompress(data[found.end():], left)
+            unpacked = zlib.decompressobj().decompress(memoryview(data)[start:at], left)
         except zlib.error:
             continue
-        parts.append(unpacked)
         left -= len(unpacked)
-        if left <= 0:
-            break
-    pages = sum(len(re.findall(rb"/Type\s*/Page(?![A-Za-z])", part)) for part in parts)
-    counts = [int(n) for part in parts for n in re.findall(rb"/Count\s+(\d{1,9})", part)
-              if re.search(rb"/Type\s*/Pages\b", part)]
-    return max([pages, *counts])
+        found = [x + y for x, y in zip(found, _pages_in(unpacked))]
+    return max(found)
+
+
+def _pages_in(part: bytes) -> list[int]:
+    """[page objects, the pages that the page lists count]. Bookmarks have a /Count too, so only the one that stands in
+    the same << >> as /Type /Pages is meant."""
+    objects, listed = 0, 0
+    around: deque[list[int]] = deque(maxlen=50)  # the open << with [is it a page list, its count]
+    for token in re.finditer(rb"<<|>>|/Type\s*/Page(s?)(?![A-Za-z])|/Count\s+(\d{1,9})", part):
+        kind = token[0][:3]
+        if kind == b"<<":
+            around.append([0, 0])
+        elif kind == b">>":
+            is_list, count = around.pop() if around else (0, 0)
+            listed = max(listed, count if is_list else 0)
+        elif kind == b"/Ty" and not token[1]:
+            objects += 1
+        elif around:
+            around[-1][0 if kind == b"/Ty" else 1] = 1 if kind == b"/Ty" else int(token[2])
+    return [objects, listed]
+
+
+_TAG = re.compile(rb"<[^<>!][^<>]*>")
+_TEXT_END = re.compile(rb"</(?:\w{1,20}:)?si>|<(?:\w{1,20}:)?si/>")
+_SHARED = re.compile(rb"<(?:\w{1,20}:)?c\b[^<>]{0,200}\bt=[\"']s[\"'][^<>]{0,200}>\s{0,20}<(?:\w{1,20}:)?v>(\d{1,8})<")
 
 
 def _office(data: bytes) -> Checked:
     """A Word or Excel file of today, without macros. Every other zip file is an archive."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as pack:
-            names = pack.namelist()
+            names = set(pack.namelist())
             if any(n.lower().endswith("vbaproject.bin") for n in names):
                 raise BadFile("program")
             if "word/document.xml" in names:
-                form, wanted = "docx", r"word/[^/]+\.xml"
+                form, wanted, close = "docx", r"word/[^/]+\.xml", b">"
             elif "xl/workbook.xml" in names:
-                form, wanted = "xlsx", r"xl/(?:sharedStrings|worksheets/[^/]+)\.xml"
+                form, wanted, close = "xlsx", r"xl/worksheets/[^/]+\.xml", b"c>"
             else:
                 raise BadFile("program")
-            tokens, left = 0, UNPACK_MOST
-            for name in names:
-                if not re.fullmatch(wanted, name):
-                    continue
-                with pack.open(name) as part:
-                    raw = part.read(left + 1)
-                left -= len(raw)
-                if left < 0:
-                    raise BadFile("big")
-                tokens += text_tokens(re.sub(r"<[^>]*>", " ", raw.decode("utf-8", "replace")))
-            return Checked(DOCUMENT, form, data, tokens + 500)
+            left = [UNPACK_MOST]
+            # Excel keeps a text once, however many cells show it. Reading the file means reading every cell.
+            shared, once, size, begun = array("I"), 0, 0, 0
+            if form == "xlsx" and "xl/sharedStrings.xml" in names:
+                for piece in _pieces(pack, "xl/sharedStrings.xml", b"si>", left):
+                    lengths = [len(_TAG.sub(b" ", text)) for text in _TEXT_END.split(piece)]
+                    lengths[0] += begun
+                    begun = lengths.pop()  # the text that goes on in the next piece
+                    shared.extend(lengths)
+                    once += len(_TAG.sub(b" ", piece))
+            cells = 0
+            for name in sorted(n for n in names if re.fullmatch(wanted, n)):
+                for piece in _pieces(pack, name, close, left):
+                    size += len(_TAG.sub(b" ", piece))
+                    if shared:
+                        cells += sum(shared[n] for n in map(int, _SHARED.findall(piece)) if n < len(shared))
+                    if (size + max(once, cells)) / 3 > TOKENS_MOST:
+                        raise BadFile("length")
+            return Checked(DOCUMENT, form, data, math.ceil((size + max(once, cells)) / 3) + 500)
     except (zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError, EOFError, ValueError):
         raise BadFile("unreadable") from None
+
+
+def _pieces(pack: zipfile.ZipFile, name: str, close: bytes, left: list[int]) -> Iterator[bytes]:
+    """One file of the pack, a block at a time, cut after `close` so that nothing we look for is cut in two."""
+    rest = b""
+    with pack.open(name) as part:
+        while block := part.read(BLOCK):
+            left[0] -= len(block)
+            if left[0] < 0:
+                raise BadFile("length")
+            rest += block
+            cut = rest.rfind(close) + len(close)
+            if cut < len(close) and len(rest) < 2 * BLOCK:
+                continue
+            cut = cut if cut >= len(close) else len(rest)
+            yield rest[:cut]
+            rest = rest[cut:]
+    if rest:
+        yield rest
 
 
 def _old_office(data: bytes) -> Checked:
@@ -222,7 +281,9 @@ def _text(name: str, data: bytes) -> Checked:
     if "\x00" in text or not text.strip():
         raise BadFile("unreadable")
     long = len(text) > LONG_TEXT
-    text = notify.redact(shorten(text) if long else text)
+    text = notify.redact(text)  # all of it first: a cut in a key would hide what it is
+    if long:
+        text = notify.redact(shorten(text))
     if name.lower().endswith(".csv") and not long:
         return Checked(DOCUMENT, "csv", text.encode(), text_tokens(text))
     return Checked(TEXT, "txt", text.encode(), text_tokens(text), long=long)

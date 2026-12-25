@@ -117,7 +117,6 @@ function draw() {
   $talk.hidden = !here || Boolean(mode);
   $mute.hidden = $end.hidden = !talking;
   $mute.textContent = voice.muted ? "Unmute" : "Mute";
-  $mute.setAttribute("aria-pressed", String(voice.muted));
   const writing = mode === "dictate";
   if ($dictate.dataset.on !== String(writing)) {
     $dictate.dataset.on = String(writing);
@@ -151,9 +150,10 @@ addPart({
   lines(all) {
     const last = all.at(-1);
     if (last && last.role !== "person") voice.answer(last);
-    if (voice.state.mode && !panel.data()?.voice) voice.stop(); // Help stopped working, or was switched off
+    if (voice.state.mode && (!panel.data()?.voice || panel.data().state !== "on")) voice.stop(); // Help stopped working, or was switched off
   },
   active: () => voice.state.mode === "talk",
+  listening: () => Boolean(voice.state.mode),
   writing: () => voice.state.mode === "dictate",
   finish: async () => { if (voice.state.mode === "dictate") await dictate(); },
   away() { if (voice.state.mode) voice.stop(); },

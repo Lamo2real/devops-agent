@@ -18,7 +18,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Callable
 
-from botocore.exceptions import BotoCoreError, ClientError, ReadTimeoutError
+from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError
+from urllib3.exceptions import HTTPError, ReadTimeoutError as StreamTimeoutError
 
 from .. import notify
 from . import guides
@@ -185,7 +186,8 @@ def aws_code(exc: BaseException) -> str:
 def why(exc: BaseException) -> tuple[str, str]:
     """(the code of the line in the conversation, the problem for the crew room or '')."""
     if not isinstance(exc, ClientError):
-        return ("busy" if isinstance(exc, BotoCoreError) else "failed"), ""
+        # The stream is read through urllib3, so a connection lost in the middle is one of its errors.
+        return ("busy" if isinstance(exc, (BotoCoreError, HTTPError)) else "failed"), ""
     code, said = aws_code(exc), str(exc.response.get("Error", {}).get("Message", ""))
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
     name = re.sub(r"(Exception|Error)$", "", code[:1].upper() + code[1:])
@@ -219,9 +221,14 @@ def _link(found: re.Match[str]) -> str:
     if _end(url) in _addresses():
         return found[0]
     if found[2]:
-        return found[1]
+        return _LINK.sub(_link, found[1])  # the words of a link can be an address themselves
     bare = _end(url)
     return f"`{bare}`{url[len(bare):]}"  # readable, but nothing to click on
+
+
+def links(text: str) -> list[str]:
+    """The addresses from the guide in a text: the only ones the page may make links of."""
+    return sorted({_end(found[2] or found[3]) for found in _LINK.finditer(text)} & _addresses())
 
 
 def tidy(text: str, done: bool = True) -> tuple[str, list[dict[str, str]], list[dict[str, str]]]:
@@ -369,6 +376,8 @@ def answer(client: Any, model_id: str, messages: list[dict[str, Any]], size: int
             if call.text().strip():
                 said.append(call.text().strip())
             messages.append({"role": "assistant", "content": call.content()})
+            # What AWS counted, and not our guess: a file can hold more than it looked like.
+            size = sum(counts(call.usage).values()) if call.usage else size + MAX_TOKENS
             results: list[dict[str, Any]] = []
             for part in wanted:
                 what, item = str(part["input"].get("what", "")), str(part["input"].get("id", ""))[:200]
@@ -381,7 +390,6 @@ def answer(client: Any, model_id: str, messages: list[dict[str, Any]], size: int
                     result.looks += 1
                 size += text_tokens(found)
                 results.append({"toolResult": {"toolUseId": part["id"], "content": [{"text": found}], "status": "success" if good else "error"}})
-            size += MAX_TOKENS if not call.usage else call.usage.get("outputTokens", 0)
             if result.looks < LOOKS_MOST and look_usd < LOOKS_USD and afford(estimate(model_id, size + NEXT_CALL)):
                 left += 1
             else:
@@ -412,7 +420,7 @@ def _one_call(client: Any, ask: dict[str, Any], size: int, model_id: str, result
               watch: Callable[[_Call], None]) -> _Call:
     """One call, tried again while AWS is busy and no word of the answer has arrived. Its cost is added to result."""
     for attempt in range(1, TRIES + 1):
-        call = _Call()
+        call, lost = _Call(), False
         stream: Any = None
         try:
             stream = client.converse_stream(**ask)["stream"]
@@ -428,7 +436,8 @@ def _one_call(client: Any, ask: dict[str, Any], size: int, model_id: str, result
             raise
         except Exception as exc:
             result.broken = call
-            again = why(exc)[0] == "busy" and not call.text() and not isinstance(exc, ReadTimeoutError)  # that took 5 minutes already
+            lost = isinstance(exc, (ReadTimeoutError, ConnectionClosedError, HTTPError))
+            again = why(exc)[0] == "busy" and not call.text() and not isinstance(exc, (ReadTimeoutError, StreamTimeoutError))  # that took 5 minutes already
             if not again or attempt == TRIES:
                 raise
         finally:
@@ -438,7 +447,7 @@ def _one_call(client: Any, ask: dict[str, Any], size: int, model_id: str, result
                 used = counts(call.usage)
                 result.usd += cost(model_id, used)
                 result.tokens = {k: v + used[k] for k, v in result.tokens.items()}
-            elif call.begun:  # AWS bills it, but never told us how much: what we sent, and what arrived
+            elif call.begun or lost:  # AWS may bill it, but never told us how much: what we sent, and what arrived
                 result.usd += estimate(model_id, size, math.ceil(call.seen / 2))
         time.sleep(random.uniform(0.7, 1.3) * 2 ** (attempt - 1))
     raise AssertionError("not reached")

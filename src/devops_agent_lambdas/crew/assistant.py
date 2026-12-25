@@ -15,7 +15,8 @@ A conversation and its files belong to one person, by the `sub` of the sign-in.
 
     pk = HELP#<sub>      sk = <ms>-0 | <ms>-1   a question, and its answer (30 days)
     pk = HELPSTATE       sk = <sub>             answering: the question being answered; stop: the one to stop
-                         sk = slot-1 .. slot-3  the answers written at this moment, for the whole team
+                         sk = slot-1 .. slot-3  the answers written at this moment, for the whole team, and the
+                                                money booked for each (held, on the day of the COUNT key heldOn)
     pk = HELPFILE#<sub>  sk = <id>              a file (24 hours); its content is in S3 as <sub>/<id>
     pk = HELPTALK#<sub>  sk = <id>              a listening session (1 day)
     pk = COUNT           sk = <day>#help        n: millionths of a USD booked or spent today
@@ -58,6 +59,7 @@ PART_BODY = 3_100_000
 FILES_WAITING = 60
 FILES_IN_ONE = 60             # text files have no limit of their own but the 14 MB
 ASK_OVER = 500_000            # millionths of a USD: files that cost more ask first
+LISTENS_MOST = 40             # addresses for listening one person gets in an hour
 SLOTS = ("slot-1", "slot-2", "slot-3")
 STALE_MS = 15 * 60 * 1000     # as long as this Lambda may run
 KEEP_LINES, KEEP_FILES, KEEP_TALKS, KEEP_COUNT = 30 * 86_400, 86_400, 86_400, 7 * 86_400
@@ -67,6 +69,7 @@ PROBLEM_FOR = 15 * 60 * 1000  # a problem in AWS is shown so long; then a questi
 TICKET = "help"               # the end of the COUNT key
 
 KEY = re.compile(r"\d{13}-[01]")
+ASK_ID = re.compile(r"[0-9a-f-]{16,40}")
 FILE_ID = re.compile(r"[0-9a-f]{32}")
 FIELD = re.compile(r"[A-Za-z0-9_. -]{0,100}")
 OFF = "Help is not turned on here."
@@ -135,7 +138,24 @@ def _count_key(now_ms: int) -> str:
 
 
 def _used(now_ms: int) -> int:
+    """Spent today, and booked for the answers that are being written."""
     return max(0, (db().get("COUNT", _count_key(now_ms)) or {}).get("n", 0))
+
+
+def _held(now_ms: int, day: str = "", but: int = 0) -> int:
+    """Booked for answers that are being written. Most of it comes back. One whose Lambda died counts as spent
+    as soon as its place is free again. but: leave this question out."""
+    return sum(x.get("held", 0) for x in db().query("HELPSTATE", "slot-")
+               if x.get("busyAt", 0) > now_ms - STALE_MS and x.get("heldOn") == (day or _count_key(now_ms)) and x["busyAt"] != but)
+
+
+def _spent(now_ms: int) -> int:
+    return max(0, _used(now_ms) - _held(now_ms))
+
+
+def _plain() -> int:
+    """What a short question without files books."""
+    return model.question(model_id(), model.system_tokens() + 500)
 
 
 def _booking(amount: int, now_ms: int) -> dict[str, Any]:
@@ -148,12 +168,13 @@ def _booking(amount: int, now_ms: int) -> dict[str, Any]:
 class Purse:
     """Money booked for one piece of work. settle() gives back what it did not cost, or adds what was missing."""
 
-    def __init__(self, now_ms: int, booked: int = 0, day: str = ""):
-        self.now_ms, self.booked, self.day = now_ms, booked, day or _count_key(now_ms)
+    def __init__(self, now_ms: int, booked: int = 0, day: str = "", at: int = 0, slot: str = ""):
+        self.now_ms, self.booked, self.day, self.at, self.slot = now_ms, booked, day or _count_key(now_ms), at, slot
 
     def book(self, amount: int) -> bool:
         op = {**_booking(amount, self.now_ms), "update": ("COUNT", self.day)}
-        if amount > _limit() or not db().transact([op]):
+        mine = [{"update": ("HELPSTATE", self.slot), "add": {"held": amount}, "if": [("busyAt", "=", self.at)]}] if self.slot else []
+        if amount > _limit() or not db().transact([op, *mine]):
             return False
         self.booked += amount
         return True
@@ -168,18 +189,33 @@ class Purse:
             _log("limit message", exc)
 
     def _tell(self) -> None:
-        """At 80 % of the limit the default channel hears it, once a day."""
+        """At 80 % of the limit the default channel hears it, once a day. Money that is only booked does not count."""
         row = db().get("COUNT", self.day) or {}
         if row.get("told") or row.get("n", 0) * 10 < _limit() * 8:
             return
-        note = notify.note("help-80", notify.UPDATE, f"Help has used {row['n'] / 1e6:.2f} of today's {_limit() // 1_000_000} USD.",
+        spent = row["n"] - _held(self.now_ms, self.day, but=self.at)
+        if spent * 10 < _limit() * 8:
+            return
+        note = notify.note("help-80", notify.UPDATE, f"Help has used {spent / 1e6:.2f} of today's {_limit() // 1_000_000} USD.",
                            waiting="At the limit Help stops until the next day (midnight UTC). Alarms and tickets are not affected. "
                                    "An admin can change ASSISTANT_DAILY_USD.")
         cases.tell(f"help-{self.day[:10]}", note, also=[{"update": ("COUNT", self.day), "set": {"told": 1}, "if": [("told", "missing")]}])
 
 
-def _no_money() -> Refusal:
-    return Refusal(429, f"Help has used today's {_limit() // 1_000_000} USD, or this needs more than is left.", code="budget")
+def _no_money(amount: int, now_ms: int) -> Refusal:
+    """Why this amount cannot be booked. Only code budget means that today's money is used up."""
+    limit, spent = _limit(), _spent(now_ms)
+    needs, day = f"about {math.ceil(amount / 10_000) / 100:.2f} USD", limit // 1_000_000
+    if amount > limit:
+        if _plain() > limit:
+            return Refusal(413, f"One question can need {needs}, and the limit for a day is {day} USD. Ask your admin to raise ASSISTANT_DAILY_USD.")
+        return Refusal(413, f"This is too long for the limit of {day} USD a day: it can need {needs}. Send a smaller part of it.")
+    if spent + amount <= limit:
+        return Refusal(429, "Help is answering others. Your question is sent as soon as it can.", code="queue")
+    if amount > _plain() and spent + _plain() <= limit:
+        return Refusal(429, f"This can need {needs}, and {(limit - spent) / 1e6:.2f} USD is left today. Send a smaller part of it, "
+                       "start a new conversation, or wait until tomorrow.")
+    return Refusal(429, f"Help has used today's {day} USD.", code="budget")
 
 
 def _problem(problem: str, now_ms: int) -> None:
@@ -198,7 +234,7 @@ def setup_step() -> tuple[str, str]:
     """(state, the one next step) for the Setup screen."""
     row = cases.setting("assistant")
     if not model_id():
-        return "off", "Optional. Answers questions about this app. An admin can set ASSISTANT_ENABLED=true in project.env."
+        return "off", "Optional. Answers questions about this app. It adds cost and needs an AWS administrator. Part 12.2 of the guide has the steps."
     if row.get("on") is False:
         return "off", "It is switched off for everybody. Switch it on here."
     if row.get("problem") == "starting":
@@ -236,7 +272,8 @@ def _public(line: dict[str, Any], live: int, here: dict[str, Any]) -> dict[str, 
     if not done and line["sk"] != f"{live:013d}-1":  # its Lambda stopped half way
         done = True
         role, code, cut = ("help", code, True) if text else ("system", "failed", False)
-    return {"key": line["sk"], "role": role, "text": text, "at": line["at"], "done": done,
+    return {"key": line["sk"], "role": role, "text": text, "at": line["at"], "done": done, "ask": line.get("ask", ""),
+            "links": model.links(text) if role == "help" else [],
             "status": "" if done else line.get("status", ""), "looking": "" if done else line.get("looking", ""),
             "files": [{**{k: f[k] for k in ("id", "name", "kind")}, "gone": f["id"] not in here} for f in line.get("files", [])],
             "about": line.get("about", ""), "spoken": bool(line.get("spoken")),
@@ -252,11 +289,13 @@ def get_state(req: desk_routes.Request, sub: str) -> dict[str, Any]:
     after = req.query("after")
     live = _live(sub, now_ms) if on else 0
     here = _file_rows(req, sub) if on else {}
+    spent = _spent(now_ms) if on else 0
     return app.respond(200, {
         "state": state, "problem": problem, "model": model.model_name(model_id()) if on else "",
         "messages": [_public(x, live, here) for x in _lines(req, sub, after if KEY.fullmatch(after) else "")] if on else [],
         "busy": bool(live),
-        "budget": {"limitUsd": _limit() // 1_000_000, "usedUsd": round(_used(now_ms) / 1e6, 2) if on else 0,
+        "budget": {"limitUsd": _limit() // 1_000_000, "usedUsd": round(spent / 1e6, 2),
+                   "full": on and _plain() <= _limit() < spent + _plain(),  # not even a short question fits
                    "resetsAt": (now_ms // 86_400_000 + 1) * 86_400_000},
         "limits": LIMITS, "voice": voice.view() if on else None, "version": guides.version()})
 
@@ -363,19 +402,24 @@ def send(req: desk_routes.Request, sub: str) -> dict[str, Any]:
         raise app.HttpError(400, "Write a question or add a file first.")
     if too_much := _too_much(chosen):
         raise Refusal(413, too_much)
-    price = model.reading(model_id(), sum(x["tokens"] for x in chosen))
-    if price > ASK_OVER and data.get("confirm") is not True:
-        raise Refusal(409, f"Reading these files costs about {price / 1e6:.2f} USD of today's {_limit() // 1_000_000} USD.",
-                      code="confirm", usd=round(price / 1e6, 2))
-
     spoken = data.get("spoken") is True
     about, told = _about(req, data.get("about"))
     prompt = _prompt(req, data, text, told, spoken)
     lines = _lines(req, sub)
+    ask = data.get("ask") if isinstance(data.get("ask"), str) and ASK_ID.fullmatch(data["ask"]) else ""
+    if ask and (old := next((x for x in lines if x.get("ask") == ask), None)):  # the answer to the first try was lost on its way
+        return app.respond(202, {"key": old["sk"]})
     at = max(now_ms, *(int(x["sk"][:13]) + 1 for x in lines), 0)
     turns = _turns(lines, at)
     size = model.system_tokens() + files.text_tokens(prompt) + sum(x["tokens"] for x in chosen) + sum(
         files.text_tokens(q["prompt"] + a["text"]) for q, a in turns)
+    least = model.question(model_id(), size)
+    if _spent(now_ms) + least > _limit():  # before the price is shown: nobody says yes to what is refused then
+        raise _no_money(least, now_ms)
+    price = model.reading(model_id(), sum(x["tokens"] for x in chosen))
+    if price > ASK_OVER and data.get("confirm") is not True:
+        raise Refusal(409, f"Reading these files costs about {price / 1e6:.2f} USD of today's {_limit() // 1_000_000} USD.",
+                      code="confirm", usd=round(price / 1e6, 2))
     earlier = _earlier_files(turns, chosen, here)
     # Files of the questions before come along while they fit in what is left; the question itself always comes first.
     left = _limit() - _used(now_ms)
@@ -385,7 +429,7 @@ def send(req: desk_routes.Request, sub: str) -> dict[str, Any]:
     expires = now_ms // 1000 + KEEP_LINES
     pk = f"HELP#{sub}"
     _start(sub, now_ms, at, booked, [
-        {"put": {"pk": pk, "sk": f"{at:013d}-0", "role": "person", "text": text, "prompt": prompt, "about": about, "spoken": spoken, "at": now_ms,
+        {"put": {"pk": pk, "sk": f"{at:013d}-0", "role": "person", "text": text, "prompt": prompt, "about": about, "spoken": spoken, "at": now_ms, "ask": ask,
                  "files": [{"id": x["sk"], "name": x["name"], "kind": x["kind"]} for x in chosen], "earlier": [x["sk"] for x in earlier],
                  "size": size + sum(x["tokens"] for x in earlier), "booked": booked, "bookedOn": _count_key(now_ms), "expires_at": expires}},
         {"put": {"pk": pk, "sk": f"{at:013d}-1", "role": "help", "text": "", "status": "thinking", "done": False, "spoken": spoken,
@@ -394,8 +438,10 @@ def send(req: desk_routes.Request, sub: str) -> dict[str, Any]:
     try:
         req.deps["invoke"]({"crew_task": "assistant", "sub": sub, "user": req.user, "at": at})
     except Exception:
-        Purse(now_ms, booked).settle(0)
-        db().transact([{"delete": (pk, f"{at:013d}-{n}")} for n in (0, 1)])
+        # Lost on its way back, it may have started all the same: then it is answered and settled over there.
+        if not db().transact([{"delete": (pk, f"{at:013d}-0"), "if": [("begun", "missing")]}, {"delete": (pk, f"{at:013d}-1")},
+                              {"update": ("COUNT", _count_key(now_ms)), "add": {"n": -booked}}]):
+            return app.respond(202, {"key": f"{at:013d}-0"})
         _release(sub, at)
         raise
     return app.respond(202, {"key": f"{at:013d}-0"})
@@ -415,29 +461,32 @@ def _earlier_files(turns: list[tuple[dict[str, Any], dict[str, Any]]], chosen: l
 def _start(sub: str, now_ms: int, at: int, booked: int, writes: list[dict[str, Any]]) -> None:
     """Take the person's turn, one of the three places and the money, and store the question: all of it or nothing."""
     if booked > _limit():
-        raise _no_money()
+        raise _no_money(booked, now_ms)
     free = now_ms - STALE_MS
     for _ in range(6):
         if _live(sub, now_ms):
             raise Refusal(409, "Help is still answering your last question.", code="answering")
         if _used(now_ms) + booked > _limit():
-            raise _no_money()
+            raise _no_money(booked, now_ms)
         slot = next((s for s in SLOTS if (db().get("HELPSTATE", s) or {}).get("busyAt", 0) <= free), None)
         if not slot:
             raise Refusal(429, "Help is answering others. Your question is sent as soon as it can.", code="queue")
         if db().transact([
                 {"update": ("HELPSTATE", sub), "set": {"answering": at, "stop": 0, "expires_at": now_ms // 1000 + KEEP_LINES}, "if": [("answering", "<=?", free)]},
-                {"update": ("HELPSTATE", slot), "set": {"busyAt": at, "sub": sub}, "if": [("busyAt", "<=?", free)]},
+                {"update": ("HELPSTATE", slot), "set": {"busyAt": at, "sub": sub, "held": booked, "heldOn": _count_key(now_ms)}, "if": [("busyAt", "<=?", free)]},
                 _booking(booked, now_ms), *writes]):
             return
     raise cases.Busy("the question could not be stored")
 
 
+def _slot_of(sub: str, at: int) -> str:
+    return next((x["sk"] for x in db().query("HELPSTATE", "slot-") if x.get("busyAt") == at and x.get("sub") == sub), "")
+
+
 def _release(sub: str, at: int) -> None:
     db().transact([{"update": ("HELPSTATE", sub), "set": {"answering": 0, "stop": 0}, "if": [("answering", "=", at)]}])
-    for slot in SLOTS:
-        if (row := db().get("HELPSTATE", slot)) and row.get("busyAt") == at and row.get("sub") == sub:
-            db().transact([{"update": ("HELPSTATE", slot), "set": {"busyAt": 0, "sub": ""}, "if": [("busyAt", "=", at), ("sub", "=", sub)]}])
+    if slot := _slot_of(sub, at):
+        db().transact([{"update": ("HELPSTATE", slot), "set": {"busyAt": 0, "sub": "", "held": 0}, "if": [("busyAt", "=", at), ("sub", "=", sub)]}])
 
 
 def stop(req: desk_routes.Request, sub: str) -> dict[str, Any]:
@@ -499,6 +548,7 @@ SAID = {
     "folder": "Add the files in it, not the folder.",
     "program": "This kind of file can't be added. Send a picture, a PDF or a text file.",
     "unreadable": "This file can't be read. Open it, save it again and add the new one.",
+    "length": f"This is more than Help can read at once, like a PDF of over {files.PDF_PAGES_MOST} pages. Send a smaller part of it.",
     "big": "This file is over 4.5 MB. Send a smaller part of it, or a picture of the page.",
 }
 
@@ -607,11 +657,14 @@ def listen(req: desk_routes.Request, sub: str) -> dict[str, Any]:
     _must_have_voice()
     language, now_ms = _language(req.body()), req.deps["now_ms"]()
     pk = f"HELPTALK#{sub}"
-    for row in db().query(pk):  # a new address closes the older one: a closed tab must not lock the person out
+    talks = db().query(pk)
+    for row in talks:  # a new address closes the older one: a closed tab must not lock the person out
         _end_listening(row, now_ms)
+    if sum(row["at"] > now_ms - 3_600_000 for row in talks) >= LISTENS_MOST:
+        raise Refusal(429, "Voice was started very often in the last hour. Try again later, or type.", code="busy")
     purse, booked = Purse(now_ms), voice.listen_cost(voice.LISTEN_SECONDS)
     if not purse.book(booked):
-        raise _no_money()
+        raise _no_money(booked, now_ms)
     talk = uuid.uuid4().hex
     try:
         url = voice.listen_address(language, req.deps["help_credentials"]())
@@ -624,10 +677,11 @@ def listen(req: desk_routes.Request, sub: str) -> dict[str, Any]:
 
 
 def _end_listening(row: dict[str, Any], now_ms: int) -> None:
-    """Give back the seconds that were not used, by our own clock, once."""
+    """Give back the seconds that were not used, by our own clock, once. The page says when it stopped, and nothing here
+    can close the stream at AWS, so the time in which the address could still be opened is never given back."""
     if row["ended"]:
         return
-    spent = min(row["booked"], voice.listen_cost((now_ms - row["at"]) / 1000))
+    spent = min(row["booked"], voice.listen_cost(max(voice.ADDRESS_SECONDS, (now_ms - row["at"]) / 1000)))
     back = [{"update": ("COUNT", row["bookedOn"]), "add": {"n": spent - row["booked"]}}] if spent != row["booked"] else []
     db().transact([{"update": (row["pk"], row["sk"]), "set": {"ended": now_ms}, "if": [("ended", "=", 0)]}, *back])
 
@@ -698,7 +752,7 @@ def speech(req: desk_routes.Request, sub: str) -> dict[str, Any]:
 def _speak(deps: dict[str, Any], text: str, language: str) -> bytes:
     purse, price = Purse(deps["now_ms"]()), len(text) * voice.SPEECH_USD
     if not purse.book(price):
-        raise _no_money()
+        raise _no_money(price, deps["now_ms"]())
     try:
         return deps["help_speech"]().synthesize_speech(**voice.speech_request(text, language))["AudioStream"].read()
     except ClientError:
@@ -782,9 +836,12 @@ def task(deps: dict[str, Any], event: dict[str, Any]) -> None:
     question = db().get(f"HELP#{sub}", f"{at:013d}-0")
     if not question or (db().get("HELPSTATE", sub) or {}).get("answering") != at:
         return
+    # AWS can deliver an event twice. Only the first one answers, pays and gives back.
+    if not db().transact([{"update": (question["pk"], question["sk"]), "set": {"begun": deps["now_ms"]()}, "if": [("pk", "exists"), ("begun", "missing")]}]):
+        return
     req = desk_routes.Request({}, event["user"], deps)
     writer = _Writer(sub, at, 0.5 if question.get("spoken") else 1.0)
-    purse, result = Purse(deps["now_ms"](), question["booked"], question["bookedOn"]), model.Answer(code="failed")
+    purse, result = Purse(deps["now_ms"](), question["booked"], question["bookedOn"], at, _slot_of(sub, at)), model.Answer(code="failed")
 
     def look(what: str, item: str) -> tuple[bool, str]:
         try:
@@ -865,7 +922,7 @@ def _check_model(deps: dict[str, Any], case: str, answer: dict[str, Any], now_ms
     ask["inferenceConfig"] = {"maxTokens": 1_000}
     purse, price = Purse(now_ms), model.estimate(model_id(), size, 1_000)
     if not purse.book(price):
-        raise _no_money()
+        raise _no_money(price, now_ms)
     result = model.Answer()
     try:
         call = model._one_call(deps["help_model"](), ask, size, model_id(), result, lambda call: None)
@@ -885,7 +942,9 @@ def _check_model(deps: dict[str, Any], case: str, answer: dict[str, Any], now_ms
 def check_route(req: desk_routes.Request, sub: str) -> dict[str, Any]:
     found = check(req.deps)
     if found["code"] == "budget":
-        raise _no_money()
+        raise Refusal(429, f"Help has used today's {_limit() // 1_000_000} USD.", code="budget")
+    if found["code"] == "queue":
+        raise Refusal(429, "Help is answering others. Try again in a minute.", code="queue")
     return app.respond(200, {"ok": found["ok"], "code": found["code"]})
 
 

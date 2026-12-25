@@ -60,7 +60,17 @@ def hide_addresses(text: str, user: str) -> str:
 
 def data(source: str, text: str) -> str:
     """Text that is not ours, for the model: marked as data, and unable to end the mark itself."""
-    return f'<data source="{source}">\n{re.sub(r"<(?=/?[ \t]*data)", "&lt;", text, flags=re.IGNORECASE)}\n</data>'
+    return f'<data source="{source}">\n{re.sub(r"<(?=\s*(?:/\s*)?data)", "&lt;", text, flags=re.IGNORECASE)}\n</data>'
+
+
+def clean(value: Any, user: str) -> Any:
+    """What was found without secrets and addresses, text by text. In JSON a line break is the letter n behind a
+    backslash, and a key right behind that letter would not be seen as one."""
+    if isinstance(value, dict):
+        return {k: clean(v, user) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean(v, user) for v in value]
+    return hide_addresses(notify.redact(value), user) if isinstance(value, str) else value
 
 
 # --- looking ---------------------------------------------------------------------------------
@@ -154,7 +164,8 @@ def look(req: desk_routes.Request, what: str, item: str) -> tuple[bool, str]:
         found = LOOKS[what][2](req, item)
     except app.HttpError as exc:
         good, found = False, {"error": exc.message}
-    text = hide_addresses(notify.redact(json.dumps(found, default=str, ensure_ascii=False)), req.user)
+    # Once more over all of it, for a name and its value in two fields.
+    text = hide_addresses(notify.redact(json.dumps(clean(found, req.user), default=str, ensure_ascii=False)), req.user)
     if len(text) > LOOK_MOST:
         text = text[:LOOK_MOST] + "\n[cut here: there is more on the screen]"
     return good, data(quote(what), text)

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
+from urllib3.exceptions import ProtocolError, ReadTimeoutError as StreamTimeoutError
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
@@ -287,6 +288,16 @@ def test_what_is_found_is_data_without_secrets_and_addresses(d):
     assert table.db().get("SETTING", "pause") == before
 
 
+@pytest.mark.parametrize("secret", [KEY, "ghp_" + "a1B2" * 9, "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl", "Bearer " + "a1B2" * 6])
+@pytest.mark.parametrize("before", ["\n", "\t", "\r\n", '"'])
+def test_a_secret_at_the_start_of_a_line_does_not_reach_the_model(d, monkeypatch, secret, before):
+    row = {"list": [{"text": f"Runbook:{before}{secret}{before}ana@example.com"}], "n": 1, "none": None}
+    monkeypatch.setitem(places.LOOKS, "alarms", ("Alarms", "x", lambda req, item: row))
+    good, text = places.look(desk_routes.Request({}, "ana@example.com", d), "alarms", "")
+    assert good and secret.split()[-1] not in text and "example.com" not in text and '"n": 1, "none": null' in text
+    assert json.loads(text.split("\n", 1)[1].rsplit("\n", 1)[0])["list"][0]["text"].endswith("you")
+
+
 def test_every_way_to_look_that_breaks_is_told_plainly(d, monkeypatch, caplog):
     def broken(req, item):
         raise RuntimeError(MARK)
@@ -322,6 +333,9 @@ def test_lookups_end(d):
     ([[stream_error("throttlingException")]] * 3, "busy", ""),
     ([ConnectTimeoutError(endpoint_url="https://x")] * 3, "busy", ""),
     ([ReadTimeoutError(endpoint_url="https://x")], "busy", ""),
+    # A real stream is read through urllib3, and these are its own errors.
+    ([[ProtocolError("Connection broken")], aws_error("ValidationException")], "failed", ""),
+    ([[StreamTimeoutError(None, "https://x", "Read timed out.")]], "busy", ""),
     ([[]] * 3, "busy", ""),
     ([aws_error("AccessDeniedException", 403, "Model access is denied due to IAM user or service role is not authorized to perform the required AWS Marketplace actions")], "not-ready", "model-access"),
     ([aws_error("AccessDeniedException", 403, "User is not authorized to perform: bedrock:InvokeModel on resource")], "not-ready", "permission"),
@@ -362,6 +376,22 @@ def test_busy_is_tried_again_before_the_first_word(d):
     bot(d).script = [aws_error("ThrottlingException", 429), [stream_error("serviceUnavailableException")], say("Here.")]
     ask()
     assert last()["text"] == "Here." and len(bot(d).calls) == 3
+
+
+@pytest.mark.parametrize("wrong", [[ProtocolError("Connection broken")], [say("x")[0], ProtocolError("Connection broken")]])
+def test_a_lost_connection_is_tried_again_and_counted(d, wrong):
+    bot(d).script = [wrong, say("Here.")]
+    ask()
+    assert last()["text"] == "Here." and len(bot(d).calls) == 2 and used() > model.estimate(model.HIGHEST, model.system_tokens(), 0) / 3
+
+
+@pytest.mark.parametrize("wrong, free_of_charge", [
+    (ReadTimeoutError(endpoint_url="https://x"), False), ([StreamTimeoutError(None, "https://x", "Read timed out.")], False),
+    (aws_error("ValidationException"), True), ([stream_error("validationException")], True)])
+def test_a_call_that_aws_may_bill_is_not_free(d, wrong, free_of_charge):
+    bot(d).script = [wrong]
+    ask()
+    assert last()["role"] == "system" and len(bot(d).calls) == 1 and (used() == 0) is free_of_charge
 
 
 def test_stop(d, monkeypatch):
@@ -465,13 +495,13 @@ def test_two_questions_at_the_same_moment_do_not_pass_the_limit(d):
     table.db().transact([{"update": ("COUNT", DAY), "set": {"n": 5_000_000 - one - one // 2}}])
     table.db().before_write.append(lambda: ask(who="cy"))  # gets in between reading and writing
     status, body = ask(who="bo")
-    assert (status, body["code"]) == (429, "budget") and used() <= 5_000_000
+    assert (status, body["code"]) == (429, "queue") and used() <= 5_000_000  # it fits as soon as the others have paid
     assert state("bo")["messages"] == [] and len(state("cy")["messages"]) == 2
 
 
 def test_the_limit(d, monkeypatch):
     table.db().transact([{"update": ("COUNT", DAY), "set": {"n": 4_990_000}}])
-    assert ask()[1]["code"] == "budget" and state()["budget"] == {"limitUsd": 5, "usedUsd": 4.99, "resetsAt": 1_766_620_800_000}
+    assert ask()[1]["code"] == "budget" and state()["budget"] == {"limitUsd": 5, "usedUsd": 4.99, "full": True, "resetsAt": 1_766_620_800_000}
     assert call("POST", "/api/assistant/listen", {"language": "sv"})[1]["code"] == "budget"
     assert call("POST", "/api/assistant/clean", {"text": "um hello"})[0] == 200
     d["clock"].ms = 1_766_620_800_000  # midnight UTC
@@ -479,7 +509,116 @@ def test_the_limit(d, monkeypatch):
     # more than the whole limit, on a day without a record: '<=?' alone would let it through
     d["clock"].ms += 86_400_000
     monkeypatch.setattr(model, "question", lambda *a: 5_000_001)
-    assert ask()[1]["code"] == "budget"
+    status, body = ask()
+    assert status == 413 and "ASSISTANT_DAILY_USD" in body["error"]
+    assert state()["budget"]["usedUsd"] == 0 and state()["budget"]["full"] is False
+
+
+def pdf(pages):
+    return b"%PDF-1.7\n" + b"<< /Type /Page >>\n" * pages + b"startxref\n%%EOF"
+
+
+def test_money_that_is_only_booked_is_not_told_as_used(d):
+    """A long document books most of the day. The others wait for it, and nobody is told that the money is gone."""
+    long, _ = add("long.pdf", pdf(150))
+    tasks, d["invoke"] = [], lambda payload: tasks.append(payload)
+    assert ask("Sum it up", files=[long], confirm=True)[0] == 202
+    assert used() > 4_000_000 and state("bo")["budget"] == {"limitUsd": 5, "usedUsd": 0, "full": False, "resetsAt": 1_766_620_800_000}
+    status, body = ask(who="bo")
+    assert (status, body["code"]) == (429, "queue") and "used" not in body["error"]
+    assert call("POST", "/api/assistant/check")[0] == 200  # a small thing that is paid meanwhile
+    assert "told" not in table.db().get("COUNT", DAY)
+    bot(d).script = [say("It is a manual.")]
+    app.handler(tasks.pop())
+    assert free() and ask(who="bo")[0] == 202 and "told" not in table.db().get("COUNT", DAY)
+    # A Lambda that died gives nothing back: after its time the money counts as spent.
+    d["clock"].ms += assistant.STALE_MS
+    assert state()["budget"]["usedUsd"] > 0.4
+
+
+def test_a_lookup_books_more_and_that_is_not_told_either(d):
+    seen = []
+    def turn():
+        seen.append((used(), state("bo")["budget"]["usedUsd"]))
+        return say("Done.")
+    class Script(list):
+        def pop(self, i=0):
+            entry = super().pop(i)
+            return entry() if callable(entry) else entry
+    bot(d).script = Script([use("setup", used=usage(1_000, 0)), turn])
+    booked = model.question(model.HIGHEST, 0)
+    ask()
+    assert last()["text"] == "Done." and seen[0][0] > booked // 2 and seen[0][1] == 0 and free()
+
+
+def test_a_file_that_can_never_be_paid_is_refused_before_the_price_is_asked(d):
+    for pages in (170, 200, 600):
+        ident, _ = add("long.pdf", pdf(pages))
+        for more in ({}, {"confirm": True}):
+            status, body = ask("Sum it up", files=[ident], **more)
+            assert status == 413 and "too long for the limit of 5 USD a day" in body["error"] and "code" not in body
+    assert used() == 0 and not bot(d).calls and state()["budget"]["full"] is False
+    ident, _ = add("a.pdf", pdf(100))
+    assert ask("Sum it up", files=[ident])[1]["code"] == "confirm" and ask("Sum it up", files=[ident], confirm=True)[0] == 202
+
+
+def test_what_does_not_fit_today_is_not_told_as_all_used(d):
+    ident, _ = add("a.pdf", pdf(100))
+    table.db().transact([{"update": ("COUNT", DAY), "set": {"n": 3_000_000}}])
+    status, body = ask("Sum it up", files=[ident])
+    assert status == 429 and "code" not in body and "2.00 USD is left today" in body["error"]
+    assert ask("cheap")[0] == 202
+
+
+@pytest.mark.parametrize("name, least", [("sonnet", 2), ("opus", 3), ("haiku", 1)])
+def test_the_lowest_limit_pays_for_a_question_also_when_the_guides_grow(name, least):
+    import config
+    assert config.ASSISTANT_DAILY_LEAST[name] == least
+    assert model.question(f"eu.anthropic.claude-{name}-5-5", model.system_tokens() + 10_000) < least * 1_000_000
+
+
+def test_an_event_that_comes_twice_is_answered_and_paid_once(d):
+    tasks, d["invoke"] = [], lambda payload: tasks.append(payload)
+    ask()
+    bot(d).script = [say("Once."), say("Twice.")]
+    turn = bot(d).converse_stream
+
+    def again(**request):  # the same event arrives while the first one waits for the model
+        bot(d).converse_stream = turn
+        app.handler(tasks[0])
+        return turn(**request)
+    bot(d).converse_stream = again
+    app.handler(tasks[0])
+    app.handler(tasks[0])
+    assert last()["text"] == "Once." and len(bot(d).calls) == 1 and free()
+    assert used() == table.db().get("HELP#sub-ana", f"{NOW}-1")["usdMicro"] > 0
+
+
+def test_a_start_whose_answer_is_lost_is_not_given_back_twice(d):
+    def lost(payload):
+        app.handler(payload)
+        raise RuntimeError("no answer")
+    d["invoke"] = lost
+    assert ask()[0] == 202 and last()["role"] == "help" and free()
+    assert used() == table.db().get("HELP#sub-ana", f"{NOW}-1")["usdMicro"] > 0
+
+
+def test_the_same_question_sent_again_is_not_asked_again(d):
+    ident = "6f1c0a52-0b5e-4a5e-9d0e-3f0f6f1c0a52"
+    tasks, d["invoke"] = [], lambda payload: tasks.append(payload)
+    first = ask("one", ask=ident)
+    assert first[0] == 202 and ask("one", ask=ident) == first  # while it is being answered
+    app.handler(tasks.pop())
+    d["clock"].ms += 60_000
+    assert ask("one", ask=ident) == first and len(bot(d).calls) == 1 and not tasks
+    assert state()["messages"][0]["ask"] == ident and state()["messages"][1]["ask"] == ""
+    assert ask("one", ask="not an id")[0] == 202 and tasks
+
+
+def test_what_aws_counted_decides_if_another_lookup_fits(d):
+    bot(d).script = [use("setup", used=usage(2_000_000, 100)), say("Done.")]
+    ask()
+    assert last()["text"] == "Done." and model.FINISH in json.dumps(bot(d).calls[1]["messages"])
 
 
 def test_the_team_hears_once_that_most_is_used(d):
@@ -614,6 +753,7 @@ def test_costly_files_ask_first(d):
     unreadable = b"%PDF-1.7\n" + b"x" * 1_000_000 + b"startxref\n%%EOF"  # its pages cannot be counted: one for each 20 KB
     ident, _ = add("a.pdf", unreadable)
     assert table.db().get("HELPFILE#sub-ana", ident)["pages"] == 51
+    assert add("b.pdf", pdf(601)) == (415, {"error": assistant.SAID["length"], "code": "length"})
     status, body = ask("Sum it up", files=[ident])
     assert (status, body["code"], body["usd"]) == (409, "confirm", 0.7) and used() == 0
     assert ask("Sum it up", files=[ident], confirm=True)[0] == 202

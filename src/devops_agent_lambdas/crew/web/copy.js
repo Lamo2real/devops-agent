@@ -51,7 +51,7 @@ const RULES = [
   [/at most \d+ repositories/i, (m) => `You can have up to ${m.match(/\d+/)[0]} projects. Remove one to add another.`],
   [/import these repositories first|no such repository/i, "That project was removed, maybe in another window. Reload the page to see the latest."],
   [/no such agent/i, "That agent was removed, maybe in another window. Reload the page to see the latest."],
-  [/^name: 1 to 24/i, "Names can have letters, numbers, spaces, - and _ (up to 24 characters)."],
+  [/^name: 1 to 24/i, "Names can have the letters a to z, numbers, spaces, - and _ (up to 24 characters)."],
   [/^orders: at most/i, "Special instructions can be up to 4000 characters."],
   [/^title: use letters/i, "Give the playbook a name with letters or numbers in it."],
   [/^title: /i, "Give the playbook a name of up to 60 characters."],
@@ -115,6 +115,7 @@ export const HELP_SAYS = {
   answering: `${HELP_NAME} is still answering. Send your next question after that.`,
   budget: (limit, time) => `${HELP_NAME} has used today's ${limit} USD. It works again at ${time}.`,
   low: (left, limit) => `About ${left} of ${limit} USD left today.`,
+  switchedOff: (kept) => `${HELP_NAME} was switched off for everybody.${kept ? " Your question is kept until you close this page." : ""}`,
   confirm: (usd, limit) => `This is a long document. Reading it costs about ${usd} of today's ${limit} USD. Send it?`,
   leave: "This closes the open window. Your text there is lost.",
   notDrawn: (label) => `Press this when it appears: ${label}`,
@@ -127,10 +128,11 @@ export const HELP_SAYS = {
 // For the admin, when AWS does not let Help use its model.
 export const helpForAdmin = (model) => [
   `${HELP_NAME} in the crew room can't use its model yet: ${model || "the Claude model chosen in ASSISTANT_MODEL"}.`,
-  "1. In project.env, check ASSISTANT_ENABLED=true and ASSISTANT_MODEL. Merge if you change them.",
-  "2. As the AWS administrator, run: make bootstrap",
+  "1. In project.env, check ASSISTANT_ENABLED=true and ASSISTANT_MODEL. To change one, make a branch and a pull request, and don't merge it yet.",
+  "2. As the AWS administrator, run on that branch (or on main, if nothing changed): make bootstrap",
   "   Answer y when it asks to turn the models on. To run only that step: make bootstrap ONLY=help-models",
-  `3. Wait up to 15 minutes, then press Try again in ${HELP_NAME}.`,
+  "3. Merge the pull request, if there is one, and wait for the deploy.",
+  `4. Wait up to 15 minutes, then press Try again in ${HELP_NAME}.`,
   "Does AWS still refuse after that? AWS gives some accounts access to these models separately. Contact AWS Sales.",
 ].join("\n");
 
@@ -145,6 +147,7 @@ export const FILE_SAYS = {
   folder: "Add the files in it, not the folder.",
   program: "This kind of file can't be added. Send a picture, a PDF or a text file.",
   unreadable: "This file can't be read. Open it, save it again and add the new one.",
+  length: `This is more than ${HELP_NAME} can read at once, like a PDF of over 600 pages. Send a smaller part of it.`,
   waiting: "Too many files are waiting. Remove some you don't need, then try again.",
   lost: "The connection was lost.",
   secret: "This looks like it has a password in it. Remove it, or send it anyway?",

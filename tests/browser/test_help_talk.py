@@ -100,7 +100,7 @@ def test_a_talk_goes_from_question_to_spoken_answer_and_on(page, talk):
     expect(panel(page).get_by_text("Press Resume on Setup.")).to_be_visible(timeout=10000)
     button(page, "Mute").click()
     expect(talk.bar).to_contain_text("Muted", timeout=10000)
-    expect(button(page, "Unmute")).to_have_attribute("aria-pressed", "true")
+    expect(button(page, "Unmute")).not_to_have_attribute("aria-pressed", re.compile(""))  # its name says it already
     button(page, "Stop talking").click()
     expect(box(page)).to_be_visible()
     expect(talk.bar).to_be_hidden()
@@ -198,6 +198,13 @@ def test_the_microphone_never_stays_on_behind_a_closed_panel(page, talk):
     button(page, "What is kept").click()
     expect(talk.bar).to_be_visible()  # another view of the panel: it can be seen that it listens
     button(page, "Back").click()
+    button(page, "Stop talking").click()
+    stream = talk.listening("Dictate", streams=3)
+    button(page, "What is kept").click()
+    expect(talk.bar).to_be_visible()
+    before = stream.pieces
+    until(page, lambda: stream.pieces > before)
+    expect(button(page, "Done")).to_be_visible()
     if phone(page):
         button(page, "Close").click()
     button(page, "Sign out").click()

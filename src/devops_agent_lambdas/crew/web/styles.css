@@ -1317,5 +1317,22 @@ h4 { margin: 0; font: 600 var(--t-md)/1.35 var(--body); overflow-wrap: anywhere;
   .help-strip .btn { flex: 1; min-height: var(--control-h); }
   .help-chip button { width: 44px; height: 44px; }
 }
+/* A phone held sideways, or a page zoomed to 200 %: the conversation keeps its room, and the foot scrolls in its own. */
+@media (max-height: 500px) {
+  .help-head { padding-block: var(--sp-1); }
+  .help-body { padding-block: var(--sp-3); }
+  .help-foot { display: flex; flex-wrap: wrap; align-items: center; padding-block: var(--sp-2) max(var(--sp-2), env(safe-area-inset-bottom)); max-height: calc(var(--view-h, 100vh) - 160px); overflow-y: auto; }
+  .help-foot > * { flex: 1 1 100%; min-width: 0; order: 2; }
+  .help-foot > :is(.help-tray, .help-ask) { order: 0; }
+  .help-foot > .help-chip-row { flex: 1 1 0; order: 1; }
+  .help-foot > .help-voice-under { flex: 0 1 auto; order: 1; }
+  .help-tray { max-height: 72px; }
+  .help-menu { max-height: none; }
+  .help-limits, .help-speak span { display: none; }
+}
+@media (max-height: 500px) and (max-width: 860px) {
+  .help-compose { flex-wrap: nowrap; }
+  .help-compose textarea { flex: 1 1 0; min-width: 120px; }
+}
 @media (prefers-reduced-motion: reduce) { .help-state i { animation: none; } .help-progress i, .help-level i { transition: none; } }
 @media (forced-colors: active) { .edit-box, .help-row, .help-strip { border-color: CanvasText; } }

@@ -93,6 +93,10 @@ def test_wrong_settings_of_help_are_refused():
     for wrong in (0, 1001):
         assert "between 1 and 1000" in errors_of(ASSISTANT_DAILY_USD=wrong)
     assert "whole number" in errors_of(ASSISTANT_DAILY_USD="2.5")
+    for model, least in c.ASSISTANT_DAILY_LEAST.items():  # with less it could not answer one question
+        if least > 1:
+            assert f"at least {least} with ASSISTANT_MODEL={model}" in errors_of(ASSISTANT_MODEL=model, ASSISTANT_DAILY_USD=least - 1)
+        assert c.load(env(ASSISTANT_MODEL=model, ASSISTANT_DAILY_USD=least))["ASSISTANT_DAILY_USD"] == least
     assert "ASSISTANT_VOICE_REGION" in errors_of(ASSISTANT_VOICE_REGION="eu-north-1")
     assert "ASSISTANT_MODEL" in errors_of(ASSISTANT_MODEL="gpt")
     assert c.load(env(ASSISTANT_VOICE_REGION="eu-central-1"))["ASSISTANT_VOICE_REGION"] == "eu-central-1"
@@ -213,6 +217,23 @@ def test_every_heading_of_the_guides_has_its_own_id():
     assert "#### Step 4. Test it" in parts["servicenow-tickets-preview"]["markdown"]  # with what is below it
     assert "## Part 13" not in parts["servicenow-tickets-preview"]["markdown"]
     assert guides.version() == "development"
+
+
+def test_every_table_of_the_guides_has_a_heading_row():
+    """A blank line inside a table turns the rest of it into plain text on GitHub."""
+    for name in ("START-HERE.md", "ONBOARDING.md"):
+        lines, code = (ROOT / "docs" / name).read_text().split("\n"), False
+        for n, line in enumerate(lines):
+            code ^= line.strip().startswith("```")
+            if not code and line.strip().startswith("|") and not lines[n - 1].strip().startswith("|"):
+                assert re.fullmatch(r"\s*\|(?:\s*:?-+:?\s*\|)+\s*", lines[n + 1]), f"{name}, line {n + 1}"
+
+
+def test_the_guides_and_the_app_say_the_bootstrap_comes_before_the_merge():
+    start, reference = ((ROOT / "docs" / name).read_text() for name in ("START-HERE.md", "ONBOARDING.md"))
+    assert "Everyone, once, before the upgrade is merged" in reference and "Letters such as å, ä, ö and é do not work" in start
+    copied = (ROOT / "src/devops_agent_lambdas/crew/web/copy.js").read_text().split("export const helpForAdmin")[1].split("].join")[0]
+    assert "don't merge it yet" in copied and copied.index("make bootstrap") < copied.index("Merge the pull request")
 
 
 def test_the_sign_in_help_has_every_row_and_no_administrator_command():
