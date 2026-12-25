@@ -80,7 +80,7 @@ data "aws_iam_policy_document" "dlq" {
     condition {
       test     = "ArnEquals"
       variable = "aws:SourceArn"
-      values   = concat([aws_cloudwatch_event_rule.alarm_state.arn, aws_cloudwatch_event_rule.usage_schedule.arn], aws_cloudwatch_event_rule.disk[*].arn, aws_cloudwatch_event_rule.fixer_investigations[*].arn, aws_cloudwatch_event_rule.fixer_alarm_ok[*].arn, aws_cloudwatch_event_rule.fixer_sweep[*].arn, aws_cloudwatch_event_rule.fixer_switches[*].arn)
+      values   = concat([aws_cloudwatch_event_rule.alarm_state.arn, aws_cloudwatch_event_rule.usage_schedule.arn], aws_cloudwatch_event_rule.disk[*].arn, aws_cloudwatch_event_rule.fixer_investigations[*].arn, aws_cloudwatch_event_rule.fixer_alarm_ok[*].arn, aws_cloudwatch_event_rule.fixer_sweep[*].arn, aws_cloudwatch_event_rule.fixer_switches[*].arn, aws_cloudwatch_event_rule.models_daily[*].arn)
     }
   }
 }

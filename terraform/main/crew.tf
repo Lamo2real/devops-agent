@@ -337,6 +337,15 @@ data "aws_iam_policy_document" "crew" {
     actions   = ["lambda:InvokeFunction"]
     resources = [local.desk_arn]
   }
+  # The model a person chose for an agent (models.tf) answers in the chat.
+  dynamic "statement" {
+    for_each = local.models_count == 1 ? [1] : []
+    content {
+      sid       = "AskTheChosenModel"
+      actions   = ["lambda:InvokeFunction"]
+      resources = [local.model_arn]
+    }
+  }
   # "Check my alarms": every alarm, its state, and the project it belongs to.
   statement {
     sid       = "CheckAlarms"
@@ -480,6 +489,10 @@ resource "aws_lambda_function" "crew" {
       ASSISTANT_DAILY_USD      = tostring(var.assistant_daily_usd)
       ASSISTANT_VOICE_REGION   = var.assistant_voice_region
       ASSISTANT_BUCKET         = local.help_bucket
+      } : {}, local.models_count == 1 ? {
+      MODEL_FUNCTION_NAME  = local.model_name
+      MODELS_ALLOW_GLOBAL  = tostring(var.models_allow_global)
+      MODEL_TOKENS_PER_DAY = tostring(var.model_tokens_per_day)
     } : {})
   }
 
