@@ -185,6 +185,7 @@ def test_a_save_sends_only_what_was_changed_and_a_new_key_waits(page):
     button(page, "Finish later").click()
     expect(row).to_contain_text("A new key waits.")
     button(page, "New key: Live").click()
+    expect(live).to_contain_text("The new key is not in use yet (waiting)")  # the new key is stored by now
     dev(page, "paste")
     button(page, "Look again").click()
     expect(live).to_contain_text("The new key is in use (done)")

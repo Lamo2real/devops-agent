@@ -674,6 +674,16 @@ def test_an_agent_that_could_not_be_unlinked_is_shown_as_not_chosen(connected):
     status, body, _ = call("PUT", f"/api/accounts/{OTHER}", {"agents": []})
     shown, = body["account"]["agents"]
     assert status == 200 and shown["chosen"] is False and "can still read" in shown["problem"]
+    step = next(s for s in call("GET", "/api/setup")[1]["steps"] if s["id"] == "accounts")
+    assert step["state"] == "problem" and "can still read" in step["help"]
+
+
+def test_an_unticked_agent_that_never_had_a_link_is_not_said_to_read_the_account(connected):
+    d, agent, _ = connected  # noqa: F811
+    applied = {**get_agent(agent)["applied"], "accounts": {OTHER: {"associationId": "", "state": "failed", "problem": agents.REPLACED}}}
+    d["store"].set_fields("AGENT", agent["id"], {"applied": applied})
+    d["devops"].fail_on = "list_associations"  # so what we stored stays as it is
+    assert call("PUT", f"/api/accounts/{OTHER}", {"agents": []})[1]["account"]["agents"] == []
 
 
 def test_a_save_changes_only_the_ticks_that_were_changed(connected):

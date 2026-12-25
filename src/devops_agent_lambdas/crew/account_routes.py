@@ -69,7 +69,7 @@ def of_agent(agent: dict[str, Any]) -> list[dict[str, Any]]:
     """What an agent may read next to the main account. Also a link nobody wants that could not be taken away."""
     links = accounts.links(agent)
     return [{"id": a, "state": accounts.link_state(agent, a), "problem": (links.get(a) or {}).get("problem", ""), "chosen": a in accounts.wanted(agent)}
-            for a in dict.fromkeys([*accounts.wanted(agent), *links])]
+            for a in dict.fromkeys([*accounts.wanted(agent), *(a for a, link in links.items() if link.get("associationId"))])]
 
 
 def _public(row: dict[str, Any], agents: list[dict[str, Any]]) -> dict[str, Any]:
@@ -155,6 +155,8 @@ def setup_step(req: Any, row: dict[str, Any]) -> dict[str, Any]:
                             "adminText": [{"who": "aws-admin", "text": text}] if text else []}
     if any(r["state"] == accounts.REMOVING for r in shown):
         return {**step, "state": "problem", "help": "An account is not fully removed. Try again."}
+    if any(x["state"] == accounts.FAILED and not x["chosen"] for x in links):
+        return {**step, "state": "problem", "help": "An agent can still read an account you took it off. Open the list to see why."}
     if any(x["state"] == accounts.FAILED for x in links):
         return {**step, "state": "problem", "help": "An agent cannot read one of your accounts. Open the list to see why."}
     if any(r["state"] == accounts.CONNECTED and any(x["state"] == accounts.LINKED for x in r["agents"]) for r in shown):
