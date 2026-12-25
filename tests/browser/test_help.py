@@ -852,7 +852,7 @@ def test_signing_out_leaves_nothing_on_the_page(page, helper):
     expect(button(page, "Help")).to_be_hidden()
 
 
-def test_a_question_that_failed_is_gone_for_the_next_person(page, helper):
+def test_a_question_that_failed_is_gone_for_the_next_person(page, helper, desk):
     page.expected += ["ERR_INTERNET_DISCONNECTED"]
     with_sign_in(page)
     open_help(page)
@@ -865,7 +865,8 @@ def test_a_question_that_failed_is_gone_for_the_next_person(page, helper):
     button(page, "Sign out").click()
     button(page, "Get started").click()
     asked = len(helper.asked)
-    sign_in(page, "somebody.else@example.com")
+    desk.me = "somebody.else@example.com"
+    sign_in(page, desk.me)
     open_help(page)
     expect(panel(page).get_by_text("Knows this app.", exact=False)).to_be_visible()
     expect(panel(page).get_by_text("No connection.", exact=False)).to_have_count(0)
