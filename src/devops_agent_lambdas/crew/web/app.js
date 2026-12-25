@@ -1092,6 +1092,7 @@ function diffLine(c) {
   const join = (xs) => xs.join(", ");
   if (c.addRepos.length) parts.push(["will join ", join(c.addRepos)]);
   if (c.dropRepos.length) parts.push(["will leave ", join(c.dropRepos)]);
+  if (c.againRepos.length) parts.push(["will connect again to ", join(c.againRepos)]);
   if (c.addSkills.length) parts.push(["will learn ", join(c.addSkills.map(titleOf))]);
   if (c.dropSkills.length) parts.push(["will stop ", join(c.dropSkills.map(titleOf))]);
   if (c.updateSkills.length) parts.push(["will follow the new version of ", join(c.updateSkills.map(titleOf))]);

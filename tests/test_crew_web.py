@@ -106,6 +106,9 @@ assert.equal(rules.changes(running, { ...same, name: " ANN " }).name, false);
 // new standing instructions, for every agent: Save changes brings them too
 assert.deepEqual([rules.changes({ ...running, staleOrders: true }, same).updateOrders, rules.changes({ ...running, staleOrders: true }, same).any], [true, true]);
 assert.equal(rules.changes(running, same).updateOrders, false);
+// GitHub was registered again: there is something to save, unless the project is taken off anyway
+assert.deepEqual([rules.changes({ ...running, staleRepos: ["shop"] }, same).againRepos, rules.changes({ ...running, staleRepos: ["shop"] }, same).any], [["shop"], true]);
+assert.deepEqual(rules.changes({ ...running, staleRepos: ["shop"] }, { ...same, repos: [] }).againRepos, []);
 // a playbook whose text changed since it was saved: Save changes uploads the new version
 const behind = { ...running, staleSkills: ["disk-space"] };
 assert.deepEqual(rules.changes(behind, same).updateSkills, ["disk-space"]);

@@ -374,7 +374,8 @@ def change(req: Request, service: str) -> dict[str, Any]:
         while (done := _relink(req, agent, {})) is None and time.monotonic() < until:
             time.sleep(0.2)
         if not done:
-            later.append(agent["name"])
+            if service in ((agent.get("applied") or {}).get("tools") or {}):  # else it has no old list: it starts with the new one
+                later.append(agent["name"])
         elif (done.get(service) or {}).get("state") == "failed":
             failed.append(agent["name"])
     if failed:

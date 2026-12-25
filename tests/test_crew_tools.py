@@ -317,6 +317,15 @@ def test_an_agent_that_was_busy_shows_the_old_list_until_it_has_the_new_one(d, m
     assert get("/api/tools")["tools"][0]["state"] == "ok" and step()["state"] == "done"
 
 
+def test_an_agent_that_starts_for_the_first_time_has_no_old_list(d, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tools, "BUSY_WAIT", 0)
+    service = connect()[1]["tool"]["id"]
+    agent = recruit("Pixel")
+    d["store"].set_fields("AGENT", agent["id"], {"tools": [service], "applying": d["now_ms"]()})
+    body = call("PUT", f"/api/tools/{service}", {"auth": AUTH, "tools": ["read_page"]})[1]
+    assert body["later"] == [] and body["tool"]["state"] == "ok"
+
+
 def test_a_change_waits_for_an_agent_that_is_busy_for_a_moment(d, monkeypatch):  # noqa: F811
     service = connect()[1]["tool"]["id"]
     agent = ready(service)

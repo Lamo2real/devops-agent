@@ -207,13 +207,13 @@ class Crew:
                     "ownerType": self.env.get("GITHUB_OWNER_TYPE", "user"),
                 }}
                 capabilities = {REVIEW: {"enabled": review}}
+                made_for = self._made_for(github_service)
                 now = self._association(space, link["associationId"]) if link else None
                 if link and (not now or now["serviceId"] != github_service):
-                    # Removed in AWS, or left from an earlier registration of GitHub: it is made again.
+                    # Removed in AWS, or left from an earlier registration of GitHub: it is made again. The
+                    # record stays until then: the agent keeps its alarms, and a failed try is repeated.
                     if now:
                         self._disassociate(space, link["associationId"])
-                    applied["repos"].pop(name)
-                    save()
                     link = None
                 if not link:
                     association = existing(
@@ -230,13 +230,15 @@ class Crew:
                             LOG.warning("AWS did not link %s: %s", name, _error(exc))
                             save(errorDetail=_error(exc))
                             raise ApplyError(not_visible(name)) from exc
-                    applied["repos"][name] = {"associationId": association, "codeReview": review}
+                    applied["repos"][name] = {"associationId": association, "codeReview": review, "madeFor": made_for}
                     save()
                 elif link.get("codeReview") != review or self._other_owner(now, config):
                     self.client.update_association(agentSpaceId=space, associationId=link["associationId"],
                                                    configuration=config, capabilities=capabilities)
-                    link["codeReview"] = review
+                    link.update(codeReview=review, madeFor=made_for)
                     save()
+                else:
+                    link["madeFor"] = made_for  # records from before this was kept
             for name in [r for r in applied["repos"] if r not in wanted_repos]:
                 association = applied["repos"][name]["associationId"]
                 # A renamed repository keeps its association under the new name.
@@ -719,6 +721,18 @@ class Crew:
             if exc.response["Error"]["Code"] != "ResourceNotFoundException":
                 raise
             return None
+
+    def _made_for(self, service: str) -> str:
+        return f"{service} {self.env.get('GITHUB_OWNER', '').lower()} {self.env.get('GITHUB_OWNER_TYPE', 'user')}"
+
+    def stale_repos(self, applied: dict[str, Any]) -> list[str]:
+        """The projects whose link was made for another registration or owner of GitHub: the next save renews
+        it. Asks AWS nothing, and says nothing while it does not know which registration is used now."""
+        service = self.env.get("GITHUB_SERVICE_ID") or (self._cache.get("github") or (0, {}))[1].get("serviceId")
+        if not service:
+            return []
+        return sorted(name for name, link in (applied.get("repos") or {}).items()
+                      if isinstance(link, dict) and link.get("madeFor") not in (None, self._made_for(service)))
 
     @staticmethod
     def _other_owner(association: dict[str, Any], config: dict[str, Any]) -> bool:

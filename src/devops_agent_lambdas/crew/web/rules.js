@@ -92,6 +92,7 @@ export function changes(agent, draft) {
     addSkills: draft.skills.filter((s) => !deployedSkills.has(s)),
     dropSkills: agent.deployedSkills.filter((s) => !draft.skills.includes(s)),
     updateSkills: agent.staleSkills.filter((s) => draft.skills.includes(s)),
+    againRepos: (agent.staleRepos || []).filter((r) => draft.repos.includes(r)),
     updateOrders: Boolean(agent.staleOrders),
     orders: draft.orders !== agent.orders,
     review: draft.codeReview !== agent.codeReview,
@@ -106,7 +107,7 @@ export function changes(agent, draft) {
     againTools: (agent.tools || []).some((t) => t.state === "problem" || t.state === "leaving"),
   };
   c.other = Boolean(c.addRepos.length || c.dropRepos.length || c.addSkills.length
-    || c.dropSkills.length || c.updateSkills.length || c.updateOrders || c.orders || c.review || c.name
+    || c.dropSkills.length || c.updateSkills.length || c.againRepos.length || c.updateOrders || c.orders || c.review || c.name
     || c.addTools.length || c.dropTools.length || c.againTools
     || c.addAccounts.length || c.dropAccounts.length || c.againAccounts || c.hears);
   c.any = agent.status !== "ready" || c.model || c.other;

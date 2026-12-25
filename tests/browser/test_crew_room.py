@@ -402,6 +402,21 @@ def test_a_broken_change_says_that_the_agent_still_watches(page):
     expect(page.get_by_text("the new standing instructions", exact=False)).to_be_visible()
 
 
+def test_after_github_was_registered_again_save_changes_can_be_pressed(page):
+    start_agent(page)
+
+    def again(route):
+        board = route.fetch().json()
+        board["agents"][0]["staleRepos"] = [PROJECT]
+        route.fulfill(json=board)
+    page.route("**/api/board", again)
+    page.reload()
+    button(page, "Scout, ", exact=False).first.click()
+    expect(page.locator("#sheet-foot")).to_contain_text(f"will connect again to {PROJECT}")
+    expect(button(page, "Save changes")).not_to_have_attribute("aria-disabled", "true")
+    assert fits(page)
+
+
 def chat_answers(page, lines):
     """What the chat says from now on; None: it cannot be read."""
     def answer(route):

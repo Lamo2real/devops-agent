@@ -361,9 +361,30 @@ def test_a_link_that_cannot_be_made_again_is_not_shown_as_ready(d):
     agent = deployed()
     d["devops"].associations.remove(github_links(d)[0])
     d["devops"].fail_on = "associate_service"
-    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 502
+    for _ in range(2):
+        assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 502
+    (shown,) = call("GET", "/api/board")[1]["agents"]
+    assert shown["status"] == "error" and shown["deployedRepos"] == ["devops-agent-demo-app"]  # its alarms still reach it
     d["devops"].fail_on = None
     assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200 and len(github_links(d)) == 1
+
+
+@pytest.mark.parametrize("name,value", [("GITHUB_SERVICE_ID", "svc-github-new"), ("GITHUB_OWNER", "acme-new")])
+def test_the_page_knows_that_a_save_would_renew_the_link(d, monkeypatch, name, value):
+    monkeypatch.setitem(d["crew"].env, "GITHUB_SERVICE_ID", "svc-github")
+    agent = deployed()
+    stale = lambda: call("GET", "/api/board")[1]["agents"][0]["staleRepos"]  # noqa: E731
+    assert stale() == []
+    monkeypatch.setitem(d["crew"].env, name, value)
+    assert stale() == ["devops-agent-demo-app"]
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[1]["staleRepos"] == [] == stale()
+    applied = d["store"].get("AGENT", agent["id"])["applied"]
+    for link in applied["repos"].values():
+        del link["madeFor"]  # an agent from before this was kept
+    d["store"].set_fields("AGENT", agent["id"], {"applied": applied})
+    assert stale() == []
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
+    assert all(link["madeFor"] for link in d["store"].get("AGENT", agent["id"])["applied"]["repos"].values())
 
 
 def test_a_new_name_of_the_github_owner_reaches_the_link_with_the_next_save(d, monkeypatch):

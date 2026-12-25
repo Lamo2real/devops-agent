@@ -296,6 +296,8 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]], repos:
         "staleSkills": stale_skills(deployed_skills, known),
         # The same for the standing instructions that every agent has (knowledge/AGENTS.md).
         "staleOrders": bool(orders_hash) and orders_hash != orders_digest(agent.get("orders", "")),
+        # GitHub was registered again in AWS, or its owner renamed: Save changes links these again.
+        "staleRepos": deps()["crew"].stale_repos(applied),
         "agentSpaceId": space or "",
         "slackChannel": next((link["channel"] for link in links if link["status"] in ("", "valid")), ""),
         "slackStatus": links[0]["status"] if links else "",
@@ -464,7 +466,7 @@ def board(fresh: bool = False) -> dict[str, Any]:
     store = deps()["store"]
     agents = sorted(store.list("AGENT"), key=lambda a: a.get("createdAt", 0))
     known, repos = skills(), store.list("REPO")
-    connected = channels.known()
+    connected, look = channels.known(), github_look(fresh)  # first: the agents are compared with it
     return {
         **desk_routes.board_fields(deps()),
         "tools": tools.on_board(store),
@@ -472,7 +474,7 @@ def board(fresh: bool = False) -> dict[str, Any]:
         "agents": [public_agent(a, known, {r["name"]: r for r in repos}) for a in agents],
         "skills": [public_skill(s) for s in known.values()],
         "codeFixes": os.environ.get("CODE_FIXES") == "true",
-        "github": {"owner": os.environ.get("GITHUB_OWNER", ""), **github_look(fresh),
+        "github": {"owner": os.environ.get("GITHUB_OWNER", ""), **look,
                    "actionsHook": bool((store.get("HOOK", "github") or {}).get("secretSetAt"))},
         "slack": {"connected": bool(channel_routes.slack_team())},
         "channels": channel_routes.for_every(connected),
