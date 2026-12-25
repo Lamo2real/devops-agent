@@ -166,6 +166,8 @@ p { margin: 0; }
 .agent-sprite.walk .leg-b { animation: step 0.3s ease-in-out infinite reverse; }
 .agent-sprite.walk .body-group { animation: bob 0.3s ease-in-out infinite; }
 .agent-sprite.cheer .body-group { animation: hop 0.5s var(--ease) 3; }
+/* a named model's figure: the room for its hat is above the place it takes, so feet and names stay where they are */
+.agent-sprite.character { margin-top: var(--hat); pointer-events: none; }
 @keyframes bob { 50% { transform: translateY(-1px); } }
 @keyframes blink { 0%, 96% { transform: scaleY(1); } 97%, 99% { transform: scaleY(0.15); } }
 @keyframes step { 0% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
@@ -427,6 +429,34 @@ p { margin: 0; }
 .playbook-dialog .foot-row .btn.ghost.danger { margin-left: auto; }
 .confirm-row { display: grid; gap: var(--sp-3); }
 
+/* the model of an agent */
+.does { font-size: var(--t-sm); }
+.model-companies { display: flex; flex-wrap: wrap; gap: 6px; }
+.model-companies [aria-pressed="true"] { background: var(--agent-wash); border-color: var(--agent); color: var(--agent-text); font-weight: 600; }
+.model-card { display: grid; gap: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--stone); border-radius: var(--r-md); background: var(--night); transition: border-color 120ms, background 120ms; }
+.model-card:hover { border-color: var(--stone-hi); }
+.model-card.picked { border-color: var(--agent); background: var(--agent-wash); }
+.model-card:has(input:focus-visible) { outline: 3px solid var(--agent-hi); outline-offset: 3px; }
+.model-card label { display: grid; grid-template-columns: 20px 48px minmax(0, 1fr); gap: var(--sp-3); align-items: start; }
+.model-card input { margin: 3px 0 0; accent-color: var(--agent); }
+.model-card input:focus-visible { outline: none; }
+.model-card .agent-sprite { margin-top: 0; }
+.model-card strong { display: block; font: 600 var(--t-md)/1.3 var(--body); overflow-wrap: anywhere; }
+.model-card label .hint { display: block; margin-top: 2px; }
+.model-card .marks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--sp-2); }
+.model-card.off .agent-sprite { opacity: 0.6; }
+.model-state, .model-ask, .model-notes { margin-left: calc(20px + 48px + 2 * var(--sp-3)); display: grid; gap: var(--sp-2); justify-items: start; font-size: var(--t-sm); }
+.model-state:focus { outline: none; }
+.model-state b { font-weight: 600; }
+.model-state b::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--warn); }
+.model-state.is-ready b::before { background: var(--go); }
+.model-state.is-unchecked b::before { background: var(--cloud); }
+.model-state.is-stopped b::before, .model-state.is-gone b::before { background: var(--bad); }
+.model-ask { padding-top: var(--sp-2); border-top: 1px solid var(--stone); }
+.model-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
+.not-here { margin: var(--sp-2) 0 0; padding: 0; list-style: none; display: grid; gap: var(--sp-2); font-size: var(--t-sm); color: var(--dim); }
+.not-here b { color: var(--bone); font-weight: 600; }
+
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border: 1px solid var(--stone-hi); background: var(--night); font-size: var(--t-sm); }
 .chip.adding { border-style: dashed; border-color: var(--agent); }
@@ -487,6 +517,11 @@ p { margin: 0; }
 .bubble.dots i:nth-of-type(3) { animation-delay: 0.3s; }
 .line.system { justify-content: center; margin: var(--sp-3) 0; }
 .notice-line { max-width: 85%; text-align: center; font-size: var(--t-sm); line-height: 1.45; color: var(--bad-ink); background: var(--bad-wash); padding: 8px 12px; border-radius: 12px; }
+.notice-col { display: grid; justify-items: center; gap: var(--sp-2); max-width: 85%; }
+.notice-col .notice-line { max-width: 100%; }
+.model-failed { display: grid; justify-items: center; gap: var(--sp-2); text-align: center; }
+.written-by { margin: 4px 6px 0; font-size: var(--t-xs); color: var(--cloud); }
+.bubble.dots .doing { margin-right: 6px; font-size: var(--t-sm); color: var(--dim); }
 
 .composer { flex: none; display: grid; gap: var(--sp-2); padding: var(--sp-3) var(--s2) var(--s2); border-top: 1px solid var(--stone); background: var(--night-2); }
 .composer-box { display: flex; align-items: flex-end; gap: var(--sp-2); padding: 4px 4px 4px 16px; border: 1px solid var(--stone-hi); border-radius: 24px; background: var(--night-2); transition: border-color 120ms; }
@@ -600,6 +635,7 @@ p { margin: 0; }
   .kbd-hint { display: none; }
   .btn.small { min-height: var(--control-h); }
   .chip button { min-height: 44px; min-width: 44px; }
+  .model-companies .chip-ask { min-height: 44px; min-width: 44px; }
   .btn.sound-toggle { width: var(--control-h); }
 }
 
@@ -608,7 +644,8 @@ p { margin: 0; }
   .drag-ghost .agent-sprite { transform: none; }
 }
 @media (forced-colors: active) {
-  .btn, .input, .textarea, .agent-card, .cartridge, .chip, .island, .frame { border-color: CanvasText; }
+  .btn, .input, .textarea, .agent-card, .cartridge, .chip, .island, .frame, .model-card { border-color: CanvasText; }
+  .model-card.picked, .model-companies [aria-pressed="true"] { border-color: Highlight; }
   .meter .fill { background: Highlight; }
 }
 
@@ -826,7 +863,7 @@ html.asleep *, html.asleep *::before, html.asleep *::after { animation-play-stat
 .count { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: var(--r-pill); background: var(--agent); color: var(--ink); font: 700 var(--t-xs)/1 var(--body); }
 
 .page { width: 100%; max-width: 1120px; margin: 0 auto; padding: var(--sp-6) var(--s1) var(--sp-7); display: grid; gap: var(--sp-5); align-content: start; grid-template-columns: minmax(0, 1fr); }
-.stage > .paused, .stage > .unfinished, .stage > .stale { grid-column: 1 / -1; }
+.stage > .paused, .stage > .unfinished, .stage > .model-warning, .stage > .stale { grid-column: 1 / -1; }
 .stale[hidden] { display: none; }
 .stage:focus, .page:focus, .page h2:focus { outline: none; }  /* focus is moved there for screen readers */
 .page-head { display: flex; align-items: end; justify-content: space-between; gap: var(--sp-4); flex-wrap: wrap; }

@@ -132,7 +132,7 @@ export function render() {
   return [
     h("header", { class: "page-head setup-head" }, h("h2", { tabindex: "-1" }, "Setup"), look.data && showsCards() ? connected.status(look.data) : null),
     show(look, () => check({ quiet: false }), draw, { rows: 7 }),
-    look.data ? [renderHelp(look.data.help), renderPause()] : null,
+    look.data ? [renderModels(look.data.models), renderHelp(look.data.help), renderPause()] : null,
   ];
 }
 
@@ -149,6 +149,10 @@ function draw(data) {
   if (data.readyAt && s.opened && !s.again) return path.single(data, id, room);
   return path.render(data, id, room, s.again ? () => { Object.assign(s, { again: false, opened: "" }); shell.render(); focusOn("#content h2"); scrollTo(0, 0); } : null);
 }
+
+// Whether agents can use a named model: {state, help}, missing while the switch is off.
+const renderModels = (now) => (now ? h("section", { class: "pause-card models-line frame", "aria-labelledby": "models-line-title" },
+  h("div", null, h("h3", { id: "models-line-title" }, "Models"), h("p", { class: "hint" }, now.help))) : null);
 
 // -------------------------------------------------------------------- Help
 
