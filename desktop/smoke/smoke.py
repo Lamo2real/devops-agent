@@ -194,7 +194,7 @@ def press_reload() -> None:
 
 
 def choose_change_address() -> None:
-    """The second item of the menu, on Windows and Linux reached with the keyboard."""
+    """The second item of the menu, on Windows with the keyboard and on Linux with the mouse."""
     if MAC:
         run("osascript", "-e", 'tell application "System Events" to tell process "Crew Room" to click menu item "Change address…" '
             'of menu "Crew Room" of menu bar item "Crew Room" of menu bar 1')
@@ -202,7 +202,12 @@ def choose_change_address() -> None:
         powershell("$keys = New-Object -ComObject WScript.Shell; "
                    "foreach ($key in '{F10}', '{DOWN}', '{DOWN}', '{ENTER}') { $keys.SendKeys($key); Start-Sleep 1 }")
     else:
-        run("xdotool", "key", "--delay", "300", "F10", "Down", "Down", "Return")
+        window = run("xdotool", "getactivewindow").stdout.strip()
+        for x, y in ((30, 12), (60, 68)):  # the menu, then its second item
+            run("xdotool", "mousemove", "--window", window, str(x), str(y))
+            time.sleep(1)
+            run("xdotool", "click", "1")
+            time.sleep(1)
 
 
 def to_front() -> None:

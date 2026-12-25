@@ -172,6 +172,7 @@ jobs:
   newest-linux:
     name: Linux, on the newest Ubuntu too
     needs: build
+    if: ${{ !cancelled() }} # TEMPORARY
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
