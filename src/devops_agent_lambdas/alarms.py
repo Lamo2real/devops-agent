@@ -105,8 +105,12 @@ def state(arn: str) -> str:
 
 
 def _told(arn: str) -> str:
-    """The state the last event of an alarm of another account told us."""
+    """The state the last event of an alarm of another account told us. UNKNOWN when that account is not connected
+    any more: nobody tells us about it now."""
+    from . import accounts  # it imports this module
     try:
+        if not accounts.of(arn):
+            return UNKNOWN
         value = (db().get("ROUTE", arn) or {}).get("state")
     except Exception:  # noqa: BLE001 - state() never raises
         LOG.warning("could not read the last known state of an alarm", exc_info=True)

@@ -429,6 +429,20 @@ def _seen(row: dict[str, Any], now: int, alarm: bool) -> None:
         _ROWS.pop(row["sk"], None)
 
 
+def _note_no_data(arn: str, found: dict[str, Any], detail: dict[str, Any]) -> bool:
+    """An alarm that went off before has no data now: nothing to do but to know it (alarms.state). False: try again."""
+    at = detail["state"].get("timestamp") or found.get("time")
+    if not isinstance(at, str):
+        return True
+    try:
+        if cases.route_of(arn):
+            cases.note_state(arn, alarms.INSUFFICIENT_DATA, at)
+    except (ClientError, BotoCoreError, cases.Busy):
+        LOG.exception("the state of an alarm of another account could not be stored")
+        return False
+    return True
+
+
 def alarm_hook(event: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
     """An event of EventBridge in another account. Lambdas that handle the alarms of the main account do the work."""
     key = {k.lower(): v for k, v in (event.get("headers") or {}).items()}.get("x-crew-key") or ""
@@ -458,6 +472,8 @@ def alarm_hook(event: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
         except (ClientError, BotoCoreError):
             LOG.exception("an alarm of another account could not be handed on")
             return _answer(503)  # EventBridge sends it again
+    elif (kind, state) == (alarms.STATE_CHANGE, alarms.INSUFFICIENT_DATA) and not _note_no_data(arn, found, detail):
+        return _answer(503)
     _seen(row, now, alarm=True)
     return _answer(200)
 

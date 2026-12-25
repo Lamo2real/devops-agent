@@ -239,6 +239,65 @@ def test_an_alarm_that_cannot_be_handed_on_is_sent_again(connected):
     assert hook(key, fired()) == 503
 
 
+# --- an alarm there that has no data, or whose account is gone -------------------------------
+
+NO_DATA = "INSUFFICIENT_DATA"
+LATER, EARLIER = "2026-12-20T11:00:00.000+0000", "2026-12-20T09:00:00.000+0000"
+
+
+def merged_case(key):
+    """The alarm went off, and its fix was merged just now."""
+    assert hook(key, fired()) == 200
+    case = the_case()
+    now = cases._now(None)
+    assert cases.move(case["sk"], ("NEW",), cases.MERGED, {"mergedAt": now}) == "moved"
+    return case["sk"], now
+
+
+def ends_unproven(cid, merged):
+    fixer.deadline(cases.get(cid), merged + cases.MERGED_LIMIT + 100)
+    assert cases.get(cid)["state"] == "MERGED"  # we do not know that the fix did not help
+    fixer.deadline(cases.get(cid), merged + cases.UNPROVEN_LIMIT + 100)
+    assert (cases.get(cid)["state"], cases.get(cid)["reason"]) == ("HANDED_OVER", "merged-unproven")
+
+
+def test_a_merged_fix_is_not_called_useless_when_its_alarm_has_no_data(connected):
+    _, _, key = connected
+    cid, merged = merged_case(key)
+    assert hook(key, fired(state=NO_DATA, at=LATER)) == 200
+    assert alarms.state(arn()) == NO_DATA
+    ends_unproven(cid, merged)
+
+
+def test_a_merged_fix_is_not_called_useless_when_its_account_was_removed(connected):
+    _, _, key = connected
+    cid, merged = merged_case(key)
+    assert call("DELETE", f"/api/accounts/{OTHER}")[0] == 200
+    assert alarms.state(arn()) == "UNKNOWN"
+    ends_unproven(cid, merged)
+
+
+def test_no_data_changes_nothing_that_is_newer_or_never_went_off(connected):
+    _, _, key = connected
+    assert hook(key, fired(state=NO_DATA)) == 200 and not cases.route_of(arn())
+    assert hook(key, fired()) == 200
+    assert hook(key, fired(state=NO_DATA, at=EARLIER)) == 200 and alarms.state(arn()) == "ALARM"
+    odd = fired(state=NO_DATA, at=LATER)
+    odd["detail"]["state"]["timestamp"], odd["time"] = {"x": 1}, 7
+    assert hook(key, odd) == 200 and alarms.state(arn()) == "ALARM"
+
+
+@pytest.mark.parametrize("error", [cases.Busy("busy"), ClientError({"Error": {"Code": "Throttling", "Message": ""}}, "TransactWriteItems")])
+def test_no_data_that_cannot_be_stored_is_sent_again(connected, monkeypatch, error):
+    _, _, key = connected
+    hook(key, fired())
+
+    def broken(*args, **more):
+        raise error
+    monkeypatch.setattr(cases, "note_state", broken)
+    assert hook(key, fired(state=NO_DATA, at=LATER)) == 503
+
+
 # --- what an alarm from there becomes --------------------------------------------------------
 
 def the_case():
