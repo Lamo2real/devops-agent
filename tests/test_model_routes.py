@@ -463,3 +463,14 @@ def test_the_model_lambda_is_asked_in_the_background(on, monkeypatch):
     monkeypatch.setattr(app, "_DEPS", {})
     app.deps()["invoke_model"]({"refresh": True})
     assert sent == [{"FunctionName": "acme-pilot-model", "InvocationType": "Event", "Payload": b'{"refresh": true}'}]
+
+
+def test_model_change_does_not_skip_other_setup_changes(on):
+    agent = started()
+    stored = on["store"].get("AGENT", agent["id"])
+    for key in ("tools", "accounts"):
+        assert not model_routes.only_model({"model": SONNET, key: ["another"]}, stored)
+    stored["applied"]["ordersHash"] = "old"
+    on["store"].set_fields("AGENT", agent["id"], {"applied": stored["applied"]})
+    status, body = save(agent, model=SONNET)
+    assert status == 200 and body["model"]["id"] == SONNET and not body["staleOrders"]

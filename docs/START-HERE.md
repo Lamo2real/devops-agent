@@ -1647,8 +1647,8 @@ agent investigates.* Each answer in the chat says which model wrote it.
 
 **Back to AWS:** press **AWS chooses**, then **Save changes**. That always works.
 
-**Is a model missing?** Open **Not available here** at the end of the list. It gives the reason. Some models
-run only with worldwide processing. Your admin can allow that with `MODELS_ALLOW_GLOBAL=true`: chats, code and
+**Is a model missing?** Open **Not available here** at the end of the list. It gives the reason. By default,
+only models that process data in the EU are available. Your admin can allow other Regions with `MODELS_ALLOW_GLOBAL=true`: chats, code and
 settings can then be processed in any AWS Region of the world.
 
 #### What a model costs

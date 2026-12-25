@@ -266,8 +266,9 @@ def test_a_known_model_that_aws_does_not_list_here_says_so():
     (["ap-south-1", "ca-central-1", "us-east-1"], "Stays in Asia Pacific, Canada and the US"),
 ])
 def test_the_place_comes_from_the_arns_and_not_from_the_name_of_the_profile(regions, text):
-    built = models.build([fm("a.b", "B", "A")], [profile("eu.a.b", "a.b", *regions)], REGION, False)
-    assert built["models"][0]["whereText"] == text
+    args = [fm("a.b", "B", "A")], [profile("eu.a.b", "a.b", *regions)], REGION
+    assert models.build(*args, True)["models"][0]["whereText"] == text
+    assert models.build(*args, False)["models"] == []
 
 
 def test_a_profile_with_one_arn_without_a_region_is_worldwide():
@@ -587,3 +588,26 @@ def test_the_daily_check_goes_on_with_the_old_list_when_aws_does_not_answer(db, 
     runtime.stub.add_response("converse", PONG, ping_request())
     result = models.daily(bedrock, runtime, NOW + DAY)
     assert result["checked"] == 1 and result["models"] > 0 and models.stored()["problem"] == "busy"
+
+
+def test_check_timeout_keeps_the_booking(db, bedrock, runtime, limits):  # noqa: F811
+    store_list(db)
+    for _ in range(models.PING_TRIES):
+        runtime.stub.add_client_error("converse", "ModelTimeoutException")
+    assert models.check(SONNET, bedrock, runtime, NOW)["code"] == "busy"
+    assert limits.calls == [("book", "check", 5000)] * models.PING_TRIES
+
+
+def test_tightening_the_switch_also_blocks_cached_routes(db, monkeypatch):  # noqa: F811
+    built = models.build(FOUNDATION, [profile(SONNET, SONNET_BASE, REGION, "eu-west-2")], "us-east-1", True)
+    db.transact([{"put": {"pk": "SETTING", "sk": "models", **built}}])
+    monkeypatch.setenv("MODELS_ALLOW_GLOBAL", "true")
+    assert models.find(SONNET) and models.find("amazon.nova-pro-v1:0")
+    monkeypatch.setenv("MODELS_ALLOW_GLOBAL", "false")
+    assert models.find(SONNET) is None and not models.stored()["models"]
+
+
+def test_a_known_eu_route_wins_over_a_shorter_route_outside():
+    near = profile("other", SONNET_BASE, "eu-west-2")
+    built = models.build(FOUNDATION, [near, *PROFILES], REGION, False)
+    assert by_name(built)["Claude Sonnet 5.5"]["id"] == SONNET

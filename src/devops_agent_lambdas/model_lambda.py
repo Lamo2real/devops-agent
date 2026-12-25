@@ -204,11 +204,16 @@ def _earlier(agent_id: str, at: int) -> list[dict[str, str]]:
 
 def chat(given: dict[str, Any], context: Any) -> dict[str, Any]:
     agent_id, at = given["agent_id"], int(given["at"])
+    # Claim once before any paid work. A concurrent duplicate must not release the first
+    # worker's hold, and a delayed event must not bring a cleared question back.
+    if not db().transact([{"update": ("AGENT", agent_id), "set": {"modelChatAt": at},
+                           "if": [("chatting", "=", at), ("modelChatAt", "<?", at)]}]):
+        return {"ok": True, "code": ""} if db().get("AGENT", agent_id) else {"ok": False, "code": "not-set"}
     try:
         return _chat(agent_id, str(given["text"]), at, context)
     finally:
-        # Only our own hold, or an older one: never that of a newer question.
-        db().transact([{"update": ("AGENT", agent_id), "set": {"chatting": 0}, "if": [("chatting", "<=", at)]}])
+        # Only the hold belonging to this question.
+        db().transact([{"update": ("AGENT", agent_id), "set": {"chatting": 0}, "if": [("chatting", "=", at)]}])
 
 
 def _chat(agent_id: str, text: str, at: int, context: Any) -> dict[str, Any]:

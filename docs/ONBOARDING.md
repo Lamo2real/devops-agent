@@ -180,8 +180,8 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 | `ASSISTANT_GLOBAL` | `false` | `true` allows AWS's global routing where a model has nothing else: data can then be processed in any Region. Not needed in the EU |
 | `ASSISTANT_DAILY_USD` | `5` | 1 to 1000, for the whole team, a day is UTC. At least 2 with `sonnet` and 3 with `opus`. See [Limits](#limits) |
 | `ASSISTANT_VOICE_REGION` | empty | Where AWS turns speech into text and back: `eu-central-1`, `eu-west-1` or `eu-west-2`. Empty: no voice |
-| `MODEL_CHOICE_ENABLED` | `false` | People can choose a named model on Amazon Bedrock for each agent. It chats and writes fixes; a person merges them, and AWS's agent investigates. Adds cost ([how](START-HERE.md#123-choose-a-model-for-an-agent)) |
-| `MODELS_ALLOW_GLOBAL` | `false` | `true` also offers models that run only with worldwide processing: data can then be processed in any Region |
+| `MODEL_CHOICE_ENABLED` | `false` | People can choose a named model on Amazon Bedrock for each agent. It chats and writes fixes; a person merges them, and AWS's agent investigates. Adds cost ([how](START-HERE.md#126-choose-a-model-for-an-agent)) |
+| `MODELS_ALLOW_GLOBAL` | `false` | Only EU processing is allowed by default. With `true`, data can then be processed in any Region |
 | `MODEL_TOKENS_PER_DAY` | `5000000` | 1000000 to 1000000000 counted tokens in a day (UTC), for all chosen models together. See [Limits](#limits) |
 | `MODEL_REVIEW_PROJECT_ID` | empty | Only for models whose maker requires a review by AWS ([below](#models-that-aws-may-review)) |
 | `CREW_RESERVED_CONCURRENCY` | `0` | How many copies of the crew room may run at once. `0` is no limit: a flood of visits to its public address can then slow down the other Lambdas of the account in that Region. Set `20` when the account's limit is 120 or more |

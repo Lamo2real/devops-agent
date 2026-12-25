@@ -172,7 +172,11 @@ def only_model(data: dict[str, Any], agent: dict[str, Any]) -> bool:
     Newer text of a playbook is a change too: Save changes is what uploads it."""
     if agent.get("status") != "ready" or "model" not in data or data["model"] == (agent.get("model") or ""):
         return False
-    now = {"name": agent["name"], "skills": agent.get("skills", []), "repos": agent.get("repos", []),
+    applied = agent.get("applied") or {}
+    if applied.get("ordersHash") and applied["ordersHash"] != app.orders_digest(agent.get("orders", "")):
+        return False
+    now = {"tools": agent.get("tools", []), "accounts": agent.get("accounts", []),
+           "name": agent["name"], "skills": agent.get("skills", []), "repos": agent.get("repos", []),
            "orders": agent.get("orders", ""), "codeReview": bool(agent.get("codeReview", True))}
     if any(key in data and data[key] != value for key, value in now.items()):
         return False
@@ -197,7 +201,7 @@ def _model_of(agent: dict[str, Any], deps: dict[str, Any]) -> dict[str, Any]:
     if not model:
         return dict(AWS_CHOOSES)
     line = _models().find(model)
-    if not line:  # AWS does not offer it any more
+    if not _offered(line):  # removed or no longer permitted
         return {**AWS_CHOOSES, "id": model, "name": agent.get("modelName") or model, "figure": "other", "status": "gone",
                 "statusText": _models().text_of("gone")[0], "investigates": False, "fixes": False}
     found = _public(line, deps["store"].get("MODEL", model), deps)

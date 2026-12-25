@@ -676,3 +676,34 @@ def test_bedrock_is_asked_once_and_not_longer_than_there_is_time(monkeypatch):
         runtime.stop_at = stop_at
         assert runtime.converse(modelId="x") == {"modelId": "x"}
     assert made == [(60, 1), (300, 1), (90, 1), (15, 1)]
+
+
+def test_concurrent_duplicate_cannot_pay_or_unlock_twice(room, monkeypatch):
+    runtime = room.bedrock(say("One answer."))
+    original = runtime.converse
+
+    def during_call(**request):
+        monkeypatch.setattr(runtime, "converse", original)
+        assert send()["ok"]
+        assert room.db.get("AGENT", AGENT)["chatting"] == AT
+        return original(**request)
+
+    monkeypatch.setattr(runtime, "converse", during_call)
+    assert send()["ok"]
+    assert len(runtime.calls) == 1 and line_of(room)["text"] == "One answer."
+
+
+def test_delayed_event_after_clearing_does_not_restore_the_answer(room):
+    room.db.items[("AGENT", AGENT)]["chatting"] = 0
+    runtime = room.bedrock(say("Late."))
+    assert send()["ok"]
+    assert not runtime.calls and line_of(room) is None
+
+
+def test_reserve_multibyte_input_and_keep_the_charge_without_usage(parts):
+    request = {"text": "日" * 1000, "inferenceConfig": {"maxTokens": 10}}
+    assert model_limits.estimate(request) >= 3050
+    answer = say("Here.")
+    del answer["usage"]
+    result = go(Runtime(answer))
+    assert result.tokens["counted"] == day_row(parts.db)["used"] > 0

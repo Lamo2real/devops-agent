@@ -259,12 +259,17 @@ def test_auto_merge_that_is_on_all_the_same_is_stopped(world, model, monkeypatch
 
 
 @pytest.mark.parametrize("writer", ["aws", "tested model"])
-def test_auto_still_works_for_awss_agent_and_a_tested_model(world, model, monkeypatch, writer):  # noqa: F811
+def test_only_awss_own_draft_can_merge_itself_even_after_a_model_test(world, model, monkeypatch, writer):  # noqa: F811
     github = AutoMerge(world, monkeypatch)
     model.tested, model.answers = True, [REFUSED if writer == "aws" else proposal()]
     ending(world)
-    assert github.on and keys(world) == ["pr-auto"]
-    assert "A person has to check and merge it." not in world["github"].pulls[0]["body"]
+    if writer == "aws":
+        assert github.on and keys(world) == ["pr-auto"]
+        assert "A person has to check and merge it." not in world["github"].pulls[0]["body"]
+    else:
+        assert world["store"].get(TASK)["writerTested"] is True
+        assert github.asked == [] and not github.on and keys(world) == ["pr"]
+        assert "A person has to check and merge it." in world["github"].pulls[0]["body"]
 
 
 @pytest.mark.parametrize("tested", [None, "true", 1])

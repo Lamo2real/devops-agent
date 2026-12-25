@@ -587,7 +587,7 @@ def loadout_change(old: dict[str, Any], new: dict[str, Any], known: dict[str, di
     """What a save changed about an agent, before and after, for the history. Never the special instructions themselves."""
     before, after = {}, {}
     for key, value in new.items():
-        if old.get(key) == value:
+        if old.get(key) == value or key in ("model", "modelSetBy", "modelName", "modelSetAt", "tools"):
             continue
         if key == "orders":
             after[key] = "changed"

@@ -88,7 +88,7 @@ WHY_NOT = {
 }
 AREAS = {"eu-": "the EU", "us-": "the US", "ca-": "Canada", "ap-": "Asia Pacific", "sa-": "South America",
          "me-": "the Middle East", "af-": "Africa", "il-": "Israel", "mx-": "Mexico"}
-NOT_EU = {"eu-west-2", "eu-central-2"}  # London and Zurich
+EU = {"eu-central-1", "eu-north-1", "eu-south-1", "eu-south-2", "eu-west-1", "eu-west-3"}
 
 GOOD_FOR_MS = 7 * 24 * 3600 * 1000
 CHECKING_MS = 90 * 1000
@@ -217,14 +217,14 @@ def _areas(regions: Iterable[str]) -> list[str]:
     found = []
     for region in regions:
         area = next((text for start, text in AREAS.items() if region.startswith(start)), region)
-        if area == "the EU" and NOT_EU & set(regions):
+        if area == "the EU" and any(r.startswith("eu-") and r not in EU for r in regions):
             area = "Europe"
         if area not in found:
             found.append(area)
     return found
 
 
-def _route(model_id: str, on_demand: bool, profiles: list[dict[str, Any]]) -> dict[str, str] | None:
+def _route(model_id: str, on_demand: bool, profiles: list[dict[str, Any]]) -> dict[str, Any] | None:
     """How to reach a model, the nearest way. The ARNs say where it runs, not the name of the profile."""
     if on_demand:
         return {"id": model_id, "where": "region", "whereText": "Stays in this Region"}
@@ -235,12 +235,12 @@ def _route(model_id: str, on_demand: bool, profiles: list[dict[str, Any]]) -> di
             continue
         regions = [(a.split(":") + [""] * 4)[3] for a in arns]
         if all(regions) and not profile["inferenceProfileId"].startswith("global."):
-            inside.append((len(_areas(regions)), len(set(regions)), profile["inferenceProfileId"], regions))
+            inside.append((not set(regions) <= EU, len(_areas(regions)), len(set(regions)), profile["inferenceProfileId"], regions))
         else:
             world.append(profile["inferenceProfileId"])
     if inside:
-        _, _, profile_id, regions = min(inside)
-        return {"id": profile_id, "where": "geo", "whereText": f"Stays in {_and(_areas(regions))}"}
+        outside, _, _, profile_id, regions = min(inside)
+        return {"id": profile_id, "where": "geo", "outside": outside, "whereText": f"Stays in {_and(_areas(regions))}"}
     return {"id": min(world), "where": "world", "whereText": "May run anywhere in the world"} if world else None
 
 
@@ -264,12 +264,14 @@ def build(foundation: list[dict[str, Any]], profiles: list[dict[str, Any]], regi
         if not route:
             continue
         known.append(name)
-        if route["where"] == "world" and not allow_global:
-            left_out.append({"company": company, "name": name, "why": WHY_NOT["legacy" if legacy else "global"]})
+        outside = route.get("outside", route["where"] == "world" or region not in EU)
+        if outside and not allow_global:
+            why = WHY_NOT["global"] if route["where"] == "world" else "Processing outside the EU is switched off."
+            left_out.append({"company": company, "name": name, "why": WHY_NOT["legacy"] if legacy else why})
             continue
         if legacy:
             left_out.append({"company": company, "name": name, "why": WHY_NOT["legacy"]})
-        lines.append({"id": route["id"], "baseId": model_id, "name": name, "company": company, "where": route["where"],
+        lines.append({**({"outsideEU": True} if outside else {}), "id": route["id"], "baseId": model_id, "name": name, "company": company, "where": route["where"],
                       "whereText": route["whereText"], "legacy": legacy, "legacyAt": _ms(life.get("legacyTime")) if legacy else 0,
                       "endsAt": _ms(life.get("endOfLifeTime")) if legacy else 0, "suggested": False})
     if meta == {True}:
@@ -328,7 +330,12 @@ def stored() -> dict[str, Any]:
     """The list as it was last made."""
     have = db().get("SETTING", "models") or {}
     empty: dict[str, Any] = {"models": [], "notHere": [], "refreshedAt": 0, "refreshingAt": 0, "problem": ""}
-    return {k: have.get(k, v) for k, v in empty.items()}
+    result = {k: have.get(k, v) for k, v in empty.items()}
+    # A previous list can outlive a tighter setting. This also protects already assigned
+    # models, the daily check and delayed events until a fresh list arrives.
+    if os.environ.get("MODELS_ALLOW_GLOBAL") != "true":
+        result["models"] = [m for m in result["models"] if not m.get("outsideEU") and m["where"] != "world"]
+    return result
 
 
 def find(model_id: str) -> dict[str, Any] | None:
@@ -423,13 +430,14 @@ def _ping(line: dict[str, Any], bedrock: Any, runtime: Any) -> str:
             answer = runtime.converse(**request)
         except (BotoCoreError, ClientError) as exc:
             LOG.warning("the check of %s failed: %s", line["id"], _name_of(exc))
-            if isinstance(exc, ClientError):  # refused, so nothing was used; after a lost answer we cannot know
+            if isinstance(exc, ClientError) and _name_of(exc) not in {"ModelTimeoutException", "ModelErrorException", "InternalServerException"}:
                 model_limits.settle("check", day, booked, 0)
             code = why(exc, bedrock, line["baseId"], checking=True)
             if code != "busy":
                 return code
             continue
-        real = model_limits.counted(answer.get("usage") or {})
+        usage = answer.get("usage") or {}
+        real = model_limits.counted(usage) if {"inputTokens", "outputTokens"} <= usage.keys() else booked
         model_limits.settle("check", day, booked, real)
         model_limits.metric(CountedTokens=real)
         content = ((answer.get("output") or {}).get("message") or {}).get("content") or []

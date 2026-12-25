@@ -36,6 +36,10 @@ Object.assign(edit.draft, { model: "eu.a", priceUnknownOk: true });
 assert.deepEqual(rules.edits(edit), { model: "eu.a" });
 assert.equal(rules.onlyModel(rules.changes(ann, edit.draft), ann), true);
 assert.equal(rules.onlyModel(rules.changes({ ...ann, status: "draft" }, edit.draft), { ...ann, status: "draft" }), false);  // it has to start
+for (const extra of [{tools: ["one"]}, {accounts: ["one"]}, {channels: []}]) {
+  assert.equal(rules.onlyModel(rules.changes(ann, {...edit.draft, ...extra}), ann), false);
+}
+assert.equal(rules.onlyModel(rules.changes({...ann, staleOrders: true}, edit.draft), ann), false);
 edit.draft.orders = "Look twice";
 assert.equal(rules.onlyModel(rules.changes(ann, edit.draft), ann), false);
 // Someone else chose another one meanwhile: theirs is named, ours is kept.

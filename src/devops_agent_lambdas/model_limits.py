@@ -40,7 +40,10 @@ def tokens_in(value: Any) -> int:
 
 def estimate(request: dict[str, Any]) -> int:
     """The most one call can count."""
-    return tokens_in(request) + 5 * int(request["inferenceConfig"]["maxTokens"])
+    # A character estimate undercounts code and multilingual text. Reserve the serialized
+    # UTF-8 bytes, then correct the counter using the usage returned by Bedrock.
+    size = len(json.dumps(request, ensure_ascii=False, default=str).encode("utf-8"))
+    return size + 5 * int(request["inferenceConfig"]["maxTokens"])
 
 
 def _key(day: str) -> tuple[str, str]:

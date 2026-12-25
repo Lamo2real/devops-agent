@@ -6,7 +6,7 @@
      for the smallest change in its repository that fixes the cause, as exact edits.
      An agent with a model of its own writes this draft with that model (model_lambda.py),
      and AWS's agent is asked once when the model gives no usable answer. A person merges
-     what an untested model wrote.
+     every fix written by a chosen model.
   3. The edits are checked against fixed rules (files that exist, few lines, nothing
      about permissions, secrets or the pipeline itself) and committed on a new branch
      devops-agent/fix-<task>. A pull request to the default branch is opened; the
@@ -546,7 +546,7 @@ def written_by(incident: dict[str, Any]) -> list[str]:
     """The lines of a pull request that name the model. None for AWS's agent."""
     if not by_model(incident):
         return []
-    person = "" if incident.get("writerTested") is True else " A person has to check and merge it."
+    person = " A person has to check and merge it."
     return [f"Written by {quiet(by_model(incident))}.{person}", ""]
 
 
@@ -706,11 +706,11 @@ def read_outside(incident: dict[str, Any]) -> bool:
 
 def policy_of(incident: dict[str, Any], source: str) -> str:
     """What the agent may do in this project now: 'look', 'suggest' or 'auto'. Never 'auto' for a fix of a
-    named model that had not passed our test when it wrote it."""
+    named model, even if it passed the drafting tests."""
     cfg = settings()
     policy = cases.effective_policy(cases.db().get("REPO", incident["repo"]) if incident.get("repo") else None,
                                     cfg["fixes"], cfg["auto_merge"], source, read_outside(incident))
-    return "suggest" if policy == "auto" and incident.get("writer") == "model" and incident.get("writerTested") is not True else policy
+    return "suggest" if policy == "auto" and incident.get("writer") == "model" else policy
 
 
 def branch_of(incident: dict[str, Any]) -> str:

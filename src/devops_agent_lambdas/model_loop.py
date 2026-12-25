@@ -142,7 +142,8 @@ class _Run:
             return answer
 
     def count(self, usage: dict[str, Any], day: str, booked: int) -> None:
-        if not usage:  # not known what it cost: the booking stays
+        if not {"inputTokens", "outputTokens"} <= usage.keys():  # keep the booking against both limits
+            self.tokens["counted"] += booked
             return
         real = model_limits.counted(usage)
         for name, key in (("in", "inputTokens"), ("out", "outputTokens"), ("cached", "cacheReadInputTokens"),
