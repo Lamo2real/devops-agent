@@ -68,12 +68,16 @@ export async function cognito(action, body) {
       InvalidPasswordException: passwordRule(data.message),
       ExpiredCodeException: "That code has expired. Use the newest one.",
       TooManyRequestsException: "Too many tries. Wait a minute and try again.",
-      LimitExceededException: "Too many tries. Wait a minute and try again.",
+      // Password resets are counted by the hour.
+      LimitExceededException: "Too many tries. Wait an hour, then try once.",
+      TooManyFailedAttemptsException: "Too many tries. Wait an hour, then try once.",
       CodeDeliveryFailureException: "We couldn't send the email just now. Please try again in a few minutes.",
       InvalidParameterException: /verified email/i.test(data.message || "")
         ? "This account can't reset its own password yet. Ask your admin to reset it for you." : null,
     };
-    const error = new Error(known[type] || "That didn't work. Check what you typed and try again.");
+    const theirs = type === "InternalErrorException" || res.status >= 500;
+    const error = new Error(known[type] || (theirs ? "The sign-in service has a problem just now. Try again in a few minutes."
+      : "That didn't work. Check what you typed and try again."));
     error.type = type;
     throw error;
   }

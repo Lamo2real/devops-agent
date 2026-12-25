@@ -181,6 +181,7 @@ const SLACK = {
 const TEAMS = {
   open: () => ["Open Workflows in Teams",
     h("p", null, "In Microsoft Teams, find the channel where your team should hear it."),
+    h("p", { class: "hint" }, "Preview: this is not proven in a real company's Teams yet. Keep the alert e-mail on."),
     pictures([["people", "Pick the channel"], ["list", "Open its … menu"], ["play", "Choose Workflows"]]),
     h("div", { class: "step-actions" }, mainButton("I see Workflows", () => to("choose")))],
   choose: () => ["Choose the right workflow",

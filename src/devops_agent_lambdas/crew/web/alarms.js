@@ -149,7 +149,11 @@ function needCard(a) {
   const picked = s.picked[a.arn] ?? (likely.length === 1 ? likely[0] : "");
   const options = (names) => names.map((name) => h("option", { value: name, selected: name === picked }, name));
   const busy = Boolean(s.busy[a.arn]);
-  const save = () => (picked ? decide(a, { repo: picked }) : focusOn(keep(`pick-${a.arn}`)));
+  const save = () => {
+    if (picked) { decide(a, { repo: picked }); return; }
+    toast("Choose a project first.");
+    focusOn(keep(`pick-${a.arn}`));
+  };
   return h("li", { class: "card frame" },
     h("div", { class: "card-head" }, h("div", null, h("h4", null, a.name), h("p", null, a.why)),
       a.lastFiredAt ? h("p", { class: "hint card-when" }, a.firedCount > 1 ? `Went off ${a.firedCount} times, last ` : "Went off ", when(a.lastFiredAt)) : h("p", { class: "hint card-when" }, "Has not gone off yet")),

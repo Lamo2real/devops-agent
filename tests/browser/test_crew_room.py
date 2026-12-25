@@ -293,7 +293,7 @@ def test_a_swipe_that_starts_on_an_agent_scrolls_the_page(page):
         }""", [x, y])
         pytest.fail(f"the swipe did not scroll the page: {why}")
     expect(page.locator(".sheet")).to_have_count(0)
-    expect(page.get_by_text("Tap an agent, then press Send here", exact=False)).to_be_visible()
+    expect(page.get_by_text("Tap an agent, then press Send … here", exact=False)).to_be_visible()
     expect(page.get_by_text("Drag", exact=False)).to_have_count(0)
     card(page).tap()
     expect(page.locator(".sheet")).to_have_count(1)
@@ -400,6 +400,109 @@ def test_a_broken_change_says_that_the_agent_still_watches(page):
     button(page, "Scout, ", exact=False).first.click()
     expect(page.get_by_text(f"Scout still looks into the alarms of {PROJECT}. Only your last change is missing.")).to_be_visible()
     expect(page.get_by_text("the new standing instructions", exact=False)).to_be_visible()
+
+
+def chat_answers(page, lines):
+    """What the chat says from now on; None: it cannot be read."""
+    def answer(route):
+        if route.request.method != "GET":
+            route.fallback()
+        elif lines is None:
+            route.fulfill(status=500, json={"error": "something broke; see the logs"})
+        else:
+            route.fulfill(json={"busy": False, "messages": lines})
+    page.unroute("**/api/agents/*/messages")
+    page.route("**/api/agents/*/messages", answer)
+
+
+def test_a_shared_chat_says_who_wrote_what_and_when(page):
+    start_agent(page)
+    now = page.evaluate("Date.now()")
+    old = now - 3 * 86400 * 1000
+    chat_answers(page, [{"key": str(i), "role": "operator", "by": by, "text": text, "at": at, "done": True} for i, (by, text, at) in enumerate([
+        ("colleague@example.com", "Is the queue stuck?", old), ("colleague@example.com", "It looks slow.", old), ("operator@example.com", "I look at it now.", now)])])
+    page.get_by_role("tab", name="Chat").click()
+    lines = page.locator(".line.operator")
+    expect(lines).to_have_count(3)
+    expect(page.locator(".line.operator .who-tag")).to_have_text(["colleague@example.com"])  # once, above the first line
+    expect(lines.nth(1).locator(".sr")).to_have_text("colleague@example.com: ")
+    expect(lines.nth(2).locator(".sr")).to_have_text("You: ")
+    year = page.evaluate("at => String(new Date(at).getFullYear())", old)
+    expect(lines.nth(1).locator(".stamp")).to_contain_text(year)  # not from today
+    expect(lines.nth(2).locator(".stamp")).not_to_contain_text(page.evaluate("at => String(new Date(at).getFullYear())", now))
+    assert page.evaluate("at => String(new Date(at).getFullYear())", now) in lines.nth(2).locator(".stamp").get_attribute("title")
+    assert fits(page)
+
+
+def test_a_new_conversation_is_asked_first(page):
+    start_agent(page)
+    page.get_by_role("tab", name="Chat").click()
+    page.locator("#talk").fill("What needs attention?")
+    button(page, "Send to Scout").click()
+    expect(button(page, "Send to Scout")).to_be_visible(timeout=15000)
+    button(page, "New conversation").click()
+    expect(page.get_by_text("Start a new conversation? This clears the chat with Scout for everybody.")).to_be_visible()
+    expect(button(page, "Keep this chat")).to_be_focused()
+    assert fits(page)
+    page.keyboard.press("Enter")
+    expect(button(page, "New conversation")).to_be_focused()
+    expect(page.get_by_text("What needs attention?")).to_be_visible()
+    button(page, "New conversation").click()
+    button(page, "New conversation").click()
+    expect(page.get_by_text("Scout is ready to chat.", exact=False)).to_be_visible()
+    assert api(page, "GET", f"/api/agents/{agent_id(page)}/messages")["messages"] == []
+
+
+def test_a_chat_that_cannot_be_read_does_not_look_empty(page):
+    page.expected += ["500"]
+    start_agent(page)
+    chat_answers(page, None)
+    page.get_by_role("tab", name="Chat").click()
+    expect(page.get_by_text("We couldn't load this chat.")).to_be_visible()
+    expect(page.locator(".chip-ask")).to_have_count(0)
+    waiting = []
+    page.unroute("**/api/agents/*/messages")
+    page.route("**/api/agents/*/messages", waiting.append)
+    page.locator('[data-keep="load-chat"]').click()
+    expect(page.get_by_text("Loading the chat…")).to_be_visible()
+    expect(page.locator(".chip-ask")).to_have_count(0)
+    for route in waiting:
+        route.fulfill(json={"busy": False, "messages": []})
+    expect(page.get_by_text("Scout is ready to chat.", exact=False)).to_be_visible()
+    expect(page.locator(".chip-ask")).to_have_count(3)
+    expect(page.locator("#talk")).to_be_focused()
+
+
+def test_the_message_box_says_when_it_is_nearly_full(page):
+    start_agent(page)
+    page.get_by_role("tab", name="Chat").click()
+    page.locator("#talk").fill("x" * 7990)
+    expect(page.locator("#talk-status")).to_have_text("10 characters left")
+    page.locator("#talk").fill("x" * 8000)
+    expect(page.locator("#talk-status")).to_have_text("This is the most for one message.")
+    page.locator("#talk").fill("short")
+    expect(page.locator("#talk-status")).to_have_text("Enter to send, Shift+Enter for a new line")
+
+
+def test_the_buttons_that_are_named_exist(page):
+    add_agent(page)
+    add_project(page)
+    button(page, "Scout, ", exact=False).first.click()
+    button(page, "Send Scout here").click()
+    expect(page.locator(".toast").last).to_contain_text("Check what it can do, then press Start agent.")
+    expect(button(page, "Start agent")).to_be_visible()
+    expect(page.locator(".map-head")).to_contain_text("then press Start agent.")
+
+
+def test_a_project_with_an_agent_says_how_to_remove_it(page):
+    start_agent(page)
+    remove = button(page, f"Remove {PROJECT}")
+    remove.click(force=True)
+    expect(page.locator(".toast").last).to_contain_text(f"Open Scout, take it off {PROJECT} and press Save changes.")
+    button(page, f"Take Scout off {PROJECT}").click()
+    remove.click(force=True)
+    expect(page.locator(".toast").last).to_contain_text(f"Scout is still moving away from {PROJECT}.")
+    assert "still moving away" in remove.get_attribute("title")
 
 
 def test_reading_back_while_an_answer_grows(page):

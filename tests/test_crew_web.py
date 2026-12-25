@@ -65,6 +65,20 @@ assert.doesNotMatch(taken.message, /drag/i);  // a touch screen has no dragging
 // a draft move counts: the map shows ANN on docs before Save changes
 const draftWants = (a) => (a.id === "ann" ? ["docs"] : a.repos);
 assert.equal(rules.holderOf(board.agents, "docs", "bob", draftWants), ann);
+// taken off in this window, never deployed, but still saved: the server refuses to remove the project
+const cid = agent("cid", ["api"], []);
+const offWants = () => [];
+assert.equal(rules.holderOf([cid], "api", "", offWants), cid);
+assert.match(rules.refusal({ ...board, agents: [cid] }, "api", "ann", offWants).message, /CID is still moving away from api/);
+""")
+
+
+@needs_node
+def test_a_project_that_cannot_be_removed_says_what_to_press(tmp_path):
+    run_js(tmp_path, BOARD + """
+const ann = agent("ann", ["shop"], ["shop"]);
+assert.equal(rules.removeFirst(ann, "shop", wants), "Open ANN, take it off shop and press Save changes. Then you can remove shop.");
+assert.equal(rules.removeFirst(ann, "shop", () => []), "ANN is still moving away from shop. Open ANN and press Save changes first.");
 """)
 
 
@@ -341,6 +355,12 @@ assert.equal(placeToChoose(placed), "");
 assert.equal(whyOf(placed), "It belongs to shop now. Press Investigate again to have it looked at.");
 assert.equal(whyOf({ ...placed, state: "NEW", reasonText: "" }), "The agent starts in a moment.");
 
+const now = new Date(2026, 11, 25, 12, 0).getTime();
+const held = { state: "NEW", reasonText: "", holdUntil: now / 1000 + 600 };
+assert.match(whyOf(held, now), /^This alarm is muted or held back in CloudWatch\\. The agent looks at 12.10.* if it is still on\\.$/);
+assert.equal(whyOf({ ...held, holdUntil: now / 1000 - 1 }, now), "The agent starts in a moment.");
+assert.equal(whyOf({ ...held, state: "INVESTIGATING" }, now), "The agent is finding out what is wrong.");
+
 assert.equal(whyOf({ state: "PR_OPEN", reasonText: "Said by the server." }), "Said by the server.");
 assert.match(whyOf({ state: "PR_OPEN" }), /merge it/);
 assert.match(whyOf({ state: "PR_OPEN", autoMerge: true }), /when your checks pass/);
@@ -348,6 +368,8 @@ assert.equal(whyOf({ state: "SOMETHING" }), "");
 assert.equal(lookOf("Something new").tone, "working");
 assert.deepEqual(caseMarks({ state: "HANDED_OVER", takenBy: "me", firedCount: 3, delivery: "failed" }, "me").map((m) => m.text), ["Went off 3 times", "You have it", "Nobody was reached"]);
 assert.deepEqual(caseMarks({ state: "SETTLED", takenBy: "x", firedCount: 1 }), []);
+assert.deepEqual(caseMarks({ state: "HANDED_OVER", ticketDelivery: "failed" }), [{ text: "Note on the ticket not sent", bad: true }]);
+assert.deepEqual(caseMarks({ state: "HANDED_OVER", ticketDelivery: "ok" }), []);
 
 assert.deepEqual(safeLinks([["a", "https://x.example/1"], ["b", "javascript:alert(1)"], ["c", "http://x.example"], ["d", "https://x.example/ y"], ["e", undefined]]).map(([l]) => l), ["a"]);
 assert.deepEqual(safeLinks(null), []);
@@ -416,6 +438,25 @@ assert.deepEqual([0.2, 14, 60, 125, 24 * 60, 3 * 24 * 60].map(howLong), ["under 
 
 
 @needs_node
+def test_a_time_has_its_date_unless_it_is_today(tmp_path):
+    run_js(tmp_path, """
+import { shortTime } from "./rules.mjs";
+const now = new Date(2026, 11, 25, 12, 0).getTime();
+assert.doesNotMatch(shortTime(now - 3600e3, now), /25|2026/);
+assert.match(shortTime(now - 24 * 3600e3, now), /24.*2026|2026.*24/);
+assert.equal(shortTime(now / 1000, now), shortTime(now, now));  // seconds and milliseconds
+""")
+
+
+@needs_node
+def test_the_chat_box_says_when_it_is_nearly_full(tmp_path):
+    run_js(tmp_path, """
+import { roomLeft } from "./rules.mjs";
+assert.deepEqual([0, 7500, 7501, 7999, 8000].map((n) => roomLeft("x".repeat(n))), ["", "", "499 characters left", "1 character left", "This is the most for one message."]);
+""")
+
+
+@needs_node
 def test_alarms_of_the_check_join_the_list_once(tmp_path):
     run_js(tmp_path, """
 import { checkWords, noAgentWords, needsProject, projectChoices } from "./rules.mjs";
@@ -429,6 +470,7 @@ assert.deepEqual(needsProject({ needsProject: [], ignored: [], decided: [], last
 
 assert.match(checkWords(null).text, /not been checked/);
 assert.equal(checkWords({ state: "failed" }).tone, "bad");
+assert.match(checkWords({ state: "failed" }).text, /Try again\\. If it happens again, ask your admin/);
 assert.match(checkWords({ state: "done", total: 0, placed: 0 }).text, /no alarms/);
 assert.equal(checkWords({ state: "done", total: 1, placed: 1 }).text, "1 of 1 alarm has a project.");
 assert.equal(checkWords({ state: "done", total: 41, placed: 41, ignored: 3 }).text, "41 of 41 alarms have a project. 3 more are left alone.");
@@ -512,6 +554,33 @@ same("AWS cannot see infra-terraform on GitHub. Ask your GitHub owner to add it 
 assert.equal(plain("Pixel could not be deployed: AWS cannot see shop on GitHub. Ask your GitHub owner to add it to the AWS app."),
   "AWS cannot see shop on GitHub. Ask your GitHub owner to add it to the AWS app.");
 """)
+
+
+@needs_node
+def test_a_name_that_looks_like_jargon_hides_no_message(tmp_path):
+    run_js(tmp_path, """
+import { plain } from "./copy.mjs";
+for (const [repo, agent] of [["infra-terraform", "arn bot"], ["GITHUB_tools", "Terraform"], ["shop", "Ann"]]) for (const said of [
+  `This project is already here as ${repo}. If its name changed on GitHub, remove ${repo} here first, then add new-${repo}.`,
+  `${agent} is still linked to the old ${repo}. Move ${agent} off this project first, then add it again.`,
+  `${agent} still works on ${repo}. Move ${agent} off this project first.`,
+  `An agent was just sent to ${repo}. Move it off this project first.`,
+  `${agent} was changed while you were editing. Look over what changed, then save again.`,
+  `${agent} uses this playbook. Turn it off for ${agent} and press Save changes first.`,
+  `Start ${agent} first, then you can chat.`,
+  `${repo} is not a project in the crew room. Add it first.`,
+  `Check ${repo} was first saved under this name and keeps it. Pick another title.`,
+]) assert.equal(plain(said), said);
+""")
+
+
+def test_those_messages_are_what_the_server_says():
+    """The page knows them by their words, so a new wording has to be changed on both sides."""
+    crew = WEB.parent
+    source = re.sub(r'"\s*\n\s*f?"', "", (crew / "app.py").read_text() + (crew / "desk_routes.py").read_text())
+    for words in ("This project is already here as ", " is still linked to the old ", " still works on ", "An agent was just sent to ", " was changed while you were editing. ",
+                  " uses this playbook. Turn it off ", " first, then you can chat.", " is not a project in the crew room. Add it first.", " was first saved under this name and keeps it. "):
+        assert words in source, words
 
 
 def test_every_step_of_setup_has_its_words_and_its_place():
@@ -619,6 +688,7 @@ assert.deepEqual(all.map((m) => m.amount), ["17 h left", "1 h left", "0 h left",
 assert.deepEqual(all.map((m) => m.left), [85, 5, 0, null]);
 assert.deepEqual(all.map((m) => m.level), ["", "bad", "bad", ""]);
 assert.equal(all[3].exact, "1.2 h used, no monthly limit");
+assert.doesNotMatch(all[2].about, /changes/);  // AWS counts reviews of changes apart from these hours
 assert.equal(resetWords("2027-01-01T00:00:00+00:00"), "Resets 1 Jan");
 assert.equal(resetWords(undefined, new Date(2026, 11, 16)), "Resets 1 Jan");
 assert.equal(resetWords("not a date"), "");
@@ -698,6 +768,16 @@ for (const said of ["GitHub repository 'shop' (ID: 1) is not accessible to this 
 }
 assert.equal(plain("ValidationException: CreateAgentSpace refused"), "Something went wrong on our side. Please try again in a moment.");
 assert.equal(plain("deploy failed; see the logs"), "Something went wrong on our side. Please try again in a moment.");
+const limit = "ServiceQuotaExceededException: Limit of Agent Spaces reached";
+for (const said of [limit, `Ann could not be deployed: ${limit}`]) assert.match(plain(said), /^Your AWS account has reached a limit, so trying again does not help\\./);
+assert.equal(plain("project.env does not allow this. An admin can set CODE_FIX_AUTO_MERGE=true there."),
+  "Your admin has to change a setting first: CODE_FIX_AUTO_MERGE=true. Please let them know.");
+assert.match(plain("No alert e-mail is set. An admin can set ALERT_EMAILS in project.env."), /first: ALERT_EMAILS\\. /);
+assert.match(plain("ServiceNow is off. An admin can set SERVICENOW_MODE=read in project.env."), /first: SERVICENOW_MODE=read\\. /);
+assert.equal(plain("GitHub could not be reached"), "GitHub didn't answer us. Please try again in a few minutes.");  // the call goes from AWS
+assert.match(plain("GitHub's answer could not be read"), /didn't answer as expected/);
+assert.match(plain("the GitHub key in the secret has a line break or another character that cannot be sent"), /can't be used.*on one line/);
+assert.match(plain("not found on GitHub"), /an organization or a personal account/);
 assert.equal(plain("at most 60 repositories"), "You can have up to 60 projects. Remove one to add another.");
 assert.equal(plain("Projects can't be linked until your admin connects GitHub."), "Projects can't be linked until your admin connects GitHub.");
 assert.equal(plain("Ann could not be deployed: The workspace of this agent was deleted in AWS. Remove this agent here, then add a new one."),
@@ -733,6 +813,16 @@ answer(400, { __type: "InvalidParameterException", message: "1 validation error 
 const odd = await failure(() => auth.cognito("InitiateAuth", {}));
 assert.equal(odd.message, "That didn't work. Check what you typed and try again.");
 assert.equal(odd.type, "InvalidParameterException");
+for (const type of ["TooManyFailedAttemptsException", "LimitExceededException"]) {
+  answer(400, { __type: type, message: "Attempt limit exceeded" });
+  assert.equal((await failure(() => auth.resetPassword("a@b.c", "1", "x"))).message, "Too many tries. Wait an hour, then try once.");
+}
+answer(400, { __type: "TooManyRequestsException" });
+assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /Wait a minute/);
+answer(400, { __type: "InternalErrorException" });
+assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /sign-in service has a problem/);
+globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => { throw new Error("no JSON"); } });
+assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /sign-in service has a problem/);
 globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
 assert.match((await failure(() => auth.cognito("InitiateAuth", {}))).message, /couldn't reach the sign-in service/);
 """)
@@ -762,6 +852,9 @@ for (const step of ["newpw", "mfasetup", "mfa"]) {
   const back = signInFailure(step, err("NotAuthorizedException"));
   assert.equal(back.step, "signin");
   assert.match(back.error, /timed out/);
+}
+for (const said of ["This account is turned off. Ask your admin.", "Too many tries. Wait a few minutes and try again."]) {
+  assert.deepEqual(signInFailure("mfa", err("NotAuthorizedException", said)), { step: "signin", error: said });
 }
 assert.deepEqual(signInFailure("signin", err("NotAuthorizedException", "That email or password isn't right.")),
   { step: "signin", error: "That email or password isn't right." });
