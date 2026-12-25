@@ -297,6 +297,31 @@ def test_two_models_can_be_checked_at_once(page, room):
     assert asked == ["openai.gpt-oss-120b-1:0", "eu.amazon.nova-pro-v1:0"]
 
 
+def test_a_read_that_a_newer_one_replaced_says_nothing(page, room):
+    """Two checks at once make two reads at once: the older one still holds the list from before the checks."""
+    room.set("eu.amazon.nova-pro-v1:0", status="unchecked", checkedAt=0)
+    add_agent(page)
+    expect(button(page, "Check: Nova Pro")).to_be_visible()
+    page.evaluate("""() => { window.said = []; const el = document.getElementById("say");
+        new MutationObserver(() => window.said.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true }); }""")
+    held = []
+    page.route("**/api/models", lambda route: held.append(route))
+    for number, name in enumerate(("gpt-oss-120b", "Nova Pro"), 1):
+        button(page, f"Check: {name}").click()
+        for _ in range(50):
+            if len(held) == number:
+                break
+            page.wait_for_timeout(100)
+        assert len(held) == number
+    page.unroute("**/api/models")
+    held[0].fallback()
+    page.wait_for_timeout(500)
+    held[1].fallback()
+    for name in ("gpt-oss-120b", "Nova Pro"):
+        expect(card(page, name).locator(".model-state")).to_have_class(re.compile("is-checking"))
+    assert not [text for text in page.evaluate("window.said") if text.startswith(("gpt-oss-120b:", "Nova Pro:"))]
+
+
 def test_an_old_check_does_not_count(page, room):
     room.set("eu.amazon.nova-pro-v1:0", checkedAt=int(time.time() * 1000) - 8 * 24 * 3600 * 1000)
     add_agent(page)

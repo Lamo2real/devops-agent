@@ -41,8 +41,10 @@ const waiting = () => Date.now() < s.until;
 async function read() {
   clearTimeout(s.timer);
   Object.assign(s, { timer: 0, readAt: Date.now() });
-  await load(look, () => api("GET", "/api/models"), { quiet: true });
-  if (!shell.state.board) return; // signed out meanwhile
+  const loading = load(look, () => api("GET", "/api/models"), { quiet: true });
+  const { seq } = look;
+  await loading;
+  if (seq !== look.seq || !shell.state.board) return; // a newer read goes on with it, or signed out meanwhile
   const { data } = look;
   for (const m of data?.models || []) {
     if (m.status === "checking") s.checked.add(m.id);
@@ -55,7 +57,6 @@ async function read() {
   }
   if (!underWay()) { s.until = 0; return; }
   if (!s.until) s.until = Date.now() + ASK_FOR; // someone else started it
-  clearTimeout(s.timer); // of another read that ended meanwhile
   // Without its id the timer counts as over: renderModel asks on when the section is back.
   if (waiting()) s.timer = setTimeout(() => { s.timer = 0; if (onScreen()) read(); }, ASK_EVERY);
   else shell.render(); // "Check again" comes back
