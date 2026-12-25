@@ -143,6 +143,23 @@ def test_changing_the_tools_needs_the_key_again(page):
     expect(page.locator(".tool-row")).to_contain_text("2 tools")
 
 
+def test_what_is_opened_right_after_connecting_stays_open(page):
+    visit(page, "setup/tools")
+    to_key(page)
+    page.evaluate("""() => { const real = window.fetch;  // the board takes its time after the save
+        window.fetch = async (url, ...more) => { const reply = await real(url, ...more);
+            if (String(url).includes("/api/board")) { await new Promise((done) => setTimeout(done, 1500)); window.boardCame = true; }
+            return reply; }; }""")
+    field(page, "tools-key").fill(KEY)
+    page.keyboard.press("Enter")
+    button(page, "Connect").click()
+    page.evaluate("window.boardCame = false")
+    button(page, "Change the tools of Team docs").click()
+    page.wait_for_function("window.boardCame")
+    page.wait_for_timeout(300)
+    expect(field(page, "tools-key")).to_be_visible()
+
+
 def test_finishing_a_server_from_the_console_says_which_key_agents_use(page):
     server = {"id": "svc-console", "name": "wiki", "host": "docs.example.com", "tools": [], "leftOut": 0, "agents": [],
               "state": "unfinished", "problem": "", "gone": False, "here": False}

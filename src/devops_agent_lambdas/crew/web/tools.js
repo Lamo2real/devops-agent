@@ -96,13 +96,13 @@ async function save(event) {
     later = done.later || [];
     s.auth = { ...NEW }; // not needed any more
     shell.changes++;
-    await Promise.all([refresh(), shell.refreshBoard()]); // before the form goes: a list without a tool opens a new one
+    await refresh(); // before the form goes: a list without a tool opens a new one
+    s.reset(); // at once: from here on its row can be pressed, and what that opens must stay
   });
   if (!ok) return;
-  s.reset();
   toast(later.length ? `Saved. ${later.join(" and ")} ${later.length === 1 ? "was busy and still has" : "were busy and still have"} the old list. Press Change and save it again in a moment.` : fresh ? `${name} is connected. Now tick it on an agent.` : `${name} is saved.`, "good");
-  shell.render();
   keepFocus('[data-keep="tools-agents"]', '[data-keep="tools-add"]', "#content h2");
+  await shell.refreshBoard();
 }
 
 function askRemove(id) { Object.assign(s, { removing: id, error: "" }); shell.render(); focusOn('[data-keep="tools-stay"]'); }
