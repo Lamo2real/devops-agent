@@ -578,6 +578,11 @@
     "code": "no-tools"
    },
    {
+    "error": "ValidationException",
+    "message": "too long|too large|maximum context|context (length|window|limit)|maximum (number of )?(input )?tokens|too many (input )?tokens",
+    "code": "used-up"
+   },
+   {
     "error": "anything else",
     "code": "failed"
    }
@@ -851,7 +856,9 @@
   },
   "contextTokens": 150000,
   "maxTokens": 8000,
-  "lastTurn": "At a limit of steps, time, context or counted tokens the model gets one more turn with the text 'Answer now with what you have. No more tools are possible.' Tools it asks for then are not run. No text then: used-up or too-slow.",
+  "nextResultTokens": 5000,
+  "smallModels": "maxTokens is the least of 8000, maxOutput and a quarter of context (a check: 4000 instead of 8000). The last turn comes at the least of contextTokens and context - maxTokens - nextResultTokens. Results of one turn share the room that is left. In chat the oldest lines are left out until the first request fills at most half of that.",
+  "lastTurn": "At a limit of steps, time, context or counted tokens the model gets one more turn with the text 'Answer now with what you have. No more tools are possible.' Tools it asks for then are not run, and text next to them is not an answer: used-up or too-slow. So is no text.",
   "keepForLastTurnSeconds": 45,
   "busyWaits": [
    2,

@@ -115,7 +115,10 @@ class Models:
         self.good, self.bad, self.base = [], [], []
 
     def entry(self, name):
-        return self.catalogue
+        return {"context": 1_000_000, "maxOutput": 128_000, **self.catalogue}
+
+    def most_out(self, known, wanted):
+        return min(wanted, known["maxOutput"], known["context"] // 4)
 
     def text_of(self, code):
         line = CONTRACT["codes"]["texts"][code]
@@ -154,6 +157,7 @@ class Models:
 class Tools:
     """model_tools.py by the names in the contract."""
     Context = Context
+    OPEN, CUT, CLOSE = "<data>\n", "\n[cut: the rest is left out]", "\n</data>"
 
     def __init__(self):
         self.ran, self.fail, self.contexts = [], set(), []
@@ -208,6 +212,7 @@ def test_the_limits_are_those_of_the_contract():
     assert model_lambda.ASK_SECONDS == (limits["ask"]["secondsLeast"], limits["ask"]["secondsMost"])
     assert model_lambda.CHECK_SECONDS == limits["check"]["seconds"]
     assert (model_loop.CONTEXT_TOKENS, model_loop.MAX_TOKENS) == (limits["contextTokens"], limits["maxTokens"])
+    assert model_loop.NEXT_RESULT_TOKENS == limits["nextResultTokens"] and model_loop.KEEP_QUESTION == limits["questionMost"]
     assert model_loop.LAST_SECONDS == limits["keepForLastTurnSeconds"]
     assert list(model_loop.BUSY_WAITS) == limits["busyWaits"]
     assert model_loop.LAST_TURN in limits["lastTurn"]
@@ -366,6 +371,85 @@ def test_counted_tokens_and_the_size_of_the_conversation_end_the_work(parts, usa
     outcome = go(runtime)
     assert (outcome.ok, outcome.code, outcome.steps) == (False, "used-up", 2)
     assert len(parts.tools.ran) == 1  # what it asked for in the last turn is not run
+
+
+@pytest.mark.parametrize("seconds, takes, code, steps", [(600, 0, "used-up", 21), (100, 60, "too-slow", 2)])
+def test_a_sentence_next_to_a_tool_in_the_last_turn_is_no_answer(parts, seconds, takes, code, steps):
+    runtime = Runtime(use("alarm", before=[{"text": "I will check the logs next."}]), clock=Clock(), takes=takes)
+    outcome = go(runtime, seconds=seconds)
+    assert (outcome.ok, outcome.code, outcome.steps) == (False, code, steps)
+    assert outcome.text == "I will check the logs next." and len(parts.tools.ran) == steps - 1
+
+
+class Small(Runtime):
+    """A model that refuses a request that does not fit, as AWS does. Four characters are one token."""
+    window = 32_768
+
+    def converse(self, **request):
+        size = len(json.dumps([request["system"], request["messages"], request["toolConfig"]])) // 4
+        if size + request["inferenceConfig"]["maxTokens"] > self.window:
+            raise error("ValidationException", "Input is too long for requested model.")
+        answer = json.loads(json.dumps(super().converse(**request)))
+        answer["usage"].update(inputTokens=size, totalTokens=size + 100)
+        return answer
+
+
+@pytest.fixture
+def small(parts, monkeypatch):
+    parts.models.catalogue = {"context": 32_000, "maxOutput": 8_000}
+    monkeypatch.setattr(parts.tools, "run", lambda name, given, ctx: parts.tools.ran.append(name) or types.SimpleNamespace(
+        ok=True, text="<data>\n" + "x" * 12_250 + "\n</data>"))
+    return parts
+
+
+class Curious(Small):
+    """It looks things up until it is told to answer."""
+    def __init__(self, *names):
+        super().__init__(use(*names))
+
+    def converse(self, **request):
+        self.script = [say("Found.")] if request["system"][-1]["text"] == model_loop.LAST_TURN else self.script
+        return super().converse(**request)
+
+
+@pytest.mark.parametrize("names", [["alarm"], ["alarm", "logs", "metrics", "changes", "resource", "alarm", "logs", "metrics"]])
+def test_a_model_with_a_small_window_is_asked_for_its_answer_in_time(small, names):
+    runtime = Curious(*names)
+    outcome = go(runtime)
+    assert (outcome.ok, outcome.text, outcome.code) == (True, "Found.", "") and len(small.tools.ran) >= 3
+    for message in runtime.calls[-1]["messages"][2::2]:
+        assert len(message["content"]) == len(names)  # every tool gets its answer, also a cut one
+        assert all(b["toolResult"]["content"][0]["text"].endswith("</data>") for b in message["content"])
+
+
+def test_a_model_is_not_asked_for_more_than_it_can_write(parts):
+    parts.models.catalogue = {"context": 32_000, "maxOutput": 4_000}
+    runtime = Runtime(say("Hello."))
+    assert go(runtime).ok and runtime.calls[0]["inferenceConfig"] == {"maxTokens": 4000}
+
+
+@pytest.mark.parametrize("roles", [("person", "agent"), ("person",)])  # the second: every earlier question failed
+def test_a_long_chat_still_gets_its_newest_question_answered(small, roles):
+    earlier = [{"role": roles[n % len(roles)], "text": f"{n} " + "old words " * 600} for n in range(10)]
+    messages = model_loop.turns([*earlier, {"role": "person", "text": "Why is the queue so long?"}])
+    runtime, clock = Curious("alarm"), Clock()
+    outcome = model_loop.run(MODEL, "You are Bo.", messages, Context(), 600, runtime=runtime, clock=clock, sleep=clock.sleep)
+    assert outcome.ok and small.tools.ran  # there is room to look something up
+    sent = runtime.calls[0]["messages"]
+    assert sent[0]["role"] == "user" and sent[-1]["content"][0]["text"].endswith("Why is the queue so long?")
+
+
+def test_a_large_model_gets_the_whole_chat(parts):
+    messages = model_loop.turns([{"role": r, "text": "word " * 3_000} for r in ("person", "agent", "person")])
+    runtime, clock = Runtime(say("Yes.")), Clock()
+    assert model_loop.run(MODEL, "You are Bo.", messages, Context(), 600, runtime=runtime, clock=clock, sleep=clock.sleep).ok
+    assert len(runtime.calls[0]["messages"]) == 3
+
+
+def test_a_draft_keeps_all_of_its_request(small):
+    runtime = Runtime(say("x"))
+    assert go(runtime, "ask", question="a" * 60_000).ok
+    assert len(runtime.calls[0]["messages"][0]["content"][0]["text"]) == 60_000
 
 
 def test_time_ends_the_work(parts):
