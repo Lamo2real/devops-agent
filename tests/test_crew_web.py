@@ -1009,6 +1009,35 @@ assert.equal(sent.filter((s) => s.url === "/api/board").length, 2);
 
 
 @needs_node
+def test_a_renewal_that_answers_after_sign_out_saves_nothing(tmp_path):
+    run_js(tmp_path, API + """
+let release;
+const late = () => {
+  sent.length = 0;
+  globalThis.fetch = async (url, init) => { sent.push({ url, init });
+    return url.startsWith("https://cognito-idp.") ? new Promise((done) => { release = () => done(reply(200, { AuthenticationResult: { AccessToken: "late" } })); }) : reply(401); };
+  const call = failure(() => auth.callApi("GET", "/api/board"));
+  return new Promise((ready) => setTimeout(() => ready({ call }), 20));
+};
+let { call } = await late();
+auth.session.clear();
+release();
+assert.equal((await call).signedOut, true);
+assert.equal(auth.session.access, null);
+assert.equal(sent.filter((s) => s.url === "/api/board").length, 1);  // not asked again
+
+auth.session.save({ AccessToken: "ann", RefreshToken: "ann-r" }, "ann@example.com");
+({ call } = await late());
+auth.session.clear();
+auth.session.save({ AccessToken: "bo", RefreshToken: "bo-r" }, "bo@example.com");  // the next person
+release();
+assert.equal((await call).signedOut, true);
+assert.deepEqual([auth.session.access, auth.session.refresh, auth.session.email], ["bo", "bo-r", "bo@example.com"]);
+assert.equal(sent.filter((s) => s.url === "/api/board").length, 1);
+""")
+
+
+@needs_node
 def test_a_sign_in_check_that_fails_for_a_moment_keeps_the_session(tmp_path):
     run_js(tmp_path, API + """
 const kept = (e) => {

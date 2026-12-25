@@ -117,6 +117,7 @@ class FakeDesk:
                        {"step": "note", "ok": False, "plain": "This user may not write work notes. Ask your ServiceNow admin for the role sn_incident_write."}]
         self.ready_at = NOW - 9 * DAY
         self.steps = setup_steps()
+        self.me = ME  # who the server says is signed in
         self.help = {"state": "off", "help": "Optional. Answers questions about this app."}
         self.lines = [
             {"id": "4", "at": NOW - 20 * MINUTE, "by": ME, "what": "what the agent may do on orders-service", "old": '{"policy": ""}', "new": '{"policy": "look"}'},
@@ -170,7 +171,7 @@ class FakeDesk:
 
     def board(self, board: dict) -> dict:
         repos = [self.repo(r["name"], r) for r in board["repos"]]
-        return {**board, "repos": repos, "channels": [{k: c[k] for k in ("id", "kind", "name", "confirmedAt")} for c in self.rows if c["default"]], "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "today": self.today,
+        return {**board, "me": self.me, "repos": repos, "channels": [{k: c[k] for k in ("id", "kind", "name", "confirmedAt")} for c in self.rows if c["default"]], "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "today": self.today,
                 "waiting": sum(c["state"] in ("HANDED_OVER", "PR_OPEN") for c in self.cases)}
 
     def repo(self, name: str, base: dict | None = None) -> dict:

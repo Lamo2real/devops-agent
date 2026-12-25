@@ -145,6 +145,12 @@ def test_sign_in_keys_that_cannot_be_fetched_are_a_503(d, monkeypatch, known):
     assert status == 503 and "try again" in body["error"]
 
 
+def test_the_board_says_who_is_signed_in(d):
+    d["get_user"] = lambda token: {"Username": "u-1", "UserAttributes": [
+        {"Name": "email", "Value": "ann@example.com"}, {"Name": "email_verified", "Value": "true"}]}
+    assert call("GET", "/api/board", token=token_with())[1]["me"] == "ann@example.com"
+
+
 def test_confirmed_token_is_cached(d):
     seen = []
     d["get_user"] = lambda token: seen.append(token) or {"Username": "u", "UserAttributes": []}

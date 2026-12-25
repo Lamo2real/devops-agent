@@ -647,6 +647,7 @@ def test_a_session_that_ends_keeps_the_question_only_for_the_same_person(page, h
         expect(panel(page)).to_be_hidden()
         assert "My half question" not in page.content()
         helper.well("/api/assistant/messages")
+        desk.me = who.lower()
         sign_in(who)
         if kept:
             expect(box(page)).to_have_value("My half question")

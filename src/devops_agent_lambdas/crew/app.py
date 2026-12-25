@@ -735,7 +735,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         return answer
 
     if path == "/api/board" and method == "GET":
-        return respond(200, board(desk_routes.wants_fresh(event)))
+        return respond(200, {**board(desk_routes.wants_fresh(event)), "me": user})
 
     if path == "/api/app" and method == "GET":
         return respond(200, installers.latest(os.environ.get("APP_REPOSITORY", ""), d["latest_release"], d["now_ms"]() / 1000))

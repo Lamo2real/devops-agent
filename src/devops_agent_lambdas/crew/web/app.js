@@ -492,6 +492,7 @@ function focusKey(el) {
   if (el.dataset.keep) return `keep:${el.dataset.keep}`;
   const at = el.closest("[data-agent]")?.dataset.agent || el.closest("[data-repo]")?.dataset.repo || el.closest("[role=dialog], .sheet, .hud")?.className || "";
   return [el.tagName, at, el.getAttribute("aria-label") || el.textContent.trim().slice(0, 40)].join("|");
+  session.email = state.board.me;
 }
 
 // The sticky columns sit S1 below the HUD, whose height depends on wrapping and fonts.
@@ -2160,6 +2161,7 @@ async function boot() {
     if (!res.ok) throw new Error();
     Object.assign(config, await res.json());
   } catch {
+    session.email = board.me;
     showBootError("We can't reach your Crew Room", "Check your connection, or try again in a minute.", boot);
     return;
   }
