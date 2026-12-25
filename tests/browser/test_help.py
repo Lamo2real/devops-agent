@@ -820,6 +820,14 @@ def test_a_likely_password_is_asked_about_before_it_leaves(page, helper):
     until(page, lambda: helper.in_bucket() == 1)
 
 
+def test_an_empty_file_and_one_in_other_letters_say_what_is_wrong(page, helper):
+    open_help(page)
+    give(page, ("a.log", "text/plain", b""), ("export.csv", "text/csv", b"Namn;\xc5r\r\n"))
+    cards = page.locator(".help-file")
+    expect(cards.nth(0)).to_contain_text("This file is empty.")
+    expect(cards.nth(1)).to_contain_text("The letters in this file can't be read. Save it as UTF-8 and add the new one. In Excel, choose CSV UTF-8.")
+    assert helper.in_bucket() == 0
+
 
 def test_very_long_text_becomes_a_file_and_a_pasted_picture_a_card(page, helper):
     open_help(page)

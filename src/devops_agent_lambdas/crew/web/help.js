@@ -319,7 +319,7 @@ async function send({ text, spoken = false, language = "", again = null, done = 
   const mine = seen, before = s.unsent;
   forget();
   const about = aboutNow();
-  const q = s.pending = { text, spoken, language, again, done, fail, signal, about, busy: true, note: "", confirm: null, names: again ? [] : files.all().filter((c) => c.state !== "failed").map((c) => c.name) };
+  const q = s.pending = { text, spoken, language, again, done, fail, signal, about, busy: true, note: "", confirm: null, names: again ? [] : files.along().map((c) => c.name) };
   draw({ down: true });
   const ids = again || (files.any() ? await files.ready() : []);
   if (mine !== seen || s.pending !== q) return;

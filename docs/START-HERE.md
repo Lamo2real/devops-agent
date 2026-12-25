@@ -2077,6 +2077,8 @@ Find the message you see, then do what the right column says.
 | *AWS is still turning this on* in **Help** | AWS needs some minutes after the model was turned on | Wait up to 15 minutes, then press **Try again** |
 | *Help has used today's … USD* | The daily limit for the whole team is reached | It works again at the time it shows. **Open the guide** still works. Your admin can raise the limit |
 | *This file has a password*, *This picture format can't be read* or *This kind of file can't be added* in **Help** | Help can't read this file | Save a copy without the password, or send a screenshot. Help reads pictures, PDF, Word, Excel, CSV and text files |
+| *The letters in this file can't be read* in **Help** | The text or CSV file was saved in an older format | Save it as UTF-8 and add the new one. In Excel, choose **CSV UTF-8** |
+| *This file is empty* in **Help** | There is nothing in the file | Add one that has something in it |
 | *Reload the page to see the latest* | Someone changed it in another window | Reload the page |
 | *Something went wrong on our side* | Something unexpected broke | In the red box of an agent? Press **Details**: it shows what AWS said (see **Needs a hand** above). Anywhere else: reload the page and try again. If it keeps happening, see [Still stuck](#still-stuck) |
 
