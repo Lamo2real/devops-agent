@@ -61,7 +61,8 @@ happens, the system lacks FUSE, which such files need.
   browser's own data, it is protected by the person's account on the computer and is not encrypted.
 - **Change address** removes everything the app kept for the address before, also the sign-in. It
   does not end that sign-in at Cognito; **Sign out** does.
-- The page can put text on the clipboard after a press, but can't read it.
+- The page can copy text after a press, but on Linux can't read what another program copied (the smoke
+  test tries it). On a Mac and Windows the system decides about reading.
 - Larger and smaller text are in the menu, with the usual keys, and remembered (`src/size.rs`).
 - Proxy settings of the system are used, but not a proxy script (PAC file) for the address check.
 

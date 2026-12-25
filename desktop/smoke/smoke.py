@@ -181,12 +181,16 @@ def paste_and_enter(text: str) -> None:
     elif WINDOWS:
         powershell(f"Set-Clipboard '{text}'; (New-Object -ComObject WScript.Shell).SendKeys('^v')")
     else:
-        # xclip stays running to serve the clipboard: give it no pipe to hold open.
-        subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode(), stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=30, check=True)
+        xclip(text)
         run("xdotool", "key", "ctrl+v")
     time.sleep(1)
     enter()
+
+
+def xclip(text: str) -> None:
+    # It stays running to serve the clipboard: give it no pipe to hold open.
+    subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode(), stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, timeout=30, check=True)
 
 
 def enter() -> None:
@@ -339,8 +343,11 @@ def smoke(command: list[str], shots: Path) -> None:
 
     press("copy", "the page can copy text", lambda: room.reports.get("copied") == "ok")
     if not (MAC or WINDOWS):
+        # From another program: what the page itself copied, it may paste.
+        until("the page is ready to paste", lambda: "press paste" in room.reports)
+        xclip("a password from another program")
         press("paste", "the page tried to read what was copied", lambda: "read" in room.reports)
-        check("the page can't read what was copied", room.reports["read"] == "", room.reports["read"])
+        check("the page can't read what another program copied", room.reports["read"] == "", room.reports["read"])
     press("blank", "a link that opens a new window opens in the system's browser", lambda: in_browser("/blank"))
     press("open", "window.open opens in the system's browser", lambda: in_browser("/open"))
     press("here", "a link to another site opens in the system's browser", lambda: in_browser("/here"))
@@ -360,6 +367,7 @@ def smoke(command: list[str], shots: Path) -> None:
     check("the sign-in and the settings are kept", room.reports["kept"] == ["token-1", "off"], room.reports["kept"])
     until("the page is done", lambda: "commands" in room.reports)
     normal = room.reports["width"]
+    time.sleep(3)  # until the start page has closed: it has the same title
     to_front()
     press_size("+")
     until("the text gets larger, so less fits in the window", lambda: room.reports["width"] < normal)
