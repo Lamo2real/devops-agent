@@ -17,7 +17,7 @@ CONTRACT = json.loads((Path(__file__).parent / "fixtures" / "model_contract.json
 CODES = set(CONTRACT["codes"]["texts"])
 MODULES = ("models", "model_limits", "model_tools", "model_loop", "model_lambda", "crew.model_routes")
 whole = pytest.mark.skipif(any(find_spec(f"devops_agent_lambdas.{m}") is None for m in MODULES), reason="needs every part of the model choice")
-SONNET, MISTRAL = "eu.anthropic.claude-sonnet-5-5", "mistral.magistral-small-2509"
+SONNET = "eu.anthropic.claude-sonnet-5-5"
 SPEC = {"toolSpec": {"name": "metrics", "inputSchema": {"json": {"type": "object"}}}}
 
 
@@ -118,7 +118,7 @@ def test_the_reader_answers_in_the_shapes_of_aws():
         aws("cloudwatch").no_such_call()
 
 
-def test_every_call_the_reader_role_may_make_has_an_answer():
+def test_the_calls_of_the_resource_tool_exist_in_aws():
     """The resource tool's calls exist in botocore under these names."""
     services = {"elasticloadbalancing": "elbv2", "tag": "resourcegroupstaggingapi"}
     for actions in CONTRACT["tools"]["resourceKinds"].values():

@@ -45,6 +45,8 @@ def room(world, db, monkeypatch):  # noqa: F811
     world.fakes = crew_models.turn_on(deps)
     deps["invoke_model"] = lambda payload: model_lambda.handler(payload)  # at once, not in a thread
     monkeypatch.setattr(fixer, "model_client", lambda seconds: world.fakes.lam)
+    world.by_itself = []  # the fixes GitHub was told to merge by itself
+    monkeypatch.setattr(fixer, "start_auto_merge", lambda repo, incident, pull: world.by_itself.append(incident["sk"]) or True)
     agent = {**db.items.pop(("AGENT", "a1")), "sk": PIXEL, "id": PIXEL, "status": "ready", "skills": [], "orders": "", "codeReview": True,
              "revision": 1, "createdAt": 1, "chatting": 0, "applying": 0}
     db.items[("AGENT", PIXEL)] = agent
@@ -66,7 +68,8 @@ def choose(model=SONNET):
     return agent
 
 
-def ask(text, **more):
+def ask(world, text, **more):  # noqa: F811
+    world.now += MINUTE
     assert call("POST", f"/api/agents/{PIXEL}/messages", {"text": text, **more})[0] == 202
     answer = call("GET", f"/api/agents/{PIXEL}/messages")[1]
     assert not answer["busy"]
@@ -86,7 +89,7 @@ def test_a_chosen_model_chats_and_writes_a_fix_that_a_person_merges(room):
     agent = choose()
     assert agent["does"] == f"{NAME} chats and writes fixes. A person merges them. AWS's agent investigates."
     room.fakes.runtime.script = [use("metrics", {"namespace": "AWS/SQS", "metric": "ApproximateAgeOfOldestMessage"}), say("The queue is 14 minutes behind.")]
-    line = ask("Why is the queue so long?")
+    line = ask(room, "Why is the queue so long?")
     assert (line["text"], line["modelName"], line["done"]) == ("The queue is 14 minutes behind.", NAME, True)
     assert "GetMetricData" in [name for _, name, _ in room.fakes.aws.calls]
 
@@ -94,7 +97,7 @@ def test_a_chosen_model_chats_and_writes_a_fix_that_a_person_merges(room):
     assert until_the_fix(room)["status"] == "pr"
     assert len(room.tasks) == 1 and room.tasks[0]["agentSpaceId"] == "space-pixel"  # AWS's agent investigated
     case = room.case()
-    assert cases.shown(case) == "Waiting for you" and not case.get("autoMerge")  # the project says auto, the model is not tested
+    assert cases.shown(case) == "Waiting for you" and not case.get("autoMerge") and not room.by_itself  # the project says auto, the model is not tested
     made = next(body for method, url, body in room.github.calls if method == "POST" and url.endswith("/pulls"))
     assert f"Written by {NAME} on Amazon Bedrock. A person has to check and merge it." in made["body"]
     room.merge()
@@ -114,19 +117,19 @@ def test_a_model_that_stops_halfway_leaves_the_fix_to_awss_agent(room):
     (incident,) = room.db.all("INCIDENT")
     assert incident.get("writer", "aws") == "aws"
     made = next(body for method, url, body in room.github.calls if method == "POST" and url.endswith("/pulls"))
-    assert "Amazon Bedrock" not in made["body"]
+    assert "Amazon Bedrock" not in made["body"] and room.by_itself == ["task-1"]  # AWS's agent wrote it: the project's own choice counts
     told = room.read(f"{NAME} is stopped.", DEFAULT)
     assert len(told) == 1 and "Choose another model for Pixel" in told[0]
 
     calls = len(room.fakes.runtime.calls)
-    line = ask("Are you there?")
+    line = ask(room, "Are you there?")
     assert (line["role"], line["code"], len(room.fakes.runtime.calls)) == ("system", "stopped", calls)  # no call to a stopped model
     agent = next(a for a in call("GET", "/api/board")[1]["agents"] if a["id"] == PIXEL)
     assert agent["model"]["status"] == "stopped" and agent["does"] == f"{NAME} is stopped. AWS's agent investigates and writes fixes."
 
     assert call("POST", "/api/models/check", {"id": SONNET})[0] == 202  # the administrator repaired it
     room.fakes.runtime.script = [say("Yes.")]
-    assert ask("And now?")["text"] == "Yes."
+    assert ask(room, "And now?")["text"] == "Yes."
 
 
 def test_a_draft_our_rules_refuse_goes_to_a_person_and_nobody_else_is_asked(room):
