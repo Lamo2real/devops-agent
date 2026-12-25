@@ -220,6 +220,7 @@ p { margin: 0; }
 .meters { display: flex; gap: var(--sp-5); }
 .meter { display: grid; gap: 6px; width: 148px; min-width: 0; }
 .meters-note { color: var(--cloud); font-size: var(--t-sm); justify-self: end; }
+.allowance .meters-note { justify-self: start; }
 .meter .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: var(--t-sm); color: var(--dim); white-space: nowrap; }
 .meter .row .num { color: var(--bone); font-weight: 600; font-variant-numeric: tabular-nums; }
 .meter .bar { height: 6px; background: var(--night-3); border-radius: 99px; position: relative; overflow: hidden; }
@@ -565,11 +566,13 @@ p { margin: 0; }
   .stage.with-sheet .barracks { position: static; }
   .stage.with-sheet .sheet-inner { max-height: none; }
 }
+/* Cases says how much of today's limit is used, where the bar at the top does not */
+@media (min-width: 1361px) { .used-today { display: none; } }
 @media (max-width: 1360px) {
   .hud { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--sp-3); }
-  .allowance, .meters-note { grid-row: 3; grid-column: 1 / -1; justify-self: stretch; margin-bottom: var(--sp-3); }
+  .allowance { grid-row: 3; grid-column: 1 / -1; justify-self: stretch; margin-bottom: var(--sp-3); }
   /* the hours belong to the agents; the other screens keep their room */
-  .room:not(.at-agents):not(.skeleton) :is(.allowance, .meters-note) { display: none; }
+  .room:not(.at-agents):not(.skeleton) .allowance { display: none; }
   .meter { flex: 1; width: auto; }
   .who .email { max-width: 160px; }
 }

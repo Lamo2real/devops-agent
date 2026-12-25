@@ -30,9 +30,13 @@ Call = Callable[..., Any]  # (method, url, token="", body=None) -> the JSON GitH
 
 
 class GitHubError(Exception):
-    def __init__(self, message: str, status: int = 0):
+    """status: what GitHub answered, 0 when it did not. A key that cannot even be sent counts as 401.
+    busy: GitHub only asked to wait, whatever the status."""
+
+    def __init__(self, message: str, status: int = 0, busy: bool = False):
         super().__init__(message)
         self.status = status
+        self.busy = busy
 
 
 def http(method: str, url: str, token: str = "", body: Any = None, timeout: float = 8) -> Any:
@@ -52,7 +56,7 @@ def http(method: str, url: str, token: str = "", body: Any = None, timeout: floa
         if exc.code == 404:
             raise GitHubError("not found on GitHub", 404) from exc
         if exc.code == 429 or exc.headers.get("X-RateLimit-Remaining") == "0" or exc.headers.get("Retry-After"):
-            raise GitHubError("GitHub rate limit reached, try again in a few minutes", exc.code) from exc
+            raise GitHubError("GitHub rate limit reached, try again in a few minutes", exc.code, busy=True) from exc
         raise GitHubError(f"GitHub answered {exc.code}", exc.code) from exc
     except (OSError, HTTPException) as exc:  # URLError, time-outs, dropped connections
         raise GitHubError("GitHub could not be reached") from exc
@@ -61,7 +65,7 @@ def http(method: str, url: str, token: str = "", body: Any = None, timeout: floa
     except ValueError:  # Python refused the header, and its message shows the token
         unsendable = True
     if unsendable:  # raised here, so that no log can print that message with this one
-        raise GitHubError("the GitHub key in the secret has a line break or another character that cannot be sent")
+        raise GitHubError("the GitHub key in the secret has a line break or another character that cannot be sent", 401)
 
 
 # --- the credential -------------------------------------------------------------------------
@@ -95,7 +99,7 @@ def sign_in(secret: dict[str, str], owner: str, owner_type: str, call: Call = ht
     try:
         jwt = github_app.app_jwt(secret["app_id"], secret["private_key"])
     except github_app.GitHubError as exc:
-        raise GitHubError(str(exc)) from exc
+        raise GitHubError(str(exc), 401) from exc
     installation = secret.get("installation_id") or call("GET", f"{API}/{_owner_path(owner, owner_type)}/installation", jwt)["id"]
     token = call("POST", f"{API}/app/installations/{urllib.parse.quote(str(installation))}/access_tokens", jwt,
                  {"permissions": {"metadata": "read"}})["token"]
@@ -133,6 +137,11 @@ class Reader:
     @property
     def private_visible(self) -> bool:
         return self.kind != "public"
+
+    def check_key(self) -> None:
+        """Raises GitHubError when GitHub does not take the key. This question counts for no limit."""
+        if self.private_visible:
+            self.call("GET", f"{API}/rate_limit", self.token)
 
     def _listings(self) -> list[tuple[str, bool]]:
         """Where to list, and whether that listing holds other owners' repositories too."""

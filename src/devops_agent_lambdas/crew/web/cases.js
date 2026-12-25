@@ -114,6 +114,7 @@ function renderList() {
       h("p", null, "Every alarm in this AWS account and Region, and every ticket you chose to take in, becomes a case. It ends fixed, with you, or closed with a reason.")),
       config.dev ? h("div", { class: "page-actions" }, testButton("alarm"), testButton("ticket")) : null),
     renderSummary(),
+    shell.state.board.today ? h("p", { class: "hint used-today" }, rules.usedToday(shell.state.board.today)) : null,
     h("section", { class: "case-list", "aria-label": "Cases" },
       h("div", { class: "filters", role: "group", "aria-label": "Show" }, rules.CASE_FILTERS.map(([id, label]) =>
         h("button", { class: "filter", type: "button", "aria-pressed": String(s.show === id), "data-keep": `filter-${id}`, onclick: () => choose(id) },

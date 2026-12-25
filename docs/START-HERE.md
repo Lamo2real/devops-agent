@@ -985,15 +985,17 @@ watches, like a server or a database.
 
 1. In the crew room, open **Alarms** and press **Check my alarms**. It takes a few minutes.
    You can leave the page. Press it again after you changed tags in AWS.
-2. Read the result, like *8 of 12 alarms have a project.*
+2. Read the result, like *8 of 12 alarms have a project.* It can add *3 more are left alone*:
+   alarms that are not ours, or that AWS made for scaling.
 3. Go through the list **Needs a project**. For each alarm, choose the project next to
    **Belongs to** and press **Save**. Is nobody in your team responsible for it? Press
    **Not ours**: the agent leaves it alone from then on, and the full-disk fix does too.
    **Undo** takes either choice back. If you undo **Not ours** while the alarm is on, it gets a
    case again.
 
-**You should see:** *Every alarm we know has its place*. That means each alarm has a project. Check
-on the **Agents** page that each of those projects also has a started agent.
+**You should see:** *Every alarm we know has its place*. That means each alarm has a project. Does
+the page say *… belong to a project without an agent at work*? Nobody looks at those alarms as a
+project's own yet: start an agent for the projects it names, on the **Agents** page.
 
 Did the alarm already go off? Its case then says *It belongs to … now*. Press **Investigate
 again** there to have it looked at.
@@ -1324,7 +1326,8 @@ To let the agent look at one after all, open its case and press **Investigate ag
 ### What it costs
 
 The box **Agent hours this month** on the **Agents** page shows the hours used, for all agents
-together. When AWS's own monthly limit is reached, the agents stop until the next month, or until
+together. Under it you see how many of today's investigations are used (on a small screen also on
+**Cases**). The most in one day is `MAX_INVESTIGATIONS_PER_DAY`, and a day ends at midnight UTC. When AWS's own monthly limit is reached, the agents stop until the next month, or until
 AWS raises the limit. `ALERT_EMAILS` gets an e-mail at 80 % of it, and when a month passes
 `MONTHLY_INVESTIGATION_HOURS_ALERT` or `MONTHLY_AGENT_HOURS_ALERT` in `project.env`. These e-mails
 only warn: they stop nothing. Reviews of pull requests are not in these hours, so also set a
@@ -1495,6 +1498,7 @@ Find the message you see, then do what the right column says.
 | *Others are changing this right now* | Two people or programs changed the same thing | Try again in a moment |
 | *Check that @Amazon Q is in the channel* | The Slack channel can't receive messages | In that channel, type `/invite @Amazon Q` |
 | *Code fixes are off* | The agent suggests changes, but doesn't open pull requests | Do the code fixes extra (Part 12), or make the changes by hand |
+| *You can choose up to 50 groups* or *You can have up to 200 rules* | The most the ServiceNow page takes | Remove one you don't need, then add the new one |
 | *… was changed while you were editing* | Someone else saved this agent. What you typed is still there | Read the note at the top of **What it does**, press **See their version** if you both changed the same thing, then save again |
 | *We couldn't check your sign-in just now* | A short network or AWS problem. You stay signed in | Wait a moment and try again |
 | *This project is already here as …* | The project was renamed on GitHub | Take the agent off the old name and save, remove the old name, then add the new one. Choose its channel and what the agent may do again. Change the tag `devops-agent-repo` to the new name, and check its choices on **Alarms** and on the ServiceNow page |

@@ -420,13 +420,13 @@ def in_states(states: Iterable[str]) -> list[dict[str, Any]]:
 
 
 def count_waiting() -> int:
-    """How many cases people see as 'Waiting for you'."""
-    return len(db().query("WAITING"))
+    """How many cases wait for a person. A joined one is handled through the case it follows, so it does not count."""
+    return len(db().query("WAITING", where=[("state", "in", [HANDED_OVER, PR_OPEN])]))
 
 
 def page(show: str = "all", before: str = "", limit: int = 50) -> tuple[list[dict[str, Any]], str]:
     """(cases newest first, the id to give as `before` for the next page or ''). show: 'all',
-    'working', 'waiting' or 'done'. A page of 'done' can be short, even empty, and still have a next one."""
+    'working', 'waiting' (without joined cases, like count_waiting) or 'done'. A page of 'done' can be short, even empty, and still have a next one."""
     pointer = {"working": "WORKING", "waiting": "WAITING"}.get(show)
     found: list[dict[str, Any]] = []
     size = 100 if show == "done" else limit + 1
@@ -436,6 +436,8 @@ def page(show: str = "all", before: str = "", limit: int = 50) -> tuple[list[dic
             if len(found) == limit:
                 return found, before
             before = row["sk"]
+            if show == "waiting" and row["state"] == JOINED:
+                continue
             case = get(before) if pointer else row
             if case and (shown(case) == POINTERS[pointer] if pointer else show != "done" or shown(case) in (SHOWN_FIXED, CLOSED)):
                 found.append(case)
@@ -717,7 +719,7 @@ def decide(arn: str, by: str, repo: str = "", ignore: bool = False, undo: bool =
         raise Busy("the decision could not be stored")
 
     def step(case: dict[str, Any]) -> tuple[str, list[Op] | None]:
-        if case["state"] != HANDED_OVER or case["reason"] not in UNPLACED | {"conflict"}:
+        if case["state"] != HANDED_OVER or case["reason"] not in UNPLACED | {"conflict", "lookup-failed"}:
             return "already", None
         before = case["reason"]
         _enter(case, IGNORED, at, "operator-ignore")
@@ -1457,6 +1459,10 @@ def investigations_today(now: float | None = None) -> int:
     return int((db().get("COUNT", f"{_day(_now(now))}#investigations") or {}).get("n") or 0)
 
 
+def daily_limit() -> int:
+    return int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20)
+
+
 def count_run(limit: int, now: float | None = None) -> bool:
     """May one more investigation start today that has no case (a failed GitHub Actions run)? Counts it."""
     at = _now(now)
@@ -1467,6 +1473,11 @@ def count_run(limit: int, now: float | None = None) -> bool:
     except Exception:  # noqa: BLE001 - the run is counted; failing here would count it again on the next delivery
         LOG.warning("could not say that most investigations of today are used", exc_info=True)
     return may
+
+
+def uncount_run(now: float) -> None:
+    """Give the place of count_run() back, for the same `now`: AWS surely did not start that run."""
+    db().transact([{"update": ("COUNT", f"{_day(now)}#investigations"), "add": {"n": -1}}])
 
 
 def tell(name: str, note: dict[str, Any], to: Iterable[str] | None = None, also: Iterable[Op] = (),
@@ -1681,12 +1692,48 @@ def save(pk: str, sk: str, fields: dict[str, Any], by: str, what: str, *, must_e
     raise Busy("the setting could not be stored")
 
 
+LOG_TEXT, LOG_JSON = 1000, 20_000  # characters of one value in the history
+
+
+def _logged(value: Any) -> str:
+    """A value for the history. What is not a text becomes JSON that is always whole, or nobody could read it:
+    of a list only what the page shows is kept, and a very long one ends with 'and N more'."""
+    if isinstance(value, str):
+        return notify.clip(notify.redact(value), LOG_TEXT)
+
+    def text_of(key: str, text: str) -> str:
+        """Looked at with its key, which can say that this is a password."""
+        try:
+            return json.loads(notify.redact(json.dumps({key: notify.clip(text, LOG_TEXT)})))[key]
+        except ValueError:
+            return notify.REMOVED
+
+    def small(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: text_of(k, x) if isinstance(x, str) else small(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple, set)):
+            return [small({k: x[k] for k in ("name", "repo") if k in x} if isinstance(x, dict) else x) for x in v]
+        return notify.clip(notify.redact(v), LOG_TEXT) if isinstance(v, str) else v
+    value = small(value)
+    lists = [v for v in value.values() if isinstance(v, list)] if isinstance(value, dict) else []
+    left_out = {id(v): 0 for v in lists}
+    while len(text := json.dumps(value, default=str, sort_keys=True)) > LOG_JSON and any(len(v) > 1 for v in lists):
+        longest = max((v for v in lists if len(v) > 1), key=lambda v: len(json.dumps(v, default=str)))
+        if left_out[id(longest)]:
+            longest.pop()
+        cut = max(1, len(longest) // 10)
+        del longest[-cut:]
+        left_out[id(longest)] += cut
+        longest.append({"name": f"and {left_out[id(longest)]} more"})
+    return text
+
+
 def log_op(by: str, what: str, old: Any, new: Any, now: float | None = None) -> Op:
     """One line of the history, to put in the transaction of the change it is about."""
     moment, clock = now if now is not None else time.time(), time.time()
     if abs(clock - moment) < 60:
         moment = clock  # callers round to seconds; several lines in one second keep their order
-    text = [notify.clip(notify.redact(v if isinstance(v, str) else json.dumps(v, default=str, sort_keys=True)), 1000) for v in (old, new)]
+    text = [_logged(v) for v in (old, new)]
     return {"put": {"pk": "LOG", "sk": f"{_iso(moment)}#{secrets.token_hex(2)}", "by": by, "what": notify.clip(notify.redact(what), 300),
                     "old": text[0], "new": text[1], "expires_at": int(moment) + KEEP_LOG}}
 

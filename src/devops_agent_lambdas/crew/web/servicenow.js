@@ -181,6 +181,7 @@ function draw(d) {
 function health(d) {
   if (d.lastError) return banner("bad", h("p", null, h("strong", null, "The last read did not work. "), d.lastError, d.lastGoodPoll ? [" The last good one was ", when(d.lastGoodPoll), "."] : null));
   if (!d.groups.length) return null;
+  if (d.late) return banner("bad", h("p", null, h("strong", null, "No tickets were read in the last 15 minutes. "), "Press Check connection below.", d.lastGoodPoll ? [" The last good read was ", when(d.lastGoodPoll), "."] : null));
   return h("p", { class: d.lastGoodPoll ? "notice" : "hint", role: "status" }, h("span", null,
     d.lastGoodPoll ? ["Tickets were read ", when(d.lastGoodPoll), ". "] : "The first read starts within a minute. ",
     d.mode === "notes" ? "The agent writes work notes on them." : "The agent only reads them; it writes nothing."));

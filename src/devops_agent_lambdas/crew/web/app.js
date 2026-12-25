@@ -558,6 +558,8 @@ function setStale(why) {
 
 function renderHud() {
   const shown = rules.meters(state.board.usage);
+  const today = rules.usedToday(state.board.today);
+  const used = today ? h("p", { class: "meters-note" }, today) : null;
   const meter = (m) => h("div", { class: `meter ${m.level}`, title: `${m.about}. ${m.exact}.` },
     h("div", { class: "row" }, h("span", { class: "label" }, m.label), h("span", { class: "num" }, m.amount)),
     h("div", { class: `bar ${m.unlimited ? "open" : ""}`, role: m.unlimited ? null : "meter", "aria-valuemin": 0, "aria-valuemax": 100,
@@ -568,8 +570,8 @@ function renderHud() {
     ? h("section", { class: "allowance", "aria-labelledby": "allowance-title" },
       h("div", { class: "allowance-head" }, h("h2", { id: "allowance-title" }, "Agent hours this month"),
         h("span", null, rules.resetWords(state.board.usage.periodEnd))),
-      h("div", { class: "meters" }, shown.map(meter)))
-    : h("p", { class: "meters-note" }, "Agent hours aren't available right now");
+      h("div", { class: "meters" }, shown.map(meter)), used)
+    : h("div", { class: "allowance" }, h("p", { class: "meters-note" }, "Agent hours aren't available right now"), used);
 
   return h("header", { class: "hud" },
     h("div", { class: "brand" }, h("img", { class: "mark", src: "/icons/logo.svg", alt: "", width: 32, height: 32 }),
@@ -1529,11 +1531,11 @@ function keepRepo(name) {
 // `privateVisible`: GitHub shows private projects too, null until the list has come (see rules.addByNameHint).
 // `askNumber`: GitHub couldn't find the typed name, so the form asks for its number.
 // `then`: Setup waits for one project; the dialog closes once it is added. `added`: something was.
-const importState = { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false, then: null, added: false };
+const importState = { loading: false, repos: null, privateVisible: null, keyRefused: false, error: "", filter: "", name: "", number: "", askNumber: false, then: null, added: false };
 
 function openImport({ then = null } = {}) {
   // Ask GitHub again each time: the list may have changed, or the last try failed.
-  Object.assign(importState, { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false, then, added: false });
+  Object.assign(importState, { loading: false, repos: null, privateVisible: null, keyRefused: false, error: "", filter: "", name: "", number: "", askNumber: false, then, added: false });
   state.importOpen = true;
   renderRoom();
   document.querySelector(".drawer button")?.focus();
@@ -1676,7 +1678,7 @@ function importRows() {
     found.map((r) => h("div", { class: "repo-row" },
       h("div", null, h("strong", null, r.name), h("span", null, r.description || r.language || "No description yet")),
       importAction(r))),
-    importState.repos && !all.length ? h("p", { class: "hint" }, rules.noProjectsText(importState.privateVisible)) : null,
+    importState.repos && !all.length ? h("p", { class: "hint" }, rules.noProjectsText(importState.privateVisible, importState.keyRefused)) : null,
     all.length && !found.length ? h("p", { class: "hint", role: "status" }, `No project matches “${importState.filter.trim()}”.`) : null);
 }
 
@@ -1726,7 +1728,7 @@ function renderAddByName(owner, first) {
       h("h3", null, first ? "Type its name" : "Not in the list?"),
       h("p", { class: "hint", id: "add-by-name-hint" }, ask
         ? "GitHub can't show this project to us. Add its number, the ID GitHub gives every project, and press Add again."
-        : rules.addByNameHint(importState.privateVisible))),
+        : rules.addByNameHint(importState.privateVisible, importState.keyRefused))),
     h("form", { class: `manual ${ask ? "with-number" : ""}`, onsubmit: addByName },
       h("input", { class: "input", name: "name", placeholder: "Project name", required: true, "aria-label": "Project name",
         "aria-describedby": "add-by-name-hint", autocomplete: "off", spellcheck: "false", value: importState.name, "data-keep": "import-name",
@@ -1761,7 +1763,7 @@ async function loadImportable() {
   importState.loading = true;
   try {
     const found = await api("GET", "/api/github/repos");
-    Object.assign(importState, { repos: found.repos, privateVisible: found.privateVisible, error: "" });
+    Object.assign(importState, { repos: found.repos, privateVisible: found.privateVisible, keyRefused: Boolean(found.keyRefused), error: "" });
   } catch (e) { importState.error = e.message; }
   importState.loading = false;
   if (state.importOpen) renderRoom();

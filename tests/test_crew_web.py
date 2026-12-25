@@ -328,7 +328,7 @@ assert.deepEqual(can({ state: "JOINED", outcome: "HANDED_OVER" }), [false, false
 assert.match(caseActions({ state: "FIXED" }, true).againBlocked, /paused/);
 
 const lost = { source: "alarm", state: "HANDED_OVER", reason: "no-project" };
-assert.ok(wantsProject(lost));
+assert.ok(wantsProject(lost) && wantsProject({ ...lost, reason: "lookup-failed" }) && !wantsProject({ ...lost, reason: "other-account" }));
 assert.ok(!wantsProject({ ...lost, source: "ticket" }) && !wantsProject({ ...lost, state: "SETTLED" }) && !wantsProject({ ...lost, reason: "needs-human" }));
 assert.equal(placeToChoose(lost), "#alarms");
 assert.equal(placeToChoose({ ...lost, source: "ticket" }), "#setup/servicenow");
@@ -415,7 +415,7 @@ assert.deepEqual([0.2, 14, 60, 125, 24 * 60, 3 * 24 * 60].map(howLong), ["under 
 @needs_node
 def test_alarms_of_the_check_join_the_list_once(tmp_path):
     run_js(tmp_path, """
-import { checkWords, needsProject, projectChoices } from "./rules.mjs";
+import { checkWords, noAgentWords, needsProject, projectChoices } from "./rules.mjs";
 const data = { needsProject: [{ arn: "a", why: "Said by the server." }], ignored: [{ arn: "b" }], decided: [{ arn: "c" }],
   lastCheck: { state: "running", unplaced: [{ arn: "a" }, { arn: "b" }, { arn: "c" }, { arn: "d", why: "We do not know." }, { arn: "e", why: "More than one.", candidates: ["x", "y"] }] } };
 const found = needsProject(data);   // also while the next check runs, so nothing jumps away
@@ -428,6 +428,13 @@ assert.match(checkWords(null).text, /not been checked/);
 assert.equal(checkWords({ state: "failed" }).tone, "bad");
 assert.match(checkWords({ state: "done", total: 0, placed: 0 }).text, /no alarms/);
 assert.equal(checkWords({ state: "done", total: 1, placed: 1 }).text, "1 of 1 alarm has a project.");
+assert.equal(checkWords({ state: "done", total: 41, placed: 41, ignored: 3 }).text, "41 of 41 alarms have a project. 3 more are left alone.");
+assert.equal(checkWords({ state: "done", total: 0, placed: 0, ignored: 2 }).text, "No alarm here needs a project. 2 are left alone.");
+const noAgent = [{ name: "shop", count: 2 }, { name: "blog", count: 1 }];
+assert.equal(noAgentWords({ state: "done", noAgent }), "3 alarms belong to a project without an agent at work: shop, blog. Start one on Agents.");
+assert.equal(noAgentWords({ state: "done", noAgent: noAgent.slice(1) }), "1 alarm belongs to a project without an agent at work: blog. Start one on Agents.");
+assert.equal(checkWords({ state: "done", total: 3, placed: 3, noAgent }).tone, "quiet");  // not all is well
+assert.ok(!noAgentWords(null) && !noAgentWords({ state: "done", noAgent: [] }) && !noAgentWords({ state: "done" }));
 assert.deepEqual(projectChoices(["x", "y"], ["y", "gone"]), { likely: ["y"], others: ["x"] });
 """)
 
@@ -588,6 +595,7 @@ assert.doesNotMatch(addByNameHint(null), /private/i);  // the list is still comi
 assert.equal(addByNameHint(false), "Private projects are not listed. Type the name.");
 assert.match(noProjectsText(false), /public projects/);
 assert.doesNotMatch(noProjectsText(true), /public/);
+for (const words of [addByNameHint(false, true), noProjectsText(false, true)]) assert.match(words, /GitHub refused the key for code fixes.*put in a new key/);
 """)
 
 

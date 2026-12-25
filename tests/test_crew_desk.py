@@ -107,7 +107,10 @@ def test_the_list_shows_every_state_and_can_be_narrowed(full):
     ids = [c["id"] for c in everything["cases"]]
     assert ids == sorted(ids, reverse=True)
     parts = [get("/api/cases", show=show)["cases"] for show in ("working", "waiting", "done")]
-    assert sum(map(len, parts)) == 17
+    joined = [c for c in everything["cases"] if c["state"] == "JOINED" and c["shown"] == "Waiting for you"]
+    assert joined and not any(c["state"] == "JOINED" for c in parts[1])  # handled through the case it follows
+    assert sum(map(len, parts)) + len(joined) == 17
+    assert get("/api/board")["waiting"] == len(parts[1])
     assert {c["shown"] for c in parts[1]} == {"Waiting for you"}
 
 
@@ -498,7 +501,7 @@ def test_a_check_that_cannot_start_does_not_say_it_runs(d):
 
 
 def test_one_alarm_without_an_answer_is_named_and_the_check_goes_on(d):
-    ours = SimpleNamespace(verdict="ours")
+    ours = SimpleNamespace(verdict="ours", repo=GAME)
     d["alarms"] = lambda: [alarm("legacy-ftp-cpu", 1), alarm("old-office-vpn", 1)]
     d["decide_alarm"] = lambda a: denied() if a["name"] == "old-office-vpn" else ours
     call("POST", "/api/alarms/check")
@@ -793,7 +796,7 @@ def connect():
 
 def test_the_servicenow_sign_in_is_stored_and_never_shown(d, caplog):
     assert get("/api/servicenow") == {"mode": "notes", "connected": False, "instanceUrl": "", "groups": [], "routes": [],
-                                      "minPriority": 3, "lastGoodPoll": 0, "lastError": ""}
+                                      "minPriority": 3, "lastGoodPoll": 0, "lastError": "", "late": False}
     body = connect()
     assert body["connected"] and body["instanceUrl"] == SIGN_IN["instanceUrl"]
     assert json.loads(d["secrets"].secrets["acme-pilot-crew-servicenow"]["value"]) == SIGN_IN
@@ -1059,7 +1062,7 @@ def test_a_tag_added_before_done_is_an_answer(full):
     cid = shown_alarm("legacy-ftp-cpu")["caseId"]
     call("POST", f"/api/cases/{cid}/done")
     decide_alarm = full["decide_alarm"]
-    full["decide_alarm"] = lambda a: SimpleNamespace(verdict="ours") if a["name"] == "legacy-ftp-cpu" else decide_alarm(a)
+    full["decide_alarm"] = lambda a: SimpleNamespace(verdict="ours", repo=GAME) if a["name"] == "legacy-ftp-cpu" else decide_alarm(a)
     call("POST", "/api/alarms/check")
     assert shown_alarm("legacy-ftp-cpu") is None
     cases.open_alarm({**alarm("legacy-ftp-cpu", now()), "arn": arn_of("legacy-ftp-cpu")}, 60)
@@ -1093,3 +1096,118 @@ def test_an_alarm_its_tag_places_is_not_asked_about_after_undo(full):
     call("POST", "/api/alarms/decide", {"arn": placed["arn"], "undo": True})
     after = get("/api/alarms")["lastCheck"]
     assert (after["placed"], after["total"], len(after["unplaced"])) == (before["placed"], before["total"], len(before["unplaced"]))
+
+
+# --- what the check of all alarms leaves open -------------------------------------------------
+
+def any_alarm(name, at=1):
+    return {**alarm("legacy-ftp-cpu", at), "name": name, "arn": arn_of(name)}
+
+
+def check_with(d, verdicts, project=GAME):
+    """Check alarms with these answers: name -> verdict."""
+    d["alarms"] = lambda: [any_alarm(name) for name in verdicts]
+    d["decide_alarm"] = lambda a: SimpleNamespace(verdict=verdicts[a["name"]], repo=project if verdicts[a["name"]] == "ours" else "",
+                                                  code="no-project", detail="Its tag names typo-shop.", candidates=("typo-shop",))
+    assert call("POST", "/api/alarms/check")[0] == 202
+    return get("/api/alarms")["lastCheck"]
+
+
+def test_the_check_names_projects_without_an_agent_and_counts_what_is_left_alone(d):
+    agent = recruit("Pixel", (GAME,))
+    check = check_with(d, {"a": "ours", "b": "ours", "c": "ignored", "e": "unknown"})
+    assert (check["placed"], check["total"], check["ignored"], check["noAgent"]) == (2, 3, 1, [{"name": GAME, "count": 2}])
+    call("POST", "/api/alarms/decide", {"arn": arn_of("e"), "repo": GAME})
+    assert get("/api/alarms")["lastCheck"]["noAgent"] == [{"name": GAME, "count": 3}]
+    assert "no agent at work" in {s["id"]: s for s in get("/api/setup")["steps"]}["alarms"]["proof"]
+    assert call("PUT", f"/api/agents/{agent['id']}", {"repos": [GAME]})[0] == 200
+    assert get("/api/alarms")["lastCheck"]["noAgent"] == []
+    assert "no agent at work" not in {s["id"]: s for s in get("/api/setup")["steps"]}["alarms"]["proof"]
+
+
+def test_only_alarms_that_are_left_alone_are_not_called_no_alarms(d):
+    check_with(d, {"a": "ignored", "b": "ignored"})
+    assert {s["id"]: s for s in get("/api/setup")["steps"]}["alarms"]["proof"] == "No alarm here needs a project. 2 are left alone."
+
+
+def test_the_tag_to_copy_never_names_an_unknown_project(d):
+    recruit("Pixel", (GAME,))
+    (row,) = check_with(d, {"a": "unknown"})["unplaced"]
+    assert row["candidates"] == ["typo-shop"] and row["tag"].endswith("=NAME-OF-YOUR-PROJECT")
+
+
+def test_an_alarm_whose_project_was_found_later_says_so(d):
+    recruit("Pixel", (GAME,))
+    case, _ = cases.open_alarm(any_alarm("orders-age", now() - 60), 60)
+    cases.hand_over(case["sk"], "no-project")
+    cases.db().transact([{"update": ("CASE", case["sk"]), "set": {"stateAt": now() - 60}}])
+    row = lambda: get("/api/alarms")["needsProject"][0]  # noqa: E731
+    assert row()["why"].startswith(cases.REASONS["no-project"])
+    assert "found" not in check_with(d, {"orders-age": "ours"})
+    assert row()["why"] == "The last check found its project. Open its case and press Investigate again."
+    check_with(d, {"other": "ours"})  # the alarm is gone in AWS: no such promise
+    assert row()["why"].startswith(cases.REASONS["no-project"])
+
+
+def test_the_main_agent_looks_only_while_the_case_is_open(d):
+    case, _ = cases.open_alarm(any_alarm("orders-age", now() - 60), 60)
+    cid = case["sk"]
+    cases.move(cid, ("NEW",), "INVESTIGATING", {"taskId": "t", "agentSpaceId": "space-main"})
+    row = lambda: get("/api/alarms")["needsProject"][0]["why"]  # noqa: E731
+    assert row().endswith("The main agent looks at it.")
+    check_with(d, {"orders-age": "unknown"})
+    assert "Its tag names typo-shop." in row()
+    cases.move(cid, ("INVESTIGATING",), "SETTLED", reason="alarm-ok")
+    assert row().endswith("The main agent looked at it.")
+
+
+def test_an_alarm_we_could_not_look_up_can_get_its_project(d):
+    recruit("Pixel", (GAME,))
+    case, _ = cases.open_alarm(any_alarm("orders-age", now() - 60), 60)
+    cases.hand_over(case["sk"], "lookup-failed")
+    assert [a["name"] for a in get("/api/alarms")["needsProject"]] == ["orders-age"]
+    assert call("POST", "/api/alarms/decide", {"arn": arn_of("orders-age"), "repo": GAME})[0] == 200
+    assert get(f"/api/cases/{case['sk']}")["decidedRepo"] == GAME
+
+
+def test_an_alarm_of_another_account_asks_for_no_project(d):
+    case, _ = cases.open_alarm(any_alarm("orders-age", now() - 60), 60)
+    cases.hand_over(case["sk"], "other-account")
+    assert get("/api/alarms")["needsProject"] == []
+
+
+def test_the_board_says_how_much_of_today_is_used(d, monkeypatch):
+    monkeypatch.setenv("MAX_INVESTIGATIONS_PER_DAY", "5")
+    cases.count_run(5)
+    assert get("/api/board")["today"] == {"used": 1, "limit": 5}
+
+
+# --- ServiceNow, in plain words ---------------------------------------------------------------
+
+def test_a_new_sign_in_forgets_the_trouble_of_the_old_one(d):
+    connect()
+    cases.db().transact([{"update": ("SETTING", "poll"), "set": {"lastError": "ServiceNow refused our sign-in.", "notBefore": now() + 900}}])
+    assert get("/api/servicenow")["lastError"] == "ServiceNow refused our sign-in."
+    assert connect()["lastError"] == "" and cases.setting("poll")["notBefore"] == 0
+
+
+@pytest.mark.parametrize("body, said", [
+    ({**SIGN_IN, "instanceUrl": "acme"}, "The address looks like https://yourcompany.service-now.com."),
+    ({**SIGN_IN, "clientSecret": ""}, "Fill in the client ID and the client secret."),
+    ({"groups": [GROUP] * 51}, "You can choose up to 50 groups. Take one out first."),
+    ({"routes": [{"kind": "group", **GROUP, "repo": GAME}] * 201}, "You can have up to 200 rules. Remove one first."),
+    ({"groups": "all"}, "groups: a list of at most 50"),
+])
+def test_servicenow_says_plainly_what_to_change(d, body, said):
+    connect()
+    status, answer, _ = call("PUT", "/api/servicenow", body)
+    assert (status, answer["error"]) == (400, said)
+
+
+def test_tickets_that_are_not_read_are_said_on_the_servicenow_page_too(d):
+    connect()
+    call("PUT", "/api/servicenow", {"groups": [GROUP]})
+    late = lambda **poll: (cases.db().transact([{"update": ("SETTING", "poll"), "set": poll}]), get("/api/servicenow")["late"])[1]  # noqa: E731
+    assert late(lastGoodPoll=0) is False  # the first look is on its way
+    cases.db().transact([{"update": ("SETTING", "servicenow"), "set": {"connectedAt": now() - 3600}}])
+    assert late(lastGoodPoll=0) is True and late(lastGoodPoll=now() - 1800) is True and late(lastGoodPoll=now()) is False

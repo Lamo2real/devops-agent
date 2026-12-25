@@ -12,7 +12,8 @@ API (every /api route except /api/config needs a Cognito access token):
     PUT    /api/skills/<name> {same}        change it; agents using it redeploy on Save
     DELETE /api/skills/<name>               delete it (no agent may use it)
     GET    /api/github/repos                repositories that can be imported; privateVisible
-                                            says if private ones are among them
+                                            says if private ones are among them, keyRefused
+                                            if GitHub turned the key for code fixes down
     GET    /api/github/webhook              where GitHub sends Actions runs, if its secret
                                             exists, and the last delivery (never the secret)
     POST   /api/github/webhook              make (or replace) that secret; shown only here
@@ -322,20 +323,22 @@ def github_reader() -> github.Reader:
     """GitHub with the code-fix credential when the admin has put one in (private
     repositories show too), else the public API. When the secret cannot be read or the
     App can't sign in, the public API, and the credential is tried again soon."""
+    # _GITHUB["refused"]: GitHub answered that the credential is no good (see key_refused).
     d = deps()
     now = d["now_ms"]() / 1000
     if _GITHUB.get("until", 0) > now:
         return _GITHUB["value"]
     owner, owner_type = github_owner(), os.environ.get("GITHUB_OWNER_TYPE", "user")
-    reader, ttl = github.Reader(owner, owner_type, d["github_call"]), GITHUB_TTL
+    reader, ttl, refused = github.Reader(owner, owner_type, d["github_call"]), GITHUB_TTL, False
     try:
         secret = github_secret()
         if secret:
             reader = github.sign_in(secret, owner, owner_type, d["github_call"])
-    except (ClientError, BotoCoreError, github.GitHubError):
+    except (ClientError, BotoCoreError, github.GitHubError) as exc:
         LOG.warning("the GitHub credential for code fixes is not usable; reading public repositories only", exc_info=True)
         ttl = GITHUB_RETRY
-    _GITHUB.update(until=now + ttl, value=reader)
+        refused = isinstance(exc, github.GitHubError) and exc.status in (401, 403, 404) and not exc.busy
+    _GITHUB.update(until=now + ttl, value=reader, refused=refused)
     return reader
 
 
@@ -351,8 +354,13 @@ def read_github(read: Callable[[github.Reader], T]) -> tuple[github.Reader, T]:
             raise
     LOG.warning("GitHub turned down the credential for code fixes; reading public repositories only")
     public = github.Reader(reader.owner, reader.owner_type, reader.call)
-    _GITHUB.update(until=deps()["now_ms"]() / 1000 + GITHUB_RETRY, value=public)
+    _GITHUB.update(until=deps()["now_ms"]() / 1000 + GITHUB_RETRY, value=public, refused=True)
     return public, read(public)
+
+
+def key_refused() -> bool:
+    """Did GitHub turn down the key for code fixes when it was last used? Not when GitHub was busy or out of reach."""
+    return bool(_GITHUB.get("refused"))
 
 
 class WrongKey(ValueError):
@@ -629,7 +637,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         except github.GitHubError as exc:
             raise HttpError(502, str(exc)) from exc
         imported = {r["name"] for r in store.list("REPO")}
-        return respond(200, {"owner": owner, "privateVisible": reader.private_visible,
+        return respond(200, {"owner": owner, "privateVisible": reader.private_visible, "keyRefused": key_refused(),
                              "repos": [{**r, "imported": r["name"] in imported} for r in found]})
 
     if path == "/api/github/webhook" and method == "GET":
@@ -970,21 +978,32 @@ def forward(kind: str, payload: dict[str, Any], now: int) -> tuple[int, dict[str
     if not webhook:
         return 200, {"ignored": f"{agent['name']} has no webhook yet"}, None
     alert = {"at": now, "repo": name, "agent": agent["name"]}
+
+    def not_told(exc: Exception) -> tuple[int, dict[str, Any], dict[str, Any]]:
+        LOG.warning("run of %s not passed to %s: %s", name, agent["name"], exc)
+        return 502, {"error": f"{agent['name']} could not be told: {exc}"}, {**alert, "forwarded": False}
     # An error, not a 200: GitHub shows the delivery as failed, and it can be sent again from there.
     if cases.paused():
         return 503, {"error": "the agent is paused"}, {**alert, "forwarded": False, "why": "paused"}
-    limit = int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20)
-    if not cases.count_run(limit, now / 1000):
-        return 503, {"error": f"the limit of {limit} investigations for today is reached"}, {**alert, "forwarded": False, "why": "daily-limit"}
-    try:
+    try:  # before the run is counted: without it nothing can start
         secret = vault.read(d["secrets"], vault.agent_webhook_name(os.environ["NAME_PREFIX"], agent["id"]))
         if secret is None:
             raise relay.RelayError(f"the webhook secret of {agent['name']} is missing")
+    except (relay.RelayError, ClientError, BotoCoreError) as exc:
+        return not_told(exc)
+    limit = cases.daily_limit()
+    if not cases.count_run(limit, now / 1000):
+        return 503, {"error": f"the limit of {limit} investigations for today is reached"}, {**alert, "forwarded": False, "why": "daily-limit"}
+    try:
         relay.send(webhook["url"], secret, relay.incident(payload), d["webhook_post"],
                    datetime.fromtimestamp(now / 1000, timezone.utc))
-    except (relay.RelayError, ClientError, BotoCoreError) as exc:
-        LOG.warning("run of %s not passed to %s: %s", name, agent["name"], exc)
-        return 502, {"error": f"{agent['name']} could not be told: {exc}"}, {**alert, "forwarded": False}
+    except relay.RelayError as exc:
+        if exc.refused:  # after a time-out AWS may have taken it, so its place stays taken
+            try:
+                cases.uncount_run(now / 1000)
+            except Exception:  # noqa: BLE001 - one investigation less today; the answer to GitHub matters more
+                LOG.warning("a run that did not start keeps its place in the daily limit", exc_info=True)
+        return not_told(exc)
     return 202, {"forwarded": agent["name"]}, {**alert, "forwarded": True}
 
 
