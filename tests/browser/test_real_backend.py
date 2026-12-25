@@ -167,7 +167,7 @@ def test_an_address_that_changes_while_the_room_loads_is_opened_once(page):
 def test_without_help_there_is_no_trace_of_it(page):
     visit(page, "setup")
     step = page.locator('[data-place="setup.help"]')
-    expect(step).to_contain_text("An admin can set ASSISTANT_ENABLED=true in project.env.")
+    expect(step).to_contain_text("It adds cost and needs an AWS administrator. Part 12.2 of the guide has the steps.")
     expect(step.locator("button, input")).to_have_count(0)
     expect(button(page, "Help")).to_be_hidden()
     expect(page.locator(".ask-help, .help-switch")).to_have_count(0)
