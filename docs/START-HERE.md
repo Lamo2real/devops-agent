@@ -727,7 +727,7 @@ to be finished within 15 minutes.
 **You should see:** the crew room, with **Your agents** and your projects.
 
 **Good to know:** a sign-in lasts at most 7 days, and ends when you close the last tab of the
-crew room. The code always comes from the app on your phone, never by text message or e-mail.
+crew room. (The [downloaded app](#get-the-app-optional) keeps it until you sign out.) The code always comes from the app on your phone, never by text message or e-mail.
 **Getting a new phone?** Move the entry to it in the authenticator app before you wipe the old one.
 
 **If not:** find the message in [Sign-in problems](#sign-in-problems).
@@ -749,6 +749,10 @@ and a picture that a phone's camera opens.
 An app from the home screen or from your browser forgets your sign-in when you close it. You sign
 in again the next time.
 
+**The app you download keeps you signed in**, for at most 7 days, also after you close it. On a
+computer that others use too, press **Sign out** before you close it. **Change address** in its menu
+signs you out as well. To make the text larger, use **Larger text** in its menu.
+
 **If you download it:** the app has no paid certificate from Apple or Microsoft yet, so your
 computer asks you to confirm it, once:
 
@@ -759,7 +763,9 @@ computer asks you to confirm it, once:
 - **Windows:** if Edge holds the file back, choose **Keep**, **Show more**, **Keep anyway**.
   If you see *Windows protected your PC*, press **More info**, then **Run anyway**.
 - **Linux:** open the `.deb` file and press **Install** (Ubuntu, Debian). For another Linux,
-  take the `.AppImage` file and turn on **Executable as Program** in its **Properties**.
+  take the `.AppImage` file and turn on **Executable as Program** in its **Properties**. The
+  `.AppImage` does not update itself: download it again every few months to stay safe, or
+  install from your browser instead.
 
 The first time, the app asks for the address of your crew room. **Get the app** shows it with
 a **Copy** button.

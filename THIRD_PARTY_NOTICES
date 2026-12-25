@@ -4,6 +4,14 @@ Work of others in this repository
 The Python packages in the Lambda package (src/requirements.txt) bring their own licence files.
 
 
+The Crew Room apps for Mac, Windows and Linux (not part of the customer bundle)
+-------------------------------------------------------------------------------
+Files:   Crew-Room.dmg, Crew-Room-Setup.exe, Crew-Room.AppImage and Crew-Room.deb of a release
+Licence: The licence of every Rust package in them, of the two fonts, and of what comes with the
+         installers is in the app itself: menu Crew Room, Licences. It is written for each build
+         from desktop/src-tauri/Cargo.lock (desktop/prepare.sh).
+
+
 Inter and Silkscreen (fonts)
 ----------------------------
 Files:   src/devops_agent_lambdas/crew/web/fonts/*.woff2
