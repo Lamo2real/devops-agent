@@ -64,6 +64,15 @@ data "aws_iam_policy_document" "fixer" {
     actions   = ["lambda:InvokeFunction"]
     resources = [local.desk_arn]
   }
+  # The model a person chose for the agent (models.tf) writes the change.
+  dynamic "statement" {
+    for_each = local.models_count == 1 ? [1] : []
+    content {
+      sid       = "AskTheChosenModel"
+      actions   = ["lambda:InvokeFunction"]
+      resources = [local.model_arn]
+    }
+  }
   # Says "Fixed" for a fix merged after its alarm was already back to normal.
   statement {
     sid       = "AlarmState"
@@ -122,7 +131,7 @@ resource "aws_lambda_function" "fixer" {
       NAME_PREFIX        = local.name_prefix
       ACCOUNT_ID         = local.account_id
       LOG_LEVEL          = "INFO"
-    }, local.case_env)
+    }, local.case_env, local.models_count == 1 ? { MODEL_FUNCTION_NAME = local.model_name } : {})
   }
 
   depends_on = [aws_iam_role_policy.fixer, aws_cloudwatch_log_group.fixer]
