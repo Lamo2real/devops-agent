@@ -19,7 +19,7 @@ from botocore.exceptions import ClientError
 from devops_agent_lambdas import cases, desk, jira, notify, outbound
 from fake_jira import FakeJira
 from memory_db import db  # noqa: F401
-from test_desk import AGENT, ARN, decision, fire, ticket, world  # noqa: F401 - world is a fixture
+from test_desk import AGENT, ARN, SYMPTOM, decision, fire, ticket, world  # noqa: F401 - world is a fixture
 
 DAY = cases.DAY
 
@@ -467,6 +467,33 @@ def test_two_projects_with_the_same_jira_project_keep_the_ticket(world, site):  
     world.minutes(12)
     moved(world, cid, "a person chose it")
     assert site.made() == 1 and of(cid)["jira"]["key"] == "SHOP-1" and any("Billing finding." in c for c in site.comments("SHOP-1"))
+
+
+def test_a_ticket_that_is_gone_does_not_keep_the_next_project_from_its_own(world, site):  # noqa: F811
+    project(world, "billing", jira={"projectKey": "OPS", "projectName": "Operations", "typeId": "10001", "typeName": "Task"})
+    project(world, "invoices")  # it uses SHOP, like orders
+    cid = asked(world)
+    world.minutes(12)
+    world.db.items[("CASE", cid)].update(jira={}, jiraGone=True)
+    moved(world, cid, "a person chose it", "invoices")
+    assert site.made() == 1 and not of(cid)["jira"]
+    moved(world, cid, "a person chose it")
+    assert of(cid)["jira"]["key"] == "OPS-1" and not of(cid)["jiraGone"]
+
+
+@pytest.mark.parametrize("repo, key", [("orders", "SHOP-1"), ("billing", "OPS-1")])
+def test_a_tag_that_could_not_be_read_for_once_does_not_cost_the_ticket(world, site, repo, key):  # noqa: F811
+    project(world, "billing", jira={"projectKey": "OPS", "projectName": "Operations", "typeId": "10001", "typeName": "Task"})
+    cid = asked(world, arn=SYMPTOM)  # the main agent takes this one when its project is not known
+    world.minutes(12)
+    world.decision = decision(repo="", code="lookup-failed")
+    cases.restart(cid, "Ann")
+    world.minutes(1)
+    assert of(cid)["repo"] == "" and of(cid)["jira"]["key"] == "SHOP-1"
+    cases.hand_over(cid, "needs-human", found="Nothing.")
+    moved(world, cid, "its tag was changed", repo)
+    assert of(cid)["jira"]["key"] == key
+    assert any("belongs to another project" in t for t in texts(cid)) is (repo == "billing")
 
 
 # --- the client --------------------------------------------------------------------------------------------

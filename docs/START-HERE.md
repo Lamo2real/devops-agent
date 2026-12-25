@@ -1431,7 +1431,7 @@ makes tickets where.
 - Each case has one ticket. What happens later becomes a comment on it. The case shows a link to it.
 - The same alarm goes off again within 7 days, and its ticket is still open: it gets a comment.
 - Did somebody close the ticket, and the case needs a person again? Then the case gets a new ticket.
-  The same when you use another Jira site since.
+  The same happens when you have changed to another Jira site.
 - Did you move the case to another of your projects, with another Jira project? Then it gets a new
   ticket there when it needs a person. The old ticket gets no more comments.
 - At most 20 new tickets a day are made for each project. Your channel hears it when that is reached.
@@ -2066,7 +2066,7 @@ Find the message you see, then do what the right column says.
 | *Not fully removed* | AWS did not take the access of an agent away | Press **Try again** next to that account |
 | *The Jira ticket of this case could not be made or updated* | Jira refused it or did not answer. The last lines of the case say why | Open **Setup**, then **Jira**, and press **Check it** (Part 12.2) |
 | *We could not tell whether the Jira ticket was made* on a case | Jira did not answer twice | Look in Jira for a ticket with the title of the case |
-| *The Jira ticket is gone* on a case | Somebody deleted it, or the service account may not see it any more | Nothing. This case gets no new ticket |
+| *The Jira ticket is gone* on a case | Somebody deleted it, or the service account may not see it any more | Nothing. This case gets no new ticket, unless you move it to a project with another Jira project |
 | *No Jira ticket: 20 were made today* on a case | The limit for one project and one day | Read the case in the crew room. If it happens often, first fix the alarm that goes off all the time |
 | *Others are changing this right now* | Two people or programs changed the same thing | Try again in a moment |
 | *Check that @Amazon Q is in the channel* | The Slack channel can't receive messages | In that channel, type `/invite @Amazon Q` |

@@ -254,17 +254,25 @@ def _set(case: dict[str, Any], fields: dict[str, Any] | None) -> None:
 
 def _new_project(case: dict[str, Any], repo: str, now: int) -> None:
     """Call it before the case gets this project. A Jira ticket is read by the team it was made for, so with another
-    Jira project the case leaves it behind (as jira._leave does) and gets one of its own."""
-    if not repo or repo == case["repo"] or not notify.has_ticket(case):
-        return
-    old, new = (((db().get("REPO", name) or {}).get("jira") or {}).get("projectKey") if name else "" for name in (case["repo"], repo))
-    if old and old == new:
+    Jira project the case leaves it behind (as jira._leave does) and gets one of its own, also when the old one is gone."""
+    if not repo or repo == case["repo"] or not (notify.has_ticket(case) or case.get("jiraGone")):
         return
     ticket = case.get("jira") or {}
+    if case["repo"]:
+        old = _jira_project(case["repo"])
+    else:  # its tag could not be read the last time: the alarm knows where its ticket was made
+        made = ((db().get("ROUTE", case["alarm"]["arn"]) or {}).get("jira") or {}) if case.get("alarm") else {}
+        old = made.get("projectKey") if made and ticket.get("key") in (None, made["key"]) else ""
+    if old and old == _jira_project(repo):
+        return
     if ticket.get("key"):
         case["jiraBefore"] = [*(case.get("jiraBefore") or ()), ticket][-5:]
         _line(case, f"The Jira ticket {ticket['key']} belongs to another project, so it gets no more comments.", now)
-    case.update(jira={}, jiraFrom="", jiraAgain="", jiraUnsure={})
+    case.update(jira={}, jiraFrom="", jiraAgain="", jiraUnsure={}, jiraGone=False)
+
+
+def _jira_project(repo: str) -> str:
+    return ((db().get("REPO", repo) or {}).get("jira") or {}).get("projectKey") or ""
 
 
 def _line(case: dict[str, Any], text: str, now: int) -> None:
