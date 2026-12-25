@@ -28,7 +28,7 @@ LOG = logging.getLogger(__name__)
 AWS = "AWS chooses"
 REFRESHING_MS = 120 * 1000  # after this long a refresh that never ended is not running any more
 AWS_CHOOSES = {"id": "", "name": AWS, "company": "", "figure": "", "outfit": 0, "status": "ready", "statusText": "",
-               "investigates": True, "fixes": True, "legacyAt": 0, "endsAt": 0}
+               "investigates": True, "fixes": True, "legacy": False, "legacyAt": 0, "endsAt": 0}
 UNKNOWN = "This model is not in the list."
 REFUSED = {
     "unknown": (400, UNKNOWN),

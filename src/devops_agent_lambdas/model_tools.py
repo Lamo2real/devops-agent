@@ -31,6 +31,7 @@ LOG = logging.getLogger(__name__)
 
 RESULT_BYTES = 12288
 CUT = "\n[cut: the rest is left out]"
+PART_BYTES = RESULT_BYTES - 500  # of a file; the rest is for the tags and the line about the next part
 OPEN, CLOSE = "<data>\n", "\n</data>"
 READ_MOST = 60_000  # characters looked at for secrets; far more than fits in a result
 
@@ -95,7 +96,8 @@ _SPECS: dict[str, tuple[str, tuple[str, ...], dict[str, Any]]] = {
             "target-group", "scaling-group", "cache", "queue", "table", "project"]},
         id={"type": "string", "description": "Its name, id or ARN. For ecs-service: cluster/service. For project: the name of the project"})),
     "code_list": ("The files of the agent's project under one folder.", (CHAT, ASK), _schema(under=_TEXT)),
-    "code_read": ("One file of the agent's project.", (CHAT, ASK), _schema(("path",), path=_TEXT)),
+    "code_read": ("One file of the agent's project. A long file comes in parts: from_line starts further down.", (CHAT, ASK),
+                  _schema(("path",), path=_TEXT, from_line={"type": "integer", "minimum": 1})),
     "playbook": ("The full text of one of the agent's playbooks.", (CHAT,), _schema(("name",), name=_TEXT)),
 }
 _CODE_TOOLS = ("code_list", "code_read")
@@ -215,6 +217,10 @@ def _check_value(key: str, value: Any, rule: dict[str, Any]) -> None:
                 _checked(item, rule["items"])
             else:
                 _check_value(key, item, rule["items"])
+        return
+    if rule["type"] == "integer":
+        if isinstance(value, bool) or not isinstance(value, int) or value < rule["minimum"]:
+            raise _Say(f"{key} must be a whole number of at least {rule['minimum']}.")
         return
     if not isinstance(value, str) or len(value) > (10_000 if key == "query" else 2048):
         raise _Say(f"{key} must be a text, and not a very long one.")
@@ -575,9 +581,22 @@ def _code_list(given: dict[str, Any], ctx: Context) -> str:
     return ("\n".join(answer.get("paths") or []) or "There are no files here.") + (CUT if answer.get("cut") else "")
 
 
+def _size(line: str) -> int:
+    """The bytes of a line in a result, with the longer form _wrap gives a data tag."""
+    return len(line.encode("utf-8", "replace")) + 1 + 3 * line.count("<")
+
+
 def _code_read(given: dict[str, Any], ctx: Context) -> str:
     answer = _ask_code(ctx, "read", path=given["path"])
-    return str(answer.get("text") or "") + (CUT if answer.get("cut") else "")
+    lines, first = str(answer.get("text") or "").splitlines(), given.get("from_line", 1)
+    if first > max(1, len(lines)):
+        raise _Say(f"The file has {len(lines)} lines.")
+    size, last = 0, first - 1
+    while last < len(lines) and (last < first or size + _size(lines[last]) <= PART_BYTES):
+        size += _size(lines[last])
+        last += 1
+    more = f"\n[cut: the file goes on, read it with from_line {last + 1}]" if last < len(lines) else CUT if answer.get("cut") else ""
+    return "\n".join(lines[first - 1:last]) + more
 
 
 def _playbook(given: dict[str, Any], ctx: Context) -> str:

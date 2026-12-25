@@ -483,6 +483,30 @@ def test_code_is_read_at_one_commit():
                      {"read": {"agent_id": "a" * 32, "commit": commit, "path": "terraform/storage.tf"}}]
 
 
+def test_a_long_file_is_read_in_parts():
+    lines = [f'resource "aws_sqs_queue" "q{n}" {{}} # <data> é' for n in range(900)]
+    ctx = context(kind="ask", code=lambda _: {"ok": True, "commit": "c" * 40, "text": "\n".join(lines) + "\n", "cut": False})
+    seen, at = [], 1
+    while at:
+        text = good("code_read", {"path": "main.tf", "from_line": at}, ctx)
+        assert "left out" not in text  # nothing is lost between two parts
+        body, _, more = text.partition("\n[cut: the file goes on, read it with from_line ")
+        seen += body.split("\n")
+        at = int(more.rstrip("]")) if more else 0
+    assert [s.replace("&lt;", "<") for s in seen] == lines
+    assert bad("code_read", {"path": "main.tf", "from_line": 901}, ctx) == "The file has 900 lines."
+    for wrong in (0, True, "2"):
+        assert "whole number" in bad("code_read", {"path": "main.tf", "from_line": wrong}, ctx)
+
+
+def test_an_empty_file_and_a_very_long_line():
+    ctx = context(kind="ask", code=lambda _: {"ok": True, "text": "", "cut": False})
+    assert good("code_read", {"path": "a"}, ctx) == ""
+    ctx.code = lambda _: {"ok": True, "text": "x" * 50_000 + "\nend", "cut": False}
+    assert good("code_read", {"path": "a"}, ctx).endswith(tools.CUT)
+    assert good("code_read", {"path": "a", "from_line": 2}, ctx) == "end"
+
+
 def test_code_that_cannot_be_read():
     for code, says in CONTRACT["events"]["codeReader"]["codes"].items():
         assert bad("code_read", {"path": "x"}, context(code=lambda _, c=code: {"ok": False, "code": c})) == says

@@ -284,7 +284,7 @@ def test_a_long_list_starts_short(page, room):
 
 
 def test_a_model_that_ends_is_said_in_the_room(page, room):
-    room.use(SONNET, legacyAt=1, endsAt=int(time.mktime((time.gmtime().tm_year, 3, 30, 12, 0, 0, 0, 0, 0))) * 1000)
+    room.use(SONNET, legacy=True, legacyAt=1, endsAt=int(time.mktime((time.gmtime().tm_year, 3, 30, 12, 0, 0, 0, 0, 0))) * 1000)
     add_agent(page)
     expect(page.locator(".model-warning")).to_have_text("Claude Sonnet 5.5 stops on 30 March. Choose another model for Scout.")
     room.model.update(status="gone", company="", figure="other", statusText=CONTRACT["codes"]["texts"]["gone"]["text"])

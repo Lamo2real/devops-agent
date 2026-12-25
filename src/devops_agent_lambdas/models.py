@@ -35,7 +35,7 @@ TEXTS: dict[str, tuple[str, str]] = {
     "needs-permissions": ("Your AWS administrator must update the permissions.",
         "Ask your AWS administrator to run the bootstrap again, then press Check again."),
     "needs-admin": ("Your AWS administrator must turn this model on once.",
-        "Open the model in the Amazon Bedrock model catalog and turn it on, then press Check again."),
+        "Your AWS administrator opens the model in the Amazon Bedrock playground and sends it one message. Then press Check again."),
     "starting": ("AWS is turning this model on.",
         "This can take 15 minutes. Then press Check again."),
     "needs-form": ("AWS wants a short form before this model can be used.",
@@ -43,7 +43,7 @@ TEXTS: dict[str, tuple[str, str]] = {
     "needs-review": ("The model's maker requires that AWS may keep what is sent for up to 30 days, and people at AWS may read some of it.",
         "Your AWS administrator decides this in Amazon Bedrock. The app never does it."),
     "ask-aws": ("AWS does not let this account use the model yet.",
-        "Your AWS administrator asks AWS Support for access."),
+        "Your AWS administrator asks AWS for access."),
     "not-here": ("AWS does not offer this model in this Region.",
         "Choose another model."),
     "gone": ("This model is no longer offered.",
@@ -383,7 +383,7 @@ def public(line: dict[str, Any], row: dict[str, Any] | None, now_ms: int, tokens
         "status": now["status"], "code": now["code"], "statusText": text, "step": step, "checkedAt": now["checkedAt"],
         "investigates": bool(known["investigates"]["ok"]), "fixes": bool(known["fixes"]["ok"]),
         "suggested": bool(line.get("suggested", any(_fits(line["name"], m) for m in catalogue()["suggested"]))),
-        "legacyAt": line.get("legacyAt", 0), "endsAt": line.get("endsAt", 0),
+        "legacy": bool(line.get("legacy")), "legacyAt": line.get("legacyAt", 0), "endsAt": line.get("endsAt", 0),
     }
 
 

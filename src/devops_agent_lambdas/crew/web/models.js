@@ -169,7 +169,7 @@ function awsCard(agent, draft, onChange) {
 // The agent's own model has a card even when AWS's list does not hold it any more.
 function cardsFor(agent, draft) {
   const keep = [agent.model.id, chosenId(agent, draft)];
-  const models = look.data.models.filter((m) => !m.legacyAt || keep.includes(m.id));
+  const models = look.data.models.filter((m) => !m.legacy || keep.includes(m.id));
   const { model } = agent;
   return model.id && !listed(model.id) ? [{ about: "", price: "", whereText: "", step: "", checkedAt: 0, ...model }, ...models] : models;
 }
@@ -277,6 +277,6 @@ export function warnings(board) {
     if (model.status === "gone") return SAYS.gone(model.name, who);
     if (model.status === "stopped") return SAYS.stopped(model.name, who);
     if (model.endsAt) return SAYS.ends(model.name, dayOf(model.endsAt), who);
-    return model.legacyAt ? SAYS.retiring(model.name, who) : "";
+    return model.legacy ? SAYS.retiring(model.name, who) : "";
   }).filter(Boolean);
 }

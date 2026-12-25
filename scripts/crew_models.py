@@ -265,7 +265,7 @@ class FakeRuntime:
         start = max((n for n, m in enumerate(messages) if m["role"] == "user" and not any("toolResult" in b for b in m["content"])), default=0)
         question = " ".join(b["text"] for b in messages[start]["content"] if "text" in b)
         looked = sum("toolResult" in b for m in messages[start:] for b in m["content"])
-        last = " ".join(b["text"] for b in messages[-1]["content"] if "text" in b)
+        last = " ".join(b["text"] for b in request.get("system", []) if "text" in b)
         size = {"inputTokens": len(json.dumps(messages)) // 4 + 500}
         draft = '"verdict"' in question
         plan = [(n, g) for n, g in (DRAFT_PLAN if draft else CHAT_PLAN) if n in tools]

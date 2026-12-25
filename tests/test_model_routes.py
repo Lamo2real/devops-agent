@@ -64,7 +64,7 @@ def pretend_models(store):
         got = state_of(row, now)
         known = m["name"] == "Claude Sonnet 5.5"
         text, step = fake.text_of(got["status"]) if got["status"] in CONTRACT["codes"]["texts"] else ("", "")
-        return {**{k: m[k] for k in ("id", "name", "company", "where", "whereText", "legacyAt", "endsAt")}, **got,
+        return {**{k: m[k] for k in ("id", "name", "company", "where", "whereText", "legacy", "legacyAt", "endsAt")}, **got,
                 "figure": CONTRACT["characters"]["companies"][m["company"].lower()], "outfit": 2, "about": "A text model.",
                 "price": "medium" if known else "unknown", "mostPerDay": per_day // 1_000_000 * 3 if known else None,
                 "statusText": text, "step": step, "investigates": False, "fixes": False, "suggested": known}

@@ -419,7 +419,7 @@
    },
    "needs-admin": {
     "text": "Your AWS administrator must turn this model on once.",
-    "step": "Open the model in the Amazon Bedrock model catalog and turn it on, then press Check again."
+    "step": "Your AWS administrator opens the model in the Amazon Bedrock playground and sends it one message. Then press Check again."
    },
    "starting": {
     "text": "AWS is turning this model on.",
@@ -435,7 +435,7 @@
    },
    "ask-aws": {
     "text": "AWS does not let this account use the model yet.",
-    "step": "Your AWS administrator asks AWS Support for access."
+    "step": "Your AWS administrator asks AWS for access."
    },
    "not-here": {
     "text": "AWS does not offer this model in this Region.",
@@ -767,7 +767,7 @@
      "match": "claude sonnet 5.5",
      "sentence": "A Claude model of middle size.",
      "outfit": 2,
-     "cachePoint": false,
+     "cachePoint": true,
      "review": false,
      "input": null,
      "output": null,
@@ -781,7 +781,9 @@
       "ok": false,
       "version": "",
       "drafts": 0
-     }
+     },
+     "name": "Claude Sonnet 5.5",
+     "company": "Anthropic"
     }
    ],
    "notHere": [
@@ -1100,7 +1102,8 @@
     "(^|/)id_(rsa|dsa|ecdsa|ed25519)",
     "(^|/)\\.git/",
     "(^|/)(\\.netrc|\\.npmrc|\\.pypirc)$",
-    "(^|/)\\.aws/"
+    "(^|/)\\.aws/",
+    "\\.env(rc)?$"
    ],
    "refusedPathsAbout": "re.search, ignoring upper and lower case. list leaves them out, read answers not-allowed. A path that starts with / or holds .. or a backslash is not-allowed.",
    "project": "the only key of AGENT.applied.repos; none or more than one: no-project",
@@ -1109,7 +1112,7 @@
  },
  "tools": {
   "about": "Read only. The names and inputs below are all there is. A tool that fails answers with toolResult status error and one plain sentence, never with AWS's message.",
-  "resultText": "The result starts with <data> and ends with </data>, redacted and cut.",
+  "resultText": "The result starts with <data> and ends with </data>, redacted and cut. A long file ends with the from_line of its next part.",
   "toolSpecs": {
    "alarm": {
     "about": "CloudWatch alarms: one by its name, or all that are in ALARM now.",
@@ -1308,7 +1311,7 @@
     }
    },
    "code_read": {
-    "about": "One file of the agent's project.",
+    "about": "One file of the agent's project. A long file comes in parts: from_line starts further down.",
     "kinds": [
      "chat",
      "ask"
@@ -1322,6 +1325,10 @@
      "properties": {
       "path": {
        "type": "string"
+      },
+      "from_line": {
+       "type": "integer",
+       "minimum": 1
       }
      }
     }
@@ -1519,7 +1526,8 @@
    },
    "deps": {
     "invoke_model": "lambda payload: an Event invocation of MODEL_FUNCTION_NAME; app.deps() makes it, tests replace it"
-   }
+   },
+   "about": "note_choice(before, fields, user) writes the line of History. only_model is false when the agent runs an older text of a playbook: then the save deploys."
   },
   "src/devops_agent_lambdas/crew/app.py": {
    "changes": {
@@ -1528,11 +1536,6 @@
     "board": "adds models: true|false",
     "PUT /api/agents/<id>": "model and priceUnknownOk",
     "POST /api/agents/<id>/messages": "aws: true asks AWS's agent for this one message; otherwise takes_chat decides"
-   }
-  },
-  "src/devops_agent_lambdas/crew/desk_routes.py": {
-   "changes": {
-    "setup_steps": "adds model_routes.setup_step before the step of Help, when it is not None"
    }
   },
   "src/devops_agent_lambdas/crew/web/models.js": {
@@ -1580,6 +1583,11 @@
    "docs/START-HERE.md": "Choose a model for an agent",
    "docs/ONBOARDING.md": "settings, limits, data, bootstrap table",
    "project.env.example": "the four settings"
+  },
+  "src/devops_agent_lambdas/crew/setup_path.py": {
+   "changes": {
+    "view": "GET /api/setup and PUT /api/setup/skip answer models: {state, help} from model_routes.setup_step, like help. It is missing while the switch is off."
+   }
   }
  },
  "routes": [
@@ -1628,6 +1636,7 @@
         "investigates": false,
         "fixes": false,
         "suggested": true,
+        "legacy": false,
         "legacyAt": 0,
         "endsAt": 0
        }
@@ -1910,6 +1919,7 @@
     "statusText": "",
     "investigates": false,
     "fixes": false,
+    "legacy": false,
     "legacyAt": 0,
     "endsAt": 0
    },
@@ -1926,6 +1936,7 @@
     "statusText": "",
     "investigates": true,
     "fixes": true,
+    "legacy": false,
     "legacyAt": 0,
     "endsAt": 0
    },
