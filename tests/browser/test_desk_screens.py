@@ -1203,3 +1203,29 @@ def test_an_open_list_of_projects_is_not_closed_by_a_refresh(page, desk):
     assert page.evaluate("Boolean(document.querySelector('select:open')?.dataset.same)")
     page.keyboard.press("Escape")
     expect(page.locator("[data-same]")).to_have_count(0)  # what waited is drawn now
+
+
+def test_your_own_case_is_yours_with_other_capitals_in_the_email(page, desk):
+    desk.cases[5].update(takenBy=ME)
+    page.evaluate("who => sessionStorage.setItem('crew.email', who)", ME.upper())  # as it was typed at sign-in
+    page.reload()
+    open_case(page, desk, 5)
+    expect(page.locator(".case")).to_contain_text("You have it")
+    expect(button(page, "Take it over")).to_have_count(0)
+
+
+def test_a_save_keeps_the_channel_a_colleague_added_meanwhile(page, desk):
+    desk.channel("#shop", default=False, repos=("orders-service",))
+    desk.channel("#ops", default=False)
+    oncall = desk.channel("#oncall", default=False)
+    poll_quickly(page)
+    add_agent(page)
+    button(page, "Send Scout here").first.click()
+    where = page.locator(".sees .cartridge")
+    expect(where.filter(has_text="#shop").locator("input")).to_be_checked()
+    where.filter(has_text="#ops").click()
+    oncall["usedBy"] = ["orders-service"]  # a colleague, in the channels dialog
+    expect(where.filter(has_text="#oncall").locator("input")).to_be_checked()
+    with page.expect_request(lambda r: r.method == "PUT") as sent:
+        button(page, "Start agent").click()
+    assert sorted(sent.value.post_data_json["channels"]) == sorted(c["id"] for c in desk.rows)

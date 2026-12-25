@@ -161,7 +161,23 @@ export function hear(draft, repos, choice = null) {
   const now = hears(projectOf(draft, repos));
   const people = (who) => JSON.stringify(Object.entries(who).sort());
   const kept = !choice || (same(choice.channels, now.channels) && people(choice.mentions) === people(now.mentions));
-  Object.assign(draft, kept ? { channels: null, mentions: null } : { channels: choice.channels, mentions: choice.mentions });
+  Object.assign(draft, kept ? { channels: null, mentions: null, heard: null }
+    : { channels: choice.channels, mentions: choice.mentions, heard: { repo: draft.repos[0], ...now } });
+}
+
+// Brings such a choice up to date with the board. `heard` is what the project had when it was made. Channels
+// and people to tag fit together one by one, as playbooks do; a choice for another project is over.
+export function rehear(draft, repos) {
+  const { heard, channels, mentions } = draft;
+  if (!channels || !heard) return;
+  if (draft.repos[0] !== heard.repo) { hear(draft, repos); return; }
+  const project = projectOf(draft, repos);
+  if (!project) return;
+  const now = hears(project);
+  const ids = [...now.channels.filter((id) => channels.includes(id) || !heard.channels.includes(id)),
+    ...channels.filter((id) => !heard.channels.includes(id) && !now.channels.includes(id))];
+  const who = (id) => ((mentions[id] || "") === (heard.mentions[id] || "") ? now : { mentions }).mentions[id];
+  hear(draft, repos, { channels: ids, mentions: Object.fromEntries(ids.filter(who).map((id) => [id, who(id)])) });
 }
 
 const namesOf = (skills) => new Set(skills.map((s) => s.name));

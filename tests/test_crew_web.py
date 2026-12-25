@@ -500,6 +500,38 @@ assert.deepEqual(["look", "suggest", "auto"].map((p) => policyAllowed(p, "look")
 
 
 @needs_node
+def test_a_colleagues_change_of_the_channels_fits_with_what_is_ticked(tmp_path):
+    run_js(tmp_path, """
+import { edits, hear, openEdit, rebase, rehear } from "./rules.mjs";
+const agent = { name: "Ann", skills: [], orders: "", codeReview: true, repos: ["shop"], tools: [], accounts: [], revision: 1 };
+const board = (channels, mentions = {}) => [{ name: "shop", channels: channels.map((id) => ({ id })), mentions }, { name: "blog", channels: [{ id: "b1" }], mentions: {} }];
+const ticked = (from, choice, mentions = {}) => { const edit = openEdit(agent, []); hear(edit.draft, board(from, mentions), choice); return edit; };
+const later = (edit, repos, now = agent) => { rebase(edit, now, []); rehear(edit.draft, repos); return edits(edit); };
+
+// c2 ticked here, c3 added by a colleague: both stay, also when more boards follow.
+let edit = ticked(["c1"], { channels: ["c1", "c2"], mentions: {} });
+for (let i = 0; i < 2; i++) assert.deepEqual(later(edit, board(["c1", "c3"])).channels.sort(), ["c1", "c2", "c3"]);
+assert.deepEqual(later(edit, board(["c3"])).channels.sort(), ["c2", "c3"]);  // and c1 taken off again by the colleague
+
+// c1 taken off here stays off.
+edit = ticked(["c1", "c2"], { channels: ["c2"], mentions: {} });
+assert.deepEqual(later(edit, board(["c1", "c2", "c3"])).channels.sort(), ["c2", "c3"]);
+
+// The people to tag, one by one: ours for c1, theirs for c2.
+edit = ticked(["c1", "c2"], { channels: ["c1", "c2"], mentions: { c1: "U9" } }, { c1: "U1" });
+assert.deepEqual(later(edit, board(["c1", "c2"], { c1: "U1", c2: "U2" })).mentions, { c1: "U9", c2: "U2" });
+
+// The agent works on another project now: its channels are left alone.
+edit = ticked(["c1"], { channels: ["c1", "c2"], mentions: {} });
+assert.deepEqual(later(edit, board(["c1"]), { ...agent, repos: ["blog"], revision: 2 }), {});
+
+// The board shows what this window saved: nothing is left to save.
+edit = ticked(["c1"], { channels: ["c1", "c2"], mentions: { c2: "U2" } });
+assert.deepEqual(later(edit, board(["c1", "c2"], { c2: "U2" })), {});
+""")
+
+
+@needs_node
 def test_only_changed_channels_are_sent(tmp_path):
     run_js(tmp_path, """
 import { channelLine, edits, hear, hearsOf, openEdit } from "./rules.mjs";

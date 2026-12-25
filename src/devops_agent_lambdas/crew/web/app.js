@@ -2142,6 +2142,7 @@ function stopPolling() { clearInterval(boardTimer); clearTimeout(chatTimer); }
 
 // ------------------------------------------------------------------ boot
 
+    rules.rehear(edit.draft, state.board.repos);
 // Ambient loops (stars, idle agents) rest while the tab is hidden.
 document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("asleep", document.hidden));
 
