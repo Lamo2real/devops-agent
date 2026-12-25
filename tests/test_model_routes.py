@@ -46,7 +46,7 @@ def pretend_models(store):
     fake.LASTING = frozenset(CONTRACT["codes"]["lasting"])
     fake.text_of = lambda code: tuple(CONTRACT["codes"]["texts"][code][k] for k in ("text", "step")) if code else ("", "")
     fake.stored = lambda: store.get("SETTING", "models") or {
-        "models": [], "notHere": [], "refreshedAt": 0, "refreshingAt": 0, "problem": ""}
+        "models": [], "notHere": [], "refreshedAt": 0, "refreshingAt": 0, "problem": "", "allowGlobal": None}
     fake.find = lambda model: next((m for m in fake.stored()["models"] if m["id"] == model), None)
 
     def state_of(row, now):
@@ -130,6 +130,18 @@ def started():
     status, body, _ = call("PUT", f"/api/agents/{agent['id']}", {"repos": [PROJECT]})
     assert status == 200 and body["status"] == "ready"
     return body
+
+
+@pytest.mark.parametrize("made_with, setting, current", [
+    (False, "true", False), (True, "false", False), (True, "true", True), (False, "false", True), (None, "true", True)])
+def test_a_list_made_with_another_setting_counts_as_old(on, made_with, setting, current):
+    """The page asks for a new list by itself when refreshedAt is long ago."""
+    os.environ["MODELS_ALLOW_GLOBAL"] = setting
+    if made_with is not None:  # a list stored before this field existed does not have it
+        on["store"].upsert("SETTING", "models", {"allowGlobal": made_with})
+    status, body, _ = call("GET", "/api/models")
+    assert status == 200 and body["allowGlobal"] is (setting == "true")
+    assert body["refreshedAt"] == (1766570400000 if current else 0)
 
 
 def save(agent, **data):

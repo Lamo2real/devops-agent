@@ -96,10 +96,12 @@ def _list(deps: dict[str, Any]) -> dict[str, Any]:
     shown.sort(key=lambda m: (not m["suggested"], m["company"].lower(), m["name"].lower()))
     names = sorted({m["company"] for m in shown}, key=str.lower)
     problem = stored.get("problem") or ""
+    # Made with another MODELS_ALLOW_GLOBAL: it counts as old, so the page asks for a new one by itself.
+    outdated = stored.get("allowGlobal") not in (None, _allow_global())
     day = time.strftime("%Y-%m-%d", time.gmtime(now / 1000))
     return {
         "enabled": True, "allowGlobal": _allow_global(), "readsCode": _reads_code(),
-        "refreshedAt": stored.get("refreshedAt") or 0, "refreshing": (stored.get("refreshingAt") or 0) > now - REFRESHING_MS,
+        "refreshedAt": 0 if outdated else stored.get("refreshedAt") or 0, "refreshing": (stored.get("refreshingAt") or 0) > now - REFRESHING_MS,
         "problem": problem, "problemText": _models().text_of(problem)[0],
         "tokens": {"used": (db().get("COUNT", f"{day}#model-tokens") or {}).get("used") or 0, "most": _limits().per_day()},
         "companies": [{"name": name, "count": sum(m["company"] == name for m in shown)} for name in names],
