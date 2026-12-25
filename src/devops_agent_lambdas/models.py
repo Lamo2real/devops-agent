@@ -106,9 +106,10 @@ PING_TRIES = 2
 PING_SECONDS = 60
 _sleep = time.sleep
 
-# AWS's words for a request that is longer than the model can hold.
-_TOO_LONG = re.compile(r"too long|too large|maximum context|context (length|window|limit)|maximum (number of )?(input )?tokens"
-                       r"|too many (input )?tokens", re.IGNORECASE)
+# AWS's words for a question that is longer than the model can hold. Asking for too long an answer is our own fault,
+# and a smaller question does not help: that stays "failed", so that it stops the model and people hear of it.
+_TOO_LONG = re.compile(r"\b(input|prompt|request|conversation)( is| are)? too (long|large)|maximum context"
+                       r"|context (length|window|limit)|maximum (number of )?input tokens|too many (input )?tokens", re.IGNORECASE)
 _DENIED = {"AccessDeniedException", "AccessDenied"}  # STS writes it without the ending
 _BUSY = {"ThrottlingException", "ServiceUnavailableException", "ModelNotReadyException", "ModelTimeoutException",
          "InternalServerException", "ModelErrorException"}
@@ -187,7 +188,7 @@ def why(exc: BaseException, bedrock: Any = None, base_id: str = "", checking: bo
         return "gone"
     if checking and name == "ValidationException" and "tool" in text.lower():
         return "no-tools"
-    if name == "ValidationException" and _TOO_LONG.search(text):
+    if not checking and name == "ValidationException" and _TOO_LONG.search(text):
         return "used-up"
     return "failed"
 

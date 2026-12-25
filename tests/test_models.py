@@ -390,7 +390,11 @@ def test_only_one_refresh_and_one_check_run_at_a_time(db):  # noqa: F811
     (aws_error("ValidationException", "bad"), True, "failed"),
     (aws_error("ValidationException", "Input is too long for requested model."), False, "used-up"),
     (aws_error("ValidationException", "This model's maximum context length is 32768 tokens"), False, "used-up"),
-    (aws_error("ValidationException", "The maximum tokens you requested exceeds the model limit of 4096"), False, "used-up"),
+    (aws_error("ValidationException", "prompt is too long: 201000 tokens > 200000 maximum"), False, "used-up"),
+    (aws_error("ValidationException", "Input is too long for requested model."), True, "failed"),  # no question to make smaller
+    # Too long an answer was asked for: no question would work, so this must count towards stopping.
+    (aws_error("ValidationException", "The maximum tokens you requested exceeds the model limit of 4096"), False, "failed"),
+    (aws_error("ValidationException", "max_tokens is too large: 8000"), False, "failed"),
     (EndpointConnectionError(endpoint_url="https://x"), False, "busy"),
     (ReadTimeoutError(endpoint_url="https://x"), False, "busy"),
     (ParamValidationError(report="x"), False, "failed"),

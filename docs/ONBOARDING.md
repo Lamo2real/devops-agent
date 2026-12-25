@@ -317,8 +317,8 @@ AWS does not share this with the maker of the model
 | *May run anywhere in the world* | Any AWS Region. Only offered with `MODELS_ALLOW_GLOBAL=true`. Without it the model's role is refused such calls too |
 
 Does your organization block AWS Regions? Then a model that runs in several Regions is refused when one of them is
-blocked. The route is saved with the choice. If AWS adds a nearer one later, the agent keeps its own until a person chooses the
-new one. If AWS takes the route away, the model stops and a person chooses again; it never
+blocked. The route is saved with the choice. If AWS adds a nearer one later, the agent keeps its own
+until a person chooses the new one. If AWS takes the route away, the model stops and a person chooses again; it never
 moves to other Regions by itself.
 
 **Turn a model on (AWS administrator, once for each model).** The app has no rights in AWS Marketplace, so it cannot do this. Models of

@@ -579,7 +579,8 @@
    },
    {
     "error": "ValidationException",
-    "message": "too long|too large|maximum context|context (length|window|limit)|maximum (number of )?(input )?tokens|too many (input )?tokens",
+    "message": "\\b(input|prompt|request|conversation)( is| are)? too (long|large)|maximum context|context (length|window|limit)|maximum (number of )?input tokens|too many (input )?tokens",
+    "during": "chat, ask",
     "code": "used-up"
    },
    {
