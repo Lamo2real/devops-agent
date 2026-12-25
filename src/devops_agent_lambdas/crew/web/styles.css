@@ -1267,3 +1267,21 @@ button.thing:hover { text-decoration-color: var(--agent); }
   .nav a { padding: 0 6px; font-size: var(--t-xs); }
   .meters { gap: var(--sp-2) var(--sp-3); }
 }
+
+/* Jira (jira.js) */
+.jira-step { max-width: 720px; }
+.jira-step > h3, .jira-picture { margin: 0; }
+.jira-where { display: flex; align-items: center; gap: var(--sp-3); min-height: var(--control-h); }
+.jira-message summary { min-height: var(--control-h); padding-block: 10px; font-weight: 600; }
+.jira-message p { white-space: pre-line; overflow-wrap: anywhere; font-size: var(--t-sm); background: var(--night-3); padding: var(--sp-3); border-radius: var(--r-sm); }
+.jira-routes { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-3); }
+.jira-routes > li { display: grid; gap: var(--sp-3); grid-template-columns: minmax(0, 1fr); }
+.jira-routes > li + li { border-top: 1px solid var(--stone); padding-top: var(--sp-3); }
+.jira-routes strong { overflow-wrap: anywhere; }
+.jira-route { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); }
+.jira-route > div { min-width: 0; }
+.jira-route .btn { flex: none; }
+.jira-barred { margin: 0; padding-left: 20px; }
+@media (max-width: 480px) {
+  .jira-main > .btn { width: 100%; }
+}

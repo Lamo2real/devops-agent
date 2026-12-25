@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from devops_agent_lambdas import cases, channels, notify
+from devops_agent_lambdas import cases, channels, jira, notify
 
 REGION, ACCOUNT = "eu-north-1", "123456789012"
 OPERATOR, COLLEAGUE = "operator@example.com", "colleague@example.com"
@@ -159,6 +159,17 @@ class DevDesk:
         elif job["target"] == notify.NOBODY:
             cases.gave_up(job, "", now)
         else:
+            if job["target"] == notify.JIRA:  # the real module, against the pretend site
+                try:
+                    if not jira.write(case, job["note"]):
+                        cases.finish_job(job)
+                        return
+                except notify.NotYet as exc:
+                    cases.postpone_job(job, exc.seconds, now)
+                    return
+                except notify.NotDelivered as exc:
+                    cases.gave_up(job, str(exc), now)
+                    return
             self.messages = [*self.messages, message(case, job, now)][-100:]
             cases.sent(job, now)
 

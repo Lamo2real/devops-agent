@@ -4,6 +4,7 @@
     <prefix>-crew-github-webhook       GitHub signs its webhook deliveries with it
     <prefix>-crew-teams-<hash>         a Teams link (channels.secret_name): one per Teams channel
     <prefix>-crew-servicenow           the ServiceNow sign-in (servicenow.secret_name)
+    <prefix>-crew-jira                 the Jira sign-in (jira.secret_name)
 
 Each carries the tag devops-agent-crew=<prefix>; scripts/destroy.sh deletes them.
 """

@@ -578,6 +578,16 @@ class FakeServiceNowModule:
         return steps
 
 
+def fake_jira_module() -> Any:
+    """The real jira.py against a pretend site (.site): what the crew room checks is checked here too."""
+    import functools
+
+    from devops_agent_lambdas import jira
+    from fake_jira import FakeJira
+    site = FakeJira()
+    return SimpleNamespace(**{**vars(jira), "Client": functools.partial(jira.Client, request=site.request), "site": site})
+
+
 def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     """Point the real handler at the fakes. Returns the dependency dict. With
     private_visible the code-fix secret holds a token, so private projects show."""
@@ -594,7 +604,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     cases.use(db)
     desk_routes.forget_numbers()
     account_routes.forget()
-    teams, servicenow, tool_servers = FakeTeams(), FakeServiceNowModule(), ToolServers()
+    teams, servicenow, jira, tool_servers = FakeTeams(), FakeServiceNowModule(), fake_jira_module(), ToolServers()
     store = FakeStore(db)
     devops = FakeDevOpsAgent(delay=delay)
     secrets = FakeSecretsManager()
@@ -626,6 +636,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
         "look_at_tools": lambda url, headers: mcp.look(url, headers, request=tool_servers.request),
         "teams": lambda: teams,
         "servicenow": lambda: servicenow,
+        "jira": lambda: jira,
         "now_ms": lambda: int(time.time() * 1000),
     })
     return app._DEPS
@@ -711,6 +722,11 @@ def other_account(account: str, step: str) -> tuple[int, Any]:
                                                               "reason": "Threshold Crossed: 12 errors in 5 minutes."}}})
     result = account_routes.alarm_hook({"headers": {"x-crew-key": key}, "body": json.dumps(event)}, app._DEPS)
     return 200, {"answer": result["statusCode"]}
+def pretend_jira(deps: dict[str, Any]) -> None:
+    """The desk's jira.py uses the pretend site too. Sign in with test-client and test-value."""
+    from devops_agent_lambdas import jira
+    jira.Client = deps["jira"]().Client
+    jira._SECRETS[:] = [deps["secrets"]]
 
 
 def dev_route(desk: Any, method: str, path: str, body: str) -> tuple[int, Any]:
@@ -745,6 +761,7 @@ def main() -> None:
     if empty == "all":
         os.environ.update(GITHUB_SERVICE_ID="", SLACK_TEAM_ID="")
     pretend_servicenow(app._DEPS, signed_in=empty != "all")
+    pretend_jira(app._DEPS)
     if empty not in ("1", "all"):
         os.environ.update(CODE_FIXES="true", CODE_FIX_AUTO_MERGE="true")
         fill(app._DEPS)

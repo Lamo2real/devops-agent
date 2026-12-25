@@ -458,7 +458,8 @@ run "desk" {
       Cases                            = toset(["arn:aws:dynamodb:eu-north-1:123456789012:table/acme-orders-pilot-crew"])
       WakeTheDesk                      = toset(["arn:aws:lambda:eu-north-1:123456789012:function:acme-orders-pilot-desk"])
       SendMessages                     = toset([aws_sns_topic.alerts.arn, "arn:aws:sns:eu-north-1:123456789012:acme-orders-pilot-slack-*"])
-      ReadTeamsAndServiceNowSecrets = toset(["arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-servicenow-*",
+      ReadTeamsAndServiceNowSecrets = toset(["arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-jira-*",
+        "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-servicenow-*",
       "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-teams-*"])
     })
     error_message = "The desk's rights are limited to this project's own resources; only reading tags and alarm states is account-wide."
@@ -513,7 +514,7 @@ run "fixer_without_code_fixes" {
     error_message = "A pause stops fixes that go live by themselves within a minute."
   }
   assert {
-    condition     = one(one([for st in data.aws_iam_policy_document.desk[0].statement : st if st.sid == "ReadTeamsAndServiceNowSecrets"]).resources) == "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-teams-*"
+    condition     = one([for st in data.aws_iam_policy_document.desk[0].statement : st if st.sid == "ReadTeamsAndServiceNowSecrets"]).resources == toset(["arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-jira-*", "arn:aws:secretsmanager:eu-north-1:123456789012:secret:acme-orders-pilot-crew-teams-*"])
     error_message = "With ServiceNow off the desk cannot read its sign-in."
   }
 }

@@ -18,6 +18,7 @@ a secret: a Teams link and the ServiceNow sign-in are written to Secrets Manager
     GET    /api/servicenow/groups?q=               /choices?kind=service|ci&q=
     POST   /api/servicenow/check {ticket?, writeTest?}
     GET    /api/setup and more                     see setup_path.py
+    /api/jira..., PUT /api/repos/<name>/jira       see jira_routes.py
 """
 
 from __future__ import annotations
@@ -37,13 +38,13 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import accounts, alarms, cases, channels, notify, projects, slack
 from ..table import db
-from . import account_routes, app, channel_routes, setup_path, tools, vault
+from . import account_routes, app, channel_routes, jira_routes, setup_path, tools, vault
 from .agents import CREW_TAG
 
 LOG = logging.getLogger(__name__)
 
 NOT_SHOWN = {"pk", "sk", "rev", "said", "followed", "newsRev", "copyRev", "noteUnsure", "counted", "countedOn", "reached", "asked", "associationId",
-             "followers", "earlier", "sentTo"}
+             "followers", "earlier", "sentTo", "jiraUnsure", "jiraFrom", "jiraAgain", "jiraAt"}
 NEEDS_PROJECT = cases.UNPLACED | {"conflict"}
 POLICIES = ("", "look", "suggest", "auto")
 CHECK_SECONDS = 15 * 60       # as long as this Lambda may run
@@ -111,6 +112,9 @@ def public_case(case: dict[str, Any]) -> dict[str, Any]:
     if case["state"] == cases.JOINED:  # it is taken and closed through the case it follows
         parent = cases.root(case)
         out.update({k: parent[k] for k in ("takenBy", "takenAt", "closedBy", "closedAt")})
+        if not (case.get("jira") or {}).get("key") and parent.get("jira"):
+            case = {**case, "jira": parent["jira"]}  # it has no ticket of its own
+            out["jira"] = parent["jira"]
     out["happened"] = notify.redact(slack.reason_of(case["alarm"])) if case.get("alarm") else ""
     return {**out, "id": case["sk"], "shown": cases.shown(case), "links": [list(link) for link in notify.links_of(case)]}
 
@@ -706,6 +710,7 @@ ROUTES: list[tuple[str, dict[str, Callable[..., dict[str, Any]]]]] = [
     (r"/api/servicenow/check", {"POST": check_servicenow}),
     *setup_path.ROUTES,
     *tools.ROUTES,
+    *jira_routes.ROUTES,
     *account_routes.ROUTES,
 ]
 

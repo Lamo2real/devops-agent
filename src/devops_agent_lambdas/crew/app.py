@@ -151,6 +151,7 @@ def deps() -> dict[str, Any]:
             # Loaded when first used: most requests need neither.
             "teams": lambda: importlib.import_module("devops_agent_lambdas.teams"),
             "servicenow": lambda: importlib.import_module("devops_agent_lambdas.servicenow"),
+            "jira": lambda: importlib.import_module("devops_agent_lambdas.jira"),
             "now_ms": lambda: int(time.time() * 1000),
         })
     return _DEPS

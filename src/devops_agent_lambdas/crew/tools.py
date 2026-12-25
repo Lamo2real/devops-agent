@@ -419,21 +419,16 @@ def remove(req: Request, service: str) -> dict[str, Any]:
 
 # --- its step in Setup -----------------------------------------------------------------------
 
-def setup_step(req: Request) -> dict[str, Any]:
-    """The step "tools" in the shape that every setup step has. It does not ask AWS: Setup is read often,
-    and the list itself (GET /api/tools) says when a server is gone or was only half added."""
-    step = {"id": "tools", "title": "Other tools", "optional": True, "state": "todo", "who": "you, with a key that only reads",
-            "proof": "", "help": "Optional. Let agents read more places, like your docs or your monitoring.", "details": "",
-            "adminText": "", "data": {"count": 0}}
+def setup_step(req: Request, row: dict[str, Any]) -> dict[str, Any]:
+    """The step "tools" of Setup. It does not ask AWS: Setup is read often, and the list itself
+    (GET /api/tools) says when a server is gone or was only half added."""
     rows = sorted(req.deps["store"].list("TOOL"), key=lambda r: r.get("addedAt", 0))
-    if not rows:
-        return step
-    step["data"] = {"count": len(rows)}
+    names = [r["name"] for r in rows]
+    step: dict[str, Any] = {"state": "todo", "who": ["you"], "proof": "", "help": "", "details": [], "adminText": [], "data": {"names": names}}
     broken = next((r for r in rows if r.get("problem")), None)
     if broken:
         return {**step, "state": "problem", "help": f"{broken['name']}: {broken['problem']}"}
-    names = [r["name"] for r in rows]
-    return {**step, "state": "done", "help": "", "proof": f"Agents can read {', '.join(names[:3])}{' and more' if len(names) > 3 else ''}."}
+    return {**step, "state": "done", "proof": f"Agents can read {', '.join(names[:3])}{' and more' if len(names) > 3 else ''}"} if rows else step
 
 
 ROUTES: list[tuple[str, dict[str, Callable[..., dict[str, Any]]]]] = [

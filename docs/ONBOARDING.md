@@ -25,6 +25,7 @@ Have these ready before the first call.
 - [ ] The person who decides which projects take part, and who is told when something is wrong
 - [ ] With Slack: a Slack administrator, for a few minutes
 - [ ] With ServiceNow: a ServiceNow administrator, for about an hour
+- [ ] With Jira: an Atlassian administrator, for about 10 minutes
 
 **Accounts and choices**
 
@@ -48,7 +49,8 @@ Have these ready before the first call.
       minutes when nobody takes a case. It does not phone or page anyone
 - [ ] That alarm data and, with ServiceNow, ticket text go to AWS Ops Agent
       ([data](#data-what-is-sent-where-and-how-long-it-is-kept))
-- [ ] That ServiceNow and Microsoft Teams are in **Preview**: built from the official
+- [ ] With Jira: that the case text goes into Jira tickets, where everyone with access to that Jira project can read it
+- [ ] That ServiceNow, Jira and Microsoft Teams are in **Preview**: built from the official
       documentation, not yet proven on a customer's real systems
 
 ## Who is needed
@@ -60,6 +62,7 @@ Have these ready before the first call.
 | **Team lead / product owner** | Choosing repositories, channels and contacts; reviewing minor and major upgrades | Once, then as the team changes |
 | **Slack administrator** | Connecting the workspace to Amazon Q Developer ([Slack](#slack)) | Once, only with Slack |
 | **ServiceNow administrator** | The sign-in for the agent ([ServiceNow](#servicenow-preview)) | Once, only with ServiceNow |
+| **Atlassian administrator** | The service account for Jira tickets ([Jira](#jira-preview)) | Once, only with Jira |
 
 After onboarding, every change ships through pull requests to `main`; GitHub Actions
 deploys with keyless OIDC roles. Nobody needs AWS credentials for day-to-day work.
@@ -196,6 +199,7 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | GitHub does not answer | Three tries, about half an hour apart. Then a person gets the case |
 | Messages | Tried 8 times. Each channel is tried on its own. After three failures in a project's channel, the default channels the project does not already use get it too, once; after three in a default channel, `ALERT_EMAILS` does, unless another channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a default channel or the alert e-mail failed |
 | ServiceNow | At most 50 groups. New tickets are read every minute |
+| Jira | One site. At most 20 new tickets a day for each project (a day ends at midnight UTC). Above that the case says so, and the project's channel is told once a day |
 
 Not covered: other AWS accounts and Regions, scaling alarms that AWS makes itself, and the
 alarms of this setup (those go straight to `ALERT_EMAILS`).
@@ -206,11 +210,12 @@ alarms of this setup (those go straight to `ALERT_EMAILS`).
 
 | Who | May |
 | --- | --- |
-| **Operator** (an address in `CREW_ADMIN_EMAILS`) | Everything in the crew room. All operators have the same rights: agents, channels, what the agent may do, the ServiceNow sign-in, other tools, the pause. Nothing above what `project.env` allows |
+| **Operator** (an address in `CREW_ADMIN_EMAILS`) | Everything in the crew room. All operators have the same rights: agents, channels, what the agent may do, the ServiceNow and Jira sign-ins, other tools, more AWS accounts, the pause. Nothing above what `project.env` allows |
 | **Whoever can merge to `main`** in this repository | Change `project.env`, and so what is allowed at all |
 | **AWS administrator** | Run the bootstrap, invite and remove operators by hand, put in the GitHub key |
 | **ServiceNow administrator** | Decide what the agent's user can read and write |
 | **Anyone who can write in a connected tool** (docs, tickets, monitoring) | Have it read by an agent that uses that tool. Not get a fix merged without a person |
+| **Atlassian administrator** | Decide which Jira projects the service account can use |
 | **Anyone who can open a ticket** in a chosen group | Start an investigation with their ticket. Not choose the project, and not get a fix merged without a person |
 
 **The agent**
@@ -220,7 +225,7 @@ alarms of this setup (those go straight to `ALERT_EMAILS`).
 | Agents (AWS Ops Agent) | Read the AWS account and the one repository they work on; comment on pull requests when reviews are on; read the [other tools](#other-tools) they are given | Change AWS resources (also with `DIRECTED_ACTIONS_ENABLED` on: this template gives the agent no role that may), run commands on servers, read secrets or stored data such as S3 objects and table rows |
 | Fixer | Open a pull request that raises [a setting on the list](#code-fixes), on a branch `devops-agent/fix-…` | Write to the default branch, or change anything else |
 | Disk fix | Take a snapshot of and enlarge disks with the tag | Touch any other disk, or delete or shrink anything |
-| Desk (the part that sends messages) | Start investigations, send messages, read tickets, and with `notes` add work notes | Close or change tickets, or write comments. Limit it on the ServiceNow side as well: the rights of its user decide |
+| Desk (the part that sends messages) | Start investigations, send messages, read tickets, and with `notes` add work notes. With Jira: make tickets and add comments | Close or change tickets, or write comments in ServiceNow. Edit, assign, move or close a Jira ticket. Limit it on the ServiceNow side as well: the rights of its user decide |
 
 The AWS roles behind this are in the [README](../README.md#aws-roles-and-permissions).
 
@@ -238,9 +243,10 @@ from the vendor is the release, from GitHub.
 | **ServiceNow** | The same as a work note on the ticket | Only with `SERVICENOW_MODE=notes` |
 | **Other tools** you connect (MCP servers) | What the agent asks them: words from the alarm, the ticket or the code can be in its question | Only for agents that use them |
 | **Your main account**, from each account you connect | The CloudWatch event of an alarm that changes: its name, state, reason and what it watches. It goes over HTTPS to the address of the crew room, with a key of that account | With more AWS accounts |
+| **Jira** (Atlassian) | The title of the case, what the agent found, what was done, the next steps, links | When a person has to act, for the projects you chose a Jira project for |
 | **GitHub** | A pull request with the changed setting and why. For a ticket only the change, the ticket number and its link: no text from the ticket and nothing the agent wrote about it | With code fixes on |
 
-Slack, Microsoft, ServiceNow and GitHub keep what they get by their own rules.
+Slack, Microsoft, ServiceNow, Atlassian and GitHub keep what they get by their own rules.
 
 | Kept in your AWS account | How long |
 | --- | --- |
@@ -251,8 +257,9 @@ Slack, Microsoft, ServiceNow and GitHub keep what they get by their own rules.
 | Projects, channels, what the agent may do, whose alarm it is | Until someone removes them, or the crew room is turned off |
 | Connected AWS accounts: number, name, project, and the SHA-256 of the key (never the key) | Until someone removes them |
 | Events a connected account could not send | 14 days, in a queue in that account |
-| Teams links, ServiceNow sign-in, webhook secrets | In AWS Secrets Manager, until someone removes them in the crew room or runs `make destroy` |
+| Teams links, ServiceNow and Jira sign-ins, webhook secrets | In AWS Secrets Manager, until someone removes them in the crew room or runs `make destroy` |
 | Keys of other tools | In AWS Ops Agent, until the server is removed in the crew room or by `make destroy`. The crew room keeps only its name, its host and its list of tools |
+| Teams links, ServiceNow and Jira sign-ins, webhook secrets | In AWS Secrets Manager, until someone removes them in the crew room or runs `make destroy` |
 | Investigations and their findings | In the Agent Space, by AWS's rules, at most until that agent is removed |
 | Snapshots of disks that were made bigger | Until someone deletes them |
 
@@ -438,7 +445,7 @@ to its installers: `Crew-Room.dmg`, `Crew-Room-Setup.exe`, `Crew-Room.deb` and
   Control in Windows allows no exceptions; leave it on.
 ## More AWS accounts
 
-The steps are in [START-HERE.md, Part 12.2](START-HERE.md#122-more-aws-accounts). This is what they do.
+The steps are in [START-HERE.md, Part 12.4](START-HERE.md#124-more-aws-accounts). This is what they do.
 
 **In the other account**, an admin runs one text in CloudShell. It checks that it is in the right account
 and deploys the CloudFormation stack `<prefix>-crew-account`:
@@ -474,6 +481,40 @@ are still connected, and does not delete anything in them.
 
 `SOURCE_ACCOUNT_ROLE_ARNS` is something else: it lets the **main** agent read another account through
 a role you make with Terraform. Both can be used for the same account.
+## Jira (Preview)
+
+*Preview: tested against an imitation of Jira Cloud, not yet on a customer's site. Begin with
+one project.*
+
+When a case needs a person, the crew room makes a Jira ticket for it. There is no setting in
+`project.env`: everything is done in the crew room, and the steps are in
+[START-HERE, Part 12.2](START-HERE.md#122-jira-tickets-preview). In short, for the Atlassian
+administrator:
+
+- **Sign-in:** a service account with OAuth 2.0 (client credentials) and two scopes,
+  `read:jira-work` and `write:jira-work`. Only Jira Cloud, at `<name>.atlassian.net`.
+- **In the Jira project** the service account needs to see tickets, make tickets and add comments.
+- **The calls** go to `auth.atlassian.com` and `api.atlassian.com`. They come from AWS and have no
+  fixed network address. Jira never calls the crew room.
+- **It writes** new tickets and comments, nothing else. A person assigns, moves and closes them.
+- **Customer service projects** (Jira Service Management) cannot be chosen: customers can read
+  comments there.
+- **A type of ticket** can only be chosen when it has the fields *Description* and *Labels* and
+  needs no other field that the crew room does not fill in.
+
+When a ticket is made:
+
+- Only when a person has to act, and about 10 minutes after they were asked. What ends by itself
+  before that leaves no ticket.
+- One ticket for each case. Later news about the case becomes a comment.
+- An alarm that comes back within 7 days gets a comment on its ticket, when that is still open.
+- Each ticket has the labels `crew-room` and the id of its case. Leave them there: when Jira does
+  not answer, the ticket is found by them, so that it is not made twice. That is very unlikely
+  then, but not impossible.
+- A Jira ticket never counts as a person who was reached. Trouble with Jira does not hold up
+  Slack, Teams or e-mail.
+
+While the agent is [paused](START-HERE.md#pause-the-agent), Jira tickets wait.
 
 ## GitHub Actions failures
 
@@ -511,7 +552,7 @@ the agent may post there ([Slack](#slack), step 2).
 ## Other tools
 
 Agents can read other places through MCP servers that take a key. The steps are in
-[START-HERE, Part 12.2](START-HERE.md#122-other-tools). There is nothing to set in `project.env`, and
+[START-HERE, Part 12.3](START-HERE.md#123-other-tools). There is nothing to set in `project.env`, and
 the bootstrap does not have to be run again for it.
 
 - **Which servers:** `https` on port 443, on the public internet, with a bearer token or a key in one
@@ -700,8 +741,8 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | GitHub token mode | Changing `GITHUB_MODE` to or from `token`. To `token`: run the bootstrap **before** that change is merged, so pull requests cannot read the token in the Terraform state. Away from `token`: revoke the old token on GitHub first, then run the bootstrap on the branch of that change, re-run its checks and merge. (Without the bootstrap its plan fails with AccessDenied, and `Verify release` with it. Between the two the main agent cannot read GitHub) | v1.0.0 |
 | Alarms on Auto Scaling groups | Reading the project tag of an Auto Scaling group. Until the bootstrap is run, such an alarm finds no project unless the alarm itself has the tag; the message says so | v1.2.0 |
 
-Cases, channels in Slack and Teams, ServiceNow, the daily limit and the pause need nothing new
-from the bootstrap. More AWS accounts need nothing new either. Upgrading to v1.2.0 needs it once, for the rows marked v1.2.0.
+Cases, channels in Slack and Teams, ServiceNow, Jira, other tools, more AWS accounts, the
+daily limit and the pause need nothing new from the bootstrap. Upgrading to v1.2.0 needs it once, for the rows marked v1.2.0.
 
 A customer on a release can only turn on what that release has. Customers upgrading from
 v1.0.0 to v1.1.0 run the bootstrap again before merging the upgrade (it is labelled

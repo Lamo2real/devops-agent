@@ -120,23 +120,28 @@ def list_accounts(req: Any) -> dict[str, Any]:
                              "adminPaste": admin_text(rows, agents), "problem": problem})
 
 
-def setup_step(d: dict[str, Any]) -> tuple[str, str]:
-    """(state, the one next step) for the list in Setup, from what is stored: AWS is not asked."""
-    rows = _rows(d)
-    agents = [a for a in _agents(d) if "accounts" in a or accounts.links(a)]
+def setup_step(req: Any, row: dict[str, Any]) -> dict[str, Any]:
+    """The step "accounts" of Setup, from what is stored: AWS is not asked."""
+    rows = _rows(req.deps)
+    agents = [a for a in _agents(req.deps) if "accounts" in a or accounts.links(a)]
+    text = admin_text(rows, agents)
+    shown = [_public(r, agents) for r in rows]
+    links = [x for r in shown for x in r["agents"]]
+    step: dict[str, Any] = {"who": ["account-admin", "aws-admin"], "proof": "", "help": "", "details": [], "data": {"main": _main(), "accounts": shown},
+                            "adminText": [{"who": "aws-admin", "text": text}] if text else []}
+    if any(r["state"] == accounts.REMOVING for r in shown):
+        return {**step, "state": "problem", "help": "An account is not fully removed. Try again."}
+    if any(x["state"] == accounts.FAILED for x in links):
+        return {**step, "state": "problem", "help": "An agent cannot read one of your accounts. Open the list to see why."}
+    if any(r["state"] == accounts.CONNECTED and any(x["state"] == accounts.LINKED for x in r["agents"]) for r in shown):
+        return {**step, "state": "done", "proof": shown[0]["name"] if len(shown) == 1 else f"{len(shown)} more accounts"}
     if not rows:
-        return "off", "Optional. Your agents can also look at other AWS accounts, and take their alarms."
-    if any(r["state"] == accounts.REMOVING for r in rows):
-        return "warn", "An account is not fully removed. Try again."
-    if any(x["state"] == accounts.FAILED for a in agents for x in of_agent(a)):
-        return "warn", "An agent cannot read one of your accounts. Open the list to see why."
-    if any(r["state"] == accounts.NEW for r in rows):
-        return "todo", "Run the text in the other account."
-    if any(x["state"] == accounts.WAITING for a in agents for x in of_agent(a)):
-        return "todo", "Waiting for your AWS admin to link an agent."
-    if not any(x["state"] == accounts.LINKED for a in agents for x in of_agent(a)):
-        return "todo", "Alarms reach us. No agent may look at these accounts yet."
-    return "ok", ""
+        return {**step, "state": "todo"}
+    if text:
+        return {**step, "state": "waiting", "help": "Waiting for your AWS admin to link an agent."}
+    if all(r["state"] == accounts.NEW for r in shown):
+        return {**step, "state": "todo", "help": "Run the text in the other account."}
+    return {**step, "state": "todo", "help": "Alarms reach us. No agent looks at these accounts yet."}
 
 
 # --- changes ---------------------------------------------------------------------------------

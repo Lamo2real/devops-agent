@@ -1,4 +1,4 @@
-"""HTTPS calls to services outside AWS (Microsoft Teams, ServiceNow, tool servers).
+"""HTTPS calls to services outside AWS (Microsoft Teams, ServiceNow, Jira, tool servers).
 
 An address can be a password (a Teams link is one), so it never appears in an exception or a
 log line. Redirects are not followed: they could carry a sign-in to another host.

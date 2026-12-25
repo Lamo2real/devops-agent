@@ -16,6 +16,7 @@ details in code, commits, pull requests or log output.
 | Cases: every state change and queued message | `src/devops_agent_lambdas/cases.py`; only `desk.py` starts investigations and sends messages |
 | Other tools (MCP servers): routes and rows / the client | `src/devops_agent_lambdas/crew/tools.py` / `src/devops_agent_lambdas/mcp.py` |
 | Alarms, code fixes, disk fix, Slack, Teams, ServiceNow | `src/devops_agent_lambdas/*.py` |
+| Alarms, code fixes, disk fix, Slack, Teams, ServiceNow, Jira | `src/devops_agent_lambdas/*.py` |
 | Main stack (CI deploys it) / bootstrap (an AWS admin applies it) | `terraform/main` / `terraform/bootstrap` |
 | Playbooks | `knowledge/skills/<name>/SKILL.md` |
 | What customers receive | `starter/`, and the bundle made by `scripts/package_release.py` |
@@ -52,6 +53,7 @@ make crew-dev      # the crew room on http://localhost:8787 against a simulated 
   only work notes are written, and only with `SERVICENOW_MODE=notes`; a person closes tickets.
 - Other tools (MCP): only tools the server marks as read-only, with a key that can only read; fixes of
   such an agent are never merged automatically.
+- Jira tickets are created and commented, never edited or closed; the desk does it, not the agent.
 - Nothing may depend on a service run by the vendor.
 - In the crew room, say "agent" (not "helper") and "project" for a repository. Short, plain
   sentences; no jargon, no exclamation marks. The default arrow cursor everywhere.

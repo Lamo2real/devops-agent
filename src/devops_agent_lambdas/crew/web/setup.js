@@ -9,6 +9,7 @@ import * as path from "./path.js";
 import * as guide from "./guide.js";
 import * as connected from "./connected.js";
 import * as servicenow from "./servicenow.js";
+import * as jira from "./jira.js";
 import * as tools from "./tools.js";
 import * as accounts from "./accounts.js";
 import { api, box, busyButton, clear, drawerBack, focusOn, go, load, put, report, say, shell, show, toast, when } from "./ui.js";
@@ -35,7 +36,7 @@ const openId = () => (inGuide() ? "messages" : s.opened || (look.data?.readyAt ?
 const showsCards = () => Boolean(look.data?.readyAt) && !s.again && !openId();
 
 // Steps with a page of their own: #setup/<step id>.
-const PAGES = { servicenow, tools, accounts };
+const PAGES = { servicenow, jira, tools, accounts };
 
 export function open(sub) {
   if (s.sub !== sub) PAGES[s.sub]?.leave?.();

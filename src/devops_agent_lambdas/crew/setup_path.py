@@ -32,13 +32,13 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import cases, channels, notify, projects
 from ..table import db
-from . import app, channel_routes, desk_routes
+from . import account_routes, app, channel_routes, desk_routes, jira_routes, tools
 
 LOG = logging.getLogger(__name__)
 
 Step = dict[str, Any]
 PATH = ("aws", "github", "project", "agent", "messages", "alarms", "try")
-OPTIONAL = ("servicenow", "code-fixes")
+OPTIONAL = ("servicenow", "jira", "tools", "accounts", "code-fixes")
 TRY_AGAIN = 10 * 60          # a second press this soon opens the same test case
 JUST_NOW = 60                # so long a started test may take to have its case
 REAL_CASES = 30 * cases.DAY  # how far back a real case is looked for as proof
@@ -344,7 +344,8 @@ def _code_fixes(req: Any, row: Step) -> Step:
 
 LOOKS: dict[str, Callable[[Any, Step], Step]] = {
     "aws": _aws, "github": _github, "project": _project, "agent": _agent, "messages": _messages, "alarms": _alarms, "try": _try,
-    "servicenow": _servicenow, "code-fixes": _code_fixes,
+    "servicenow": _servicenow, "jira": lambda req, row: jira_routes.setup_step(req, row), "tools": tools.setup_step,
+    "accounts": lambda req, row: account_routes.setup_step(req, row), "code-fixes": _code_fixes,
 }
 
 
@@ -385,7 +386,7 @@ def skip(req: Any) -> dict[str, Any]:
             skipped[step] = req.now
         else:
             skipped.pop(step)
-        title = {"servicenow": "ServiceNow", "code-fixes": "fixes as pull requests"}[step]
+        title = {"servicenow": "ServiceNow", "jira": "Jira", "tools": "other tools", "accounts": "more AWS accounts", "code-fixes": "fixes as pull requests"}[step]
         cases.save("SETTING", "setup", {"skipped": skipped}, req.user, f"{'skipped' if on else 'took up again'} {title} in Setup")
     return get_setup(req)
 

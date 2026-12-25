@@ -734,7 +734,8 @@ assert.equal(kept("paused").tone, "bad");
 def server_messages() -> list[str]:
     """Every error text the crew API can send, with placeholders filled in."""
     crew = WEB.parent
-    sources = [crew / "app.py", crew / "desk_routes.py", crew / "channel_routes.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew / "tools.py", crew.parent / "slack.py"]
+    sources = [crew / "app.py", crew / "desk_routes.py", crew / "channel_routes.py", crew / "agents.py", crew / "github.py", crew / "relay.py", crew / "tools.py", crew.parent / "slack.py",
+               crew / "jira_routes.py", crew / "account_routes.py", crew.parent / "jira.py"]
     found = []
     for path in sources:
         for text in re.findall(r'(?:HttpError\(\d+,|refuse\(\d+,|Error\()\s*f?"([^"]+)"', path.read_text()):

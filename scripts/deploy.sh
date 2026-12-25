@@ -52,7 +52,7 @@ if [[ "$(cfg CREW_ENABLED)" != "true" ]]; then
     fi
     # The app made these secrets, not Terraform, so they stay behind. Said in the plan, while the crew room is still there.
     warn "Turning the crew room off deletes its board, all cases and their history."
-    warn "Sign-ins saved in the crew room (ServiceNow, Teams, GitHub webhook) can stay in Secrets Manager as $(cfg NAME_PREFIX)-crew-*. Disconnect ServiceNow and Teams in the crew room before you merge this, or have an AWS administrator delete those secrets afterwards."
+    warn "Sign-ins saved in the crew room (ServiceNow, Jira, Teams, GitHub webhook) can stay in Secrets Manager as $(cfg NAME_PREFIX)-crew-*. Disconnect ServiceNow, Jira and Teams in the crew room before you merge this, or have an AWS administrator delete those secrets afterwards."
     warn "Slack channels chosen in the crew room can stay behind too: SNS topics and Amazon Q channel configurations named $(cfg NAME_PREFIX)-slack-*. An AWS administrator can delete them."
   fi
 fi
