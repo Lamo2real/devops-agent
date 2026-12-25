@@ -190,6 +190,8 @@ export const FILE_SAYS = {
   folder: "Add the files in it, not the folder.",
   program: "This kind of file can't be added. Send a picture, a PDF or a text file.",
   unreadable: "This file can't be read. Open it, save it again and add the new one.",
+  encoding: "The letters in this file can't be read. Save it as UTF-8 and add the new one. In Excel, choose CSV UTF-8.",
+  empty: "This file is empty.",
   length: `This is more than ${HELP_NAME} can read at once, like a PDF of over 600 pages. Send a smaller part of it.`,
   waiting: "Too many files are waiting. Remove some you don't need, then try again.",
   lost: "The connection was lost.",

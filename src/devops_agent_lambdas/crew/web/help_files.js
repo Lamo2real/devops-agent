@@ -21,6 +21,8 @@ let count = 0;
 
 export const all = () => cards;
 const good = () => cards.filter((c) => c.state !== "failed");
+// What a question takes along now. Not a file that is still read, or whose question nobody has answered.
+export const along = () => good().filter((c) => c.state !== "asking" && c.state !== "reading");
 export const any = () => good().length > 0;
 export const busy = () => cards.some((c) => c.state === "reading" || c.state === "uploading");
 export const asking = () => cards.some((c) => c.state === "asking");
@@ -48,13 +50,14 @@ async function read(card) {
     if (card.file.folder) { fail(card, "folder"); return; }
     let head;
     try { head = new Uint8Array(await card.file.slice(0, 64).arrayBuffer()); } catch { fail(card, "folder"); return; } // only a folder has no bytes to read
+    if (!head.length) { fail(card, "empty"); return; }
     const found = rules.kindOf(card.name, card.file.type, head);
     if (found.problem) { fail(card, found.problem); return; }
     card.kind = found.kind;
     if (card.kind === "picture") await draw(card, card.file);
     else if (card.size <= on.limits().documentBytes && (card.kind === "text" || rules.extension(card.name) === "csv")) {
       const text = rules.textOf(new Uint8Array(await card.file.arrayBuffer()));
-      if (text === null) { fail(card, "unreadable"); return; }
+      if (text === null) { fail(card, "encoding"); return; }
       card.blob = new Blob([text], { type: "text/plain" });
       card.size = card.blob.size;
       card.secret = rules.looksSecret(text);
@@ -139,7 +142,7 @@ async function send(card) {
 
 // Everything that goes with the question is up: their ids, or null when one did not make it.
 export async function ready() {
-  const mine = good();
+  const mine = along();
   await Promise.all(mine.map((card) => (card.state === "ready" ? null : upload(card))));
   on.changed();
   const left = mine.filter((card) => !card.gone);
@@ -147,7 +150,7 @@ export async function ready() {
 }
 
 // The server no longer has them (a day has passed): they go up again with the next try.
-export function sendAgain() { for (const card of good()) { card.id = ""; card.state = "waiting"; } }
+export function sendAgain() { for (const card of good()) if (card.state === "ready") { card.id = ""; card.state = "waiting"; } }
 
 // ---------------------------------------------------------------- pictures
 
