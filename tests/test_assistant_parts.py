@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 
 from crew_help import aws_error  # noqa: E402
+from devops_agent_lambdas import notify  # noqa: E402
 from devops_agent_lambdas.crew import assistant, assistant_files as files, assistant_model as model, assistant_places as places, assistant_voice as voice  # noqa: E402
 from test_assistant import CONTRACT, KEY, MARK, NOW, bot, call, d, used  # noqa: E402, F401
 
@@ -75,6 +76,18 @@ def test_the_instructions_hold_the_guides_the_messages_and_the_places():
     said = model.messages_of((ROOT / "src/devops_agent_lambdas/crew/web/copy.js").read_text())
     assert len(said) > 20 and all(s in text for s in said)
     assert "!" not in model.RULES and 20_000 < model.system_tokens() < 100_000
+
+
+SECRET_LOOKING = {  # lines of the guides that have to look like a secret: a word of the glossary, and two samples of a key
+    "START-HERE.md": ["| **Token** |"],
+    "ONBOARDING.md": ['   {"app_id": "123456", "private_key":', "   with the same two permissions also works: `{\"token\":"]}
+
+
+@pytest.mark.parametrize("name", SECRET_LOOKING)
+def test_no_sentence_of_the_guides_loses_a_word(name):
+    """Help repeats these sentences, and what looks like a secret is taken out of every answer."""
+    changed = [line for line in (ROOT / "docs" / name).read_text().split("\n") if notify.redact(line) != line]
+    assert len(changed) == len(SECRET_LOOKING[name]) and all(a.startswith(b) for a, b in zip(changed, SECRET_LOOKING[name])), changed
 
 
 @pytest.mark.parametrize("ident, name", [("eu.anthropic.claude-sonnet-5-5", "Claude Sonnet 5.5"), ("anthropic.claude-opus-5-5", "Claude Opus 5.5"), ("x", "Claude")])

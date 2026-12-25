@@ -727,7 +727,7 @@ to be finished within 15 minutes.
 2. Open the crew room address. The person who did Part 9 sends it to you.
 3. Press **Get started**. Type your e-mail address and the temporary password, and press
    **Sign in**.
-4. Choose your own password: at least 12 characters, with a capital letter, a small
+4. Choose your own password. It needs at least 12 characters, with a capital letter, a small
    letter and a number. Press **Save password**.
 5. The page shows a square picture (a QR code). Open your authenticator app, tap
    **+** or **Add**, and scan the picture. (On the phone itself? Press **Can't scan? Type a
@@ -834,7 +834,7 @@ and then choose on each agent which ones it uses. Press a channel or an agent to
 steps again** shows the path once more.
 
 **If not:**
-- **GitHub is connected, but to another account**, or **with a token**: the step says so. Press
+- **GitHub is connected, but to another account**, or **with a token**. The step says so. Press
   **Copy a message for them** and send it to your admin.
 - *AWS cannot see … on GitHub*: the GitHub owner adds the project to the AWS app. The step has
   the message for them. Then press **Try again**.
@@ -970,7 +970,7 @@ Teams. Keep the alert e-mail on.* Teams needs no setting in `project.env`.
 6. In Teams, add a colleague as **co-owner** of the workflow. Otherwise it stops when the
    person who made it leaves the company.
 
-The link works like a password: anyone who has it can post in the channel. Don't share it.
+The link works like a password. Anyone who has it can post in the channel. Don't share it.
 The crew room stores it in AWS and never shows it again.
 
 #### Add another channel
@@ -1302,7 +1302,7 @@ versions of ServiceNow.
    scope, it needs the Table API.
 6. Give the crew room operator three things: the address, like
    `https://acme.service-now.com`, the **client ID** and the **client secret**. The secret is
-   a password: use your password manager, not a chat or an e-mail.
+   a password. Use your password manager, not a chat or an e-mail.
 
 Does your ServiceNow only let in certain network addresses? The agent calls from AWS and has
 no fixed address, so that rule has to let this sign-in through.
@@ -1399,7 +1399,7 @@ Who: anyone who can sign in to the crew room, and an **Atlassian administrator**
 1. Open **Setup**. On the card **Jira**, press **Set up**.
 2. **Ask your Atlassian admin:** press **Copy the message** and send it to them. **Read the
    message** shows what it says. They make a sign-in only for the crew room, and give you a client
-   ID and a client secret. The secret is a password: use your password manager, not a chat or an
+   ID and a client secret. The secret is a password. Use your password manager, not a chat or an
    e-mail. When you have both, press **I have the client ID and secret**.
 3. **Sign in to Jira:** fill in **Site address**, **Client ID** and **Client secret**, and press
    **Sign in**. When Jira refuses it, nothing is stored.

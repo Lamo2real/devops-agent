@@ -384,7 +384,7 @@ POOL=$(aws cognito-idp list-user-pools --max-results 60 \
   aws cognito-idp admin-create-user --user-pool-id "$POOL" --username <email> \
     --message-action RESEND --desired-delivery-mediums EMAIL
   ```
-- **Forgot the password:** *Forgot your password?* on the sign-in screen e-mails a code.
+- **Forgot the password.** The link *Forgot your password?* on the sign-in screen e-mails a code.
   It needs a verified e-mail; invited operators have one.
 - **Lost or new phone** (the app says *Ask your admin to reset your sign-in code*):
   delete and re-invite the user. They then sign in with the new temporary password and
@@ -683,7 +683,7 @@ and tell only** no fix is made there.
    `devops-agent/fix-…` and opened as a **pull request** to the default branch.
    Your channel hears "Fix ready: please check it", with the link.
 4. A person checks it and presses **Merge**. Or it merges itself once the repository's
-   required checks pass: with `CODE_FIX_AUTO_MERGE=true`, unless the project chose less, and
+   required checks pass. That happens with `CODE_FIX_AUTO_MERGE=true`, unless the project chose less, and
    never for a ticket or for an agent that uses [other tools](#other-tools). The repository's own pipeline puts it live.
 5. When the fix is merged and the alarm is back to normal, your channel hears **Fixed**. Check
    that your pipeline finished putting it live. After a fix for a ticket a person is asked to
@@ -836,7 +836,7 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | GitHub Actions failures | Crew room on (the webhook secrets the app keeps in Secrets Manager, `<prefix>-crew-*`) | v1.1.0 |
 | Tighter permissions | Everyone, once: CI and the agent roles can do less than before | v1.2.0 |
 | Switches the bootstrap knows | Changing `DISK_REMEDIATION_ENABLED` or `CREW_CDN_ENABLED`, before that change is merged | v1.2.0 |
-| GitHub token mode | Changing `GITHUB_MODE` to or from `token`. To `token`: run the bootstrap **before** that change is merged, so pull requests cannot read the token in the Terraform state. Away from `token`: revoke the old token on GitHub first, then run the bootstrap on the branch of that change, re-run its checks and merge. (Without the bootstrap its plan fails with AccessDenied, and `Verify release` with it. Between the two the main agent cannot read GitHub) | v1.0.0 |
+| GitHub token mode | Changing `GITHUB_MODE` to or from `token`. When you change to `token`, run the bootstrap **before** that change is merged, so pull requests cannot read the token in the Terraform state. When you change away from `token`, revoke the old token on GitHub first, then run the bootstrap on the branch of that change, re-run its checks and merge. (Without the bootstrap its plan fails with AccessDenied, and `Verify release` with it. Between the two the main agent cannot read GitHub) | v1.0.0 |
 | Alarms on Auto Scaling groups | Reading the project tag of an Auto Scaling group. Until the bootstrap is run, such an alarm finds no project unless the alarm itself has the tag; the message says so | v1.2.0 |
 | The upgrade to this release | Everyone, once, before the upgrade is merged. The bootstrap learned to set Help and the model per agent up, never deletes GitHub's sign-in entry (the OIDC provider), and shows what AWS says when a sign-in fails. While `ASSISTANT_ENABLED` and `MODEL_CHOICE_ENABLED` are `false` it changes no permission and creates nothing | next release |
 | Help in the crew room | `ASSISTANT_ENABLED=true` (the Claude models, a private bucket for files people send, voice), before that change is merged. Turning it off: merge and deploy first, **then** run the bootstrap, which deletes the bucket. Choosing a voice Region later needs nothing | next release |
