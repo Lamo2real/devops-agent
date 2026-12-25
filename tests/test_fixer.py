@@ -2448,6 +2448,18 @@ def test_a_fix_stops_going_live_within_a_minute(world, monkeypatch, why):
     assert fixer.handler(MINUTELY)["handled"] == 0 and len(github.asked) == asked  # GitHub is not asked every minute
 
 
+@pytest.mark.parametrize("decision,stops", [({"ignore": True}, True), ({"repo": "billing"}, True), ({"repo": "Orders-Service"}, False)])
+def test_an_alarm_taken_away_from_the_project_stops_its_fix_within_a_minute(world, monkeypatch, decision, stops):
+    github = AutoMerge(world, monkeypatch)
+    ending(world)
+    cases.decide(ARN, "a person", **decision)
+    assert fixer.handler(MINUTELY)["handled"] == int(stops) and bool(github.on) != stops
+    fixer.sweep()
+    assert keys(world) == ["pr-auto", *(["not-live"] if stops else [])]
+    if stops:
+        assert "does not belong to this project" in world["told"][1]["headline"]
+
+
 def test_a_pause_also_stops_a_fix_that_nobody_follows_any_more(world, monkeypatch):
     github = AutoMerge(world, monkeypatch)
     ending(world)

@@ -705,13 +705,24 @@ def read_outside(incident: dict[str, Any]) -> bool:
     return bool((case or {}).get("outside")) or accounts.outside(incident.get("agentId") or "", incident.get("alarmArn") or "", incident.get("createdAt") or 0)
 
 
+def decision_of(incident: dict[str, Any]) -> dict[str, Any]:
+    """What a person said about whose alarm this is. {} for a ticket, and when nobody said anything."""
+    return cases.route_of(incident["alarmArn"]).get("decision") or {} if incident.get("alarmArn") else {}
+
+
+def given_away(incident: dict[str, Any]) -> bool:
+    """Did a person say that this alarm needs no agent, or belongs to another project?"""
+    decision = decision_of(incident)
+    return bool(decision.get("ignore") or (decision.get("repo") and decision["repo"].lower() != (incident.get("repo") or "").lower()))
+
+
 def policy_of(incident: dict[str, Any], source: str) -> str:
     """What the agent may do in this project now: 'look', 'suggest' or 'auto'. Never 'auto' for a fix of a
-    named model, even if it passed the drafting tests."""
+    named model, even if it passed the drafting tests, or for an alarm that a person took away from the project."""
     cfg = settings()
     policy = cases.effective_policy(cases.db().get("REPO", incident["repo"]) if incident.get("repo") else None,
                                     cfg["fixes"], cfg["auto_merge"], source, read_outside(incident))
-    return "suggest" if policy == "auto" and incident.get("writer") == "model" else policy
+    return "suggest" if policy == "auto" and (incident.get("writer") == "model" or given_away(incident)) else policy
 
 
 def branch_of(incident: dict[str, Any]) -> str:
@@ -900,11 +911,11 @@ def tell_joined(incident: dict[str, Any], found: str) -> dict[str, Any]:
 
 def check_decision(incident: dict[str, Any], proposal: dict[str, Any]) -> None:
     """No change in a project that a person said this alarm does not belong to."""
-    decision = cases.route_of(incident["alarmArn"]).get("decision") or {} if incident.get("alarmArn") else {}
-    if decision.get("ignore"):
+    if not given_away(incident):
+        return
+    if decision_of(incident).get("ignore"):
         raise NoFix("A person said this alarm needs no agent.", words_of(proposal))
-    if decision.get("repo") and decision["repo"].lower() != incident["repo"].lower():
-        raise NoFix("A person gave this alarm to another project meanwhile.", [*words_of(proposal), AGAIN])
+    raise NoFix("A person gave this alarm to another project meanwhile.", [*words_of(proposal), AGAIN])
 
 
 def test_done(incident: dict[str, Any], status: str, record_id: str = "") -> dict[str, Any]:
@@ -1389,6 +1400,8 @@ def follow_up(incident: dict[str, Any], now: float | None = None) -> str:
         stopped = ("The agent is paused, so the fix does not go live by itself." if cases.paused() else
                    "The agent uses other tools or accounts, so a person needs to check the fix and press Merge."
                    if read_outside(incident) else
+                   "A person said this alarm does not belong to this project, so a person needs to check the fix. Close it if it is not needed."
+                   if given_away(incident) else
                    "This project no longer lets fixes merge by themselves, so a person needs to check it and press Merge."
                    if policy_of(incident, incident.get("source") or "alarm") != "auto" else "")
     # A check failed or a review is missing: from now on it waits for a person.

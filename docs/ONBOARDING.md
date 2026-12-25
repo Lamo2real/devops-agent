@@ -692,8 +692,8 @@ and tell only** no fix is made there.
    is still on two hours later, a fix was closed without merging, or it has waited for a week.
    A closed fix that is opened again within a week is followed again. A fix that should merge itself and has not
    after two hours (a failed check, for example) waits for a person from then on. So does one
-   whose project no longer lets fixes merge by themselves, or that is open while the agent is
-   paused. That is checked every minute.
+   whose project no longer lets fixes merge by themselves, whose alarm a person gave to another
+   project or marked **Not ours**, or that is open while the agent is paused. That is checked every minute.
 
 Before you turn code fixes off, merge or close the fixes that are open: the GitHub key is deleted
 at once, so the crew room can no longer stop a fix that merges by itself. People get a message
