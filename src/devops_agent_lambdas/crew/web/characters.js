@@ -20,7 +20,8 @@ const OLIVE = ["#5d6650", "#8b967a"]; // where the figure itself is brown
 const LEATHER = "#8a5a3a";
 const LEATHER_HI = "#b98a5e";
 const LEATHER_LO = "#5e3a24";
-const COAT = "#fbfcfe"; // the white coat; its rim is SHIRT, so it shows on a white card
+const COAT = "#fbfcfe"; // the white coat
+const RIM = "#7f91a6"; // its edge, dark enough to show on a white card
 const LENS = "#e4f1fb";
 const EYE = "#111111";
 
@@ -83,7 +84,7 @@ const n = (count, half) => Array(count).fill(half);
 // c.wear[step - 1] = [cloth, light, accent]: accent is the tie, the shirt, the scarf.
 const cloth = (c, step) => c.wear[step - 1];
 // blades: the two halves of the propeller. own: the company's colour under the coats and around the hat.
-const wardrobe = (blades, suit, own, trench = TRENCH) => [blades, suit, [COAT, SHIRT, own], [...trench, own]];
+const wardrobe = (blades, suit, own, trench = TRENCH) => [blades, suit, [COAT, RIM, own], [...trench, own]];
 
 const TOPS = {
   // a jacket, a full white collar, a long tie, a belt
@@ -281,8 +282,8 @@ function gust(step) {
   if (step > 2) { const [m, h] = cloth(c, step); l.box(26, 16, 3, 3, m).box(26, 19, 4, 1, h).box(29, 17, 2, 2, m); } // the hem flies
   // a scarf in the wind
   const scarf = (x, y, m, h) => l.box(x, y, 5, 2, m).box(x + 3, y - 1, 4, 2, h).box(x + 6, y - 2, 2, 2, m);
-  if (!step) { l.box(6, 12, 20, 3, "#2f6fb5").box(6, 12, 20, 1, "#6ea3dc").box(24, 14, 5, 1, "#2f6fb5"); scarf(24, 12, "#2f6fb5", "#6ea3dc"); }
-  if (step === 4) { l.box(8, 11, 16, 2, "#4f93d6").box(8, 11, 16, 1, "#8fc0ee"); scarf(23, 11, "#4f93d6", "#8fc0ee"); }
+  if (!step) { l.box(6, 12, 20, 3, "#2f6fb5").box(6, 12, 20, 1, "#6ea3dc").box(24, 14, 6, 1, "#2f6fb5"); scarf(24, 12, "#2f6fb5", "#4f86c6"); }
+  if (step > 2) { l.box(8, 11, 16, 2, "#4f93d6").box(8, 11, 16, 1, "#8fc0ee"); scarf(23, 11, "#4f93d6", "#8fc0ee"); }
   // instead of legs: two separate wisps
   a.box(9, 17, 14, 4, c.body).box(12, 20, 14, 1, c.body).box(9, 20, 3, 1, c.lo);
   b.box(13, 17, 8, 3, c.body).box(13, 22, 12, 1, c.body).box(15, 23, 8, 1, c.lo).box(22, 22, 5, 1, c.hi);
@@ -665,7 +666,7 @@ function dressed(name, step) {
     f.eyes = { ...f.eyes, fill: EYE, fill2: EYE };
     for (const layer of [f.l, f.left, f.right]) { // the white coat gets its rim
       const all = layer.shape();
-      for (const at of all) if (layer.px.get(at) === COAT && (!all.has(at - 1) || !all.has(at + 1))) layer.px.set(at, SHIRT);
+      for (const at of all) if (layer.px.get(at) === COAT && (!all.has(at - 1) || !all.has(at + 1))) layer.px.set(at, RIM);
     }
   }
   return f;
