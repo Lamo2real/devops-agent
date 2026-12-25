@@ -858,3 +858,136 @@ def test_a_ticket_is_sent_its_own_way_only_once(tickets, monkeypatch):
     (case,) = [c for c in tickets.db.all("CASE") if c["source"] == "ticket"]
     assert case["attempt"] == 2 and case["state"] != "JOINED"
     assert len(tickets.tasks) == 5  # four of the alarm, one of the ticket
+
+
+# --- the test case of Setup ----------------------------------------------------------------------
+
+@pytest.fixture
+def setup(world, monkeypatch):
+    """Presses "Start a test case" and returns the id of the case."""
+    from types import SimpleNamespace
+
+    from crew_dev import FakeStore
+    from devops_agent_lambdas.crew import desk_routes, setup_path
+    deps = {"store": FakeStore(world.db), "now_ms": lambda: world.now * 1000}
+
+    def ask(call, body):
+        return json.loads(call(desk_routes.Request({"body": json.dumps(body)}, PERSON, deps))["body"])
+    asked = []
+    for name in ("state", "read"):
+        real = getattr(alarms, name)
+        monkeypatch.setattr(alarms, name, lambda *a, real=real: (asked.append(a), real(*a))[1])
+    monkeypatch.setenv("ALERT_EMAILS_SET", "true")
+    world.db.items[("SETTING", "notify")]["channelsConfirmedAt"] = {"slack": NOW - HOUR}
+    yield SimpleNamespace(start=lambda: ask(setup_path.try_it, {"repo": REPO})["caseId"], asked=asked,
+                          step=lambda: setup_path._try(SimpleNamespace(now=world.now), cases.setting("setup")))
+    assert not world.github.pulls and not any("ServiceNow" in str(m) for m in world.published)
+    assert not [a for a in asked if "setup-test" in str(a)]  # AWS was never asked about an alarm that does not exist
+
+
+def test_a_test_goes_all_the_way_without_asking_anybody_to_act(world, setup):
+    case_id = setup.start()
+    assert setup.step()["data"] == {"caseId": case_id, "seen": True, "looked": False, "told": False, "lost": "", "lastRealAlarmAt": 0}
+    world.minutes(2)
+    case = cases.get(case_id)
+    assert case["state"] == "INVESTIGATING" and setup.step()["state"] == "waiting"  # its answer may still fail to come
+    assert setup.step()["data"] == {"caseId": case_id, "seen": True, "looked": True, "told": True, "lost": "", "lastRealAlarmAt": 0}
+    (task,) = world.tasks
+    assert task["agentSpaceId"] == "space-pixel" and task["title"].startswith("Test: ") and "do not open issues or pull requests" in task["description"]
+    assert world.db.items[("COUNT", f"{time.strftime('%Y-%m-%d', time.gmtime(world.now))}#investigations")]["n"] == 1
+    world.now += 10 * MINUTE
+    world.ends()
+    world.minutes(2)
+    case = cases.get(case_id)
+    assert (case["state"], case["reason"]) == ("SETTLED", "test-done") and case["found"]
+    assert (setup.step()["state"], setup.step()["proof"]) == ("done", "The test went all the way to your team")
+    assert world.heard("email") == [] and world.heard() == [":bell: Test message"] * 2
+    assert all("Test: " in message for _, _, message in world.published)
+    before = len(world.published)
+    world.now += 3 * HOUR
+    world.minutes(3)
+    world.sweep()
+    assert len(world.published) == before and cases.get(case_id)["state"] == "SETTLED" and not world.db.jobs()
+
+
+@pytest.mark.parametrize("status", ["Failed", "Cancelled"])
+def test_a_test_that_fails_ends_quietly(world, setup, status):
+    case_id = setup.start()
+    world.minutes(2)
+    world.ends(status=status)
+    world.minutes(2)
+    assert cases.get(case_id)["state"] == "SETTLED" and world.heard("email") == []
+    assert setup.step()["state"] == "problem" and "The test stopped." in setup.step()["help"]  # its first message alone proves nothing
+    world.now += 1
+    assert setup.start() != case_id  # so it can be tried again at once
+
+
+def test_a_test_nobody_answers_ends_after_two_hours(world, setup):
+    case_id = setup.start()
+    world.minutes(1)
+    for _ in range(9):
+        world.now += 15 * MINUTE
+        world.minutes(1)
+        world.sweep()
+    case = cases.get(case_id)
+    assert (case["state"], case["reason"]) == ("SETTLED", "investigation-timed-out")
+    assert len(world.heard()) == 2 and world.heard("email") == []  # no "still looking", no reminder
+
+
+def test_a_test_whose_agent_is_gone_says_so(world, setup):
+    case_id = setup.start()
+    del world.db.items[("AGENT", "a1")]
+    world.minutes(2)
+    case = cases.get(case_id)
+    assert (case["state"], case["reasonText"]) == ("SETTLED", "The agent of this project is gone.") and not world.tasks
+
+
+@pytest.mark.parametrize("status", ["LINKED", "SKIPPED", "PENDING_CUSTOMER_APPROVAL"])
+def test_a_test_aws_joins_or_skips_ends_too(world, setup, status):
+    case_id = setup.start()
+    world.minutes(2)
+    world.tasks[0].update(status=status, updatedAt=datetime.fromtimestamp(world.now, timezone.utc), primaryTaskId="task-9")
+    world.now += 10 * MINUTE
+    world.sweep()
+    world.minutes(1)
+    assert cases.get(case_id)["state"] == "SETTLED" and world.heard("email") == []
+
+
+def test_a_real_alarm_aws_links_to_the_test_goes_to_a_person(world, setup):
+    test_id = setup.start()
+    world.minutes(2)
+    world.fire()
+    world.minutes(2)
+    real = world.case()
+    link = next(t for t in world.tasks if t["taskId"] == real["taskId"])
+    link.update(status="LINKED", updatedAt=datetime.fromtimestamp(world.now, timezone.utc), primaryTaskId=cases.get(test_id)["taskId"])
+    world.now += 10 * MINUTE
+    world.sweep()
+    world.minutes(2)
+    real = cases.get(real["sk"])
+    assert (real["state"], real["reason"], real["joinedTo"]) == ("HANDED_OVER", "joined-elsewhere", "") and "nobody looked" in real["reasonText"]
+    assert any("Press Investigate again" in step for step in real["todo"]) and world.heard("email") != []
+    assert not cases.join(real["sk"], test_id) and not cases.join(test_id, real["sk"])
+    cases.hand_over(test_id, "test-done")
+    world.minutes(2)
+    assert cases.get(real["sk"])["state"] == "HANDED_OVER"
+
+
+def test_a_test_is_kept_apart_from_a_storm_and_from_real_alarms(world, setup):
+    for number in range(8):
+        world.fire(f"symptom-orders-{number}")
+    case_id = setup.start()
+    world.minutes(3)
+    case = cases.get(case_id)
+    assert case["state"] == "INVESTIGATING" and not case["joinedTo"]
+    assert not any(c.get("joinedTo") == case_id for c in world.db.all("CASE"))
+
+
+def test_a_test_waits_while_aws_is_busy(world, setup):
+    world.busy = True
+    case_id = setup.start()
+    world.minutes(3)
+    assert cases.get(case_id)["state"] == "NEW"
+    world.busy = False
+    world.minutes(5)
+    assert cases.get(case_id)["state"] == "INVESTIGATING"

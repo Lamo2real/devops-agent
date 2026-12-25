@@ -140,7 +140,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
    | Repositories and pull request reviews | `GITHUB_MODE=app`, `GITHUB_OWNER`, `GITHUB_REPOS`, `GITHUB_CODE_REVIEW=true` (for the main agent; each crew room agent has its own switch, *Check every change*). For a personal account also `GITHUB_OWNER_TYPE=user` | GitHub App registered in the AWS console with **Read and write**, installed on the chosen repositories ([README](../README.md#github-access)) |
    | Crew room (web app): cases, channels, alarms of every project | `CREW_ENABLED=true`, `CREW_ADMIN_EMAILS`, `ALERT_EMAILS` | Operators accept the invitation e-mail and set up an authenticator app |
    | Full-disk fix | `DISK_REMEDIATION_ENABLED=true`, `FIRST_CONTACT_EMAILS`, optional `OWNER_CONTACTS` | CloudWatch agent `disk_used_percent` alarms named `symptom-…`; tag volumes that may grow `devops-agent-disk-auto-grow=true` and servers `devops-agent-owner=<owner>`; contacts confirm the SNS e-mail |
-   | Messages in Slack | `SLACK_TEAM_ID` (does nothing unless `CREW_ENABLED=true`) | The steps under [Slack](#slack) |
+   | Messages in Slack | None (crew room on) | The steps under [Slack](#slack) |
    | Messages in Microsoft Teams (Preview) | None (crew room on) | A workflow link for each channel ([steps](START-HERE.md#112-choose-where-your-team-hears-about-alarms-10-minutes)) |
    | ServiceNow tickets (Preview) | `SERVICENOW_MODE=read` or `notes` (crew room on) | The steps under [ServiceNow](#servicenow-preview) |
    | Code fixes as pull requests | `CODE_FIXES_ENABLED=true`, optional `CODE_FIX_AUTO_MERGE` (crew room on, `GITHUB_OWNER`) | The steps under [Code fixes](#code-fixes) |
@@ -151,7 +151,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 8. **Set up the crew room with the team:** test the alert e-mail, choose the channels, run
    **Check my alarms**, and choose what the agent may do on each project
    ([START-HERE, Part 11](START-HERE.md#part-11-put-your-first-agent-to-work-10-minutes)). The
-   **Setup** page lists what is still missing.
+   **Setup** page goes through what is missing, step by step.
 9. **Hand over:** show the team a case and its buttons, how to pause the agent, how to add
    a project, and the upgrade pull requests.
 
@@ -163,7 +163,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 | --- | --- | --- |
 | `CREW_ENABLED` | `false` | Off: only alarms with a name from `ALARM_NAME_PREFIXES` start an investigation, in the main Agent Space, and there are no cases. On: every alarm that goes off in this account and Region becomes a case |
 | `ALERT_EMAILS` | empty | Gets everything a person has to act on, and trouble in the setup itself. With no working channel it is the only way to reach people. Each address has to confirm a subscription e-mail |
-| `SLACK_TEAM_ID` | empty | The Slack workspace. Empty: no Slack. Teams needs no setting |
+| `SLACK_TEAM_ID` | empty | Not needed: **Setup** in the crew room asks for the Slack workspace. A value here is used until one is chosen there |
 | `MAX_INVESTIGATIONS_PER_DAY` | `20` | 1 to 500. See [Limits](#limits) |
 | `DEDUP_WINDOW_MINUTES` | `60` | An alarm that goes off again within this time after its case began stays in the same case, also when that case has ended, unless it was fixed |
 | `ALARM_NAME_PREFIXES` | `symptom-` | Alarms with such a name and no project are also looked into, by the main agent |
@@ -299,10 +299,10 @@ POOL=$(aws cognito-idp list-user-pools --max-results 60 \
 
 ## Playbooks
 
-Playbooks are what an agent can do. Operators pick them per agent on its Setup tab;
+Playbooks are what an agent can do. Operators pick them per agent under *What it does*;
 *Use recommended* picks the starting set. A team adds its own in two ways:
 
-- **In the app** (no deploy): *Add your own playbook* on any agent's Setup tab. Give it
+- **In the app** (no deploy): *Add your own playbook* on any agent, under *What it does*. Give it
   a name, when to use it (the alarm or symptom), what to check and do, and who to tell,
   and choose *Looks and explains* or *Suggests a change*. *What the agent reads* shows
   the exact text. Agents get it once it is picked and saved; after an edit, the agents
@@ -339,25 +339,29 @@ stored anywhere: AWS posts the messages.
 **Name a person to tag.** Without one, a message that asks somebody to act is posted in the channel
 itself instead of the thread, but Slack alerts nobody personally. (The alert e-mail is still sent.)
 
-The Slack workspace admin does this once:
+The Slack workspace admin does this once, with an AWS administrator:
 
 1. **Let AWS post plain messages:** in the AWS console, open *Amazon Q Developer in chat
    applications*, choose *Configure new client*, *Slack*, and allow it in the workspace.
-   Copy the **workspace ID** it shows (starts with `T`) into `SLACK_TEAM_ID` in
-   `project.env` and merge.
+   Copy the **workspace ID** it shows (starts with `T`).
 2. **Let the agents talk in Slack:** in the AWS console, open *AWS Ops Agent*
-   (formerly AWS DevOps Agent), open an Agent Space, *Capabilities*, *Communications*, choose
-   *Add*, register *Slack* and allow it in the same workspace.
-   Optional: without it, the plain messages still arrive, but the agent does not post its
-   own findings.
+   (formerly AWS DevOps Agent), open *Capability providers*, and register *Slack* for the same
+   workspace. Optional: without it, the plain messages still arrive, but the agent does not post
+   its own findings.
 3. **In each channel**, type `/invite @Amazon Q`. If step 2 was done, also invite the
    agent's app for your region: type `/invite @AWS Ops Agent` and pick the one with your
    region in its name, like *AWS Ops Agent - EU (Frankfurt)*.
 
-Then choose the channels in the crew room: the default one on the **Setup** page (**Choose
-channels**), and a project's own on its card (**Choose**, or **Change** once one is set).
+Then an operator chooses the channels in the crew room: the default one in **Setup** (*Where
+your team hears it*, or *Add another* on the card *Channels*), and a project's own on its card
+(**Choose**, or **Change** once one is set). They paste the link of the channel. When it does not
+name the workspace, the crew room asks for the ID of step 1 and keeps it. One crew room works
+with one workspace. A `SLACK_TEAM_ID` in `project.env` from before keeps working.
 [START-HERE, Part 11.2](START-HERE.md#112-choose-where-your-team-hears-about-alarms-10-minutes)
-has every click. Saving sends a test message and asks whether it arrived.
+has every click. Saving sends a test message and asks whether it arrived. A wrong workspace ID can be
+corrected there until a channel works. AWS cannot move a channel configuration to another workspace, so
+the crew room makes a new one, whose name ends in the workspace ID. The old one, with the same name without
+that ending, can be deleted in *Amazon Q Developer in chat applications*.
 
 If step 2 was done, AWS also posts an **AWS Ops Agent authorization request** in the channel.
 Check that it shows your AWS account number and press **Authorize**. Until someone does, the
@@ -370,9 +374,9 @@ When Slack set-up fails, the crew room tells the operator who to ask:
 
 | The crew room says | The admin does |
 | --- | --- |
-| *Ask whoever set up the crew room to connect your Slack workspace* | Step 1 above: `SLACK_TEAM_ID` in `project.env` (with `CREW_ENABLED=true`), merge to deploy |
+| *We also need the workspace ID of your Slack* | Gives the operator the ID of step 1 above |
 | *Ask your AWS administrator to update its permissions* | Runs the bootstrap again ([below](#when-the-admin-must-run-the-bootstrap-again)), then re-runs the deploy |
-| *We couldn't connect that channel. Check that @Amazon Q is in the channel* | Steps 1 and 3 above |
+| *Slack could not be set up for this channel* | Steps 1 and 3 above |
 
 ## ServiceNow (Preview)
 
@@ -401,6 +405,23 @@ names an alarm of the last 24 hours (its full name or ARN) is handled together w
 alarm. A closed ticket ends its case, and one that is opened again goes to a person.
 
 While the agent is [paused](START-HERE.md#pause-the-agent), notes wait and are written after it.
+
+## Get the app
+
+*Get the app* in the crew room offers the desktop app, and installing from the browser. When
+someone opens it, the crew room asks GitHub, without a credential, for the newest release of the
+repository the product came from (`repository=` in `VERSION`), and links to its installers:
+`Crew-Room.dmg`, `Crew-Room-Setup.exe`, `Crew-Room.deb` and `Crew-Room.AppImage`. It keeps the
+answer for an hour, or for 5 minutes if there was nothing to download or GitHub did not answer.
+Each running copy of the crew room's Lambda function keeps its own answer.
+
+- **From another place:** set `CREW_APP_REPOSITORY=owner/repo` in `project.env`. It has to be a
+  public GitHub repository. The bootstrap is not run again.
+- **Private repository, no installers, or no answer from GitHub:** people install from their
+  browser. Nothing else depends on it.
+- **Not signed yet:** the installers have no Apple or Microsoft certificate, so a computer asks its
+  user to confirm the app once. If your company blocks such apps, use the browser install. Smart App
+  Control in Windows allows no exceptions; leave it on.
 
 ## GitHub Actions failures
 
@@ -597,7 +618,7 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | Crew room | `CREW_ENABLED=true` (DynamoDB table, Cognito sign-in, agent management) | v1.0.0 |
 | Full-disk fix | `DISK_REMEDIATION_ENABLED=true` (SSM documents, snapshot and resize of tagged volumes) | v1.0.0 |
 | Alarms per project | Finding which repository an alarm belongs to (tag lookups) | v1.1.0 |
-| Owner messages in Slack | `SLACK_TEAM_ID` (SNS topics and Amazon Q channel configurations) | v1.1.0 |
+| Owner messages in Slack | A Slack channel chosen in the crew room (SNS topics and Amazon Q channel configurations) | v1.1.0 |
 | Code fixes | `CODE_FIXES_ENABLED=true` (the secret for the GitHub App key) | v1.1.0 |
 | Crew room on CloudFront | `CREW_CDN_ENABLED=true` (a CloudFront distribution tagged `devops-agent-crew=<prefix>`) | v1.1.0 |
 | GitHub Actions failures | Crew room on (the webhook secrets the app keeps in Secrets Manager, `<prefix>-crew-*`) | v1.1.0 |
@@ -645,7 +666,7 @@ Put the answer in `DEPLOY_GITHUB_OIDC_SUB_PREFIX` in `project.env`; an empty ans
 - [ ] GitHub App installed with Read and write on the chosen repositories
 - [ ] Optional features turned on (bootstrap re-run first if the release needs it)
 - [ ] Everyone in `ALERT_EMAILS` (and `FIRST_CONTACT_EMAILS`) confirmed the subscription e-mail
-- [ ] Crew room, **Setup**: alert e-mail tested, default channel chosen and confirmed
+- [ ] Crew room, **Setup**: all seven steps done, and the alert e-mail tested
 - [ ] **Check my alarms** run, and every alarm has a project or is *Not ours*
 - [ ] What the agent may do is chosen for each project
 - [ ] Team shown where cases, messages, reviews and upgrade pull requests appear, and how to

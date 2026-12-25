@@ -12,7 +12,7 @@ import pytest
 from devops_agent_lambdas.crew import app
 
 WEB = Path(app.__file__).parent / "web"
-PURE = ("rules.js", "copy.js", "auth.js")  # no DOM and no imports, so Node runs them as they are
+PURE = ("rules.js", "copy.js", "auth.js", "device.js")  # no DOM and no imports, so Node runs them as they are
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
@@ -372,6 +372,36 @@ assert.ok(!inFilter("waiting", "Closed") && !inFilter("done", "Working on it") &
 
 
 @needs_node
+def test_the_device_and_browser_are_told_apart(tmp_path):
+    run_js(tmp_path, """
+import { browserOf, desktopApp, deviceOf, megabytes } from "./device.mjs";
+const kit = "AppleWebKit/605.1.15 (KHTML, like Gecko)", blink = "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0";
+const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)";
+const windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", linux = "Mozilla/5.0 (X11; Linux x86_64)";
+for (const [ua, device, browser, more] of [
+  [`${iphone} ${kit} Version/26.0 Mobile/15E148 Safari/604.1`, "iphone", "safari", { touch: 5, coarse: true }],
+  [`${iphone} ${kit} CriOS/148.0.0.0 Mobile/15E148 Safari/604.1`, "iphone", "chrome"],
+  [`${iphone} ${kit} FxiOS/140.0 Mobile/15E148 Safari/604.1`, "iphone", "firefox"],
+  [`${iphone} ${kit} Version/18.0 EdgiOS/148.0.0.0 Mobile/15E148 Safari/604.1`, "iphone", "edge"],
+  [`${mac} ${kit} Version/26.0 Safari/605.1.15`, "ipad", "safari", { touch: 5, coarse: true }],  // an iPad says it is a Mac
+  [`${mac} ${kit} Version/26.0 Safari/605.1.15`, "mac", "safari"],
+  [`${mac} ${blink} Safari/537.36`, "mac", "chrome"],
+  [`${mac} ${blink} Safari/537.36`, "mac", "chrome", { touch: 5 }],  // a Mac with a touch screen
+  ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:164.0) Gecko/20100101 Firefox/164.0", "mac", "firefox", { touch: 5 }],
+  [`Mozilla/5.0 (Linux; Android 10; K) ${blink} Mobile Safari/537.36`, "android", "chrome", { touch: 5, coarse: true }],
+  [`Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/29.0 Chrome/136.0.0.0 Mobile Safari/537.36`, "android", "other"],
+  [`${linux} ${blink} Safari/537.36`, "android", "chrome", { touch: 5, coarse: true }],          // asks for the desktop site
+  [`${windows} ${blink} Safari/537.36 Edg/148.0.0.0`, "windows", "edge", { touch: 10 }],         // a laptop with a touch screen
+  [`${windows.slice(0, -1)}; rv:140.0) Gecko/20100101 Firefox/140.0`, "windows", "firefox"],
+  [`Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) ${blink} Safari/537.36`, "chromebook", "chrome"],
+  [`${linux} ${blink} Safari/537.36`, "linux", "chrome"],
+]) assert.deepEqual([deviceOf({ ua, ...more }), browserOf(ua)], [device, browser], ua);
+assert.ok(desktopApp(`${mac} ${kit} CrewRoomApp/1.3.0`) && !desktopApp(`${mac} ${kit}`));
+assert.deepEqual([80, 9_300_000, 84_000_000].map(megabytes), ["1 MB", "9 MB", "84 MB"]);
+""")
+
+
+@needs_node
 def test_times_come_in_every_form_the_server_uses(tmp_path):
     run_js(tmp_path, """
 import { howLong, ms } from "./rules.mjs";
@@ -422,12 +452,86 @@ const typed = { ...saved, teamsUrl: "", teamsLabel: "" };
 assert.deepEqual(channelEdits(saved, typed), {});
 assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "" }), { slackChannel: "", slackMention: "" });
 assert.deepEqual(channelEdits(saved, { ...typed, slackMention: " U2 " }), { slackMention: "U2" });
-assert.deepEqual(channelEdits(saved, { ...typed, teamsLabel: "Ops" }), {});  // a name without a link is no channel
-assert.deepEqual(channelEdits(saved, { ...typed, teamsUrl: " https://t " }), { teamsUrl: "https://t", teamsLabel: "Teams channel" });
+assert.deepEqual(channelEdits(saved, { ...typed, teamsLabel: "Ops" }), { teamsLabel: "Ops" });  // the page asks for the link
+assert.deepEqual(channelEdits({ ...saved, teamsLabel: "Ops" }, { ...typed, teamsLabel: "Ops" }), {});
+assert.deepEqual(channelEdits({ ...saved, teamsLabel: "Ops" }, { ...typed, teamsLabel: "Orders" }), { teamsLabel: "Orders" });  // a new name needs no new link
+assert.deepEqual(channelEdits(saved, { ...typed, teamsUrl: " https://t " }), { teamsUrl: "https://t" });  // the server keeps the name it has
+assert.deepEqual(channelEdits(saved, { ...typed, slackLabel: "#ops" }), { slackChannel: "C1", slackLabel: "#ops" });
+assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "C2", slackTeamId: " T1 " }), { slackChannel: "C2", slackTeamId: "T1" });
+assert.deepEqual(channelEdits(saved, { ...typed, slackTeamId: "T1" }), { slackChannel: "C1", slackTeamId: "T1" });  // only the workspace was wrong
 assert.deepEqual(channelLine({ channels: [] }), { missing: true, text: "No channel chosen" });
 assert.equal(channelLine({ channels: [{ kind: "slack", confirmedAt: 5 }, { kind: "teams", confirmedAt: 0 }] }).text, "Slack and Teams, not confirmed");
 assert.equal(channelLine({ slackChannel: "C1" }).text, "Slack, not confirmed");  // stored before channels were
 """)
+
+
+@needs_node
+def test_every_link_slack_gives_is_read_like_the_server_reads_it(tmp_path):
+    from test_slack import ADDRESSES, REFUSED
+    run_js(tmp_path, f"""
+import {{ slackAddress }} from "./rules.mjs";
+for (const [text, [channel, team]] of {json.dumps(ADDRESSES)}) assert.deepEqual(slackAddress(text), {{ channel, team, error: "" }}, text);
+for (const [text, why] of {json.dumps(REFUSED)}) {{
+  const said = slackAddress(text);
+  assert.equal(said.channel, "", text);
+  assert.ok(said.error.includes(why), text);
+}}
+""")
+
+
+@needs_node
+def test_the_open_step_is_the_first_that_is_left(tmp_path):
+    run_js(tmp_path, """
+import { openStep, progress } from "./rules.mjs";
+const step = (id, state, optional = false) => ({ id, state, optional });
+const path = [step("aws", "done"), step("github", "problem"), step("project", "todo"), step("servicenow", "todo", true)];
+assert.equal(openStep(path), "github");
+assert.deepEqual(progress(path), { done: 1, total: 3, text: "1 of 3 done" });
+assert.equal(openStep([step("aws", "done"), step("servicenow", "todo", true)]), "");  // what is optional never opens by itself
+assert.equal(openStep([step("aws", "waiting")]), "aws");
+""")
+
+
+@needs_node
+def test_why_github_does_not_work_is_said_as_it_is(tmp_path):
+    run_js(tmp_path, """
+import { plain } from "./copy.mjs";
+const same = (m) => assert.equal(plain(m), m);
+same("GitHub is connected with a token. Agents need the GitHub app. Ask your admin to set GITHUB_MODE=app.");
+same("AWS cannot see infra-terraform on GitHub. Ask your GitHub owner to add it to the AWS app.");
+assert.equal(plain("Pixel could not be deployed: AWS cannot see shop on GitHub. Ask your GitHub owner to add it to the AWS app."),
+  "AWS cannot see shop on GitHub. Ask your GitHub owner to add it to the AWS app.");
+""")
+
+
+def test_every_step_of_setup_has_its_words_and_its_place():
+    from devops_agent_lambdas.crew import setup_path
+    js = (WEB / "path.js").read_text()
+    for name in (*setup_path.PATH, *setup_path.OPTIONAL):
+        assert len(re.findall(rf'^  "?{name}"?: ', js, re.M)) == 2, name  # what it says, and what can be pressed
+    for file in ("path.js", "connected.js"):  # Help points at these places
+        places = re.findall(r'id: `setup-\$\{(\w+)\.id\}`, "data-place": `setup\.\$\{(\w+)\.id\}`', (WEB / file).read_text())
+        assert places and all(a == b for a, b in places), file
+
+
+@needs_node
+def test_setup_says_only_what_is_true(tmp_path):
+    run_js(tmp_path, """
+import { readyText, sameTest, slackTeam } from "./rules.mjs";
+assert.equal(readyText(13, 12), "Your agents look at the alarms of your projects from now on. 12 of 13 alarms have no project yet: your team hears about them, but no agent of yours looks.");
+assert.match(readyText(2, 1), /1 of 2 alarms has no project yet/);
+assert.equal(readyText(5, 0), "Your agents look at the alarms of your projects from now on. Your team hears about them.");
+assert.equal(readyText(), readyText(0, 0));
+assert.match(sameTest(6), /another one in 6 minutes/);
+assert.match(sameTest(1), /in 1 minute\\./);
+assert.match(sameTest(0), /still running/);
+assert.ok(slackTeam(" t0123abcd ") && !slackTeam("C0123ABCD") && !slackTeam(""));
+""")
+
+
+def test_a_pasted_link_never_goes_to_the_address_or_the_browser():
+    for file in ("guide.js", "channels.js", "path.js", "setup.js", "connected.js"):
+        assert not re.search(r"localStorage|sessionStorage|history\.(push|replace)State", (WEB / file).read_text()), file
 
 
 @needs_node
@@ -442,7 +546,7 @@ assert.deepEqual(said({ policy: "" }, { policy: "look" }), [["What the agent may
 assert.deepEqual(said({ channelsConfirmedAt: {} }, { channelsConfirmedAt: { slack: 5, teams: 0 } }), [["Messages arrive", "nothing", "Slack"]]);
 assert.deepEqual(said({ on: false, by: "a", at: 1 }, { on: true, by: "b", at: 2 }), []);
 assert.deepEqual(said("", ""), []);
-assert.deepEqual(said({ state: "done", at: 1 }, { state: "running", at: 2 }), []);  // Check my alarms: the title says it
+assert.deepEqual(said({ state: "done", at: 1, doneAt: null }, { state: "running", at: 2, doneAt: 1 }), []);  // Check my alarms: the title says it
 assert.deepEqual(said({ groups: [], enabledAt: null }, { groups: [{ name: "Web" }], enabledAt: 5 }), [["Ticket groups", "nothing", "Web"]]);
 assert.deepEqual(said("not json", "{broken"), [["", "not json", "{broken"]]);  // cut-off text is shown as it is
 """)
@@ -481,7 +585,7 @@ assert.equal(numberCommand("acme-ab", " billing "), "gh api repos/acme-ab/billin
 assert.equal(numberCommand("acme-ab", ""), "gh api repos/acme-ab/PROJECT-NAME --jq .id");
 assert.match(addByNameHint(true), /^Private projects are listed too/);
 assert.doesNotMatch(addByNameHint(null), /private/i);  // the list is still coming
-assert.match(addByNameHint(false), /you'll be asked for its number/);
+assert.equal(addByNameHint(false), "Private projects are not listed. Type the name.");
 assert.match(noProjectsText(false), /public projects/);
 assert.doesNotMatch(noProjectsText(true), /public/);
 """)
@@ -752,3 +856,12 @@ const offline = await failure(() => auth.callApi("GET", "/api/board"));
 assert.match(offline.message, /couldn't reach your Crew Room/);
 assert.equal(offline.status, 0);
 """)
+
+
+def test_the_guide_names_every_main_button_of_setup():
+    guide = re.sub(r"\s+", " ", (Path(__file__).parent.parent / "docs" / "START-HERE.md").read_text())
+    for label in ("Open AWS to connect GitHub", "Look again", "Choose a project", "Choose its name", "Start agent", "Slack", "Microsoft Teams", "E-mail",
+                  "Open Amazon Q in AWS", "It is already connected", "Send a test message", "Yes, it arrived", "Check my alarms", "Start a test case",
+                  "Copy a message for them", "Skip for now", "Add another", "Add a project", "Fix this", "Go through the steps again"):
+        assert f"**{label}**" in guide, label
+        assert any(f'"{label}' in (WEB / name).read_text() for name in ("path.js", "guide.js", "connected.js", "setup.js", "app.js")), label

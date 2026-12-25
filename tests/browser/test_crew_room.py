@@ -165,11 +165,11 @@ def test_a_change_on_both_sides_is_said_before_saving(page):
     add_agent(page)
     instructions(page).fill("Mine")
     api(page, "PUT", f"/api/agents/{agent_id(page)}", {"orders": "Theirs"})
-    expect(page.get_by_text("See the note at the top of Setup", exact=False)).to_have_count(1)
+    expect(page.get_by_text("See the note at the top of What it does", exact=False)).to_have_count(1)
     expect(page.locator("#edit-news")).to_contain_text("both changed: special instructions")
     expect(instructions(page)).to_have_value("Mine")
     wait_for_polls(page)
-    expect(page.get_by_text("See the note at the top of Setup", exact=False)).to_have_count(1)  # said once
+    expect(page.get_by_text("See the note at the top of What it does", exact=False)).to_have_count(1)  # said once
 
 
 def test_typed_instructions_wait_until_they_are_saved_or_discarded(page):
@@ -195,7 +195,7 @@ def test_a_half_written_message_stays_with_its_agent(page):
     start_agent(page)
     page.get_by_role("tab", name="Chat").click()
     page.locator("#talk").fill("What about")
-    page.get_by_role("tab", name="Setup").click()
+    page.get_by_role("tab", name="What it does").click()
     page.get_by_role("tab", name="Chat").click()
     expect(page.locator("#talk")).to_have_value("What about")
     button(page, "Send to Scout").click()
@@ -333,7 +333,7 @@ def test_the_help_after_the_last_button_can_be_reached(page):
     expect(page.get_by_role("textbox", name="Project number")).to_be_focused()
     page.keyboard.press("Tab")
     page.keyboard.press("Tab")
-    assert page.evaluate("document.activeElement.textContent") == "How do I find the number?"
+    assert page.evaluate("document.activeElement.textContent") == "How do I find it?"
     page.keyboard.press("Tab")
     expect(button(page, "Done")).to_be_focused()  # still inside the dialog
 
@@ -464,12 +464,10 @@ def test_the_name_of_the_last_agent_is_not_filled_in_again(page):
     expect(field).to_have_value("")
 
 
-def test_the_keyboard_keeps_its_place_after_cancel_hide_and_remove(page):
+def test_the_keyboard_keeps_its_place_after_cancel_and_remove(page):
     button(page, "Add an agent").first.click()
     button(page, "Cancel").click()
     assert "Add an agent" in focused(page)
-    button(page, "Hide").click()
-    assert focused(page)
     add_project(page)
     button(page, f"Remove {PROJECT}").click()
     assert "Add a project" in focused(page)

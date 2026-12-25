@@ -292,10 +292,20 @@ variable "crew_admin_emails" {
   }
 }
 
+variable "crew_app_repository" {
+  type        = string
+  default     = ""
+  description = "Public GitHub repository (owner/repo) whose newest release holds the desktop app that the crew room offers. Empty = the crew room offers installing from the browser only."
+  validation {
+    condition     = can(regex("^([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)?$", var.crew_app_repository))
+    error_message = "crew_app_repository: owner/repo, or empty."
+  }
+}
+
 variable "slack_team_id" {
   type        = string
   default     = ""
-  description = "Slack workspace ID (T…) authorized in Amazon Q Developer in chat applications. With the crew room on, each repository's owner channel gets plain 'we're on it / fixed / you need to act' messages. Empty = no Slack."
+  description = "Slack workspace ID (T…) authorized in Amazon Q Developer in chat applications. Optional: the crew room asks for it when the first Slack channel is chosen, and then remembers it. A value here is used until then."
   validation {
     condition     = can(regex("^(T[A-Z0-9]{8,12})?$", var.slack_team_id))
     error_message = "slack_team_id: the Slack workspace ID, like T0123ABCD, or empty."
