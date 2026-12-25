@@ -368,6 +368,7 @@ data "aws_iam_policy_document" "crew" {
       actions   = ["lambda:InvokeFunction"]
       resources = [local.model_arn]
     }
+  }
   # Alarms of other accounts come in at POST /hooks/alarms; the Lambdas for the alarms of this account handle them.
   statement {
     sid       = "HandOnAlarms"
