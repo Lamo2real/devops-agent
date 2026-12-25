@@ -1818,7 +1818,7 @@ your agents know your projects. It changes nothing.
 
 | Help says | Do this |
 | --- | --- |
-| *Help has used today's 5 USD* | It works again at the time it says. Your admin can raise `ASSISTANT_DAILY_USD` |
+| *Help has reached today's limit of 5 USD* | One more question may not fit. It works again at the time it says. Your admin can raise `ASSISTANT_DAILY_USD` |
 | *Help is answering others* | Wait. Your question is sent by itself |
 | *This is too long for the limit of 5 USD a day* or *This can need about …* | Send a part of the document, or a picture of the page |
 | *This is more than Help can read at once* | Send a smaller part of the file |
@@ -2075,7 +2075,7 @@ Find the message you see, then do what the right column says.
 | A message about a **model**, like *… is stopped* or *The limit for models today is reached* | The model you chose for an agent can't be used now | See the table in [Part 12.6](#what-the-page-can-say) |
 | *Help is not turned on yet* | AWS has not turned the model on, or the crew room may not use it yet | Press **Copy for your admin** and send it to your admin |
 | *AWS is still turning this on* in **Help** | AWS needs some minutes after the model was turned on | Wait up to 15 minutes, then press **Try again** |
-| *Help has used today's … USD* | The daily limit for the whole team is reached | It works again at the time it shows. **Open the guide** still works. Your admin can raise the limit |
+| *Help has reached today's limit of … USD* | The daily limit is for the whole team, and one more question may not fit in it | It works again at the time it shows. **Open the guide** still works. Your admin can raise the limit |
 | *This file has a password*, *This picture format can't be read* or *This kind of file can't be added* in **Help** | Help can't read this file | Save a copy without the password, or send a screenshot. Help reads pictures, PDF, Word, Excel, CSV and text files |
 | *Reload the page to see the latest* | Someone changed it in another window | Reload the page |
 | *Something went wrong on our side* | Something unexpected broke | In the red box of an agent? Press **Details**: it shows what AWS said (see **Needs a hand** above). Anywhere else: reload the page and try again. If it keeps happening, see [Still stuck](#still-stuck) |

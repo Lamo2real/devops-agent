@@ -169,7 +169,7 @@ def test_the_limit_ends_a_talk_and_keeps_the_words(page, talk):
     stream = talk.listening()
     talk.dev(used=4.9)
     stream.hear("Is there money left ?")
-    expect(panel(page).get_by_text("Help has used today's 5 USD.", exact=False)).to_be_visible(timeout=10000)
+    expect(panel(page).get_by_text("Help has reached today's limit of 5 USD.", exact=False)).to_be_visible(timeout=10000)
     expect(box(page)).to_have_value("Is there money left?")
     expect(talk.bar).to_be_hidden()
     if not phone(page):

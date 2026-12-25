@@ -392,7 +392,7 @@ def test_the_daily_limit_says_when_it_ends_and_shows_the_guide(page, helper, des
     helper.dev(used=4.9)  # colleagues asked meanwhile
     ask(page, "What now?")
     at = page.evaluate("at => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })", helper.state()["budget"]["resetsAt"])
-    expect(panel(page).get_by_text(f"Help has used today's 5 USD. It works again at {at}.")).to_be_visible()
+    expect(panel(page).get_by_text(f"Help has reached today's limit of 5 USD. It works again at {at}.")).to_be_visible()
     expect(panel(page).get_by_text("Open the guide")).to_be_visible()
     expect(box(page)).to_have_value("What now?")
     expect(button(page, "Send")).to_have_attribute("aria-disabled", "true")
@@ -541,7 +541,7 @@ def test_a_document_over_the_limit_of_a_day_is_refused_without_a_price(page, hel
     expect(page.locator(".help-file")).to_contain_text("Ready")
     ask(page, "Read this")
     expect(panel(page).get_by_text("This is too long for the limit of 5 USD a day", exact=False)).to_be_visible()
-    expect(panel(page).get_by_text("Help has used today's", exact=False)).to_have_count(0)
+    expect(panel(page).get_by_text("Help has reached today's limit", exact=False)).to_have_count(0)
     button(page, "Remove book.pdf").click()
     button(page, "Send").click()
     expect(panel(page).get_by_text("Yes, it does.")).to_be_visible()
