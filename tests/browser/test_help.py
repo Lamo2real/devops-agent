@@ -769,6 +769,28 @@ def test_a_file_that_is_gone_goes_up_again(page, helper):
     assert [f["data"] for f in helper.sent_files()] == [b"notes"]
 
 
+def test_a_refused_question_does_not_answer_for_a_file_added_meanwhile(page, helper):
+    page.expected.append("400")
+    open_help(page)
+    with page.expect_response(lambda answer: answer.url.endswith("/api/assistant/files")) as made:
+        give(page, ("notes.txt", "text/plain", b"notes"))
+    expect(page.locator(".help-file")).to_contain_text("Ready")
+    page.request.delete(f"{helper.home}api/assistant/files/{made.value.json()['id']}")  # as after a day
+    held = []
+    page.route("**/api/assistant/messages", lambda route: held.append(route))
+    ask(page, "Read this")
+    until(page, lambda: held)
+    give(page, ("app.log", "text/plain", b"password=not-a-real-one"))
+    question = panel(page).get_by_text("This looks like it has a password in it. Remove it, or send it anyway?")
+    expect(question).to_be_visible()
+    held[0].fallback()
+    expect(panel(page).get_by_text("A file is no longer here. Add it again.")).to_be_visible()
+    expect(question).to_be_visible()
+    button(page, "Try again").click()
+    page.wait_for_timeout(300)
+    assert helper.in_bucket() == 0
+
+
 def test_a_session_that_ends_keeps_the_question_only_for_the_same_person(page, helper, desk):
     page.expected.append("401")
     with_sign_in(page)
