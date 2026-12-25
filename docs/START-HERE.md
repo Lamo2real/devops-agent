@@ -721,7 +721,8 @@ to be finished within 15 minutes.
    letter and a number. Press **Save password**.
 5. The page shows a square picture (a QR code). Open your authenticator app, tap
    **+** or **Add**, and scan the picture. (On the phone itself? Press **Can't scan? Type a
-   code instead**. There is also a link that opens the authenticator app.)
+   code instead**. There is also a link that opens the authenticator app.) Did you scan a picture
+   before? Delete that entry first: only the newest one works.
 6. Type the 6-digit code from the app and press **Finish setting up**.
 
 **You should see:** the crew room, with **Your agents** and your projects.
@@ -809,7 +810,7 @@ steps again** shows the path once more.
   **Copy a message for them** and send it to your admin.
 - *AWS cannot see … on GitHub*: the GitHub owner adds the project to the AWS app. The step has
   the message for them. Then press **Try again**.
-- The agent says *… couldn't get started*, or shows **Needs a hand**: see
+- The agent says *… couldn't be started or changed*, or shows **Needs a hand**: see
   [In the crew room](#in-the-crew-room).
 - *We could not reach your team* at the last step: send a test message under **Where your team
   hears it**, then press **Try again**.
@@ -824,7 +825,8 @@ a password or personal details in a chat.
 
 **More agents and projects.** On the page **Agents**, press **Add a project** and **Add an
 agent**. Drag the agent onto the project card. (On a phone or tablet, or without a mouse: tap
-or click the agent, then press **Send <agent> here** on the project.) Under **What it does**
+or click the agent, then press **Send <agent> here** on the project.) Every agent needs its own
+name. Under **What it does**
 are the playbooks, the jobs the agent knows. Press **Use recommended** to start with a good set.
 Each playbook says what it lets the agent do: **Looks only**, **Suggests changes** (for a
 person to approve), or **Fixes automatically** (an automatic fix runs on its own). Then press
@@ -841,8 +843,8 @@ uses it.
 
 **Also under What it does:** **Special instructions** are for things only this agent should keep in
 mind. **Check every change** lets the agent review the pull requests of its project (AWS does it by
-itself on private projects only). Turn it off there to stop those reviews: the setting
-`GITHUB_CODE_REVIEW` in `project.env` is only about the main agent.
+itself on private projects only). Turn it off there to stop those reviews. A new agent starts with
+what `GITHUB_CODE_REVIEW` in `project.env` says; agents that exist keep their own choice.
 
 The rest of this part makes sure that every alarm reaches the right agent, and that a
 person hears about it. The menu at the top of the crew room has five pages: **Agents**,
@@ -1335,10 +1337,10 @@ budget alert in AWS (**Billing and Cost Management**, **Budgets**).
 
 ### See who changed what
 
-Open **History**. It shows who changed a setting, took a case (or took it over) or paused the agent. Lines are
-kept for 400 days. What the agent may do in a project, who hears about it and which project an alarm
-belongs to are in it too. Not in it: adding, changing or removing agents, adding or removing projects,
-playbooks, chats and sign-ins.
+Open **History**. It shows who changed a setting, added, changed or removed an agent, a project or a
+playbook, took a case (or took it over) or paused the agent. Lines are kept for 400 days. What the
+agent may do in a project, who hears about it and which project an alarm belongs to are in it too.
+Not in it: chats and sign-ins.
 Changes to `project.env` are in the history of your repository on GitHub.
 
 ### Updates
@@ -1474,8 +1476,11 @@ Find the message you see, then do what the right column says.
 | *… wasn't found on GitHub. Check the name; if it's private, ask your admin to let the GitHub key for code fixes see it* | The project is private, and the code-fixes GitHub app isn't installed on it | Check the spelling. The GitHub owner adds the project to the code-fixes GitHub app ([Code fixes](ONBOARDING.md#code-fixes), step 2) |
 | *GitHub is busy right now* | GitHub limits how often it can be asked | Wait a few minutes, then try again |
 | *That project already has an agent* | Each project has one agent | Use the agent that is already there, or take it off first (Part 13, **Move or remove an agent or a project**) |
+| *Another agent has this name* | Messages name an agent only by its name, so each needs its own | Pick another name |
 | *Your team is full (12 agents)* | The most agents you can have | Remove an agent you don't use |
-| *… couldn't get started*, or the agent shows **Needs a hand** | AWS refused to start the agent | Click **Details** in the message. It shows what AWS said. *AWS cannot see … on GitHub*: the GitHub owner adds the project to the **AWS DevOps Agent** app (on GitHub: the organization's **Settings**, **Installed GitHub Apps**, **Configure**, **Repository access**), then press **Try again**. `AccessDenied`: run Part 6 again. `ServiceQuotaExceeded` or `LimitExceeded`: your AWS account has a limit; ask AWS Support to raise it. Anything else: press **Try again** after a minute |
+| *… couldn't be started or changed*, or the agent shows **Needs a hand** | AWS refused the start or your last change. When the message says the agent still looks into the alarms, only that change is missing | Click **Details** in the message. It shows what AWS said. *AWS cannot see … on GitHub*: the GitHub owner adds the project to the **AWS DevOps Agent** app (on GitHub: the organization's **Settings**, **Installed GitHub Apps**, **Configure**, **Repository access**), then press **Try again**. `AccessDenied`: run Part 6 again. `ServiceQuotaExceeded` or `LimitExceeded`: your AWS account has a limit; ask AWS Support to raise it. Anything else: press **Try again** after a minute |
+| *The workspace of this agent was deleted in AWS* | Somebody deleted the agent's space in the AWS console | Remove the agent (Part 13, **Move or remove an agent or a project**), then add a new one and give it the project. The chat and the settings of the old one are gone |
+| *GitHub refused the key for code fixes* or *GitHub refuses the key for code fixes* | The key is wrong or has expired, or the GitHub app is not installed any more | Your admin checks the GitHub app and puts in a new key ([Code fixes](ONBOARDING.md#code-fixes)) |
 | *This needs a quick change by your admin* | Mostly a setting in `project.env` is missing. It can also be a right in AWS | Open **Details** if there is one. It names a setting: fix it and merge (Part 12). It says `AccessDenied` or *not authorized*: the AWS administrator does Part 6 again |
 | *This crew room is not allowed to set up Slack yet* | The setup may not make Slack channels yet | The AWS administrator runs Part 6 again, then re-runs the last deploy |
 | *We also need the workspace ID of your Slack* | The link doesn't name the workspace, and nobody typed it before | Copy the ID that starts with `T` from the page where Slack was connected to AWS ([Part 11.2](#slack)) |

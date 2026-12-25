@@ -137,7 +137,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 
    | Feature | Settings in `project.env` | Also needed |
    | --- | --- | --- |
-   | Repositories and pull request reviews | `GITHUB_MODE=app`, `GITHUB_OWNER`, `GITHUB_REPOS`, `GITHUB_CODE_REVIEW=true` (for the main agent; each crew room agent has its own switch, *Check every change*). For a personal account also `GITHUB_OWNER_TYPE=user` | GitHub App registered in the AWS console with **Read and write**, installed on the chosen repositories ([README](../README.md#github-access)) |
+   | Repositories and pull request reviews | `GITHUB_MODE=app`, `GITHUB_OWNER`, `GITHUB_REPOS`, `GITHUB_CODE_REVIEW=true` (for the main agent and new crew room agents; each crew room agent also has its own switch, *Check every change*). For a personal account also `GITHUB_OWNER_TYPE=user` | GitHub App registered in the AWS console with **Read and write**, installed on the chosen repositories ([README](../README.md#github-access)) |
    | Crew room (web app): cases, channels, alarms of every project | `CREW_ENABLED=true`, `CREW_ADMIN_EMAILS`, `ALERT_EMAILS` | Operators accept the invitation e-mail and set up an authenticator app |
    | Full-disk fix | `DISK_REMEDIATION_ENABLED=true`, `FIRST_CONTACT_EMAILS`, optional `OWNER_CONTACTS` | CloudWatch agent `disk_used_percent` alarms named `symptom-…`; tag volumes that may grow `devops-agent-disk-auto-grow=true` and servers `devops-agent-owner=<owner>`; contacts confirm the SNS e-mail |
    | Messages in Slack | None (crew room on) | The steps under [Slack](#slack) |

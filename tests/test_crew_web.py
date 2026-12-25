@@ -89,6 +89,9 @@ assert.deepEqual([moved.addRepos, moved.dropRepos, moved.dropSkills], [["blog"],
 assert.equal(moved.any, true);
 assert.equal(rules.changes({ ...running, status: "error" }, same).any, true);  // Try again is always possible
 assert.equal(rules.changes(running, { ...same, name: " ANN " }).name, false);
+// new standing instructions, for every agent: Save changes brings them too
+assert.deepEqual([rules.changes({ ...running, staleOrders: true }, same).updateOrders, rules.changes({ ...running, staleOrders: true }, same).any], [true, true]);
+assert.equal(rules.changes(running, same).updateOrders, false);
 // a playbook whose text changed since it was saved: Save changes uploads the new version
 const behind = { ...running, staleSkills: ["disk-space"] };
 assert.deepEqual(rules.changes(behind, same).updateSkills, ["disk-space"]);
@@ -688,7 +691,7 @@ def test_plain_keeps_names_and_hides_aws_codes(tmp_path):
     run_js(tmp_path, """
 import { plain } from "./copy.mjs";
 assert.equal(plain("Ann could not be deployed: ValidationException: bad"),
-  "Ann couldn't get started. Please try again. If it keeps happening, ask your admin.");
+  "Ann couldn't be started or changed. Please try again. If it keeps happening, ask your admin.");
 for (const said of ["GitHub repository 'shop' (ID: 1) is not accessible to this GitHub App installation",
   "Ann could not be deployed: ValidationException: GitHub repository 'shop' (ID: 1) is not accessible to this GitHub App installation"]) {
   assert.match(plain(said), /^AWS can't see this project on GitHub yet.*Repository access.*press Try again\\.$/);
@@ -697,6 +700,9 @@ assert.equal(plain("ValidationException: CreateAgentSpace refused"), "Something 
 assert.equal(plain("deploy failed; see the logs"), "Something went wrong on our side. Please try again in a moment.");
 assert.equal(plain("at most 60 repositories"), "You can have up to 60 projects. Remove one to add another.");
 assert.equal(plain("Projects can't be linked until your admin connects GitHub."), "Projects can't be linked until your admin connects GitHub.");
+assert.equal(plain("Ann could not be deployed: The workspace of this agent was deleted in AWS. Remove this agent here, then add a new one."),
+  "The workspace of this agent was deleted in AWS. Remove this agent here, then add a new one.");
+assert.match(plain("Ann could not be dismissed: AccessDeniedException: no"), /^Ann couldn't be removed just now\\. .*ask your admin to look in the log/);
 assert.equal(plain(""), "");
 """)
 
@@ -873,3 +879,19 @@ def test_the_guide_names_every_main_button_of_setup():
                   "Copy a message for them", "Skip for now", "Add another", "Add a project", "Fix this", "Go through the steps again"):
         assert f"**{label}**" in guide, label
         assert any(f'"{label}' in (WEB / name).read_text() for name in ("path.js", "guide.js", "connected.js", "setup.js", "app.js")), label
+
+
+@needs_node
+def test_names_limits_and_agents_that_still_watch(tmp_path):
+    run_js(tmp_path, BOARD + """
+const named = (...names) => names.map((name) => ({ name }));
+assert.equal(rules.freeName("Pixel", []), "Pixel");
+assert.equal(rules.freeName("Pixel", named("PIXEL", "Bolt")), "Pixel 2");
+assert.equal(rules.freeName("Pixel", named("Pixel", "Pixel 2", "Pixel 4")), "Pixel 3");
+assert.equal(rules.usedToday({ used: 3, limit: 20 }), "3 of 20 investigations used today");
+assert.equal(rules.usedToday(undefined), "");
+const broken = { ...agent("ann", ["shop", "blog"], ["blog"]), error: "Ann could not be deployed: AccessDenied" };
+assert.equal(rules.stillWatches(broken), "blog");
+assert.equal(rules.stillWatches({ ...broken, deployedRepos: [] }), "");
+assert.equal(rules.stillWatches({ ...broken, error: "The workspace of this agent was deleted in AWS. Remove it." }), "");
+""")

@@ -738,7 +738,9 @@ def test_an_expired_conversation_is_replaced_and_the_message_still_answered(d):
     d["devops"].ended_chats.add(expired)
 
     call("POST", f"/api/agents/{agent['id']}/messages", {"text": "two"})
-    answer = messages(agent)["messages"][-1]
+    asked, notice, answer = messages(agent)["messages"][-3:]
+    assert asked["text"] == "two" and (notice["role"], notice["text"]) == (
+        "system", "The conversation had ended at AWS. Pixel starts fresh, without your earlier messages.")
     assert answer["role"] == "agent" and answer["done"] and "leaderboard bucket" in answer["text"]
     sent = [c["executionId"] for n, c in d["devops"].calls if n == "send_message"]
     fresh = d["store"].get("AGENT", agent["id"])["chatExecutionId"]
@@ -772,6 +774,173 @@ def test_an_answer_the_agent_gives_up_on_is_shown_plainly(d):
     assert (last["role"], last["text"]) == ("system", "Pixel couldn't answer that. Please try again.")
 
 
+def say(agent, text="hi"):
+    return call("POST", f"/api/agents/{agent['id']}/messages", {"text": text})
+
+
+@pytest.mark.parametrize("code, text", [
+    ("AccessDeniedException", "Pixel is not allowed to answer. Ask your admin to check the app's permissions."),
+    ("ServiceQuotaExceededException", "The limit of your AWS account for agents is reached. Ask your admin."),
+    ("ContentSizeExceededException", "This message is too long for Pixel. Send a shorter one."),
+    ("ThrottlingException", "Pixel couldn't be reached. Please try again in a moment."),
+])
+def test_a_chat_that_aws_refuses_says_what_helps(d, code, text):
+    agent = deployed()
+    d["devops"].send_message = lambda **kw: refused(code)
+    say(agent)
+    assert [m["text"] for m in messages(agent)["messages"]] == ["hi", text]
+
+
+def refused(code):
+    raise ClientError({"Error": {"Code": code, "Message": "no"}}, "Any")
+
+
+def test_half_an_answer_stays_when_the_rest_fails(d):
+    agent = deployed()
+
+    def breaks():
+        yield {"contentBlockStart": {"index": 0, "type": "text"}}
+        yield {"contentBlockDelta": {"index": 0, "delta": {"textDelta": {"text": "The queue is stuck."}}}}
+        yield {"responseFailed": {"errorCode": "InternalError"}}
+    d["devops"].send_message = lambda **kw: {"events": breaks()}
+    say(agent)
+    last = messages(agent)["messages"][-1]
+    assert (last["role"], last["text"], last["done"], last["note"]) == (
+        "agent", "The queue is stuck.", True, "Pixel couldn't answer that. Please try again.")
+
+
+def test_a_question_nobody_took_up_says_so(d):
+    agent = deployed()
+    d["invoke"] = lambda payload: None  # the background run never starts
+    say(agent)
+    assert [m["role"] for m in messages(agent)["messages"]] == ["operator"]  # it may still come
+    d["store"].set_fields("AGENT", agent["id"], {"chatting": int(time.time() * 1000) - app.CHAT_STALE_MS - 1})
+    asked, notice = messages(agent)["messages"]
+    assert (notice["role"], notice["done"], notice["text"]) == ("system", True, "Pixel did not get this message. Please send it again.")
+    assert notice["key"] > asked["key"]
+
+
+def test_an_empty_chat_starts_a_new_conversation(d):
+    agent = deployed()
+    say(agent, "one")
+    d["store"].delete_all(f"CHAT#{agent['id']}")  # the lines are gone after their time, the conversation at AWS is not
+    say(agent, "two")
+    assert d["devops"].names().count("create_chat") == 2
+
+
+def test_a_chat_says_when_older_messages_are_not_shown(d):
+    agent = deployed()
+    for n in range(200):
+        d["store"].put(f"CHAT#{agent['id']}", f"{n:013d}-1", {"role": "agent", "text": str(n), "done": True, "at": n})
+    data = messages(agent)
+    assert (len(data["messages"]), data["older"]) == (200, False)
+    d["store"].put(f"CHAT#{agent['id']}", f"{200:013d}-1", {"role": "agent", "text": "200", "done": True, "at": 200})
+    data = messages(agent)
+    assert (data["messages"][0]["text"], data["messages"][-1]["text"], data["older"]) == ("1", "200", True)
+
+
+def test_a_very_long_answer_says_that_it_was_cut(d):
+    agent = deployed()
+    d["devops"].send_message = lambda **kw: {"events": iter([
+        {"contentBlockStart": {"index": 0, "type": "text"}}, {"contentBlockDelta": {"index": 0, "delta": {"textDelta": {"text": "x" * 70_000}}}}, {"responseCompleted": {}}])}
+    say(agent)
+    text = messages(agent)["messages"][-1]["text"]
+    assert text.startswith("x" * 60_000 + "\n") and text.endswith("This answer was too long to keep in full.")
+
+
+def test_a_message_that_could_not_be_passed_on_is_not_kept(d):
+    agent = deployed()
+    d["invoke"] = lambda payload: refused("TooManyRequestsException")
+    assert say(agent)[0] >= 500
+    assert messages(agent) == {"messages": [], "busy": False, "older": False}
+
+
+# --- agents: names, history, what AWS deleted ------------------------------------------------------
+
+def test_two_agents_never_share_a_name(d):
+    pixel, bolt = recruit(), recruit("Bolt", repos=())
+    taken = (409, "Another agent has this name. Pick another one.")
+    status, body, _ = call("POST", "/api/agents", {"name": "PIXEL"})
+    assert (status, body["error"]) == taken
+    status, body, _ = call("PUT", f"/api/agents/{bolt['id']}", {"name": "pixel"})
+    assert (status, body["error"]) == taken
+    assert call("PUT", f"/api/agents/{pixel['id']}", {"name": "PIXEL"})[0] == 200  # its own name, in capitals
+    d["store"].set_fields("AGENT", bolt["id"], {"name": "PIXEL"})  # two from before this rule
+    assert call("PUT", f"/api/agents/{bolt['id']}", {"name": "PIXEL", "orders": "Look twice."})[0] == 200
+
+
+def test_agents_projects_and_playbooks_are_in_the_history(d):
+    agent = deployed()
+    path = f"/api/agents/{agent['id']}"
+    assert call("PUT", path, {"orders": "The secret plan", "codeReview": False, "name": "Dot"})[0] == 200
+    lines = [(json.loads(x["old"]), json.loads(x["new"])) for x in call("GET", "/api/history")[1]["lines"] if x["what"] == "changed the agent Pixel"]
+    assert ({"name": "Pixel", "codeReview": True}, {"name": "Dot", "codeReview": False, "orders": "changed"}) in lines
+    assert ({"repos": []}, {"repos": ["devops-agent-demo-app"]}) in lines and len(lines) == 2
+    assert "secret plan" not in json.dumps(lines)
+    assert call("PUT", path, {})[0] == 200 and "changed the agent Dot" not in [x["what"] for x in call("GET", "/api/history")[1]["lines"]]  # Try again changes nothing
+    call("POST", "/api/repos", {"name": "devops-agent-demo-app"})
+    call("PUT", path, {"repos": []})
+    call("DELETE", path)
+    call("DELETE", "/api/repos/devops-agent-demo-app")
+    playbook = {"title": "Friday check", "when": "Every Friday", "steps": "Look at the queue.", "tell": "", "acts": "looks"}
+    status, made, _ = call("POST", "/api/skills", playbook)
+    assert status == 201, made
+    for _ in range(2):  # the second one changes nothing
+        assert call("PUT", f"/api/skills/{made['name']}", {**playbook, "steps": "Look at both queues."})[0] == 200
+    call("DELETE", f"/api/skills/{made['name']}")
+    said = [x["what"] for x in call("GET", "/api/history")[1]["lines"]]
+    for what in ("added the project devops-agent-demo-app", "added the agent Pixel", "removed the agent Dot", "removed the project devops-agent-demo-app",
+                 "added the playbook Friday check", "changed the playbook Friday check", "deleted the playbook Friday check"):
+        assert said.count(what) == 1, what
+
+
+def test_a_history_that_cannot_be_written_stops_no_change(d, monkeypatch, caplog):
+    def broken(*args, **kwargs):
+        raise cases.Busy("taken")
+    monkeypatch.setattr(cases, "log_op", broken)
+    recruit()
+    assert "no line in the history: added the agent Pixel" in caplog.text
+
+
+def test_new_standing_instructions_reach_an_agent_with_the_next_save(d, monkeypatch):
+    from devops_agent_lambdas.crew import agents
+    agent = deployed()
+    stale = lambda: next(a["staleOrders"] for a in call("GET", "/api/board")[1]["agents"])  # noqa: E731
+    assert stale() is False
+    before = agents.standing_orders
+    monkeypatch.setattr(agents, "standing_orders", lambda orders: before(orders) + "\nA new rule.")
+    assert stale() is True
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200 and stale() is False
+
+
+@pytest.mark.parametrize("answer", ["ResourceNotFoundException", "AccessDeniedException"])  # rights may hang on a tag of the space
+def test_an_agent_whose_workspace_was_deleted_in_aws_says_so_and_can_be_removed(d, answer):
+    agent = deployed()
+    spaces, d["devops"].spaces = d["devops"].spaces, {}
+    d["devops"].list_associations = d["devops"].update_agent_space = d["devops"].create_asset = lambda **kw: refused(answer)
+    d["devops"].delete_agent_space = lambda **kw: refused(answer)
+    status, body, _ = call("PUT", f"/api/agents/{agent['id']}", {"name": "Dot", "orders": "New", "skills": ["repo-maintenance"]})
+    assert status == 502 and "The workspace of this agent was deleted in AWS. Remove this agent here, then add a new one." in body["error"]
+    shown = call("GET", "/api/board")[1]["agents"][0]
+    assert shown["error"].startswith("The workspace of this agent was deleted") and answer in shown["errorDetail"]
+    assert d["devops"].names().count("create_agent_space") == 1  # never a new one in silence
+    assert call("DELETE", f"/api/agents/{agent['id']}")[0] == 200
+    assert not [s for s in d["secrets"].secrets if agent["id"] in s] and spaces
+
+
+def test_a_removal_aws_refuses_is_in_the_log(d, caplog):
+    agent = deployed()
+    d["devops"].delete_agent_space = lambda **kw: refused("AccessDeniedException")
+    assert call("DELETE", f"/api/agents/{agent['id']}")[0] == 502  # the space is still there
+    assert f"agent {agent['id']} could not be removed" in caplog.text
+
+
+@pytest.mark.parametrize("setting, on", [("false", False), ("true", True), ("", True)])
+def test_a_new_agent_starts_with_the_review_setting(d, monkeypatch, setting, on):
+    monkeypatch.setenv("CODE_REVIEW", setting)
+    assert recruit()["codeReview"] is on
+
+
 def test_starting_a_new_conversation_clears_the_chat(d):
     agent = deployed()
     call("POST", f"/api/agents/{agent['id']}/messages", {"text": "one"})
@@ -789,17 +958,21 @@ def test_a_new_conversation_waits_for_the_answer_in_progress(d):
     assert status == 409 and "still answering" in body["error"]
 
 
-def put_line(d, agent, at):
-    d["store"].put(f"CHAT#{agent['id']}", f"{at:013d}-1", {"role": "agent", "text": "half an", "done": False, "at": at})
+def put_line(d, agent, at, text="half an"):
+    d["store"].put(f"CHAT#{agent['id']}", f"{at:013d}-1", {"role": "agent", "text": text, "done": False, "at": at})
 
 
-def test_an_answer_cut_off_mid_stream_is_shown_as_failed(d):
+@pytest.mark.parametrize("text, shown", [
+    ("half an", {"role": "agent", "text": "half an", "note": app.REPLY_CUT_OFF}),  # it can still help
+    ("", {"role": "system", "text": app.REPLY_CUT_OFF}),
+])
+def test_an_answer_cut_off_mid_stream_is_shown_as_failed(d, text, shown):
     agent = deployed()
-    put_line(d, agent, int(time.time() * 1000) - 5000)  # its Lambda stopped; chatting was never released
+    put_line(d, agent, int(time.time() * 1000) - 5000, text)  # its Lambda stopped; chatting was never released
     d["store"].set_fields("AGENT", agent["id"], {"chatting": int(time.time() * 1000) - app.CHAT_STALE_MS - 1})
     data = messages(agent)
     assert data["busy"] is False
-    assert [(m["role"], m["text"], m["done"]) for m in data["messages"]] == [("system", app.REPLY_CUT_OFF, True)]
+    assert [{k: v for k, v in m.items() if k not in ("key", "at", "expires_at")} for m in data["messages"]] == [{**shown, "done": True}]
 
 
 def test_only_the_answer_being_written_now_shows_as_typing(d):
@@ -810,7 +983,7 @@ def test_only_the_answer_being_written_now_shows_as_typing(d):
     put_line(d, agent, now)                            # the turn running now
     data = messages(agent)
     assert data["busy"] is True
-    assert [(m["role"], m["done"]) for m in data["messages"]] == [("system", True), ("agent", False)]
+    assert [(m["role"], m["done"], m.get("note")) for m in data["messages"]] == [("agent", True, app.REPLY_CUT_OFF), ("agent", False, None)]
 
 
 def test_agent_ids_are_validated(d):
@@ -1543,7 +1716,23 @@ def test_a_run_aws_refuses_is_a_502_so_github_can_send_it_again(d, problem):
     d["webhook_post"] = refuse
     status, body = deliver("workflow_run", run_payload(), secret)
     assert status == 502 and problem in body["error"]
+    assert cases.investigations_today() == 1  # AWS may have started it
     assert call("GET", "/api/github/webhook")[1]["lastDelivery"]["alert"]["forwarded"] is False
+
+
+def test_a_run_that_surely_did_not_start_keeps_its_place_free(d, monkeypatch):
+    from devops_agent_lambdas.crew import relay
+    secret = webhook_secret(d)
+    agent = started(d)
+
+    def refuse(url, body, headers):
+        raise relay.RelayError("AWS DevOps Agent answered 403", refused=True)
+    d["webhook_post"] = refuse
+    assert deliver("workflow_run", run_payload(), secret)[0] == 502
+    assert cases.investigations_today() == 0
+    d["secrets"].secrets.pop(f"acme-pilot-crew-webhook-{agent['id']}")
+    assert deliver("workflow_run", run_payload(), secret)[0] == 502
+    assert cases.investigations_today() == 0
 
 
 def test_a_run_whose_agent_secret_is_gone_is_a_502(d):
@@ -1590,8 +1779,9 @@ def test_webhook_post_turns_every_failure_into_one_error(monkeypatch, error, mes
         raise {"unreachable": urllib.error.URLError("down"), "slow": TimeoutError(),
                "reset": ConnectionResetError(), "cut": http.client.IncompleteRead(b"")}[error]
     monkeypatch.setattr(relay.urllib.request, "urlopen", urlopen)
-    with pytest.raises(relay.RelayError, match=message):
+    with pytest.raises(relay.RelayError, match=message) as caught:
         relay.http_post("https://event-ai.example/webhook", b"{}", {"Content-Type": "application/json"})
+    assert caught.value.refused is error.startswith("http_4")
     assert seen == {"url": "https://event-ai.example/webhook", "method": "POST", "timeout": relay.TIMEOUT_SECONDS}
 
 # --- GitHub with the code-fix credential ----------------------------------------------------------
@@ -1767,7 +1957,30 @@ def test_a_secret_that_cannot_be_read_falls_back_to_public_and_is_tried_again_so
 def test_a_credential_github_refuses_falls_back_to_public(d, monkeypatch, no_signing):
     with_secret(d, monkeypatch, json.dumps({"app_id": "12", "private_key": "PEM"}))
     status, data, _ = call("GET", "/api/github/repos")  # the fake knows no installation
-    assert status == 200 and not data["privateVisible"]
+    assert status == 200 and not data["privateVisible"] and data["keyRefused"] is True
+
+
+def test_a_key_that_works_or_is_not_there_is_not_called_refused(d, monkeypatch):
+    assert call("GET", "/api/github/repos")[1]["keyRefused"] is False
+    app._GITHUB.clear()
+    with_secret(d, monkeypatch, json.dumps({"token": "github_pat_x"}))
+    assert call("GET", "/api/github/repos")[1]["keyRefused"] is False
+
+
+@pytest.mark.parametrize("error, refused", [
+    (github.GitHubError("GitHub answered 403", 403), True),
+    (github.GitHubError("GitHub is busy", 403, busy=True), False),
+    (github.GitHubError("GitHub could not be reached"), False),
+])
+def test_a_busy_github_has_not_refused_the_key(d, monkeypatch, no_signing, error, refused):
+    with_secret(d, monkeypatch, json.dumps({"app_id": "12", "private_key": "PEM"}))
+
+    def answer(method, url, token="", body=None):
+        if "installation" in url:
+            raise error
+        return crew_dev.fake_github(method, url, token, body)
+    d["github_call"] = answer
+    assert call("GET", "/api/github/repos")[1]["keyRefused"] is refused
 
 
 def test_a_token_github_turns_down_gives_way_to_the_public_api(d, monkeypatch):
@@ -1781,7 +1994,7 @@ def test_a_token_github_turns_down_gives_way_to_the_public_api(d, monkeypatch):
         return crew_dev.fake_github(method, url, token, body)
     d["github_call"] = expired
     status, data, _ = call("GET", "/api/github/repos")
-    assert status == 200 and not data["privateVisible"] and data["repos"]
+    assert status == 200 and not data["privateVisible"] and data["repos"] and data["keyRefused"] is True
     status, body, _ = call("POST", "/api/repos", {"name": "billing-private"})
     assert body["error"] == "billing-private wasn't found on GitHub. If it's private, add it with its number."
     assert call("POST", "/api/repos", {"name": "billing-private", "id": "1201"})[0] == 201

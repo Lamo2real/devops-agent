@@ -165,6 +165,7 @@ function signInSteps() {
     return h("form", { onsubmit: submit(onVerifyTotp) },
       h("p", null, "For your safety, we ask for a second step when you sign in: a short code from an app on your phone. Open an authenticator app (like Microsoft Authenticator or Google Authenticator), choose “add account”, then scan this picture."),
       h("div", { class: "qr" }, qrSvg(uri, { label: "Picture to scan with your authenticator app" })),
+      h("p", { class: "hint" }, "Scanned a picture here before? Delete that Crew Room entry in your app first. Only the newest picture works."),
       h("details", { class: "manual-key" },
         h("summary", null, "Can't scan? Type a code instead"),
         h("div", { class: "secret", "aria-label": "Code to type into your authenticator app" }, s.secret.replace(/(.{4})/g, "$1 ").trim()),
@@ -1050,6 +1051,7 @@ function diffLine(c) {
   if (c.addSkills.length) parts.push(["will learn ", join(c.addSkills.map(titleOf))]);
   if (c.dropSkills.length) parts.push(["will stop ", join(c.dropSkills.map(titleOf))]);
   if (c.updateSkills.length) parts.push(["will follow the new version of ", join(c.updateSkills.map(titleOf))]);
+  if (c.updateOrders && !c.orders) parts.push(["will follow ", "the new standing instructions"]);
   if (c.orders) parts.push(["", "new instructions"]);
   if (c.review) parts.push(["checking every change: ", state.draft.codeReview ? "on" : "off"]);
   if (c.name) parts.push(["new name: ", state.draft.name.trim()]);
@@ -1346,7 +1348,7 @@ const FIRST_NAME = "Pixel";
 async function firstAgent(repo, id) {
   let agent = agentById(id);
   if (!agent) {
-    agent = await api("POST", "/api/agents", { name: FIRST_NAME });
+    agent = await api("POST", "/api/agents", { name: rules.freeName(FIRST_NAME, state.board.agents) });
     shell.changes++;
     state.board.agents.push(agent);
   }
@@ -1807,7 +1809,9 @@ const chatOf = (agentId) => state.chat[agentId]
 function errorBanner(agent) {
   const said = plain(agent.error);
   const detail = agent.errorDetail || (said !== agent.error ? agent.error : "");
+  const watches = rules.stillWatches(agent);
   return h("div", { class: "banner bad", role: "alert" }, h("p", null, said),
+    watches ? h("p", null, `${agent.name} still looks into the alarms of ${watches}. Only your last change is missing.`) : null,
     detail ? h("details", { class: "why", "data-keep": `why-${agent.id}` }, h("summary", null, "Details"), h("code", null, detail)) : null);
 }
 

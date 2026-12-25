@@ -41,6 +41,11 @@ def standing_orders(orders: str) -> str:
     return text
 
 
+def orders_digest(orders: str) -> str:
+    """Changes whenever the agent's AGENTS.md would: the agent then needs a redeploy."""
+    return hashlib.sha256(standing_orders(orders).encode()).hexdigest()
+
+
 def space_name(prefix: str, agent: dict[str, Any]) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", agent["name"].lower()).strip("-")[:16] or "agent"
     return f"{prefix}-{slug}-{agent['id'][:6]}"[:64]
@@ -58,6 +63,9 @@ GITHUB_KEPT = 60  # seconds an answer of ListServices about GitHub is used again
 # an answer that names another part of the link: an Agent Space or a connection that was deleted in AWS.
 NOT_VISIBLE = {"ValidationException", "InvalidParameterException", "ResourceNotFoundException"}
 OTHER_PART = re.compile(r"agent[\s_-]?space|service[\s_-]?id|\bservice\b[^.]*\bnot (?:found|exist)|association", re.IGNORECASE)
+# A workspace that is gone may answer that we are not allowed: our rights depend on a tag on it.
+MAYBE_GONE = {"ResourceNotFoundException", "AccessDeniedException"}
+SPACE_GONE = "The workspace of this agent was deleted in AWS. Remove this agent here, then add a new one."
 NO_ANSWER = "No answer this time. Try asking another way."
 
 
@@ -142,7 +150,7 @@ class Crew:
                 save()
 
             orders = standing_orders(agent.get("orders", ""))
-            orders_hash = hashlib.sha256(orders.encode()).hexdigest()
+            orders_hash = orders_digest(agent.get("orders", ""))
             if applied.get("ordersHash") != orders_hash:
                 applied["ordersAssetId"] = self._put_orders(
                     space, applied.get("ordersAssetId"), orders, token("orders", "agents", orders_hash))
@@ -244,8 +252,8 @@ class Crew:
             raise
         except (ClientError, BotoCoreError) as exc:
             LOG.exception("apply failed for agent %s", agent["id"])
-            message = _error(exc)
-            save(status="error", error=message)
+            message = SPACE_GONE if self._space_gone(applied.get("agentSpaceId"), exc) else _error(exc)
+            save(status="error", error=message, errorDetail=_error(exc))
             raise ApplyError(message) from exc
 
         applied["gen"] = applied.get("gen", 0) + 1
@@ -284,6 +292,18 @@ class Crew:
                     return assoc["associationId"]
             return None
         return existing
+
+    def _space_gone(self, space: str | None, exc: Exception) -> bool:
+        """Was this error AWS's answer about a workspace that somebody deleted there?"""
+        if not space or not isinstance(exc, ClientError) or exc.response["Error"]["Code"] not in MAYBE_GONE:
+            return False
+        try:
+            self.client.get_agent_space(agentSpaceId=space)
+        except ClientError as answer:
+            return answer.response["Error"]["Code"] == "ResourceNotFoundException"
+        except BotoCoreError:
+            pass
+        return False
 
     def _create_space(self, agent: dict[str, Any]) -> str:
         prefix = self.env["NAME_PREFIX"]
@@ -536,7 +556,7 @@ class Crew:
         try:
             self.client.delete_agent_space(agentSpaceId=space)
         except ClientError as exc:
-            if exc.response["Error"]["Code"] != "ResourceNotFoundException":
+            if exc.response["Error"]["Code"] != "ResourceNotFoundException" and not self._space_gone(space, exc):
                 raise ApplyError(_error(exc)) from exc
         except BotoCoreError as exc:
             raise ApplyError(_error(exc)) from exc

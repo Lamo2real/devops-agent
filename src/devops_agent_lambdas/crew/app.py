@@ -62,7 +62,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from .. import alarms, cases, projects, slack
 from . import auth, desk_routes, github, installers, relay, vault
 from ..chat import ChatFailed
-from .agents import CREW_TAG, ApplyError, Crew, skill_digest
+from .agents import CREW_TAG, ApplyError, Crew, orders_digest, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
 from .store import CHAT_TTL_SECONDS, Store
 
@@ -244,6 +244,7 @@ def stale_skills(deployed: dict[str, Any], known: dict[str, dict[str, Any]]) -> 
 
 def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dict[str, Any]:
     applied = agent.get("applied") or {}
+    orders_hash = applied.get("ordersHash")
     deployed_skills = applied.get("skills") or {}
     space = applied.get("agentSpaceId")
     region = os.environ.get("AWS_REGION", "")
@@ -265,6 +266,8 @@ def public_agent(agent: dict[str, Any], known: dict[str, dict[str, Any]]) -> dic
         "deployedSkills": sorted(deployed_skills),
         # Running an older text of a playbook it still has: Save changes uploads the new one.
         "staleSkills": stale_skills(deployed_skills, known),
+        # The same for the standing instructions that every agent has (knowledge/AGENTS.md).
+        "staleOrders": bool(orders_hash) and orders_hash != orders_digest(agent.get("orders", "")),
         "agentSpaceId": space or "",
         "slackChannel": posts_in(applied),
         "slackStatus": (applied.get("slack") or {}).get("status", ""),
@@ -523,6 +526,35 @@ def _has_skill(agent: dict[str, Any], name: str) -> bool:
 
 # --- one agent per repository -------------------------------------------------------------
 
+def noted(user: str, what: str, old: Any = "", new: Any = "") -> None:
+    """A line of history for a change that is stored already, so it never fails that change."""
+    try:
+        cases.db().transact([cases.log_op(user, what, old, new)])
+    except Exception:  # noqa: BLE001 - see above
+        LOG.warning("no line in the history: %s", what, exc_info=True)
+
+
+def loadout_change(old: dict[str, Any], new: dict[str, Any], known: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """What a save changed about an agent, before and after, for the history. Never the special instructions themselves."""
+    before, after = {}, {}
+    for key, value in new.items():
+        if old.get(key) == value:
+            continue
+        if key == "orders":
+            after[key] = "changed"
+        elif key == "skills":
+            before[key], after[key] = ([known[s]["title"] if s in known else s for s in names] for names in (old.get(key) or [], value))
+        else:
+            before[key], after[key] = old.get(key), value
+    return before, after
+
+
+def refuse_taken_name(name: str, agent_id: str = "") -> None:
+    """Messages name an agent only by its name, so two agents never share one."""
+    if any(a["id"] != agent_id and a["name"].casefold() == name.casefold() for a in deps()["store"].list("AGENT")):
+        raise HttpError(409, "Another agent has this name. Pick another one.")
+
+
 def _on(agent: dict[str, Any], repo: str) -> bool:
     """The agent wants this repository or is still associated with it in AWS."""
     return repo in agent.get("repos", []) or repo in ((agent.get("applied") or {}).get("repos") or {})
@@ -702,7 +734,9 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
                                      f"Move {agent} off this project first, then add it again.")
         repo.update(owner=owner, importedAt=d["now_ms"](), importedBy=user)
         # Importing again refreshes the facts and never touches the "agent" lock.
-        if not store.create("REPO", repo["name"], {**repo, "agent": ""}):
+        if store.create("REPO", repo["name"], {**repo, "agent": ""}):
+            noted(user, f"added the project {repo['name']}")
+        else:
             store.set_fields("REPO", repo["name"], {k: v for k, v in repo.items() if k != "agent"})
         return respond(201, repo)
 
@@ -718,6 +752,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             raise HttpError(409, f"An agent was just sent to {name}. Move it off this project first.")
         if teams:
             desk_routes.forget_teams_link(d, d["teams"]().secret_name(os.environ["NAME_PREFIX"], name))
+        noted(user, f"removed the project {name}")
         return respond(200, {"removed": name})
 
     if path == "/api/skills" and method == "GET":
@@ -738,6 +773,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             raise HttpError(409, clash_message(playbook["title"], clash))
         if not store.create("SKILL", name, item):
             raise HttpError(409, f"a playbook called {item['title']} already exists")
+        noted(user, f"added the playbook {item['title']}")
         return respond(201, public_skill(skills()[name]))
 
     match = re.fullmatch(r"/api/skills/([a-z0-9-]{1,64})", path)
@@ -745,7 +781,8 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         name = match.group(1)
         if name in d["skills"]():
             raise HttpError(409, "this playbook comes with the app and can't be changed here")
-        if not store.get("SKILL", name):
+        stored = store.get("SKILL", name)
+        if not stored:
             raise HttpError(404, "no such playbook")
         if method == "PUT":
             playbook = validate_playbook(_body(event))
@@ -758,11 +795,14 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
                 if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
                     raise
                 raise HttpError(404, "no such playbook") from exc
+            if any(stored.get(key) != value for key, value in playbook.items()):
+                noted(user, f"changed the playbook {playbook['title']}")
             return respond(200, public_skill(skills()[name]))
         users = [a["name"] for a in store.list("AGENT") if _has_skill(a, name)]
         if users:
             raise HttpError(409, f"{users[0]} uses this playbook. Turn it off for {users[0]} and press Save changes first.")
         store.delete("SKILL", name)
+        noted(user, f"deleted the playbook {stored['title']}")
         return respond(200, {"removed": name})
 
     if path == "/api/agents" and method == "POST":
@@ -771,11 +811,12 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
         repos = {r["name"] for r in store.list("REPO")}
         known = skills()
         loadout = validate_loadout(_body(event), repos, set(known), partial=False)
+        refuse_taken_name(loadout["name"])
         agent = {
             "id": uuid.uuid4().hex,
             "skills": sorted(name for name, s in known.items() if s["recommended"]),
             "orders": "",
-            "codeReview": True,
+            "codeReview": os.environ.get("CODE_REVIEW") != "false",  # GITHUB_CODE_REVIEW, for new agents
             "repos": [],
             **loadout,
             "status": "draft",
@@ -793,6 +834,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             store.delete("AGENT", agent["id"])
             free(agent["id"])
             raise
+        noted(user, f"added the agent {agent['name']}")
         return respond(201, public_agent(agent, known))
 
     match = re.fullmatch(r"/api/agents/([^/]+)", path)
@@ -814,14 +856,19 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             revision = stored.get("revision", 0)
             if data.get("revision", revision) != revision:
                 raise HttpError(409, f"{stored['name']} was changed while you were editing. Look over what changed, then save again.")
+            if loadout.get("name", stored["name"]) != stored["name"]:  # two that share a name from before can still be saved
+                refuse_taken_name(loadout["name"], agent["id"])
             agent = {**stored, **loadout}
             known = skills()
             agent["skills"] = [s for s in agent.get("skills", []) if s in known]
             occupy(agent, agent.get("repos", []))
             loadout["skills"] = agent["skills"]
-            if any(stored.get(key) != value for key, value in loadout.items()):
+            changed = any(stored.get(key) != value for key, value in loadout.items())
+            if changed:
                 revision += 1
             store.set_fields("AGENT", agent["id"], {**loadout, "revision": revision, "status": "deploying", "error": "", "errorDetail": "", "updatedBy": user})
+            if changed:  # stored, also when AWS refuses it below
+                noted(user, f"changed the agent {stored['name']}", *loadout_change(stored, loadout, known))
             try:
                 agent = d["crew"].apply(agent, repo_items, known)
             except ApplyError as exc:
@@ -844,11 +891,13 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
             d["crew"].dismiss(agent)
             store.delete("AGENT", agent["id"])
         except ApplyError as exc:
+            LOG.warning("agent %s could not be removed: %s", agent["id"], exc)
             raise HttpError(502, f"{agent['name']} could not be dismissed: {exc}") from exc
         finally:
             store.release("AGENT", agent["id"], "applying")  # nothing to release once deleted
         free(agent["id"])
         store.delete_all(f"CHAT#{agent['id']}")
+        noted(user, f"removed the agent {agent['name']}")
         return respond(200, {"dismissed": agent["id"]})
 
     match = re.fullmatch(r"/api/agents/([^/]+)/messages", path)

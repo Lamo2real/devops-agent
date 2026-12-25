@@ -158,7 +158,7 @@ The most important settings:
 | `DIRECTED_ACTIONS_ENABLED` | `false` | Keep off. On, an operator can approve changes the agent asks for, but the agent can still change nothing: this template gives it no role that may. |
 | `AGENT_LOCALE` | service default | Language of answers, e.g. `sv-SE`. |
 | `GITHUB_MODE` | `off` | `app` or `token`, see the next section. |
-| `GITHUB_CODE_REVIEW` | `true` | App mode: the agent reviews every pull request of the connected repositories. |
+| `GITHUB_CODE_REVIEW` | `true` | App mode: the agent reviews every pull request of the connected repositories. New agents of the crew room start with the same. |
 | `ALARM_NAME_PREFIXES` | `symptom-` | Crew room off: only alarms with these name prefixes start investigations. Crew room on: alarms of a project do under any name; these prefixes also send an alarm without a project to the main agent. |
 | `DEDUP_WINDOW_MINUTES` | `60` | An alarm that goes off again within this time gets no second investigation, unless it was fixed. Crew room off: only while the first one is still open. |
 | `ALERT_EMAILS` | empty | E-mail for costs and failures, and with the crew room on for everything a person has to act on. |
@@ -506,7 +506,7 @@ Cost: about USD 0.0083 per second of active agent work (about USD 30 per agent h
 fixed fee. The serverless parts cost cents per month. **Pull request reviews are free until
 1 February 2027 and billed after that**; AWS does not report them in the usage these alarms
 read, so set an AWS Budgets alert too, or turn them off: `GITHUB_CODE_REVIEW=false` for the main
-agent, and *Check every change* on the Setup tab of each agent in the crew room.
+agent and new agents of the crew room, and *Check every change* on the Setup tab of each agent that exists.
 
 ## Remove
 

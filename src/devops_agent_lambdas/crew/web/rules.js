@@ -85,12 +85,13 @@ export function changes(agent, draft) {
     addSkills: draft.skills.filter((s) => !deployedSkills.has(s)),
     dropSkills: agent.deployedSkills.filter((s) => !draft.skills.includes(s)),
     updateSkills: agent.staleSkills.filter((s) => draft.skills.includes(s)),
+    updateOrders: Boolean(agent.staleOrders),
     orders: draft.orders !== agent.orders,
     review: draft.codeReview !== agent.codeReview,
     name: draft.name.trim() !== agent.name,
   };
   c.any = agent.status !== "ready" || Boolean(c.addRepos.length || c.dropRepos.length || c.addSkills.length
-    || c.dropSkills.length || c.updateSkills.length || c.orders || c.review || c.name);
+    || c.dropSkills.length || c.updateSkills.length || c.updateOrders || c.orders || c.review || c.name);
   return c;
 }
 
@@ -601,7 +602,7 @@ export const routeFor = (routes, kind, sysId) => routes.find((r) => r.kind === k
 
 // ------------------------------------------------------------------ history
 
-const FIELDS = { slackChannel: "Slack channel", slackMention: "Person to tag", teamsLabel: "Teams channel", policy: "What the agent may do",
+const FIELDS = { name: "Name", skills: "Playbooks", repos: "Project", codeReview: "Check every change", orders: "Special instructions", slackChannel: "Slack channel", slackMention: "Person to tag", teamsLabel: "Teams channel", policy: "What the agent may do",
   alwaysEmail: "Always e-mail", repo: "Project", minPriority: "Lowest priority", groups: "Ticket groups", routes: "Which project",
   instanceUrl: "Address", channelsConfirmedAt: "Messages arrive", emailConfirmedAt: "E-mail arrives", ignore: "Not ours" };
 const HIDDEN = ["by", "at", "on", "state", "enabledAt", "doneAt"]; // said by the line itself, or only for our code
