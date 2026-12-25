@@ -261,7 +261,7 @@ def test_a_channel_of_a_colleague_is_never_replaced_without_asking(room, desk):
     desk.channel("#ops", "slack", confirmed=0, ident="slack-C0000000001")
     desk.channel("#web", "slack", confirmed=0, ident="slack-C0000000002")
     visit(page, "setup")
-    button(page, "Slack").click()
+    page.locator('[data-keep="pick-slack"]').click()
     expect(page.locator("#guide-title")).to_have_text("Which channel?")
     button(page, "Test #web").click()
     expect(page.locator(".guide")).to_contain_text("Then we know that #web works.")
@@ -278,7 +278,7 @@ def test_a_channel_of_a_colleague_is_never_replaced_without_asking(room, desk):
     assert [c["name"] for c in desk.rows] == ["#ops", "#web", "#new"]
 
     page.reload()
-    button(page, "Slack").click()
+    page.locator('[data-keep="pick-slack"]').click()
     button(page, "Test #web").click()
     button(page, "Paste another link").click()
     expect(page.locator("#guide-title")).to_have_text("Paste another link for #web")  # the one that goes is named

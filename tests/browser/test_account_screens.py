@@ -123,6 +123,7 @@ def test_what_waits_for_an_admin_can_be_handed_to_them(page):
     assert "associate-service" in page.evaluate("navigator.clipboard.readText()")
 
     # The guide of a second account does not show the text that is only for the first one.
+    page.reload()  # the first one was connected behind the page's back
     button(page, "Add another").click()
     page.locator("[name=account]").fill("333344445555")
     page.locator("[name=name]").fill("Staging")
