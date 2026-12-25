@@ -2083,6 +2083,51 @@ def test_the_case_of_a_fix_that_did_not_help_goes_on_in_the_new_one(db):  # noqa
     assert cases.shown(cases.get(old)) == "Fixed"
 
 
+def test_a_fix_that_did_not_help_stays_with_the_person_who_has_it(db):  # noqa: F811
+    cid = opened("MERGED")
+    cases.open_alarm(alarm(NOW + 60), 60, now=NOW + 60)
+    assert cases.take(cid, "operator", now=NOW + 120) == "taken"
+    starts = len(db.jobs("start"))
+    case, how = cases.open_alarm(alarm(NOW + 600), 60, now=NOW + 600)
+    assert (how, case["sk"], case["takenBy"]) == ("repeat", cid, "operator")
+    assert len(db.all("CASE")) == 1 and len(db.jobs("start")) == starts
+    assert cases.open_alarm(alarm(NOW + 26 * HOUR), 60, now=NOW + 26 * HOUR)[1] == "new"  # a day later nobody counts on that
+
+
+@pytest.mark.parametrize("why", ["tag gone", "tag still there", "project chosen", "skipped by AWS"])
+def test_an_alarm_that_is_not_ignored_any_more_is_looked_at_at_once(db, why):  # noqa: F811
+    cid, more = opened(), {}
+    if why == "project chosen":
+        cases.unplaced(cid, "no-project", now=NOW)
+        cases.decide(ARN, "operator", ignore=True, now=NOW + 60)
+        cases.decide(ARN, "operator", repo="shop", now=NOW + 120)
+    else:
+        cases.move(cid, ("NEW",), "IGNORED", reason="triage-skipped" if why == "skipped by AWS" else "tag-ignore", now=NOW)
+    assert state(cid) == "IGNORED"
+    if why == "tag still there":
+        more = {"tags": {"devops-agent-ignore": "true"}}
+    cases.alarm_ok(ARN, stamp(NOW + 300), now=NOW + 300)
+    case, how = cases.open_alarm(alarm(NOW + 1500, **more), 60, now=NOW + 1500)
+    if why in ("tag gone", "project chosen"):
+        assert how == "new" and any(j["caseId"] == case["sk"] for j in db.jobs("start"))
+    else:
+        assert how == "repeat" and case["sk"] == cid
+
+
+@pytest.mark.parametrize("followed", ["alarm", "ticket"])
+def test_the_message_names_the_joined_alarm_that_went_off_again(db, followed):  # noqa: F811
+    first = opened("INVESTIGATING", ARN + "-a") if followed == "alarm" else cases.open_ticket(ticket(), now=NOW)[0]["sk"]
+    assert cases.join(opened(arn=ARN + "-b"), first, now=NOW)
+    cases.hand_over(first, "no-code-fix", found="A slow query.", now=NOW)
+    if followed == "ticket":
+        cases.say(first, note("alarm-ok", notify.UPDATE), now=NOW + 60)
+    for name in "ba":
+        cases.alarm_ok(f"{ARN}-{name}", stamp(NOW + 60), now=NOW + 60)
+    cases.open_alarm(alarm(NOW + 600, ARN + "-b"), 60, now=NOW + 600)
+    (told,) = [j["note"] for j in says(db) if j["key"].startswith("again-")]
+    assert told["headline"] == "The alarm symptom-orders-disk-b went off again."
+
+
 def test_a_storm_case_whose_fix_did_not_help_stays_when_one_of_its_other_alarms_goes_off(db):  # noqa: F811
     first, (other,) = storm("MERGED", 2)
     cases.open_alarm(alarm(NOW + 60, ARN + "-0"), 60, now=NOW + 60)
@@ -2245,6 +2290,23 @@ def test_a_muted_alarm_waits_also_when_it_had_a_case(db):  # noqa: F811
     count = len(says(db))
     case, answer = cases.open_alarm(alarm(NOW + 600, holdUntil=NOW + 8 * HOUR), 60, now=NOW + 600)
     assert answer == "new" and case["holdUntil"] == NOW + 8 * HOUR and len(says(db)) == count
+
+
+@pytest.mark.parametrize("then", ["back to normal", "still on", "taken"])
+def test_a_muted_alarm_calls_nobody_when_its_case_waits_for_a_person(db, then):  # noqa: F811
+    cid = opened("HANDED_OVER", found="A slow query.")
+    if then != "still on":
+        assert cases.alarm_ok(ARN, stamp(NOW + 60), now=NOW + 60) == "told"
+    if then == "taken":
+        cases.take(cid, "operator", now=NOW + 90)
+    count = len(says(db))
+    case, answer = cases.open_alarm(alarm(NOW + 1500, holdUntil=NOW + 8 * HOUR), 60, now=NOW + 1500)
+    assert state(cid) == "HANDED_OVER" and cases.get(cid)["found"] == "A slow query."
+    if then == "back to normal":
+        assert answer == "new" and len(says(db)) == count
+        assert [j["dueAt"] for j in db.jobs("start") if j["caseId"] == case["sk"]] == [NOW + 8 * HOUR]
+    else:
+        assert answer == "repeat" and case["sk"] == cid
 
 
 def test_a_muted_firing_after_a_merge_does_not_call_the_fix_useless(db):  # noqa: F811

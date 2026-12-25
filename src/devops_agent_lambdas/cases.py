@@ -539,14 +539,15 @@ def _newer(timestamp: str, than: str) -> bool:
     return a > b if a and b else timestamp != than
 
 
-def _went_off_again(case: dict[str, Any], window: int, now: int) -> dict[str, Any] | None:
-    """A message for a firing while the case waits for a person, at most one in this window."""
+def _went_off_again(case: dict[str, Any], name: str, window: int, now: int) -> dict[str, Any] | None:
+    """A message for a firing while the case waits for a person, at most one in this window. name: the alarm
+    that went off, which can be one that was joined to the case."""
     if case.get("againAt", 0) > now - window:
         if not _used(case, "alarm-ok") or case.get("flapping"):
             return None
         # The last thing people read is that it is back to normal, so they hear once more. Its next OK is not told.
         case["flapping"] = True
-        return notify.note(f"again-{case['firedCount']}", notify.UPDATE, f"The alarm {case['title']} keeps going off and back to normal.",
+        return notify.note(f"again-{case['firedCount']}", notify.UPDATE, f"The alarm {name} keeps going off and back to normal.",
                            waiting="It may be on now. We do not write about every change.")
     case.update(againAt=now, flapping=False)
     if case["state"] == PR_OPEN:
@@ -554,7 +555,7 @@ def _went_off_again(case: dict[str, Any], window: int, now: int) -> dict[str, An
         return notify.note(f"again-{case['firedCount']}", notify.UPDATE,
                            f"It went off again. The fix is still waiting: {pr}".rstrip(": ") + ("" if pr else "."),
                            waiting="The alarm can go off again until the pull request is merged.")
-    key, headline = f"again-{case['firedCount']}", f"The alarm {case['title']} went off again."
+    key, headline = f"again-{case['firedCount']}", f"The alarm {name} went off again."
     _forget(case, ["alarm-ok"])  # the next OK is news again
     if case.get("takenBy"):
         return notify.note(key, notify.UPDATE, headline, waiting="Nothing new if you are already working on it.")
@@ -569,8 +570,9 @@ def open_alarm(alarm: dict[str, Any], window_minutes: int, now: float | None = N
     'repeat'   it belongs to a case that exists: counted there, once per firing
     'again'    the same, and that case was handed to a person because of it
 
-    A new case is made when there is none, when the last one is FIXED or its fix did not help, or when
-    it has ended and began more than window_minutes ago. Safe for any number of callers at once."""
+    A new case is made when there is none, when the last one is FIXED, was ignored and is not any more, or
+    its fix did not help and nobody has it, or when it has ended and began more than window_minutes ago.
+    Safe for any number of callers at once."""
     at, window = _now(now), window_minutes * 60
     arn, timestamp = alarm["arn"], alarm["timestamp"]
     cid = case_id("alarm", arn, timestamp)
@@ -592,7 +594,7 @@ def open_alarm(alarm: dict[str, Any], window_minutes: int, now: float | None = N
             continue
         seen = {"seenAt": at, "name": alarm["name"], "lastFiredAt": timestamp, "ignoredWhy": "",
                 "firedCount": int((route or {}).get("firedCount") or 0) + 1, **({"test": True} if alarm.get("test") else {})}
-        if not case or _starts_over(case, window, at, int(alarm.get("holdUntil") or 0) > at + SUPPRESSED):
+        if not case or _starts_over(case, window, at, int(alarm.get("holdUntil") or 0) > at + SUPPRESSED, _says_ignore(alarm)):
             # Only the alarm's own case: one it was joined to also speaks for other alarms.
             old: list[Op] = []
             if last and last["state"] == HANDED_OVER and _untouched(last) and not last.get("followers"):
@@ -630,21 +632,32 @@ def _untouched(case: dict[str, Any]) -> bool:
     return not (case.get("takenBy") or case["taskId"] or case["found"] or (case.get("disk") or {}).get("todo"))
 
 
-def _starts_over(case: dict[str, Any], window: int, now: int, held: bool = False) -> bool:
+def _says_ignore(alarm: dict[str, Any]) -> bool:
+    """Does the event itself carry the tag that keeps us away? It does not always bring the tags; the desk asks for them."""
+    return str((alarm.get("tags") or {}).get("devops-agent-ignore") or "").strip().lower() == "true"
+
+
+def _starts_over(case: dict[str, Any], window: int, now: int, held: bool = False, ignore: bool = False) -> bool:
+    """held: it went off in a mute window. ignore: its event still says that nobody has to look."""
     if case["state"] in OPEN:
         return False
+    # An alarm that is still marked "Not ours" never gets here, and one that has the tag is ignored again by the desk.
+    if case["state"] == IGNORED and case["reason"] in ("operator-ignore", "tag-ignore") and not ignore:
+        return True
     # Nobody looked into it then: it had no project or agent, or was muted and OK again before the start.
     # That can be different now, so the desk decides again. It tells people once a day about the same alarm.
     if case["state"] == SETTLED and case["reason"] == "alarm-ok" and case["settledFrom"] in UNPLACED | {"", "no-agent"}:
         return True
     if case["state"] == SETTLED and case["reason"] == "alarm-ok" and case["settledFrom"] == "paused" and not paused():
         return True
-    if case["state"] == SETTLED and held:  # in a mute window: a new case waits until that ends
-        return True
-    if case["state"] == FIXED or case["reason"] == "fix-did-not-help":
+    # In a mute window: a new case waits until that ends. A hand-over only when people read that the alarm is back
+    # to normal: before that a firing says nothing, and every part of the alarm would make a case.
+    if held and (case["state"] == SETTLED or (case["state"] == HANDED_OVER and not case.get("takenBy") and _used(case, "alarm-ok"))):
         return True
     if case["state"] == HANDED_OVER and case.get("takenBy") and case["takenAt"] > now - TAKEN_FOR:
         return False
+    if case["state"] == FIXED or case["reason"] == "fix-did-not-help":
+        return True
     return case.get("restartedAt", case["createdAt"]) <= now - window
 
 
@@ -668,14 +681,14 @@ def _count_firing(case: dict[str, Any], route: dict[str, Any], alarm: dict[str, 
             ops = _give(case, "paused", now, tell=False)
             case["flapping"] = True
             return "repeat", ops + ([] if told else _queue(case, notify.note(
-                f"again-{case['firedCount']}", notify.UPDATE, f"The alarm {case['title']} went off again. The agent is still paused.",
+                f"again-{case['firedCount']}", notify.UPDATE, f"The alarm {alarm['name']} went off again. The agent is still paused.",
                 waiting="It can go on and off. We do not write about every change."), now))
         if before and before == route.get("toldCode") and route["toldAt"] > now - TOLD_FOR:  # told today already
             return "repeat", _give(case, before, now, detail=f"Told on {_day(route['toldAt'])}.", tell=False)
         return "again", _give(case, "again", now, key="again")
     # A case nobody took is told again when the last thing people read is that the alarm is back to normal.
     if case["state"] == PR_OPEN or (case["state"] == HANDED_OVER and (case.get("takenBy") or _used(case, "alarm-ok"))):
-        return "repeat", _queue(case, _went_off_again(case, window, now), now)
+        return "repeat", _queue(case, _went_off_again(case, alarm["name"], window, now), now)
     return "repeat", []
 
 
