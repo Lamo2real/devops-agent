@@ -21,7 +21,7 @@ export const VOICE_SAYS = {
   echo: "Speaking. Tap to interrupt.",
   muted: "Muted",
   unread: "Listening. That answer couldn't be read aloud.",
-  refused: "The microphone is blocked. Allow it in your browser's settings for this page, then press again. You can still type.",
+  refused: "The microphone is blocked. Allow it in your browser's settings for this page. In the Mac app: System Settings, Privacy & Security, Microphone. Then press again. You can still type.",
   "no-microphone": "No microphone found. You can still type.",
   "microphone-busy": "Another app may be using the microphone. Close it and press again. You can still type.",
   unsupported: "This browser can't listen here. You can still type.",

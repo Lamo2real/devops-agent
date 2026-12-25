@@ -19,3 +19,21 @@ def rust(name: str) -> str:
 def test_a_file_can_be_dropped_on_help():
     # Without this Tauri takes every dropped file, and the page never hears of it.
     assert ".disable_drag_drop_handler()" in rust("show_room")
+
+
+def test_a_mac_can_ask_for_the_microphone():
+    # The build puts src-tauri/Info.plist into the app by itself. Without the text macOS refuses unasked.
+    assert plistlib.loads((TAURI / "Info.plist").read_bytes())["NSMicrophoneUsageDescription"]
+    # The app is signed with the hardened runtime, which needs this as well.
+    mac = json.loads((TAURI / "tauri.conf.json").read_text())["bundle"]["macOS"]
+    assert plistlib.loads((TAURI / mac["entitlements"]).read_bytes()) == {AUDIO: True}
+    built = (ROOT / ".github/workflows/desktop.yml").read_text()
+    assert "plutil -extract NSMicrophoneUsageDescription" in built and AUDIO in built
+
+
+def test_a_blocked_microphone_names_the_place_in_the_mac_app():
+    copy = (ROOT / "src/devops_agent_lambdas/crew/web/copy.js").read_text()
+    guide = (ROOT / "docs/START-HERE.md").read_text()
+    for text in (copy, guide):
+        line = next(line for line in text.splitlines() if "The microphone is blocked" in line)
+        assert "System Settings, Privacy & Security, Microphone" in line.replace("*", "")
