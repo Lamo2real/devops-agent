@@ -82,6 +82,7 @@
    "refused",
    "budget",
    "stopped",
+   "length",
    "failed"
   ],
   "screen": [
@@ -1102,7 +1103,7 @@
      "case": "over today's limit",
      "status": 429,
      "body": {
-      "error": "Help has used today's 5 USD.",
+      "error": "Help has reached today's limit of 5 USD.",
       "code": "budget"
      }
     },

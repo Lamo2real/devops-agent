@@ -100,10 +100,10 @@ class FakeGitHub:
         )
 
     def add_built(self, tmp_path: Path, tag: str, bootstrap_tf="# bootstrap v1\n", body=None, changed=False,
-                  starter=None, with_starter=True):
+                  starter=None, with_starter=True, help_models=()):
         src, tracked, lam = make_source(tmp_path / tag, bootstrap_tf, starter)
         out = tmp_path / tag / "dist"
-        pkg.build(tag, src, tracked, lam, out, bootstrap_changed=changed)
+        pkg.build(tag, src, tracked, lam, out, bootstrap_changed=changed, help_models_changed=help_models)
         name = f"devops-agent-{tag}.tar.gz"
         assets = {
             name: (out / name).read_bytes(),
@@ -260,6 +260,18 @@ def test_build_flags_a_bootstrap_change_in_the_notes(tmp_path):
     assert changed["bootstrap_changed"] is True
     assert "Needs the bootstrap re-run" in (tmp_path / "changed" / "NOTES.md").read_text()
     assert same["bootstrap_digest"] == changed["bootstrap_digest"]
+
+
+def test_build_names_the_choices_of_help_that_changed(tmp_path):
+    src, tracked, lam = make_source(tmp_path)
+    same = pkg.build("v1.0.1", src, tracked, lam, tmp_path / "same")
+    assert same["help_model_changed"] is False and "help-models" not in (tmp_path / "same" / "NOTES.md").read_text()
+    changed = pkg.build("v1.0.2", src, tracked, lam, tmp_path / "opus", help_models_changed=["opus"])
+    notes = (tmp_path / "opus" / "NOTES.md").read_text()
+    assert changed["help_model_changed"] is True and "make bootstrap ONLY=help-models" in notes
+    assert "`ASSISTANT_MODEL=opus`" in notes and "sonnet" not in notes
+    pkg.build("v1.0.3", src, tracked, lam, tmp_path / "two", help_models_changed=["sonnet", "opus"])
+    assert "`ASSISTANT_MODEL=sonnet` (the default) or `ASSISTANT_MODEL=opus`" in (tmp_path / "two" / "NOTES.md").read_text()
 
 
 def test_only_a_committed_change_of_the_bootstrap_counts(tmp_path, monkeypatch):
@@ -606,6 +618,29 @@ def test_bootstrap_change_in_a_skipped_release_is_noticed(tmp_path):
     plan, body, _, _ = rel.check_upgrade(root, gh)
     assert plan["version"] == "v1.0.2" and plan["bootstrap_required"] is True
     assert "v1.0.1" in body
+
+
+@pytest.mark.parametrize("skipped", [False, True])
+def test_another_model_for_help_waits_for_the_administrator(tmp_path, skipped):
+    """AWS turns each model on separately, so a patch with another one must not install itself."""
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", help_models=["sonnet"])
+    if skipped:
+        gh.add_built(tmp_path, "v1.0.2")
+    plan, body, _, _ = rel.check_upgrade(customer_repo(tmp_path), gh)
+    assert plan["level"] == "patch" and plan["bootstrap_required"] is False and plan["auto_merge"] is False
+    assert plan["labels"] == ["upgrade", "upgrade:patch", "needs-review"]
+    assert "make bootstrap ONLY=help-models" in body.split("## Release notes")[0]
+    assert rel.MERGES_ITSELF not in body and plan["branch"] in body
+
+
+def test_the_full_bootstrap_covers_another_model_for_help(tmp_path):
+    gh = FakeGitHub()
+    gh.add_built(tmp_path, "v1.0.0")
+    gh.add_built(tmp_path, "v1.0.1", bootstrap_tf="# bootstrap v2\n", help_models=["sonnet"])
+    plan, body, _, _ = rel.check_upgrade(customer_repo(tmp_path), gh)
+    assert "needs-bootstrap" in plan["labels"] and "ONLY=help-models" not in body.split("## Release notes")[0]
 
 
 def test_unknown_bootstrap_digest_counts_as_required(tmp_path):

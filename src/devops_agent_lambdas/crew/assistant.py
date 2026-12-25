@@ -189,15 +189,17 @@ class Purse:
             _log("limit message", exc)
 
     def _tell(self) -> None:
-        """At 80 % of the limit the default channel hears it, once a day. Money that is only booked does not count."""
+        """At 80 % of the limit, or earlier when no more question fits, the default channel hears it, once a day.
+        Money that is only booked does not count."""
         row = db().get("COUNT", self.day) or {}
-        if row.get("told") or row.get("n", 0) * 10 < _limit() * 8:
+        most = min(_limit() * 8 // 10, _limit() - _plain())
+        if row.get("told") or row.get("n", 0) < most:
             return
-        spent = row["n"] - _held(self.now_ms, self.day, but=self.at)
-        if spent * 10 < _limit() * 8:
+        spent = row.get("n", 0) - _held(self.now_ms, self.day, but=self.at)
+        if spent < most:
             return
         note = notify.note("help-80", notify.UPDATE, f"Help has used {spent / 1e6:.2f} of today's {_limit() // 1_000_000} USD.",
-                           waiting="At the limit Help stops until the next day (midnight UTC). Alarms and tickets are not affected. "
+                           waiting="When one more question may not fit, Help stops until midnight UTC. Alarms and tickets are not affected. "
                                    "An admin can change ASSISTANT_DAILY_USD.")
         cases.tell(f"help-{self.day[:10]}", note, also=[{"update": ("COUNT", self.day), "set": {"told": 1}, "if": [("told", "missing")]}])
 
@@ -215,7 +217,7 @@ def _no_money(amount: int, now_ms: int) -> Refusal:
     if amount > _plain() and spent + _plain() <= limit:
         return Refusal(429, f"This can need {needs}, and {(limit - spent) / 1e6:.2f} USD is left today. Send a smaller part of it, "
                        "start a new conversation, or wait until tomorrow.")
-    return Refusal(429, f"Help has used today's {day} USD.", code="budget")
+    return Refusal(429, f"Help has reached today's limit of {day} USD.", code="budget")
 
 
 def _problem(problem: str, now_ms: int) -> None:
@@ -413,6 +415,9 @@ def send(req: desk_routes.Request, sub: str) -> dict[str, Any]:
     turns = _turns(lines, at)
     size = model.system_tokens() + files.text_tokens(prompt) + sum(x["tokens"] for x in chosen) + sum(
         files.text_tokens(q["prompt"] + a["text"]) for q, a in turns)
+    # The pages of a PDF are guessed high, so they do not count here. AWS refuses one that is too long after all.
+    if size - sum(x["tokens"] for x in chosen if x.get("pages")) > model.WINDOW:
+        raise Refusal(413, SAID["length"])
     least = model.question(model_id(), size)
     if _spent(now_ms) + least > _limit():  # before the price is shown: nobody says yes to what is refused then
         raise _no_money(least, now_ms)
@@ -421,9 +426,9 @@ def send(req: desk_routes.Request, sub: str) -> dict[str, Any]:
         raise Refusal(409, f"Reading these files costs about {price / 1e6:.2f} USD of today's {_limit() // 1_000_000} USD.",
                       code="confirm", usd=round(price / 1e6, 2))
     earlier = _earlier_files(turns, chosen, here)
-    # Files of the questions before come along while they fit in what is left; the question itself always comes first.
+    # Files of the questions before come along while they fit in what is left and in what the model can read; the question itself always comes first.
     left = _limit() - _used(now_ms)
-    while earlier and model.question(model_id(), size + sum(x["tokens"] for x in earlier)) > left:
+    while earlier and ((total := size + sum(x["tokens"] for x in earlier)) > model.WINDOW or model.question(model_id(), total) > left):
         earlier.pop()
     booked = model.question(model_id(), size + sum(x["tokens"] for x in earlier))
     expires = now_ms // 1000 + KEEP_LINES
@@ -483,8 +488,13 @@ def _slot_of(sub: str, at: int) -> str:
     return next((x["sk"] for x in db().query("HELPSTATE", "slot-") if x.get("busyAt") == at and x.get("sub") == sub), "")
 
 
-def _release(sub: str, at: int) -> None:
+def _free_turn(sub: str, at: int) -> None:
+    """The person can ask again. The place in the team and its money stay taken."""
     db().transact([{"update": ("HELPSTATE", sub), "set": {"answering": 0, "stop": 0}, "if": [("answering", "=", at)]}])
+
+
+def _release(sub: str, at: int) -> None:
+    _free_turn(sub, at)
     if slot := _slot_of(sub, at):
         db().transact([{"update": ("HELPSTATE", slot), "set": {"busyAt": 0, "sub": "", "held": 0}, "if": [("busyAt", "=", at), ("sub", "=", sub)]}])
 
@@ -684,6 +694,8 @@ def _end_listening(row: dict[str, Any], now_ms: int) -> None:
     spent = min(row["booked"], voice.listen_cost(max(voice.ADDRESS_SECONDS, (now_ms - row["at"]) / 1000)))
     back = [{"update": ("COUNT", row["bookedOn"]), "add": {"n": spent - row["booked"]}}] if spent != row["booked"] else []
     db().transact([{"update": (row["pk"], row["sk"]), "set": {"ended": now_ms}, "if": [("ended", "=", 0)]}, *back])
+    if row["bookedOn"] == _count_key(now_ms):
+        Purse(now_ms).settle(0)  # nothing more to count, but listening can be what used most of today's money
 
 
 def end_listening(req: desk_routes.Request, sub: str, talk: str) -> dict[str, Any]:
@@ -850,9 +862,16 @@ def task(deps: dict[str, Any], event: dict[str, Any]) -> None:
             _log("looking", exc)
             return False, json.dumps({"error": "This could not be read just now."})
 
+    def let_go(text: str) -> None:
+        try:
+            writer.write(_ending(model.Answer(text=text, code="stopped")))
+            _free_turn(sub, at)
+        except Exception as exc:  # noqa: BLE001 - both are done again at the end
+            _log("stopping", exc)
+
     try:
         result = model.answer(deps["help_model"](), model_id(), conversation(req, sub, question), question["size"], spoken=bool(question.get("spoken")),
-                              look=look, show=writer.show, afford=purse.book)
+                              look=look, show=writer.show, afford=purse.book, let_go=let_go)
         if result.error:
             _log("answer", result.error)
     except Exception as exc:  # noqa: BLE001 - the person has to see that it failed
@@ -869,10 +888,14 @@ def task(deps: dict[str, Any], event: dict[str, Any]) -> None:
         _problem(result.problem, deps["now_ms"]())
 
 
-def _finish(writer: _Writer, result: model.Answer) -> None:
+def _ending(result: model.Answer) -> dict[str, Any]:
     text, seen, sources = model.tidy(result.text)
-    writer.write({"role": "help" if text else "system", "text": text, "status": "", "looking": "", "places": seen, "sources": sources, "done": True,
-                  "cut": result.cut, "code": result.code or ("" if text else "failed"), "tokens": result.tokens, "usdMicro": result.usd})
+    return {"role": "help" if text else "system", "text": text, "status": "", "looking": "", "places": seen, "sources": sources, "done": True,
+            "cut": result.cut, "code": result.code or ("" if text else "failed"), "tokens": result.tokens, "usdMicro": result.usd}
+
+
+def _finish(writer: _Writer, result: model.Answer) -> None:
+    writer.write(_ending(result))
     LOG.info("help answered: %s, %s lookups, tokens %s, %.4f USD, first word after %s ms, reference %s", result.code or "well", result.looks,
              json.dumps(result.tokens), result.usd / 1e6, result.first_ms, app.reference() or "-")
 
@@ -942,7 +965,7 @@ def _check_model(deps: dict[str, Any], case: str, answer: dict[str, Any], now_ms
 def check_route(req: desk_routes.Request, sub: str) -> dict[str, Any]:
     found = check(req.deps)
     if found["code"] == "budget":
-        raise Refusal(429, f"Help has used today's {_limit() // 1_000_000} USD.", code="budget")
+        raise Refusal(429, f"Help has reached today's limit of {_limit() // 1_000_000} USD.", code="budget")
     if found["code"] == "queue":
         raise Refusal(429, "Help is answering others. Try again in a minute.", code="queue")
     return app.respond(200, {"ok": found["ok"], "code": found["code"]})

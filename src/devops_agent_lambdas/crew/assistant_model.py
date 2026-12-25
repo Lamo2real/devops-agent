@@ -16,7 +16,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError
 from urllib3.exceptions import HTTPError, ReadTimeoutError as StreamTimeoutError
@@ -31,6 +31,8 @@ LOOKS_MOST = 6
 LOOKS_USD = 500_000        # millionths: once lookups have added so much, the answer is due
 NEXT_CALL = 15_000         # tokens the next call can be longer by: one answer and one result
 TRIES = 3
+WINDOW = 1_000_000         # tokens each of these models can read at once
+COUNT_SECONDS = 120        # after Stop: how long to wait for what the answer cost
 SPOKEN = "The person hears the answer. Use at most three short sentences, no lists, no headings and no links."
 FINISH = "Answer now with what you have. No more lookups are possible for this question."
 
@@ -199,6 +201,8 @@ def why(exc: BaseException) -> tuple[str, str]:
         if re.search(r"not authorized to perform: ?bedrock:", said):  # our own role: the bootstrap or the deploy is missing
             return "not-ready", "permission"
         return "not-ready", "model-access"
+    if name == "Validation" and re.search(r"(?:prompt|input) is too long", said, re.IGNORECASE):
+        return "length", ""
     return "failed", ""
 
 
@@ -345,11 +349,12 @@ def request(model_id: str, messages: list[dict[str, Any]], effort: str) -> dict[
 
 def answer(client: Any, model_id: str, messages: list[dict[str, Any]], size: int, *, spoken: bool = False,
            look: Callable[[str, str], tuple[bool, str]], show: Callable[[str, str, str], bool],
-           afford: Callable[[int], bool]) -> Answer:
+           afford: Callable[[int], bool], let_go: Callable[[str], None] = lambda text: None) -> Answer:
     """Ask, look when the model wants to, and return the whole answer. Never raises for what AWS does.
 
     size: tokens of the first call, estimated. show(text, status, looking) is called often, and returns False when
-    the answer must stop. afford(usd) books one more call. question(size) must be booked already."""
+    the answer must stop. afford(usd) books one more call. question(size) must be booked already.
+    let_go(text) is called when it was stopped, before the rest is read for its price: nobody has to wait for that."""
     result, said, left, look_usd = Answer(), [], 2, 0
     messages, started = list(messages), time.monotonic()
 
@@ -367,7 +372,7 @@ def answer(client: Any, model_id: str, messages: list[dict[str, Any]], size: int
         while True:
             left -= 1
             before = result.usd
-            call = _one_call(client, request(model_id, messages, "low" if spoken else "medium"), size, model_id, result, watch)
+            call = _one_call(client, request(model_id, messages, "low" if spoken else "medium"), size, model_id, result, watch, lambda call: let_go(so_far(call)))
             if result.looks:
                 look_usd += result.usd - before
             wanted = call.tools() if call.stop == "tool_use" else []
@@ -416,15 +421,27 @@ def _judge(result: Answer, call: _Call) -> None:
         result.cut = True
 
 
+def _read_on(events: Iterator[dict[str, Any]], call: _Call) -> None:
+    """Read the rest of a stopped answer without its words. AWS tells what it cost only at its end."""
+    rest, end = _Call(seen=call.seen), time.monotonic() + COUNT_SECONDS
+    try:
+        while not call.usage and time.monotonic() < end and (event := next(events, None)) is not None:
+            rest.read(event)
+            call.usage, call.seen = rest.usage, rest.seen
+    except Exception:  # noqa: BLE001 - then the estimate counts
+        pass
+
+
 def _one_call(client: Any, ask: dict[str, Any], size: int, model_id: str, result: Answer,
-              watch: Callable[[_Call], None]) -> _Call:
+              watch: Callable[[_Call], None], let_go: Callable[[_Call], None] = lambda call: None) -> _Call:
     """One call, tried again while AWS is busy and no word of the answer has arrived. Its cost is added to result."""
     for attempt in range(1, TRIES + 1):
         call, lost = _Call(), False
         stream: Any = None
         try:
             stream = client.converse_stream(**ask)["stream"]
-            for event in stream:
+            events = iter(stream)
+            for event in events:
                 call.read(event)
                 watch(call)
             if not call.stop:
@@ -433,6 +450,8 @@ def _one_call(client: Any, ask: dict[str, Any], size: int, model_id: str, result
             return call
         except Stopped:
             result.broken = call
+            let_go(call)
+            _read_on(events, call)
             raise
         except Exception as exc:
             result.broken = call

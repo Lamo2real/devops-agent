@@ -727,7 +727,7 @@ to be finished within 15 minutes.
 2. Open the crew room address. The person who did Part 9 sends it to you.
 3. Press **Get started**. Type your e-mail address and the temporary password, and press
    **Sign in**.
-4. Choose your own password: at least 12 characters, with a capital letter, a small
+4. Choose your own password. It needs at least 12 characters, with a capital letter, a small
    letter and a number. Press **Save password**.
 5. The page shows a square picture (a QR code). Open your authenticator app, tap
    **+** or **Add**, and scan the picture. (On the phone itself? Press **Can't scan? Type a
@@ -834,7 +834,7 @@ and then choose on each agent which ones it uses. Press a channel or an agent to
 steps again** shows the path once more.
 
 **If not:**
-- **GitHub is connected, but to another account**, or **with a token**: the step says so. Press
+- **GitHub is connected, but to another account**, or **with a token**. The step says so. Press
   **Copy a message for them** and send it to your admin.
 - *AWS cannot see … on GitHub*: the GitHub owner adds the project to the AWS app. The step has
   the message for them. Then press **Try again**.
@@ -970,7 +970,7 @@ Teams. Keep the alert e-mail on.* Teams needs no setting in `project.env`.
 6. In Teams, add a colleague as **co-owner** of the workflow. Otherwise it stops when the
    person who made it leaves the company.
 
-The link works like a password: anyone who has it can post in the channel. Don't share it.
+The link works like a password. Anyone who has it can post in the channel. Don't share it.
 The crew room stores it in AWS and never shows it again.
 
 #### Add another channel
@@ -1303,7 +1303,7 @@ versions of ServiceNow.
    scope, it needs the Table API.
 6. Give the crew room operator three things: the address, like
    `https://acme.service-now.com`, the **client ID** and the **client secret**. The secret is
-   a password: use your password manager, not a chat or an e-mail.
+   a password. Use your password manager, not a chat or an e-mail.
 
 Does your ServiceNow only let in certain network addresses? The agent calls from AWS and has
 no fixed address, so that rule has to let this sign-in through.
@@ -1403,7 +1403,7 @@ Who: anyone who can sign in to the crew room, and an **Atlassian administrator**
 1. Open **Setup**. On the card **Jira**, press **Set up**.
 2. **Ask your Atlassian admin:** press **Copy the message** and send it to them. **Read the
    message** shows what it says. They make a sign-in only for the crew room, and give you a client
-   ID and a client secret. The secret is a password: use your password manager, not a chat or an
+   ID and a client secret. The secret is a password. Use your password manager, not a chat or an
    e-mail. When you have both, press **I have the client ID and secret**.
 3. **Sign in to Jira:** fill in **Site address**, **Client ID** and **Client secret**, and press
    **Sign in**. When Jira refuses it, nothing is stored.
@@ -1835,7 +1835,7 @@ your agents know your projects. It changes nothing.
 
 | Help says | Do this |
 | --- | --- |
-| *Help has used today's 5 USD* | It works again at the time it says. Your admin can raise `ASSISTANT_DAILY_USD` |
+| *Help has reached today's limit of 5 USD* | One more question may not fit. It works again at the time it says. Your admin can raise `ASSISTANT_DAILY_USD` |
 | *Help is answering others* | Wait. Your question is sent by itself |
 | *This is too long for the limit of 5 USD a day* or *This can need about …* | Send a part of the document, or a picture of the page |
 | *This is more than Help can read at once* | Send a smaller part of the file |
@@ -1865,7 +1865,7 @@ opens a pull request called **Upgrade AWS DevOps Agent to vX.Y.Z**. Look at its 
 | Label | What you do |
 | --- | --- |
 | `auto-merge` | Nothing. It installs itself once its checks pass, the plan included. A red check stops it: open it and read its last red lines |
-| `needs-review` | Read what changed at the top of the pull request, then press **Merge**. A small update gets this label too when it can't install itself. It says why, and what makes the next ones automatic |
+| `needs-review` | Read what changed at the top of the pull request, then press **Merge**. A small update gets this label too when it can't install itself. It says why, and what makes the next ones automatic. When Help uses another Claude model, your AWS administrator turns it on first |
 | `needs-bootstrap` | See below |
 
 **After an update**, open your agents. When one says *will follow the new version of …*, press **Save
@@ -2094,7 +2094,7 @@ Find the message you see, then do what the right column says.
 | A message about a **model**, like *… is stopped* or *The limit for models today is reached* | The model you chose for an agent can't be used now | See the table in [Part 12.6](#what-the-page-can-say) |
 | *Help is not turned on yet* | AWS has not turned the model on, or the crew room may not use it yet | Press **Copy for your admin** and send it to your admin |
 | *AWS is still turning this on* in **Help** | AWS needs some minutes after the model was turned on | Wait up to 15 minutes, then press **Try again** |
-| *Help has used today's … USD* | The daily limit for the whole team is reached | It works again at the time it shows. **Open the guide** still works. Your admin can raise the limit |
+| *Help has reached today's limit of … USD* | The daily limit is for the whole team, and one more question may not fit in it | It works again at the time it shows. **Open the guide** still works. Your admin can raise the limit |
 | *This file has a password*, *This picture format can't be read* or *This kind of file can't be added* in **Help** | Help can't read this file | Save a copy without the password, or send a screenshot. Help reads pictures, PDF, Word, Excel, CSV and text files |
 | *Reload the page to see the latest* | Someone changed it in another window | Reload the page |
 | *Something went wrong on our side* | Something unexpected broke | In the red box of an agent? Press **Details**: it shows what AWS said (see **Needs a hand** above). Anywhere else: reload the page and try again. If it keeps happening, see [Still stuck](#still-stuck) |
