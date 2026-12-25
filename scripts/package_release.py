@@ -3,6 +3,7 @@
 
     python3 scripts/package_release.py check-version v1.2.3
     python3 scripts/package_release.py build --version v1.2.3 --out dist
+    python3 scripts/package_release.py add-apps --from apps --out dist
 
 `build` expects the Lambda package in build/lambda (scripts/build_lambda.sh)
 and writes to --out:
@@ -15,6 +16,9 @@ and writes to --out:
     release.json                        version and bootstrap digest, for the
                                         upgrade workflow in customer repos
     NOTES.md                            the top of the release notes
+
+`add-apps` checks the installers of the Crew Room (desktop/build.sh) and copies
+them to --out. It takes those eight files and refuses anything else.
 
 The bootstrap digest fingerprints the bootstrap stack. When it differs between
 two releases, the AWS administrator must run `make bootstrap` again before
@@ -64,6 +68,7 @@ BOOTSTRAP_PREFIXES = ("terraform/bootstrap/",)
 BOOTSTRAP_FILES = ("scripts/bootstrap.sh", "scripts/lib.sh")
 BOOTSTRAP_INPUT_SOURCES = ("scripts/config.py", "project.env.example")
 STARTER_DIR = "starter/"
+APPS = ("Crew-Room.dmg", "Crew-Room-Setup.exe", "Crew-Room.AppImage", "Crew-Room.deb")
 
 
 class ReleaseError(Exception):
@@ -249,6 +254,26 @@ def build(
     return manifest
 
 
+def add_apps(source: Path, out: Path) -> None:
+    """Copy the installers and their checksums to out. They come from jobs that run much code of
+    others, so a file that is not expected there stops the release."""
+    expected = {name for app in APPS for name in (app, f"{app}.sha256")}
+    found = {p.relative_to(source).as_posix() for p in source.rglob("*")}
+    if found != expected:
+        raise ReleaseError(f"the apps are not the eight expected files: {sorted(found ^ expected)}")
+    files = {}
+    for name in expected:
+        if (source / name).is_symlink() or not (source / name).is_file():
+            raise ReleaseError(f"{name} is not a file")
+        files[name] = (source / name).read_bytes()
+    for app in APPS:
+        if files[f"{app}.sha256"] != sha256_line(files[app], app).encode():
+            raise ReleaseError(f"{app} does not match its checksum")
+    for name, data in files.items():
+        with (out / name).open("xb") as new:
+            new.write(data)
+
+
 def pin_version_file(text: str, version: str, sha256: str) -> str:
     """The starter's VERSION with version= and sha256= set (same code as its upgrades)."""
     sys.path.insert(0, str(ROOT / "starter" / "scripts"))
@@ -300,11 +325,17 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--version", required=True)
     b.add_argument("--out", default="dist")
     b.add_argument("--lambda-dir", default=str(ROOT / "build" / "lambda"))
+    a = sub.add_parser("add-apps")
+    a.add_argument("--from", dest="source", required=True)
+    a.add_argument("--out", default="dist")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "check-version":
             check_version(args.version)
             print(args.version)
+            return 0
+        if args.cmd == "add-apps":
+            add_apps(Path(args.source), Path(args.out))
             return 0
         tracked = [p for p in git("ls-files").split("\n") if p]
         manifest = build(

@@ -51,6 +51,9 @@ const press = async (name, tag, attrs) => {
 const blank = { target: "_blank", rel: "noopener noreferrer" };
 const outside = document.documentElement.dataset.outside;
 
+addEventListener("resize", () => say("width", innerWidth));
+await say("width", innerWidth);
+
 if (location.pathname === "/second") {
   await say("second page", navigator.userAgent);
 } else {
@@ -76,6 +79,17 @@ if (location.pathname === "/second") {
     let copied;
     await press("copy", "button", { onclick: () => { copied = navigator.clipboard.writeText("copied in the crew room").then(() => "ok", String); } });
     await say("copied", await copied);
+    // Elsewhere the system asks the person first, with a button this test would have to press.
+    if (navigator.platform.startsWith("Linux")) {
+      let read;
+      await press("paste", "button", { onclick: () => {
+        const box = document.body.appendChild(document.createElement("textarea"));
+        box.focus();
+        document.execCommand("paste");
+        read = Promise.race([navigator.clipboard.readText().catch(() => ""), wait(3000).then(() => "")]).then((text) => box.value + text);
+      } });
+      await say("read", await read);
+    }
     await press("blank", "a", { href: `${outside}/blank`, ...blank });
     await press("open", "button", { onclick: () => window.open(`${outside}/open`, "_blank") });
     await press("here", "a", { href: `${outside}/here` });
@@ -191,6 +205,16 @@ def press_reload() -> None:
         powershell("(New-Object -ComObject WScript.Shell).SendKeys('^r')")
     else:
         run("xdotool", "key", "ctrl+r")
+
+
+def press_size(key: str) -> None:
+    """Command or Ctrl with + or 0."""
+    if MAC:
+        run("osascript", "-e", f'tell application "System Events" to keystroke "{key}" using command down')
+    elif WINDOWS:
+        powershell(f"(New-Object -ComObject WScript.Shell).SendKeys('^{{{key}}}')")
+    else:
+        run("xdotool", "key", "ctrl+" + {"+": "plus"}.get(key, key))
 
 
 def choose_change_address() -> None:
@@ -314,6 +338,9 @@ def smoke(command: list[str], shots: Path) -> None:
         return any(p == path and "CrewRoomApp" not in a for p, a in outside.seen)
 
     press("copy", "the page can copy text", lambda: room.reports.get("copied") == "ok")
+    if not (MAC or WINDOWS):
+        press("paste", "the page tried to read what was copied", lambda: "read" in room.reports)
+        check("the page can't read what was copied", room.reports["read"] == "", room.reports["read"])
     press("blank", "a link that opens a new window opens in the system's browser", lambda: in_browser("/blank"))
     press("open", "window.open opens in the system's browser", lambda: in_browser("/open"))
     press("here", "a link to another site opens in the system's browser", lambda: in_browser("/here"))
@@ -332,6 +359,11 @@ def smoke(command: list[str], shots: Path) -> None:
     until("the page is loaded without a question", lambda: "kept" in room.reports)
     check("the sign-in and the settings are kept", room.reports["kept"] == ["token-1", "off"], room.reports["kept"])
     until("the page is done", lambda: "commands" in room.reports)
+    normal = room.reports["width"]
+    to_front()
+    press_size("+")
+    until("the text gets larger, so less fits in the window", lambda: room.reports["width"] < normal)
+    larger = room.reports["width"]
     quit_app(app)
 
     print("# The crew room does not answer", flush=True)
@@ -346,6 +378,10 @@ def smoke(command: list[str], shots: Path) -> None:
     room = Site(port, outside.address)
     enter()  # "Try again" has the focus
     until("Try again opens the crew room", lambda: "commands" in room.reports)
+    until("the text is still larger", lambda: room.reports["width"] == larger)
+    to_front()
+    press_size("0")
+    until("the text has its normal size again", lambda: room.reports["width"] == normal)
 
     print("# Reload, with and without an answer", flush=True)
     room.reports.clear()
@@ -371,6 +407,13 @@ def smoke(command: list[str], shots: Path) -> None:
     until("the other crew room is opened", lambda: "commands" in other.reports)
     check("it gets nothing of the first one", other.reports["kept"] == [None, None], other.reports["kept"])
     until("the app remembers the new address", lambda: SAVED.read_text() == f"{other.address}/")
+    room.reports.clear()
+    to_front()
+    choose_change_address()
+    time.sleep(5)
+    paste_and_enter(room.address)
+    until("the first crew room is opened again", lambda: "commands" in room.reports)
+    check("its sign-in was removed when the address changed", room.reports["kept"] == [None, None], room.reports["kept"])
     quit_app(app)
     print("All good.")
 

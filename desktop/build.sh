@@ -31,8 +31,17 @@ case $(uname -s) in
     cp "$target"/universal-apple-darwin/release/bundle/dmg/*.dmg out/Crew-Room.dmg
     ;;
   Linux)
-    npx tauri build --bundles appimage,deb --config "$config" -- --locked
+    tools=$(./linux-tools.sh)
+    export LDAI_RUNTIME_FILE=$tools/runtime-x86_64
+    log=$(mktemp)
+    npx tauri build --bundles appimage,deb --config "$config" -- --locked 2>&1 | tee "$log"
+    if grep -F 'Downloading https://' "$log"; then
+      echo "Tauri fetched a tool without a checksum: add it to linux-tools.sh" >&2
+      exit 1
+    fi
     cp "$target"/release/bundle/appimage/*.AppImage out/Crew-Room.AppImage
+    # The commit that the known runtime names is in the file too: it was really used.
+    grep -aqF "$(grep -aoE 'type2-runtime/commit/[0-9a-f]+' "$LDAI_RUNTIME_FILE")" out/Crew-Room.AppImage
     cp "$target"/release/bundle/deb/*.deb out/Crew-Room.deb
     ;;
   MINGW* | MSYS*)

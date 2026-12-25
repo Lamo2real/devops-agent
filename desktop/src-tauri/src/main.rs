@@ -6,6 +6,7 @@
 mod address;
 mod check;
 mod links;
+mod size;
 
 use std::{
     fs,
@@ -73,14 +74,23 @@ fn chosen(app: &AppHandle, item: &str) {
             show_start(&app, View { address, ..View::default() });
         })),
         "licences" => drop(thread::spawn(move || show_licences(&app))),
+        "larger" | "smaller" | "normal" => {
+            if let Err(e) = size::change(&app, item) {
+                eprintln!("the text size could not be saved: {e}");
+            }
+            thread::spawn(move || app.webview_windows().values().for_each(|window| size::apply(&app, window)));
+        }
         "quit" => app.exit(0),
         _ => {}
     }
 }
 
-/// The menu's shortcuts on Windows, from keys.js. A page can do no more with it than reload or quit.
+/// The menu's shortcuts, from size.js and on Windows keys.js. A page can do no more with it than
+/// change the text size, reload or quit.
 fn is_shortcut(app: &AppHandle, url: &Url) -> bool {
-    let shortcut = cfg!(windows) && url.scheme() == "crewroom" && matches!(url.path(), "reload" | "quit");
+    let shortcut = url.scheme() == "crewroom"
+        && (matches!(url.path(), "larger" | "smaller" | "normal")
+            || cfg!(windows) && matches!(url.path(), "reload" | "quit"));
     if shortcut {
         chosen(app, url.path());
     }
@@ -96,6 +106,10 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let reload = MenuItemBuilder::with_id("reload", "Reload").accelerator("CmdOrCtrl+R").build(app)?;
     let change = MenuItemBuilder::with_id("change", "Change address…").build(app)?;
     let licences = MenuItemBuilder::with_id("licences", "Licences").build(app)?;
+    // The + of the number pad is shown as a plain +. size.js takes the other + and =.
+    let larger = MenuItemBuilder::with_id("larger", "Larger text").accelerator("CmdOrCtrl+NumpadAdd").build(app)?;
+    let smaller = MenuItemBuilder::with_id("smaller", "Smaller text").accelerator("CmdOrCtrl+-").build(app)?;
+    let normal = MenuItemBuilder::with_id("normal", "Normal text size").accelerator("CmdOrCtrl+0").build(app)?;
     #[cfg(target_os = "macos")]
     {
         // Copy, paste and the other shortcuts work on a Mac only when they are in the menu.
@@ -113,7 +127,13 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             .build()?;
         let edit =
             SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
-        let view = SubmenuBuilder::new(app, "View").item(&reload).separator().fullscreen().build()?;
+        let view = SubmenuBuilder::new(app, "View")
+            .item(&reload)
+            .separator()
+            .items(&[&larger, &smaller, &normal])
+            .separator()
+            .fullscreen()
+            .build()?;
         let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().build()?;
         MenuBuilder::new(app).items(&[&app_menu, &edit, &view, &window]).build()
     }
@@ -123,6 +143,8 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         let only = SubmenuBuilder::new(app, "Crew Room")
             .item(&reload)
             .item(&change)
+            .separator()
+            .items(&[&larger, &smaller, &normal])
             .separator()
             .item(&licences)
             .separator()
@@ -146,6 +168,9 @@ async fn open_room(app: AppHandle, address: String, agent: String) -> Result<(),
     let room = address::read(&address)?;
     let version = app.package_info().version.to_string();
     check::check(&room, &version).await?;
+    if saved(&app).is_some_and(|before| before != room) {
+        forget(&app).await;
+    }
     if let Err(e) = save(&app, &room) {
         eprintln!("the address could not be saved: {e}"); // it is asked again at the next start
     }
@@ -159,6 +184,19 @@ async fn open_room(app: AppHandle, address: String, agent: String) -> Result<(),
         drop(window.set_focus());
     }
     Ok(())
+}
+
+/// Another address: nothing of the Crew Room before it stays on this computer, above all not its
+/// sign-in (session.js). Its window goes first, so that it can't write anything back.
+async fn forget(app: &AppHandle) {
+    rooms(app).iter().for_each(|window| drop(window.destroy()));
+    if let Some(start) = app.get_webview_window(START) {
+        if let Err(e) = start.clear_all_browsing_data() {
+            eprintln!("the data of the address before could not be removed: {e}");
+        }
+        // The system doesn't say when it is done, and the new Crew Room must not lose what it saves.
+        drop(tauri::async_runtime::spawn_blocking(|| thread::sleep(Duration::from_secs(1))).await);
+    }
 }
 
 /// The browser's own name with the app's behind it. The web app looks for it.
@@ -203,9 +241,12 @@ fn build(app: &AppHandle, window: WebviewWindowBuilder<'_, Wry, AppHandle>) -> t
     let window = window.menu(menu(app)?);
     #[cfg(target_os = "macos")]
     let _ = app;
+    // The switch is for Ctrl with the wheel, and for two fingers.
     #[cfg(windows)]
-    let window = window.initialization_script(include_str!("keys.js"));
-    window.build().map(drop)
+    let window = window.initialization_script(include_str!("keys.js")).zoom_hotkeys_enabled(true);
+    let window = window.initialization_script(include_str!("size.js")).build()?;
+    size::apply(app, &window);
+    Ok(())
 }
 
 fn show_start(app: &AppHandle, view: View) {
@@ -308,9 +349,6 @@ fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
                 }
             }
         });
-    // The other systems let a page copy text after a press without being asked.
-    #[cfg(target_os = "linux")]
-    let builder = builder.enable_clipboard_access();
     build(app, builder)?;
 
     // Never a blank window: if the page does not come, say so and offer to try again.

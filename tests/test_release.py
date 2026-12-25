@@ -304,16 +304,83 @@ def test_real_repository_bundle_paths():
 APPS = ("Crew-Room.dmg", "Crew-Room-Setup.exe", "Crew-Room.AppImage", "Crew-Room.deb")
 
 
+def release_jobs() -> str:
+    return (ROOT / ".github/workflows/release.yml").read_text().split("\njobs:\n")[1]
+
+
 def test_a_release_has_all_apps_or_is_not_published():
-    text = (ROOT / ".github/workflows/release.yml").read_text()
-    jobs = text.split("\njobs:\n")[1]
+    jobs = release_jobs()
+    assert pkg.APPS == APPS
     assert "uses: ./.github/workflows/desktop.yml" in jobs
     assert "\n    needs: desktop" in jobs[jobs.index("  release:\n"):]
     create = jobs[jobs.index("gh release create"):jobs.index("--verify-tag")]
     for app in APPS:
         assert f"dist/{app} dist/{app}.sha256" in create
-        assert app in jobs[jobs.index("Check the apps"):jobs.index("Show what was built")]
         assert f"out/{app}" in (ROOT / "desktop/build.sh").read_text()
+
+
+def test_the_apps_are_never_unpacked_next_to_the_bundle():
+    jobs = release_jobs()
+    assert re.findall(r"^ +path: (.*)$", jobs[:jobs.index("add-apps")], re.M) == ["${{ runner.temp }}/apps"]
+    assert "download-artifact" not in jobs[jobs.index("add-apps"):]
+
+
+def test_a_tag_is_checked_before_anything_is_built_or_signed():
+    check, rest = release_jobs().split("\n  desktop:\n")
+    assert "check-version" in check and "git merge-base --is-ancestor" in check and "secrets." not in check
+    assert "\n    needs: check" in rest[:rest.index("\n  release:\n")]
+
+
+def test_only_a_release_tag_gets_the_signing_secrets():
+    lines = [line for line in (ROOT / ".github/workflows/desktop.yml").read_text().splitlines() if "secrets." in line]
+    assert len(lines) == 12
+    for line in lines:
+        assert re.search(r"\$\{\{ github\.event_name == 'push' && secrets\.\w+ \|\| '' \}\}$", line), line
+
+
+def app_files(folder: Path) -> Path:
+    folder.mkdir()
+    for app in APPS:
+        (folder / app).write_bytes(app.encode())
+        (folder / f"{app}.sha256").write_text(pkg.sha256_line(app.encode(), app))
+    return folder
+
+
+def test_add_apps_copies_the_eight_files(tmp_path):
+    out = tmp_path / "dist"
+    out.mkdir()
+    (out / "release.json").write_text("ours")
+    assert pkg.main(["add-apps", "--from", str(app_files(tmp_path / "apps")), "--out", str(out)]) == 0
+    assert sorted(p.name for p in out.iterdir()) == sorted(["release.json", *APPS, *(f"{a}.sha256" for a in APPS)])
+    assert (out / "Crew-Room.dmg").read_bytes() == b"Crew-Room.dmg"
+    assert (out / "release.json").read_text() == "ours"
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda apps: (apps / "devops-agent-v1.2.3.tar.gz").write_text("not ours"),
+    lambda apps: (apps / "release.json").write_text("{}"),
+    lambda apps: (apps / "more").mkdir(),
+    lambda apps: (apps / "Crew-Room.deb").unlink(),
+    lambda apps: (apps / "Crew-Room.deb").write_text("changed"),
+    lambda apps: (apps / "Crew-Room.deb.sha256").write_text(pkg.sha256_line(b"Crew-Room.deb", "../release.json")),
+    lambda apps: ((apps / "Crew-Room.deb").unlink(), (apps / "Crew-Room.deb").symlink_to("Crew-Room.dmg")),
+])
+def test_add_apps_refuses_anything_else(tmp_path, capsys, spoil):
+    apps, out = app_files(tmp_path / "apps"), tmp_path / "dist"
+    out.mkdir()
+    spoil(apps)
+    assert pkg.main(["add-apps", "--from", str(apps), "--out", str(out)]) == 1
+    assert "error:" in capsys.readouterr().err
+    assert not list(out.iterdir())
+
+
+def test_the_linux_build_uses_only_tools_with_a_known_checksum():
+    sums = (ROOT / "desktop/linux-tools.sha256").read_text().splitlines()
+    assert len(sums) == 4 and all(re.fullmatch(r"[0-9a-f]{64}  \S+", line) for line in sums)
+    script = (ROOT / "desktop/linux-tools.sh").read_text()
+    assert "sha256sum -c" in script and "/continuous/" not in script
+    build = (ROOT / "desktop/build.sh").read_text()
+    assert build.index("linux-tools.sh") < build.index("--bundles appimage")
 
 
 def test_the_apps_alone_do_not_deploy_to_aws():

@@ -5,6 +5,10 @@ address of the Crew Room once, remembers it, and opens it in its own window. Eve
 sees after that comes from the customer's own AWS, so a new release of the web app needs no new
 app. There is no automatic update.
 
+**The `.AppImage` gets old.** The other files use the browser engine of the system, which the system
+keeps up to date. The `.AppImage` has its own inside, from the day it was built. Download it again with
+each new release, or better take the `.deb` or install from the browser where that is possible.
+
 | System | File in a release | Needs |
 | --- | --- | --- |
 | Mac | `Crew-Room.dmg` | macOS 13 or newer, Apple or Intel |
@@ -55,6 +59,10 @@ happens, the system lacks FUSE, which such files need.
   person stays signed in after closing it (`src/session.js`). Signing out removes it, and Cognito
   ends it after 7 days in any case (`refresh_token_validity` in `terraform/main/crew.tf`). Like a
   browser's own data, it is protected by the person's account on the computer and is not encrypted.
+- **Change address** removes everything the app kept for the address before, also the sign-in. It
+  does not end that sign-in at Cognito; **Sign out** does.
+- The page can put text on the clipboard after a press, but can't read it.
+- Larger and smaller text are in the menu, with the usual keys, and remembered (`src/size.rs`).
 - Proxy settings of the system are used, but not a proxy script (PAC file) for the address check.
 
 ## Building
@@ -74,8 +82,14 @@ what the page can reach, follows links, closes the app and starts it again.
 
 ## Signing
 
-Without these repository secrets the apps are built unsigned and the log says so. Pull requests
-never get them. **Signing has not been tried yet**, because there are no certificates.
+Without these secrets the apps are built unsigned and the log says so. Only the tag of a release on
+`main` gets them, not a pull request or a dry run. **Signing has not been tried yet**, because there
+are no certificates.
+
+**Before you add them:** the build runs the code of many libraries, and they could read what is in its
+environment. Make a GitHub environment that only tags `v*` may use, keep the secrets there and not in
+the repository, and name it in the `build` job of `desktop.yml`. Best is a separate signing step after
+the build.
 
 | Secret | What |
 | --- | --- |

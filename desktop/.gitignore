@@ -1,6 +1,7 @@
 node_modules/
 src-tauri/target/
 src-tauri/gen/
+src-tauri/permissions/
 # made by prepare.sh
 src-tauri/icons/
 ui/fonts/
