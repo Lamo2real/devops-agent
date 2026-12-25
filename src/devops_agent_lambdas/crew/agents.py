@@ -310,14 +310,34 @@ class Crew:
         """The agent, with what AWS now says about its links to other accounts stored on it. The caller holds
         the agent (applying), and gets ClientError or BotoCoreError when AWS does not answer."""
         applied = dict(agent.get("applied") or {})
-        self._sort_accounts(agent, applied, lambda: self.store.set_fields("AGENT", agent["id"], {"applied": applied}))
+
+        def save() -> None:
+            self.store.set_fields("AGENT", agent["id"], {"applied": applied})
+        try:
+            self._sort_accounts(agent, applied, save)
+        except ClientError as exc:
+            if not self._space_gone(applied.get("agentSpaceId"), exc):
+                raise
+            # A workspace that is gone reads nothing: no link is left, and the accounts it should read say why.
+            before = applied.get("accounts")
+            now = {a: {"associationId": "", "state": accounts.FAILED, "problem": SPACE_GONE} for a in accounts.wanted(agent)}
+            if now != before:
+                if any(link.get("associationId") for link in (before or {}).values()):
+                    applied["outsideUntil"] = int(time.time())
+                applied["accounts"] = now
+                save()
         return {**agent, "applied": applied}
 
     def accounts_in_line(self, agent: dict[str, Any]) -> bool:
         """Is what we stored about its links to other accounts what AWS says, with nothing to take away or to make
         again? Only looks, so nobody has to hold the agent. Raises as accounts_state does."""
         applied = agent.get("applied") or {}
-        listed = self._list_associations(applied["agentSpaceId"])
+        try:
+            listed = self._list_associations(applied["agentSpaceId"])
+        except ClientError as exc:
+            if self._space_gone(applied["agentSpaceId"], exc):
+                return False  # accounts_state stores that
+            raise
         extra, main, wanted = self._extra_accounts(listed), self._main_link(listed), accounts.wanted(agent)
         before = applied.get("accounts")
         return bool(main and main == applied.get("monitorAssociationId") and before is not None and not set(extra) - set(wanted)

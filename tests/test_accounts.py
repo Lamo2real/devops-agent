@@ -12,7 +12,7 @@ from botocore.exceptions import ClientError
 
 import crew_dev
 from devops_agent_lambdas import accounts, alarm_trigger, alarms, cases, desk, disk_remediation, fixer, projects
-from devops_agent_lambdas.crew import account_routes, account_texts, app
+from devops_agent_lambdas.crew import account_routes, account_texts, agents, app
 from test_crew import call, d  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -547,6 +547,49 @@ def test_when_aws_does_not_answer_the_list_still_comes(connected):
 
 
 # --- removal ---------------------------------------------------------------------------------
+
+def lose_workspace(d, agent, monkeypatch, code="ResourceNotFoundException", gone=True):  # noqa: F811
+    """Somebody deleted the Agent Space of this agent in the AWS console."""
+    space, listed = get_agent(agent)["applied"]["agentSpaceId"], d["devops"].list_associations
+
+    def list_associations(**kw):
+        if kw["agentSpaceId"] == space:
+            raise ClientError({"Error": {"Code": code, "Message": ""}}, "ListAssociations")
+        return listed(**kw)
+    monkeypatch.setattr(d["devops"], "list_associations", list_associations)
+    if gone:
+        del d["devops"].spaces[space]
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_an_agent_whose_workspace_is_gone_does_not_stop_a_removal(connected, monkeypatch, ticked):
+    d, agent, _ = connected  # noqa: F811
+    if not ticked:
+        without_accounts(d, agent)
+    lose_workspace(d, agent, monkeypatch)
+    status, body, _ = call("DELETE", f"/api/accounts/{OTHER}")
+    assert status == 200 and "delete-stack" in body["paste"] and row() is None
+
+
+def test_an_agent_whose_workspace_is_gone_says_so(connected, monkeypatch):
+    d, agent, _ = connected  # noqa: F811
+    link(d, agent)
+    look()
+    lose_workspace(d, agent, monkeypatch)
+    body = look()
+    shown, = body["accounts"][0]["agents"]
+    assert body["problem"] == "" and shown["state"] == "failed" and shown["problem"] == agents.SPACE_GONE and body["adminPaste"] == ""
+    assert get_agent(agent)["applied"]["outsideUntil"] > 0
+    monkeypatch.setattr(d["store"], "set_fields", lambda *a, **k: pytest.fail("nothing changed, so nothing is written"))
+    assert look()["accounts"][0]["agents"] == [shown]
+
+
+def test_a_refusal_while_the_workspace_is_there_still_stops_a_removal(connected, monkeypatch):
+    d, agent, _ = connected  # noqa: F811
+    lose_workspace(d, agent, monkeypatch, code="AccessDeniedException", gone=False)
+    status, body, _ = call("DELETE", f"/api/accounts/{OTHER}")
+    assert status == 502 and "Pixel can still read it" in body["error"] and look()["problem"]
+
 
 def test_a_removed_account_loses_its_links_first_then_its_key(connected):
     d, agent, key = connected  # noqa: F811
