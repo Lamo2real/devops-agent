@@ -81,6 +81,18 @@ def test_the_model_gets_the_same_request_as_awss_agent(world, model):  # noqa: F
     assert world["agent"].asked == [model.asked[0]["text"]]
 
 
+def test_a_secret_in_the_findings_reaches_no_model_and_no_second_question(world, model):  # noqa: F811
+    word, key = "Hunter2" + "secret", "AKIA" + "ABCDEFGH12345678"
+    text = f"The log says DATABASE_URL=postgres://app:{word}@db/shop. "
+    text += "x" * (20_000 - len(text) - 11) + f" {key} is there too."  # the key lies across the cut
+    world["agent"].list_journal_records = lambda **kw: {"records": [{"recordId": "r-1", "content": {"markdown": text}}]}
+    model.answers = [REFUSED]
+    ending(world)
+    sent = [json.dumps(model.asked), *world["agent"].asked]
+    assert len(sent) == 2 and all("The log says" in s for s in sent)
+    assert not any(secret in s for s in sent for secret in (word, key[:8]))
+
+
 @pytest.mark.parametrize("off", ["switch", "choice", "agent gone"])
 def test_without_a_model_nothing_changes(world, model, monkeypatch, off):  # noqa: F811
     if off == "switch":
