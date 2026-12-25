@@ -311,6 +311,8 @@ fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
         .prevent_overflow()
         .center()
         .user_agent(agent)
+        // Tauri would keep every dropped file for itself. Help takes them, with the page's own events.
+        .disable_drag_drop_handler()
         .initialization_script(include_str!("session.js"))
         .on_navigation({
             let (app, room) = (app.clone(), room.clone());
