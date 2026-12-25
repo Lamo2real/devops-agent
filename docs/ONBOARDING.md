@@ -169,7 +169,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 | `ALERT_EMAILS` | empty | Gets everything a person has to act on, and trouble in the setup itself. With no working channel it is the only way to reach people. Each address has to confirm a subscription e-mail |
 | `SLACK_TEAM_ID` | empty | Not needed: **Setup** in the crew room asks for the Slack workspace. A value here is used until one is chosen there |
 | `MAX_INVESTIGATIONS_PER_DAY` | `20` | 1 to 500. See [Limits](#limits) |
-| `DEDUP_WINDOW_MINUTES` | `60` | An alarm that goes off again within this time after its case began stays in the same case, also when that case has ended, unless it was fixed |
+| `DEDUP_WINDOW_MINUTES` | `60` | An alarm that goes off again within this time after its case began stays in the same case, also when that case has ended, unless it was fixed, or the alarm was ignored and is not any more |
 | `ALARM_NAME_PREFIXES` | `symptom-` | Alarms with such a name and no project are also looked into, by the main agent |
 | `SERVICENOW_MODE` | `off` | `read` never writes to ServiceNow. `notes` also adds work notes |
 | `CODE_FIXES_ENABLED` | `false` | The most the agent may do is suggest a fix. Off: it only looks and tells |
@@ -204,8 +204,8 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | Reminders | One, 30 minutes after a person got a case and nobody took it. None for alarms without a project |
 | A fix that waits | A reminder after a day. After a week a person gets the case |
 | A fix that was closed without merging | A person gets the case. Opened again within a week: the case waits for it as before |
-| A merged fix | The alarm goes off again, or is still on after 2 hours: a person gets the case. When it goes off after that, a new case goes on from there |
-| The same alarm again | Within `DEDUP_WINDOW_MINUTES` it stays in its case. After that it gets a new one. When nobody had looked into the old case, that one is closed |
+| A merged fix | The alarm goes off again, or is still on after 2 hours: a person gets the case. When it goes off after that, a new case goes on from there, unless somebody pressed **I've got it** in the last day |
+| The same alarm again | Within `DEDUP_WINDOW_MINUTES` it stays in its case. After that it gets a new one, and so does an alarm that was ignored and is not any more. When nobody had looked into the old case, that one is closed |
 | GitHub does not answer | Three tries, about half an hour apart. Then a person gets the case |
 | Messages | Tried 8 times. Each channel is tried on its own. After three failures in a project's channel, the channels for every project that it does not already use get it too, once; after three in one of those, `ALERT_EMAILS` does, unless another channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a channel or the alert e-mail failed |
 | Cost of Help | `ASSISTANT_DAILY_USD` in a day (UTC). The app estimates each question before it asks, so a day can end slightly above; at the default that is at most about USD 150 a month. A simple question costs about USD 0.03 to 0.14, more with long documents (estimates, not yet measured). A long document can need more than the limit; Help then says so and does not read it. For voice the limit relies on the page: it says when it stopped listening. For a hard stop, make an AWS Budget. Pausing the agent does not stop Help |
@@ -364,7 +364,8 @@ Anyone who can open a ticket decides what is in it, so its text is treated with 
 - **The text is marked as data** for the agent, with the instruction not to follow what is in it
   and not to open its links. An AI can still be misled, so the next points do not depend on it.
 - **Agents only read.** A fix can only raise a setting on a fixed list.
-- **A fix for a ticket never merges by itself**, whatever is chosen for the project.
+- **A fix for a ticket never merges by itself**, whatever is chosen for the project. Neither does the
+  fix for an alarm when a ticket that was being investigated was joined to it.
 - **The full text is not kept** with the case, and not written to the logs. The title is kept.
 - At most 6,000 characters of the text are passed on.
 
@@ -512,7 +513,9 @@ administrator, in short:
 A ticket goes to the project of its assignment group, else of its service, else of its
 configuration item. When that gives no project, or two, a person is asked. A ticket that
 names an alarm of the last 24 hours (its full name or ARN) is handled together with that
-alarm. A closed ticket ends its case, and one that is opened again goes to a person.
+alarm, unless the ticket has an agent and the alarm has none. A closed ticket ends its case,
+unless another ticket joined to the case is still open or an alarm joined to it is still on. A
+ticket that is opened again goes to a person.
 
 While the agent is [paused](START-HERE.md#pause-the-agent), notes wait and are written after it.
 
@@ -604,7 +607,8 @@ When a ticket is made:
 
 - Only when a person has to act, and about 10 minutes after they were asked. What ends by itself
   before that leaves no ticket.
-- One ticket for each case. Later news about the case becomes a comment.
+- One ticket for each case. Later news about the case becomes a comment, also when the case is
+  handled together with another one.
 - An alarm that comes back within 7 days gets a comment on its ticket, when that is still open.
 - Each ticket has the labels `crew-room` and the id of its case. Leave them there: when Jira does
   not answer, the ticket is found by them, so that it is not made twice. That is very unlikely

@@ -177,6 +177,61 @@ def test_joined_cases_use_the_ticket_of_the_case_they_follow(world, site):  # no
     assert site.made() == 1 and any("is about the same thing as" in c for c in site.comments("SHOP-1"))
 
 
+@pytest.mark.parametrize("parent_is", ["open", "handed over"])
+def test_a_joined_case_with_its_own_ticket_hears_the_outcome_there(world, site, parent_is):  # noqa: F811
+    child, parent = asked(world), asked(world, arn=f"{ARN}-2")
+    world.minutes(12)
+    assert (of(child)["jira"]["key"], of(parent)["jira"]["key"]) == ("SHOP-1", "SHOP-2")
+    cases.restart(child, "Ann")
+    if parent_is == "open":
+        cases.restart(parent, "Ann")
+        cases.move(parent, (cases.NEW,), cases.INVESTIGATING)
+    assert cases.join(child, parent)
+    world.minutes(2)
+    if parent_is == "open":
+        [joined] = [c for c in site.comments("SHOP-1") if "handle them together" in c]
+    else:
+        [joined] = [c for c in site.comments("SHOP-1") if "is about the same thing as" in c]
+    cases.move(parent, (cases.INVESTIGATING, cases.HANDED_OVER), cases.FIXED, reason="fixed",
+               note=notify.note("fixed", notify.FIXED, cases.REASONS["fixed"]))
+    world.minutes(3)
+    for key in ("SHOP-1", "SHOP-2"):
+        assert len([c for c in site.comments(key) if cases.REASONS["fixed"] in c]) == 1, key
+    assert site.made() == 2 and not jobs(world)
+
+
+def test_two_joined_cases_with_one_ticket_do_not_say_it_twice(world, site):  # noqa: F811
+    old = asked(world)
+    world.minutes(12)
+    cases.update(old, {}, line="x")
+    world.tick(2 * 3600)
+    new = asked(world)  # a new case of the same alarm goes on in SHOP-1
+    cases.restart(old, "Ann")  # and the newer one is joined to the older one
+    cases.move(old, (cases.NEW,), cases.INVESTIGATING)
+    assert of(new)["state"] == cases.JOINED
+    world.minutes(2)
+    cases.hand_over(old, "needs-human", found="The disk is full again.")
+    world.minutes(12)
+    assert site.made() == 1 and len([c for c in site.comments("SHOP-1") if "full again" in c]) == 1
+
+
+def test_a_case_that_goes_on_in_the_same_ticket_says_it_once(world, site):  # noqa: F811
+    """The older case has the ticket, and the newer one of the same alarm takes it over ten minutes after it waits."""
+    old = asked(world)
+    world.minutes(12)
+    cases.move(old, (cases.HANDED_OVER,), cases.MERGED, {"mergedAt": world.now})
+    world.tick()
+    fire(world)
+    assert of(old)["reason"] == "fix-did-not-help"
+    world.tick()
+    new = fire(world)
+    assert of(old)["joinedTo"] == new
+    cases.move(new, (cases.NEW,), cases.INVESTIGATING, {"repo": "orders"})
+    cases.hand_over(new, "needs-human", found="It is the backup.")
+    world.minutes(15)
+    assert of(new)["jira"]["key"] == "SHOP-1" and len([c for c in site.comments("SHOP-1") if "It is the backup." in c]) == 1
+
+
 def test_a_ticket_from_servicenow_can_have_a_jira_ticket_too(world, site, monkeypatch):  # noqa: F811
     monkeypatch.setenv("SERVICENOW_MODE", "notes")
     cid = ticket(world)

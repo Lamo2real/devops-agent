@@ -940,7 +940,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
         made = already_made(incident, case, found, now)
         if made:
             return made
-        if cases.ticket_closed(case) and cases.move(case["sk"], (cases.INVESTIGATING,), cases.SETTLED, {"found": found},
+        if cases.needs_nobody(case) and cases.move(case["sk"], (cases.INVESTIGATING,), cases.SETTLED, {"found": found},
                                                     reason="ticket-closed", attempt=case["attempt"]) == "moved":
             incidents.update(task, {"state": incidents.NO_FIX, "reason": cases.REASONS["ticket-closed"]})
             return {"status": "settled"}
@@ -1380,7 +1380,7 @@ def follow_up(incident: dict[str, Any], now: float | None = None) -> str:
         incidents.set_asked(incident["repo"], incident["prNumber"], False)  # off, or turned on by a person: from now on it is a person's choice
     if by_us or (incident.get("autoMerge") and not pull.get("auto_merge")):
         stopped = ("The agent is paused, so the fix does not go live by itself." if cases.paused() else
-                   "The agent uses other tools or accounts, so a person needs to check the fix and press Merge."
+                   "The agent uses other tools or accounts, or read a ticket, so a person needs to check the fix and press Merge."
                    if read_outside(incident) else
                    "This project no longer lets fixes merge by themselves, so a person needs to check it and press Merge."
                    if policy_of(incident, incident.get("source") or "alarm") != "auto" else "")

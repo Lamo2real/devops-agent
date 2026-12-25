@@ -980,6 +980,15 @@ def test_a_ticket_closed_meanwhile_needs_nobody(by_ticket):
     assert keys(by_ticket) == [] and not by_ticket["agent"].asked
 
 
+def test_a_ticket_closed_meanwhile_still_needs_somebody_while_a_joined_alarm_is_on(by_ticket):
+    cid, on = by_ticket["store"].case("task-t")["sk"], by_ticket["store"].case()["sk"]
+    assert cases.join(on, cid)
+    cases.open_ticket(ticket(active=False, updatedOn="2026-12-11 10:00:00"))
+    assert ending(by_ticket, task="task-t")["status"] == "pr"
+    cases.follow(cid)
+    assert cases.get(cid)["state"] == "PR_OPEN" and cases.shown(cases.get(on)) == "Waiting for you"
+
+
 @pytest.mark.parametrize("kind,code", [("Investigation Failed", "investigation-failed"), ("Investigation Timed Out", "investigation-timed-out"),
                                        ("Investigation Cancelled", "investigation-canceled")])
 def test_an_investigation_that_did_not_finish_is_handed_over_once(world, kind, code):
@@ -1911,6 +1920,24 @@ def test_auto_merge_nobody_knew_of_is_stopped(world, monkeypatch, why):
     github.on = "a-person"  # theirs to decide
     fixer.sweep()
     assert github.on
+
+
+@pytest.mark.parametrize("when", ["before the fix", "after the fix"])
+def test_a_fix_does_not_go_live_by_itself_once_a_ticket_joined_the_investigation(by_ticket, monkeypatch, when):
+    world, github = by_ticket, AutoMerge(by_ticket, monkeypatch)
+    world["agent"].get_backlog_task = lambda **kw: {"task": {"status": "LINKED", "primaryTaskId": TASK}
+                                                    if kw["taskId"] == "task-t" else {"status": "IN_PROGRESS"}}
+    if when == "after the fix":
+        ending(world)
+        assert github.on
+    assert ending(world, fixer.LINKED, task="task-t")["status"] == "joined"
+    if when == "before the fix":
+        ending(world)
+        assert not github.asked and keys(world) == ["pr"]
+    for _ in range(2):
+        assert fixer.sweep()["failed"] == 0 and not github.on
+    if when == "after the fix":
+        assert keys(world) == ["pr-auto", "not-live"] and "ticket" in json.dumps(world["told"][-1])
 
 
 def test_auto_merge_that_took_too_long_can_still_be_paused(world, monkeypatch):
