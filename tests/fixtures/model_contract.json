@@ -701,9 +701,9 @@
      }
     }
    },
-   "maxTokens": 1000,
+   "maxTokens": 4000,
    "good": "a toolUse block with the name ping",
-   "otherwise": "no-tools",
+   "otherwise": "no-tools after end_turn or stop_sequence; after any other stopReason no-answer, which is stored as busy and does not replace a good check",
    "tries": 2
   }
  },

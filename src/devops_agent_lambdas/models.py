@@ -101,7 +101,7 @@ PING = {
                              "properties": {"word": {"type": "string"}}}},
 }
 PING_TEXT = "Call the tool named ping with the word ok."
-PING_TOKENS = 1000
+PING_TOKENS = 4000  # reasoning counts too
 PING_TRIES = 2
 PING_SECONDS = 60
 _sleep = time.sleep
@@ -429,7 +429,7 @@ def _ping(line: dict[str, Any], bedrock: Any, runtime: Any) -> str:
     request: dict[str, Any] = {
         "modelId": line["id"], "messages": [{"role": "user", "content": [{"text": PING_TEXT}]}],
         "toolConfig": {"tools": [{"toolSpec": PING}], "toolChoice": {"auto": {}}},
-        "inferenceConfig": {"maxTokens": PING_TOKENS},
+        "inferenceConfig": {"maxTokens": most_out(entry(line["name"]), PING_TOKENS)},
         **({"projectIdentifier": project} if project and entry(line["name"])["review"] else {}),
     }
     began, code = time.monotonic(), "failed"
@@ -457,7 +457,8 @@ def _ping(line: dict[str, Any], bedrock: Any, runtime: Any) -> str:
         content = ((answer.get("output") or {}).get("message") or {}).get("content") or []
         if any((block.get("toolUse") or {}).get("name") == PING["name"] for block in content):
             return ""
-        code = "no-tools"
+        # Cut off, filtered or badly written says nothing about tools: it can go well the next time.
+        code = "no-tools" if answer.get("stopReason") in ("end_turn", "stop_sequence") else "no-answer"
     return code
 
 

@@ -438,6 +438,23 @@ def test_a_model_that_ignores_the_tool_twice_has_no_tools(db, bedrock, runtime, 
     assert models.check(SONNET, bedrock, runtime, NOW) == {"status": "no-tools", "code": "no-tools"}
 
 
+@pytest.mark.parametrize("stop", ["max_tokens", "content_filtered", "malformed_tool_use"])
+def test_a_check_that_was_cut_off_says_nothing_about_tools(db, bedrock, runtime, limits, stop):  # noqa: F811
+    store_list(db)
+    agent(db, "Bo")
+    thought = {"reasoningContent": {"reasoningText": {"text": "Hm."}}}
+    for _ in range(2):
+        runtime.stub.add_response("converse", answer(thought, stop=stop), ping_request())
+    assert models.check(SONNET, bedrock, runtime, NOW) == {"status": "busy", "code": "no-answer"}
+    runtime.stub.add_response("converse", PONG, ping_request())
+    models.check(SONNET, bedrock, runtime, NOW)
+    expect_list(bedrock)
+    for _ in range(2):
+        runtime.stub.add_response("converse", answer(thought, stop=stop), ping_request())
+    models.daily(bedrock, runtime, NOW + DAY)
+    assert models.state(SONNET, NOW + DAY) == {"status": "ready", "code": "", "checkedAt": NOW}
+
+
 def test_the_second_try_can_still_be_good(db, bedrock, runtime, limits):  # noqa: F811
     store_list(db)
     runtime.stub.add_client_error("converse", "ThrottlingException", "slow", http_status_code=429)
