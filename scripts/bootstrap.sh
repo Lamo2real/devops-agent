@@ -29,13 +29,27 @@ mkdir -p "$BUILD"
 # Repositories with immutable subject claims put owner and repo ids in it.
 sub_prefix="$(cfg DEPLOY_GITHUB_OIDC_SUB_PREFIX)"
 if [[ -z "$sub_prefix" ]] && command -v gh >/dev/null 2>&1; then
-  sub_prefix="$(gh api "repos/$(cfg DEPLOY_GITHUB_REPOSITORY)/actions/oidc/customization/sub" \
-    --jq 'if .use_default == false then "CUSTOM" else (.sub_claim_prefix // "") end' 2>/dev/null || true)"
+  repository="$(cfg DEPLOY_GITHUB_REPOSITORY)"
+  errors="$(mktemp)"
+  # When GitHub refuses, gh prints its answer where the prefix would be: do not use that.
+  if ! sub_prefix="$(gh api "repos/$repository/actions/oidc/customization/sub" \
+    --jq 'if .use_default == false then "CUSTOM" else (.sub_claim_prefix // "") end' 2>"$errors")"; then
+    said="$(cat "$errors")"
+    rm -f "$errors"
+    die "cannot ask GitHub for the OIDC subject format: run gh auth login, or set DEPLOY_GITHUB_OIDC_SUB_PREFIX in project.env
+GitHub says: ${said:-nothing}"
+  fi
+  rm -f "$errors"
   [[ "$sub_prefix" == "CUSTOM" ]] && die "the repository uses a custom OIDC sub claim template; set DEPLOY_GITHUB_OIDC_SUB_PREFIX or restore the default template"
+  if [[ -z "$sub_prefix" ]]; then
+    die "GitHub answered, but did not say how it names $repository when it signs in to AWS (the OIDC subject format).
+Run gh auth login with an account that can read the repository, then run this again.
+Still the same? Set DEPLOY_GITHUB_OIDC_SUB_PREFIX=repo:$repository in project.env, and run this again."
+  fi
 fi
 if [[ -z "$sub_prefix" ]]; then
   # No guess: with the wrong prefix GitHub cannot sign in to AWS.
-  die "cannot ask GitHub for the OIDC subject format: run gh auth login, or set DEPLOY_GITHUB_OIDC_SUB_PREFIX in project.env"
+  die "cannot ask GitHub for the OIDC subject format: install the gh CLI and run gh auth login, or set DEPLOY_GITHUB_OIDC_SUB_PREFIX in project.env"
 fi
 log "GitHub OIDC subject prefix: $sub_prefix"
 
@@ -72,10 +86,18 @@ if head="$(aws s3api head-bucket --bucket "$bucket" 2>&1)"; then
   state="$("${TF[@]}" state pull)" || die "cannot read the bootstrap state in s3://$bucket/$key"
   # true: this environment created the bucket. false: another environment of the project owns it.
   # By its name in Terraform: the bucket of Help is in the state too. A first run has no state yet.
-  manage="$("$PY" -c 'import json, sys
-print(str(any(r.get("mode") == "managed" and r["type"] == "aws_s3_bucket" and r["name"] == "state"
-              for r in json.loads(sys.stdin.read().strip() or "{}").get("resources") or [])).lower())' <<<"$state" 2>/dev/null)" \
+  # The second word: this environment made GitHub's sign-in entry (the OIDC provider).
+  found="$("$PY" -c 'import json, sys
+ours = {(r["type"], r["name"]) for r in json.loads(sys.stdin.read().strip() or "{}").get("resources") or []
+        if r.get("mode") == "managed" and r.get("instances") != []}
+print(*(str(r in ours).lower() for r in (("aws_s3_bucket", "state"), ("aws_iam_openid_connect_provider", "github"))))' <<<"$state" 2>/dev/null)" \
     || die "cannot understand the bootstrap state in s3://$bucket/$key"
+  read -r manage made_provider <<<"$found"
+  if [[ "$made_provider" == true && "$(cfg CREATE_GITHUB_OIDC_PROVIDER)" != true ]]; then
+    die "CREATE_GITHUB_OIDC_PROVIDER is false, but this bootstrap made GitHub's sign-in entry (the OIDC provider) in this AWS account.
+Going on would delete it, and every repository that signs in to AWS with it would stop working.
+Nothing was changed. Set CREATE_GITHUB_OIDC_PROVIDER=true in project.env, and run this again."
+  fi
 elif [[ "$head" == *"(404)"* ]]; then
   log "creating state bucket $bucket (first environment of this project)"
   rm -f "$OVERRIDE"
@@ -103,7 +125,7 @@ Bootstrap done.
   AWS_PLAN_ROLE_ARN   = $plan_role
 
 Next: connect GitHub Actions in $(cfg DEPLOY_GITHUB_REPOSITORY):
-  make github-setup      (uses the gh CLI; or follow README.md by hand)
+  make github-setup      (uses the gh CLI; Part 7 of docs/START-HERE.md)
 MSG
 
 # Last, because it can wait for AWS for some minutes. Without the models everything else works, so the

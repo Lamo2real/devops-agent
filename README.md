@@ -523,18 +523,20 @@ bucket under `bootstrap/<prefix>.tfstate`. An account-level GitHub App registrat
 is removed in the console.
 
 To remove the bootstrap stack too, when no environment of the project is left: Terraform
-refuses to delete the state bucket, so take the bucket out of the state first. As the AWS
+refuses to delete the state bucket and GitHub's OIDC provider, which other repositories may use,
+so take both out of the state first. As the AWS
 administrator, right after a `make bootstrap` on the same computer (it prepares the folder
 and the variables; in a customer repository, start in `.release`):
 
 ```bash
 cd terraform/bootstrap
 eval "$(aws configure export-credentials --profile customer-admin --format env)"
-terraform state rm $(terraform state list | grep '^aws_s3_bucket')
+terraform state rm $(terraform state list | grep -E '^aws_(s3_bucket|iam_openid)')
 terraform destroy -var-file=../../build/bootstrap.tfvars.json
 ```
 
-Then empty and delete the bucket by hand in the S3 console.
+Then empty and delete the bucket by hand in the S3 console. If no other repository signs in to
+this account from GitHub, delete the provider in the IAM console too.
 
 ## Repository layout
 
