@@ -631,7 +631,7 @@ def test_history_says_who_changed_what(page, desk):
     expect(lines).to_have_count(3)
     expect(lines.nth(0)).to_contain_text("Look and tell only")
     expect(lines.nth(0)).to_contain_text("You")
-    expect(lines.nth(2)).to_contain_text(f"Slack channel: C0123ABCD{COLLEAGUE}")
+    expect(lines.nth(2)).to_contain_text(f"Channels: #shop-oncall{COLLEAGUE}")
     button(page, "Show older changes").click()
     expect(lines).to_have_count(4)
 

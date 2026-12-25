@@ -1,6 +1,7 @@
 """The client that asks a tool server for its tools, and the calls to an address that a person typed."""
 
 import json
+import re
 import shutil
 import socket
 import ssl
@@ -176,6 +177,17 @@ def server(tmp_path, monkeypatch):
         names = ["93.184.216.34"]
         over = threading.Event()
 
+    def whole(line):
+        """The request with its body: closing a line with something unread on it resets it."""
+        got = b""
+        while part := line.recv(65536):
+            got += part
+            head, end, body = got.partition(b"\r\n\r\n")
+            size = re.search(rb"(?i)\r\nContent-Length: (\d+)", head)
+            if end and len(body) >= int(size[1] if size else 0):
+                break
+        return got
+
     def run():
         while True:
             try:
@@ -184,7 +196,7 @@ def server(tmp_path, monkeypatch):
                 return
             try:
                 with inside.wrap_socket(plain, server_side=True) as line:
-                    Server.got = line.recv(65536)
+                    Server.got = whole(line)
                     for part in Server.says:
                         line.sendall(part)
                     while Server.drip and not Server.over.wait(0.05):
@@ -215,6 +227,7 @@ def test_the_call_goes_to_the_checked_address_and_tls_proves_the_name(server):
     assert (reply.status, reply.body, reply.headers["x-one"]) == (200, b"hi", "a")
     assert server.asked == [("93.184.216.34", 443)] and server.lookups == ["docs.example.com"]
     assert server.got.startswith(b"POST /mcp?a=1 HTTP/1.1\r\nHost: docs.example.com\r\n") and b"X-Key: k" in server.got
+    assert server.got.endswith(b"\r\n\r\nbody")
 
 
 def test_a_certificate_for_another_name_is_refused(server):
