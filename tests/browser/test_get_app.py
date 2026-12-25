@@ -338,6 +338,25 @@ def test_once_it_is_on_the_phone_the_button_is_gone(visit, device):
     expect(page.get_by_role("button", name="Not there any more?")).to_have_count(0)
 
 
+def test_on_a_computer_a_mistaken_press_can_be_undone(visit):
+    page = visit("windows")
+    expect(open_it(page).get_by_role("button", name="Yes, it is there")).to_have_count(0)  # nobody said that it was installed
+    dialog(page).get_by_role("button", name="Close").click()
+    page.evaluate("window.dispatchEvent(new Event('appinstalled'))")
+    expect(entry(page)).to_have_count(0)
+    page.get_by_role("link", name="Setup", exact=True).click()
+    page.get_by_role("button", name="Not there any more?").click()
+    dialog(page).get_by_role("button", name="Close").click()
+    page.reload()  # the way back is still there later
+    box = open_it(page)
+    expect(box).to_contain_text("Is Crew Room with your other apps?")
+    box.get_by_role("button", name="Yes, it is there").click()
+    expect(entry(page)).to_have_count(0)
+    page.reload()
+    expect(page.get_by_role("navigation", name="Screens")).to_be_visible(timeout=15000)
+    expect(entry(page)).to_have_count(0)
+
+
 def test_inside_another_app_an_iphone_is_sent_to_safari_first(visit):
     box = open_it(visit("iphone-in-an-app"))
     expect(box).to_contain_text("Open Safari, paste the address")

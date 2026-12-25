@@ -28,3 +28,8 @@ def test_every_link_to_a_heading_finds_it(name):
     for path, wanted in re.findall(r"\]\(([\w./-]*)#([\w-]+)\)", (ROOT / name).read_text()):
         guide = str(((ROOT / name).parent / path).resolve().relative_to(ROOT)) if path else name
         assert guide not in known or wanted in known[guide], f"{path}#{wanted}"
+
+
+def test_the_guide_says_how_get_the_app_comes_back():
+    row = re.search(r"^\| \*\*Get the app\*\* is gone from the browser .*", (ROOT / "docs/START-HERE.md").read_text(), re.M)[0]
+    assert "**Not there any more?**" in row

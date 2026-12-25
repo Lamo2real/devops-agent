@@ -762,7 +762,7 @@ a mail on an iPhone, it first sends you to Safari.
 
 **Get the app goes away** once the app is on the phone. An iPhone does not tell us, so press **Yes, it
 is there** under the steps. Removed the app, or pressed it by mistake? Press **Not there any more?** at
-the end of **Setup**.
+the end of **Setup**. On a computer, **Yes, it is there** shows only after that.
 
 An app from the home screen or from your browser forgets your sign-in when you close it. You sign
 in again the next time.
@@ -2091,7 +2091,7 @@ Find the message you see, then do what the right column says.
 | The `.AppImage` does nothing (Linux) | Your Linux misses a part that such files need. Install it from your browser |
 | No **Add to Home Screen** (iPhone, iPad) | On an iPad, tap **View More** first. Then scroll to the end of the list, tap **Edit Actions** and add it |
 | The app asks for an address | Open the crew room in your browser, press **Get the app** and copy the address there |
-| **Get the app** is gone from the browser | You installed it from this browser. It comes back when you remove the app |
+| **Get the app** is gone from the browser | You installed it from this browser, or pressed **Yes, it is there**. Removed the app, or pressed it by mistake? Press **Not there any more?** at the end of **Setup** |
 
 ### Sign-in problems
 

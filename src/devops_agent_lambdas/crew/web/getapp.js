@@ -50,7 +50,7 @@ const insideApp = () => desktopApp(ua) || navigator.standalone === true || ownWi
 
 // The browser says when it installed the crew room. It offers installing again only once the
 // app was removed, so that takes the note away. An iPhone says neither: there the person tells us.
-const INSTALLED = "crew.app";
+const INSTALLED = "crew.app"; // "installed", or "removed" after "Not there any more?"
 const installedHere = () => localStorage.getItem(INSTALLED) === "installed";
 const offered = () => !insideApp() && !installedHere();
 
@@ -274,13 +274,13 @@ function added() {
   gone();
   toast("Get the app is gone from this browser. You find it again at the end of Setup.", "good");
 }
-const finished = () => h("section", { class: "app-part app-done" }, h("h3", null, "Is Crew Room on your Home Screen?"),
+const finished = () => h("section", { class: "app-part app-done" }, h("h3", null, HANDHELD.includes(here) ? "Is Crew Room on your Home Screen?" : "Is Crew Room with your other apps?"),
   h("p", null, "Then you don't need this button any more."),
   h("div", null, h("button", { class: "btn go", type: "button", "data-keep": "app-added", onclick: added }, "Yes, it is there")));
 
 /** At the end of Setup, while the button is hidden in a browser: the app was removed, or the tap was a mistake. */
 export const bringBack = () => (installedHere() && !insideApp()
-  ? h("p", { class: "hint" }, "Crew Room is on this device. ", h("button", { class: "link-btn", type: "button", "data-keep": "app-again", onclick: () => { localStorage.removeItem(INSTALLED); open(); } }, "Not there any more?")) : null);
+  ? h("p", { class: "hint" }, "Crew Room is on this device. ", h("button", { class: "link-btn", type: "button", "data-keep": "app-again", onclick: () => { localStorage.setItem(INSTALLED, "removed"); open(); } }, "Not there any more?")) : null);
 
 // The sign-in is kept in sessionStorage (auth.js), which ends with the window.
 const again = () => h("p", { class: "hint" }, "When you close the app, it forgets your sign-in. You sign in again the next time.");
@@ -313,7 +313,9 @@ function body() {
     return [mine ? null : scan(device), browserInstall(device, true), byHand ? finished() : null];
   }
   const download = DOWNLOADS[device] && !s.files ? part("Download the app", h("p", { class: "hint" }, "Looking for the newest version…")) : DOWNLOADS[device]?.();
-  return [device === here || !download ? null : h("p", { class: "hint" }, `Do this on the ${nameOf(device)} computer.`), download, browserInstall(device, !download)];
+  // A computer says itself when the app is installed, so it only asks after "Not there any more?".
+  const mistaken = device === here && !offer && !s.installing && localStorage.getItem(INSTALLED) === "removed";
+  return [device === here || !download ? null : h("p", { class: "hint" }, `Do this on the ${nameOf(device)} computer.`), download, browserInstall(device, !download), mistaken ? finished() : null];
 }
 
 export function render() {
