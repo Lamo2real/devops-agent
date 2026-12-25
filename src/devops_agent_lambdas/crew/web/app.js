@@ -304,8 +304,12 @@ async function onMfa(form) {
   }));
 }
 
+// Goes up when somebody leaves. An answer that comes later belongs to a room that is gone.
+let visit = 0;
+
 // `ended`: the session ran out by itself, so a question that was not sent yet waits for the same person.
 function leaveRoom({ ended = false } = {}) {
+  visit++;
   finishRemovals();
   session.clear();
   composing = false;
@@ -313,6 +317,8 @@ function leaveRoom({ ended = false } = {}) {
   cancelDrag();
   Object.assign(state, { board: null, selected: null, draft: null, drafts: {}, deploying: new Set(), recruiting: false, recruitName: "", stale: "", importOpen: false,
     chat: {}, confirm: null, removing: false, skillFilter: "", playbook: null });
+  Object.assign(actionsState, { open: false, loading: false, loadError: "", saveError: "", url: "", configured: false, last: null,
+    secret: "", busy: false, replacing: false });
   for (const part of [...Object.values(SCREENS), channels, policy, getapp, models]) part.reset();
   help.reset({ ended });
 }
@@ -355,7 +361,12 @@ Object.assign(shell, {
   state,
   render: () => renderRoom(),
   refreshBoard: () => refreshBoard(),
-  signedOut: (e) => { leaveRoom({ ended: true }); Object.assign(signin, { step: "signin", error: e.message + (help.kept() ? " Your question is kept." : "") }); renderStart(); },
+  signedOut: (e) => {
+    if (!session.access && !state.board) return; // left already: the sign-in form stays as it is
+    leaveRoom({ ended: true });
+    Object.assign(signin, { step: "signin", error: e.message + (help.kept() ? " Your question is kept." : "") });
+    renderStart();
+  },
   where,
   closeDialogs,
 });
@@ -471,13 +482,17 @@ function renderNav() {
 // ------------------------------------------------------------------ room
 
 async function startRoom({ wipe = false } = {}) {
+  const mine = visit;
   $app.replaceChildren(skeleton());
   try {
-    state.board = await api("GET", "/api/board");
+    const board = await api("GET", "/api/board");
+    if (mine !== visit) return;
+    state.board = board;
   } catch (e) {
-    if (!e.signedOut) showBootError("We couldn't open your Crew Room", e.message, () => startRoom({ wipe }));
+    if (!e.signedOut && mine === visit) showBootError("We couldn't open your Crew Room", e.message, () => startRoom({ wipe }));
     return;
   }
+  session.email = state.board.me;
   help.turn(state.board.help);
   openScreen();
   // After sign-in the pixel wipe is the entrance; on a reload the room drops in.
@@ -499,7 +514,6 @@ function focusKey(el) {
   if (el.dataset.keep) return `keep:${el.dataset.keep}`;
   const at = el.closest("[data-agent]")?.dataset.agent || el.closest("[data-repo]")?.dataset.repo || el.closest("[role=dialog], .sheet, .hud")?.className || "";
   return [el.tagName, at, el.getAttribute("aria-label") || el.textContent.trim().slice(0, 40)].join("|");
-  session.email = state.board.me;
 }
 
 // The sticky columns sit S1 below the HUD, whose height depends on wrapping and fonts.
@@ -1052,6 +1066,7 @@ async function savePlaybook() {
   p.busy = true; p.error = ""; renderRoom();
   try {
     const saved = await api(p.name ? "PUT" : "POST", p.name ? `/api/skills/${encodeURIComponent(p.name)}` : "/api/skills", fields);
+    shell.changes++; // a board read before this does not know the playbook
     const i = state.board.skills.findIndex((s) => s.name === saved.name);
     if (i >= 0) state.board.skills[i] = saved; else state.board.skills.unshift(saved);
     const agent = agentById(state.selected);
@@ -1082,6 +1097,7 @@ async function deletePlaybook() {
   p.busy = true; p.error = ""; renderRoom();
   try {
     await api("DELETE", `/api/skills/${encodeURIComponent(p.name)}`);
+    shell.changes++;
     state.board.skills = state.board.skills.filter((s) => s.name !== p.name);
     syncDrafts();
     state.playbook = null;
@@ -1384,8 +1400,11 @@ async function onRecruit(event) {
   renderRoom();
   state.spawned = null;
   fx.sound("recruit");
+  const mine = visit;
   try {
     const agent = await api("POST", "/api/agents", { name });
+    if (mine !== visit) return;
+    shell.changes++; // a board read before this does not know the agent
     state.recruitName = "";
     const i = state.board.agents.findIndex((a) => a.id === temp.id);
     if (i >= 0) state.board.agents[i] = agent; else state.board.agents.push(agent);
@@ -1395,6 +1414,7 @@ async function onRecruit(event) {
     if (card) setTimeout(() => card.isConnected && fx.sparkle(card.getBoundingClientRect(), 14), 100);
     toast(`${agent.name} joined your team. ${byHand("Drag them onto a project.", "Next, send them to a project.")}`, "good");
   } catch (e) {
+    if (mine !== visit) return;
     state.board.agents = state.board.agents.filter((a) => a.id !== temp.id);
     state.recruiting = true;
     state.recruitName = name;
@@ -1411,7 +1431,9 @@ const FIRST_NAME = "Pixel";
 async function firstAgent(repo, id) {
   let agent = agentById(id);
   if (!agent) {
+    const mine = visit;
     agent = await api("POST", "/api/agents", { name: rules.freeName(FIRST_NAME, state.board.agents) });
+    if (mine !== visit) return;
     shell.changes++;
     state.board.agents.push(agent);
   }
@@ -1456,8 +1478,10 @@ async function deploy(agentId) {
   if (fromSetup === agentId && state.view === "agents") go("setup"); // its step shows how far it is
   fromSetup = "";
   renderRoom();
+  const mine = visit;
   try {
     const updated = await api("PUT", `/api/agents/${agentId}`, body);
+    if (mine !== visit) return;
     state.deploying.delete(agentId);
     // The board may have been replaced by a poll while deploying.
     const i = state.board.agents.findIndex((a) => a.id === agentId);
@@ -1475,6 +1499,7 @@ async function deploy(agentId) {
     if (state.view === "setup") setup.refresh();
     if ("tools" in body) refreshBoard(); // the fixes of its project wait for a person now, or no longer
   } catch (e) {
+    if (mine !== visit) return;
     state.deploying.delete(agentId);
     report(e);
     await refreshBoard({ tell: e.status !== 409 }); // a refused save already said it
@@ -1547,8 +1572,11 @@ async function dismiss(agentId) {
   const agent = agentById(agentId);
   state.removing = true;
   renderRoom();
+  const mine = visit;
   try {
     await api("DELETE", `/api/agents/${agentId}`);
+    if (mine !== visit) return;
+    shell.changes++;
     state.removing = false;
     state.confirm = null;
     fx.sound("dismiss");
@@ -1559,6 +1587,7 @@ async function dismiss(agentId) {
     toast(`${agent.name} left your team.`);
     closeSheet();
   } catch (e) {
+    if (mine !== visit) return;
     state.removing = false;
     state.confirm = null;
     report(e);
@@ -1573,6 +1602,7 @@ function removeRepo(name) {
   const timer = setTimeout(async () => {
     try {
       await api("DELETE", `/api/repos/${encodeURIComponent(name)}`);
+      shell.changes++;
       if (state.board) state.board.repos = state.board.repos.filter((r) => r.name !== name);
       const row = importState.repos?.find((r) => r.name === name);
       if (row) row.imported = false;
@@ -1691,11 +1721,16 @@ async function makeSecret() {
   if (actionsState.busy) return;
   Object.assign(actionsState, { busy: true, saveError: "", replacing: false });
   renderRoom();
+  const mine = visit;
   try {
     const made = await api("POST", "/api/github/webhook");
+    if (mine !== visit) return; // the secret goes with the person who asked for it
     Object.assign(actionsState, { url: made.url, secret: made.secret, configured: true });
     state.board.github.actionsHook = true;
-  } catch (e) { if (!e.signedOut) actionsState.saveError = e.message; }
+  } catch (e) {
+    if (mine !== visit) return;
+    if (!e.signedOut) actionsState.saveError = e.message;
+  }
   actionsState.busy = false;
   renderRoom();
   document.querySelector(actionsState.secret ? ".actions-dialog .copy-secret" : ".actions-dialog .make-secret")?.focus();
@@ -1861,8 +1896,11 @@ async function importRepo(body, button, settle = () => {}) {
     hiddenRepos.get(removed).message?.remove();
     hiddenRepos.delete(removed);
   }
+  const mine = visit;
   try {
     const repo = await api("POST", "/api/repos", body);
+    if (mine !== visit) return;
+    shell.changes++;
     const known = state.board.repos.findIndex((r) => r.name === repo.name);
     if (known >= 0) state.board.repos[known] = { ...state.board.repos[known], ...repo };
     else { state.board.repos.push(repo); state.arrived = repo.name; }
@@ -1872,7 +1910,11 @@ async function importRepo(body, button, settle = () => {}) {
     settle(null);
     importState.added = true;
     if (importState.then && state.importOpen) { closeImport(); state.arrived = null; return; }
-  } catch (e) { report(e); settle(e); }
+  } catch (e) {
+    if (mine !== visit) return;
+    report(e);
+    settle(e);
+  }
   renderRoom();
   state.arrived = null;
 }
@@ -2100,6 +2142,7 @@ function syncDrafts(tell = false) {
     const agent = agentById(id);
     if (!agent) { delete state.drafts[id]; continue; }
     const { took, kept } = rules.rebase(edit, agent, state.board.skills);
+    rules.rehear(edit.draft, state.board.repos);
     if (tell && kept.length) toast(`${agent.name} was changed while you were editing. See the note at the top of What it does.`, "bad");
     if (id === state.selected && took.length + kept.length) moved = true;
   }
@@ -2108,9 +2151,9 @@ function syncDrafts(tell = false) {
 
 async function refreshBoard({ tell = true } = {}) {
   try {
-    const { changes } = shell;
+    const { changes } = shell, mine = visit;
     const board = await api("GET", "/api/board");
-    if (!session.access || changes !== shell.changes) return; // read before something was saved here
+    if (!session.access || mine !== visit || changes !== shell.changes) return; // read before something was saved here
     const typing = ["orders", "name", "skill-filter"].includes(document.activeElement?.dataset?.keep) || Boolean(state.playbook);
     // An answer that was on its way during a save may be older than what the save returned.
     board.agents = board.agents.map((a) => { const have = agentById(a.id); return have?.revision > a.revision ? have : a; });
@@ -2118,6 +2161,7 @@ async function refreshBoard({ tell = true } = {}) {
     state.board = board;
     if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
     const moved = syncDrafts(tell);
+    session.email = board.me;
     help.turn(board.help);
     setStale("");
     // Nothing new to show: leave the page, and what is selected or open in it, alone.
@@ -2150,7 +2194,6 @@ function stopPolling() { clearInterval(boardTimer); clearTimeout(chatTimer); }
 
 // ------------------------------------------------------------------ boot
 
-    rules.rehear(edit.draft, state.board.repos);
 // Ambient loops (stars, idle agents) rest while the tab is hidden.
 document.addEventListener("visibilitychange", () => document.documentElement.classList.toggle("asleep", document.hidden));
 
@@ -2168,7 +2211,6 @@ async function boot() {
     if (!res.ok) throw new Error();
     Object.assign(config, await res.json());
   } catch {
-    session.email = board.me;
     showBootError("We can't reach your Crew Room", "Check your connection, or try again in a minute.", boot);
     return;
   }
