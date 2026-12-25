@@ -352,20 +352,13 @@ def test_when_we_cannot_tell_fixes_wait(d, monkeypatch):  # noqa: F811
 
 def test_the_step_in_setup(d):  # noqa: F811
     from devops_agent_lambdas.crew import tools
-    from devops_agent_lambdas.crew.desk_routes import Request
-
     def step():
-        shown = next(s for s in get("/api/setup")["steps"] if s["id"] == "tools")
-        return tools.setup_step(Request({}, "x", d)), shown["state"]
-    new, shown = step()
-    assert set(new) == {"id", "title", "optional", "state", "who", "proof", "help", "details", "adminText", "data"}
-    assert (new["state"], shown) == ("todo", "off")
+        return next(s for s in get("/api/setup")["steps"] if s["id"] == "tools")
+    assert (step()["state"], step()["data"]) == ("todo", {"names": []})
     service = connect()[1]["tool"]["id"]
-    new, shown = step()
-    assert (new["state"], new["proof"], shown) == ("done", "Agents can read Team docs.", "ok")
+    assert (step()["state"], step()["proof"], step()["data"]) == ("done", "Agents can read Team docs", {"names": ["Team docs"]})
     d["store"].set_fields("TOOL", service, {"problem": "AWS did not remove it. Try again."})
-    new, shown = step()
-    assert (new["state"], shown) == ("problem", "warn")
+    assert step()["state"] == "problem"
 
 
 def test_the_simulated_aws_refuses_what_boto3_or_aws_would(d):  # noqa: F811

@@ -168,7 +168,7 @@ class FakeDesk:
 
     def board(self, board: dict) -> dict:
         repos = [self.repo(r["name"], r) for r in board["repos"]]
-        return {**board, "repos": repos, "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "waiting": sum(c["shown"] == "Waiting for you" for c in self.cases)}
+        return {**board, "repos": repos, "channels": [{k: c[k] for k in ("id", "kind", "name", "confirmedAt")} for c in self.rows if c["default"]], "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "waiting": sum(c["shown"] == "Waiting for you" for c in self.cases)}
 
     def repo(self, name: str, base: dict | None = None) -> dict:
         mine = [c for c in self.rows if name in c["usedBy"]]

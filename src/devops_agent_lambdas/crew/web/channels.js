@@ -136,7 +136,7 @@ async function save(event) {
   const ok = await run("save", async () => {
     const said = await api("PUT", pathOf(repo), { ...chosen, ...(s.always === null ? {} : { alwaysEmail: s.always }) });
     const agent = shell.state.board.agents.find((a) => a.id === repoOf(repo)?.agent);
-    if (repo) news = rules.ownerNews(repo, chosen.channels.length, said.agentSlack, agent?.name || "Your agent");
+    if (repo) news = rules.ownerNews(repo, chosen.channels.length, said.agentSlack, agent?.name || "Your agent", shell.state.board.channels.length);
     failed = said.agentSlack === "failed";
     await changed();
     Object.assign(s, { draft: null, always: null });
@@ -243,7 +243,7 @@ function drawOne(c) {
 // ------------------------------------------------------------------- drawing
 
 export function line(repo) {
-  const { missing, text } = rules.channelLine(repo);
+  const { missing, text } = rules.channelLine(repo, shell.state.board.channels);
   return h("div", { class: `owner-line ${missing ? "missing" : ""}` }, h("span", null, svg(ICON.bell), h("span", null, missing ? null : h("span", { class: "sr" }, "Messages go to "), text)),
     h("button", { class: "btn ghost small", type: "button", "data-keep": `channels-${repo.name}`, onclick: () => openProject(repo.name),
       "aria-label": `${missing ? "Choose" : "Change"} who hears about ${repo.name}` }, missing ? "Choose" : "Change"));

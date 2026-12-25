@@ -282,13 +282,15 @@ export function playbookBody(p) {
 }
 
 // The toast after saving who hears about a project. `agentSlack` is the server's word for
-// what the agent itself now does there; only that is promised. chosen: how many channels it has now.
-export function ownerNews(repo, chosen, agentSlack, agentName) {
+// what the agent itself now does there; only that is promised. chosen and
+// everyone: how many channels it has now, and every project without its own.
+export function ownerNews(repo, chosen, agentSlack, agentName, everyone = 1) {
   const saved = chosen ? `Saved. Updates about ${repo} go to ${chosen === 1 ? "this channel" : "these channels"}.`
-    : `Saved. Updates about ${repo} go to the channels for every project.`;
+    : `Saved. Updates about ${repo} go to ${everyone ? "the channels for every project" : "the alert e-mail"}.`;
   const agentNews = {
     waiting: `${agentName} posts there too once somebody presses Authorize on the message from AWS in the channel.`,
     later: `${agentName} follows after you next press Save changes on ${agentName}.`,
+    unavailable: `${agentName} can't post there itself until your admin sets up Slack for agents.`,
     failed: `${agentName} couldn't be moved in Slack just now. Press Save again to try once more.`,
     "one-only": `AWS lets an agent post in one Slack channel only: ${agentName} posts in the first one.`,
   };
@@ -514,13 +516,14 @@ export const KINDS = { slack: "Slack", teams: "Microsoft Teams", email: "e-mail"
 // "a, b and c"
 export const listed = (names) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] || "");
 
-export function channelLine(repo) {
-  const have = repo.channels || [];
+// everyone: the channels of every project without its own.
+export function channelLine(repo, everyone = []) {
+  const own = repo.channels || [], have = own.length ? own : everyone;
   if (!have.length) return { missing: true, text: "No channel chosen" };
   const untested = have.some((c) => !c.confirmedAt);
   const names = [...new Set(have.map(shortName))];
   const text = names.length > 3 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(" and ");
-  return { missing: false, text: `${text}${untested ? ", not confirmed" : ""}` };
+  return { missing: false, text: `${own.length ? "" : "As every project: "}${text}${untested ? ", not confirmed" : ""}` };
 }
 
 const SLACK_ID = /^[CG][A-Z0-9]{8,12}$/;

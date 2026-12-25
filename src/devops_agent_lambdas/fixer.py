@@ -35,7 +35,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import accounts, alarms, cases, github_app, incidents, notify, projects, slack
+from . import accounts, alarms, cases, github_app, incidents, notify, slack
 from .chat import Answer, ChatFailed
 
 LOG = logging.getLogger(__name__)

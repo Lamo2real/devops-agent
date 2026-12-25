@@ -285,45 +285,34 @@ assert.deepEqual(cases.map(playbookBody), python);
 @needs_node
 def test_owner_news_promises_only_what_was_set_up(tmp_path):
     run_js(tmp_path, """
-import { ownerNews, slackGap, slackLeft, slackMoves } from "./rules.mjs";
-const started = { name: "Ann", agentSpaceId: "s", slackChannel: "", slackLinked: "", slackStatus: "", slackOff: false };
-const [none, one, two] = ["", "C1", "C2"].map((slackChannel) => ({ slackChannel }));
-const linked = { ...started, slackChannel: "C1", slackLinked: "C1", slackStatus: "valid" };
-const waiting = { ...linked, slackChannel: "", slackStatus: "pending-confirmation" };
-assert.equal(slackMoves(one, null), false);
-assert.equal(slackMoves(one, { ...started, agentSpaceId: "" }), false);
-for (const [repo, agent, left, gap] of [
-  [one, linked, /^$/, /^$/], [none, started, /^$/, /^$/],
-  [one, started, /isn't linked yet/, /Press Save to try again/],                          // the first link failed
-  [two, linked, /isn't linked yet/, /Press Save to try again/],                           // the move failed
-  [none, linked, /channel you removed/, /channel you removed/],                           // the removal failed
-  [one, waiting, /^$/, /Press Authorize/],
-  [none, waiting, /channel you removed/, /channel you removed/],
-  [two, waiting, /isn't linked yet/, /Press Save to try again/],                          // the message from AWS is in the old channel
-  [one, { ...waiting, slackStatus: "invalid" }, /isn't linked yet/, /Press Save to try again/],
-  [one, { ...started, slackOff: true }, /^$/, /Ask your admin to finish/],                // pressing Save changes would do nothing
-]) {
-  assert.match(slackLeft(repo, agent), left);
-  assert.match(slackGap(repo, agent), gap);
-}
-assert.equal(ownerNews("shop", "C1", "none", "Ann"), "Saved. Updates about shop will go to your Slack channel.");
-assert.match(ownerNews("shop", "C1", "linked", "Ann"), /Ann posts there too\\.$/);
-assert.match(ownerNews("shop", "C1", "waiting", "Ann"), /once somebody presses Authorize/);
-assert.match(ownerNews("shop", "C1", "later", "Ann"), /after you next press Save changes on Ann/);
-assert.match(ownerNews("shop", "C1", "unavailable", "Ann"), /can't post there itself until your admin/);
-assert.doesNotMatch(ownerNews("shop", "C1", "unavailable", "Ann"), /posts there too/);
-assert.equal(ownerNews("shop", "", "linked", "Ann"), "Saved. Updates about shop no longer go to Slack.");
-assert.match(ownerNews("shop", "", "later", "Ann"), /Ann stops posting there/);
-assert.match(ownerNews("shop", "C1", "failed", "Ann"), /Press Save again/);
-assert.doesNotMatch(ownerNews("shop", "C1", "failed", "Ann"), /Save changes on Ann/);
-assert.match(ownerNews("shop", "", "failed", "Ann"), /Press Save again/);
-
-const repo = { slackChannel: "C1" };
-assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "C1" }), "");
-assert.equal(slackGap(repo, { name: "Ann", agentSpaceId: "", slackChannel: "" }), "");  // not started yet
-assert.equal(slackGap({ slackChannel: "" }, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), "");
-assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "" }), /^Ann doesn't post in this channel yet/);
-assert.match(slackGap(repo, { name: "Ann", agentSpaceId: "s", slackChannel: "", slackLinked: "C1", slackStatus: "pending-confirmation" }), /Press Authorize/);
+import { ownerNews, slackLeft } from "./rules.mjs";
+const started = { name: "Ann", agentSpaceId: "s", slackLinks: [], slackOne: false, slackOff: false };
+const having = (...ids) => ({ channels: ids.map((id) => ({ id: `slack-${id}`, kind: "slack" })) });
+const [none, one, two, both] = [having(), having("C1"), having("C2"), having("C1", "C2")];
+const linked = { ...started, slackLinks: [{ channel: "C1", status: "valid" }] };
+const waiting = { ...started, slackLinks: [{ channel: "C1", status: "pending-confirmation" }] };
+for (const [repo, agent, left] of [
+  [one, linked, /^$/], [none, started, /^$/], [null, started, /^$/], [one, null, /^$/],
+  [one, { ...started, agentSpaceId: "" }, /^$/],                                  // not started yet
+  [{ channels: [{ id: "teams-1", kind: "teams" }] }, started, /^$/],
+  [one, started, /isn't linked yet/],                                             // the first link failed
+  [both, linked, /isn't linked yet/],
+  [both, { ...linked, slackOne: true }, /^$/],                                    // AWS keeps only one
+  [two, linked, /channel you took off/],                                          // the move failed
+  [none, linked, /channel you took off/],                                         // the removal failed
+  [one, waiting, /^$/], [none, waiting, /channel you took off/],
+  [one, { ...started, slackLinks: [{ channel: "C1", status: "invalid" }] }, /isn't linked yet/],
+  [one, { ...started, slackOff: true }, /^$/],                                    // pressing Save changes would do nothing
+]) assert.match(slackLeft(repo, agent), left);
+assert.equal(ownerNews("shop", 1, "none", "Ann"), "Saved. Updates about shop go to this channel.");
+assert.equal(ownerNews("shop", 2, "linked", "Ann"), "Saved. Updates about shop go to these channels.");
+assert.match(ownerNews("shop", 1, "waiting", "Ann"), /once somebody presses Authorize/);
+assert.match(ownerNews("shop", 1, "later", "Ann"), /after you next press Save changes on Ann/);
+assert.match(ownerNews("shop", 1, "unavailable", "Ann"), /can't post there itself until your admin/);
+assert.match(ownerNews("shop", 2, "one-only", "Ann"), /one Slack channel only: Ann posts in the first one/);
+assert.match(ownerNews("shop", 1, "failed", "Ann"), /Press Save again/);
+assert.equal(ownerNews("shop", 0, "linked", "Ann"), "Saved. Updates about shop go to the channels for every project.");
+assert.equal(ownerNews("shop", 0, "none", "Ann", 0), "Saved. Updates about shop go to the alert e-mail.");
 """)
 
 
@@ -459,22 +448,26 @@ assert.deepEqual(["look", "suggest", "auto"].map((p) => policyAllowed(p, "look")
 @needs_node
 def test_only_changed_channels_are_sent(tmp_path):
     run_js(tmp_path, """
-import { channelEdits, channelLine } from "./rules.mjs";
-const saved = { slackChannel: "C1", slackMention: "U1" };
-const typed = { ...saved, teamsUrl: "", teamsLabel: "" };
-assert.deepEqual(channelEdits(saved, typed), {});
-assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "" }), { slackChannel: "", slackMention: "" });
-assert.deepEqual(channelEdits(saved, { ...typed, slackMention: " U2 " }), { slackMention: "U2" });
-assert.deepEqual(channelEdits(saved, { ...typed, teamsLabel: "Ops" }), { teamsLabel: "Ops" });  // the page asks for the link
-assert.deepEqual(channelEdits({ ...saved, teamsLabel: "Ops" }, { ...typed, teamsLabel: "Ops" }), {});
-assert.deepEqual(channelEdits({ ...saved, teamsLabel: "Ops" }, { ...typed, teamsLabel: "Orders" }), { teamsLabel: "Orders" });  // a new name needs no new link
-assert.deepEqual(channelEdits(saved, { ...typed, teamsUrl: " https://t " }), { teamsUrl: "https://t" });  // the server keeps the name it has
-assert.deepEqual(channelEdits(saved, { ...typed, slackLabel: "#ops" }), { slackChannel: "C1", slackLabel: "#ops" });
-assert.deepEqual(channelEdits(saved, { ...typed, slackChannel: "C2", slackTeamId: " T1 " }), { slackChannel: "C2", slackTeamId: "T1" });
-assert.deepEqual(channelEdits(saved, { ...typed, slackTeamId: "T1" }), { slackChannel: "C1", slackTeamId: "T1" });  // only the workspace was wrong
+import { channelLine, edits, hear, hearsOf, openEdit } from "./rules.mjs";
+const agent = { name: "Ann", skills: [], orders: "", codeReview: true, repos: ["shop"], tools: [], accounts: [], revision: 1 };
+const repos = [{ name: "shop", channels: [{ id: "slack-C1" }, { id: "teams-1" }], mentions: { "slack-C1": "U1" } }, { name: "blog", channels: [], mentions: {} }];
+const edit = openEdit(agent, []);
+assert.deepEqual(hearsOf(edit.draft, repos), { channels: ["slack-C1", "teams-1"], mentions: { "slack-C1": "U1" } });
+assert.deepEqual(edits(edit), {});
+hear(edit.draft, repos, { channels: ["teams-1"], mentions: {} });
+assert.deepEqual(edits(edit), { channels: ["teams-1"], mentions: {} });
+hear(edit.draft, repos, { channels: ["slack-C1", "teams-1"], mentions: { "slack-C1": "U1" } });  // ticked again: no change
+assert.deepEqual(edits(edit), {});
+hear(edit.draft, repos, { channels: ["slack-C1", "teams-1"], mentions: { "slack-C1": "U2" } });
+assert.deepEqual(edits(edit).mentions, { "slack-C1": "U2" });
+hear(edit.draft, repos);
+assert.deepEqual(edits(edit), {});
+edit.draft.repos = ["blog"];  // another project has channels of its own
+assert.deepEqual(hearsOf(edit.draft, repos), { channels: [], mentions: {} });
+const everyone = [{ kind: "slack", name: "#all", confirmedAt: 5 }];
 assert.deepEqual(channelLine({ channels: [] }), { missing: true, text: "No channel chosen" });
-assert.equal(channelLine({ channels: [{ kind: "slack", confirmedAt: 5 }, { kind: "teams", confirmedAt: 0 }] }).text, "Slack and Teams, not confirmed");
-assert.equal(channelLine({ slackChannel: "C1" }).text, "Slack, not confirmed");  // stored before channels were
+assert.deepEqual(channelLine({ channels: [] }, everyone), { missing: false, text: "As every project: #all" });
+assert.equal(channelLine({ channels: [{ kind: "slack", confirmedAt: 5 }, { kind: "teams", confirmedAt: 0 }] }, everyone).text, "Slack and Teams, not confirmed");
 """)
 
 
@@ -545,6 +538,9 @@ assert.ok(slackTeam(" t0123abcd ") && !slackTeam("C0123ABCD") && !slackTeam(""))
 def test_a_pasted_link_never_goes_to_the_address_or_the_browser():
     for file in ("guide.js", "channels.js", "path.js", "setup.js", "connected.js"):
         assert not re.search(r"localStorage|sessionStorage|history\.(push|replace)State", (WEB / file).read_text()), file
+
+
+@needs_node
 def test_a_channel_is_named_and_its_tile_promises_only_what_is_proven(tmp_path):
     run_js(tmp_path, """
 import * as rules from "./rules.mjs";
@@ -568,22 +564,8 @@ assert.deepEqual(rules.mentionsOf([shop, ops], "blog"), { "slack-C1": "U2" });
 """)
 
 
-@needs_node
-def test_the_page_reads_slack_addresses_as_the_server_does(tmp_path):
-    from test_channels import ADDRESSES
-    run_js(tmp_path, f"""
-import {{ slackAddress }} from "./rules.mjs";
-for (const [text, channel, team] of {json.dumps(ADDRESSES)}) {{
-  const got = slackAddress(text);
-  if (channel === "direct") assert.match(got.problem, /direct message/, text);
-  else if (!channel) assert.match(got.problem, /not a Slack channel/, text);
-  else assert.deepEqual(got, {{ channel, team }}, text);
-}}
-""")
-
-
 def test_the_channel_screens_keep_the_style_of_the_crew_room():
-    for name in ("picker.js", "messages.js"):
+    for name in ("picker.js", "channels.js", "guide.js", "sees.js"):
         js = (WEB / name).read_text()
         texts = re.findall(r'"([^"\n]*)"|`([^`]*)`', js)
         assert not [t for pair in texts for t in pair if re.search(r"[a-z]!(\s|$)", t)], name
@@ -625,9 +607,6 @@ assert.deepEqual(says(account([pixel("waiting-admin", { started: false })])), ["
 assert.deepEqual(says(account([pixel("waiting-admin")], { state: "new", seenAt: 0 })), ["Waits for the first signal", "wait"]);
 assert.deepEqual(says(account([pixel("failed")])), ["An agent cannot read it", "warn"]);
 assert.deepEqual(says(account([pixel("failed")], { state: "removing" })), ["Not fully removed", "warn"]);
-assert.equal(r.accountsDone([]), false);
-assert.equal(r.accountsDone([account([])]), false);
-assert.equal(r.accountsDone([account([pixel("linked")])]), true);
 const before = { accounts: [account([pixel("waiting-admin")])] }, now = { accounts: [account([pixel("linked")])] };
 assert.deepEqual(r.newLinks(before, now), ["Pixel is linked to Production."]);
 assert.deepEqual(r.newLinks(now, now), []);

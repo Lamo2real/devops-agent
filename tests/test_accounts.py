@@ -583,16 +583,16 @@ def test_the_step_is_done_when_a_signal_arrived_and_an_agent_is_linked(d):  # no
     def step():
         return next((s["state"], s["help"]) for s in call("GET", "/api/setup")[1]["steps"] if s["id"] == "accounts")
     agent = agent_on()
-    assert step()[0] == "off" and step()[1].startswith("Optional.")
+    assert step()[0] == "todo"
     key = key_in(connect()["paste"])
     assert step() == ("todo", "Run the text in the other account.")
     hook(key, check())
     assert step()[0] == "todo" and "No agent" in step()[1]
     call("PUT", f"/api/agents/{agent['id']}", {"accounts": [OTHER]})
-    assert "Waiting for your AWS admin" in step()[1]
+    assert step()[0] == "waiting" and "Waiting for your AWS admin" in step()[1]
     link(d, agent)
     look()
-    assert step() == ("ok", "")
+    assert step() == ("done", "")
 
 
 # --- the texts, run for real in bash ---------------------------------------------------------

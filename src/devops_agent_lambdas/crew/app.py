@@ -429,6 +429,7 @@ def board(fresh: bool = False) -> dict[str, Any]:
         "github": {"owner": os.environ.get("GITHUB_OWNER", ""), **github_look(fresh),
                    "actionsHook": bool((store.get("HOOK", "github") or {}).get("secretSetAt"))},
         "slack": {"connected": bool(channel_routes.slack_team())},
+        "channels": channel_routes.for_every(connected),
         "setupReadyAt": cases.setting("setup").get("readyAt") or 0,
         "usage": usage(),
     }

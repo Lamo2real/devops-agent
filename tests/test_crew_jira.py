@@ -7,9 +7,9 @@ from botocore.exceptions import ClientError
 
 from crew_samples import GAME, SHOP
 from devops_agent_lambdas import cases
-from devops_agent_lambdas.crew import app, desk_routes, jira_routes
+from devops_agent_lambdas.crew import app
 from test_crew import call, d, recruit  # noqa: F401 - d is a fixture
-from test_crew_desk import ME, full, get, lines, steps  # noqa: F401 - full is a fixture
+from test_crew_desk import ME, full, get, lines  # noqa: F401 - full is a fixture
 
 SIGN_IN = {"site": "https://Example.atlassian.net/jira/projects?x=1", "clientId": "test-client", "clientSecret": "test-value"}
 SECRET = "acme-pilot-crew-jira"
@@ -41,7 +41,7 @@ def test_before_the_sign_in(site):
     assert {r["projectKey"] for r in body["routes"]} == {""}
     for method, path, data in (("GET", "/api/jira/projects", None), ("PUT", f"/api/repos/{SHOP}/jira", {"projectKey": "SHOP", "typeId": "10001"})):
         assert call(method, path, data)[:2] == (409, {"error": "Sign in to Jira first."})
-    assert step()["state"] == "todo" and steps()["jira"]["state"] == "off"
+    assert step()["state"] == "todo" and step()["optional"]
 
 
 def test_the_sign_in_is_tried_and_then_stored_out_of_sight(full, site):  # noqa: F811
@@ -162,11 +162,11 @@ def test_another_site_clears_the_choices_and_the_same_one_keeps_them(site):
 
 def test_the_setup_step_follows(site):
     connect()
-    assert step()["state"] == steps()["jira"]["state"] == "todo"
+    assert step()["state"] == "todo"
     choose()
-    assert (step()["state"], step()["proof"], steps()["jira"]["state"]) == ("done", "Tickets go to Web shop", "ok")
+    assert (step()["state"], step()["proof"]) == ("done", "Tickets go to Web shop")
     cases.db().transact([{"update": ("SETTING", "jira"), "set": {"problem": "Jira refused the sign-in."}}])
-    assert step()["state"] == "problem" and steps()["jira"]["state"] == "warn" and get("/api/jira")["problem"]
+    assert step()["state"] == "problem" and get("/api/jira")["problem"]
 
 
 def test_a_case_shows_its_ticket_and_no_bookkeeping(site):

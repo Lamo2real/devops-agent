@@ -741,6 +741,7 @@ def test_the_default_channel_works_like_a_projects_own(d):
         "channels": [{"id": channel, "kind": "slack", "name": "C0123ABCD9", "confirmedAt": 0, "problem": ""}]}
     assert get("/api/channels")["channels"][0]["mentions"] == {"": "U0456EFGH7"}
     assert notify.default_targets() == [f"{notify.SLACK_DEFAULT}:{channel}"]
+    assert get("/api/board")["channels"] == [{"id": channel, "kind": "slack", "name": "C0123ABCD9", "confirmedAt": 0}]
     assert arrived(channel)[1]["channel"]["default"] is True and get(NOTIFY)["channels"][0]["confirmedAt"]
 
 

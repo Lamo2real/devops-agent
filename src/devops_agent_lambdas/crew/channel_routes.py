@@ -175,6 +175,11 @@ def of_repo(row: Row, rows: dict[str, Row] | None = None) -> Row:
     return {"channels": [_short(c) for c in there], "mentions": {c["id"]: c["mention"] for c in there if c["mention"]}}
 
 
+def for_every(rows: dict[str, Row]) -> list[Row]:
+    """The channels of every project without its own, for the board."""
+    return [_short(c) for c in channels.of(cases.setting("notify"), "", rows)]
+
+
 def _short(c: Row) -> Row:
     return {"id": c["id"], "kind": c["kind"], "name": c["name"], "confirmedAt": c["confirmedAt"]}
 
