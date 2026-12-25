@@ -426,6 +426,20 @@ def test_when_aws_keeps_one_link_the_first_channel_gets_it_back(d, started):  # 
     assert d["store"].get("AGENT", started["id"])["status"] == "ready" and d["devops"].names().count("associate_service") == calls
 
 
+def test_linking_the_agent_again_leaves_who_hears_it_alone(d, started, monkeypatch):  # noqa: F811
+    connect(A)
+    connect(B)
+    call("PUT", OWNER, {"channels": [SA]})
+    assert call("PUT", OWNER, {"channels": [SA, SB], "mentions": {SB: WHO}})[0] == 200  # a colleague, meanwhile
+    asked = []
+    monkeypatch.setattr(app, "relink_agent", lambda name: asked.append(name) or "linked")
+    status, body, _ = call("PUT", OWNER, {"link": True})
+    assert status == 200 and body["agentSlack"] == "linked" and asked == [GAME]
+    assert [c["id"] for c in body["channels"]] == [SA, SB] and body["mentions"] == {SB: WHO}
+    assert call("PUT", OWNER, {"mentions": {}})[1]["agentSlack"] == "none" and asked == [GAME]
+    assert call("PUT", OWNER, {"link": "yes"})[0] == 400
+
+
 def test_a_link_from_before_the_lists_is_kept(d, started):  # noqa: F811
     call("PUT", OWNER, {"channels": [SA]})
     applied = linked(started)

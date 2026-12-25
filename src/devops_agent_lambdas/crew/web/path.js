@@ -249,7 +249,7 @@ function openedStep(looked, data, room, number) {
       spoken ? (problem ? banner("warn", h("p", null, step.help)) : h("p", { class: "step-help" }, step.help)) : null,
       BODY[step.id](step, data, room),
       done ? null : askAbout({ place: `setup.${step.id}`, label: about.line, ...(problem ? { error: step.help } : { question: `How do I get “${about.line}” done?` }) }),
-      step.optional && !done ? h("div", null, busyButton({ busy: s.busy === "skip", label: "Skip for now", busyLabel: "One moment…", kind: "ghost", "data-keep": "setup-skip", onclick: () => skip(step, true, room) })) : null));
+      step.optional && !done && step.state !== "waiting" ? h("div", null, busyButton({ busy: s.busy === "skip", label: "Skip for now", busyLabel: "One moment…", kind: "ghost", "data-keep": "setup-skip", onclick: () => skip(step, true, room) })) : null));
 }
 
 const skip = (step, on, room) => run("skip", async () => {

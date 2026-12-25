@@ -762,7 +762,7 @@ a mail on an iPhone, it first sends you to Safari.
 
 **Get the app goes away** once the app is on the phone. An iPhone does not tell us, so press **Yes, it
 is there** under the steps. Removed the app, or pressed it by mistake? Press **Not there any more?** at
-the end of **Setup**.
+the end of **Setup**. On a computer, **Yes, it is there** shows only after that.
 
 An app from the home screen or from your browser forgets your sign-in when you close it. You sign
 in again the next time.
@@ -824,11 +824,13 @@ test that worked, you can start another one 10 minutes later. One that failed ca
 
 Under the path is **Optional, whenever you like**: ServiceNow tickets, Jira tickets, other
 tools, more AWS accounts and fixes as pull requests ([Part 12](#part-12-extras-only-what-you-need)).
-Press **Show** to see them. **Skip for now** puts one away until you press **Set up**.
+Press **Show** to see them. **Skip for now** puts one away until you press **Set up**. One that
+waits for an admin stays in sight.
 
 **You should see:** *You are ready. The rest is optional.* From then on, **Setup** shows cards
 with **What is connected**. A card with an orange edge needs a look. It comes first, says
-what is wrong, and has one button. To add something, press the button on its card, like
+what is wrong, and has one button. When somebody else has to help, the button copies a message for
+them. A second one, like **Show the steps**, leads to the place. To add something, press the button on its card, like
 **Add a project** or **Add another**. You connect an AWS account, a channel or a tool once here,
 and then choose on each agent which ones it uses. Press a channel or an agent to open it. **Go through the
 steps again** shows the path once more.
@@ -837,7 +839,8 @@ steps again** shows the path once more.
 - **GitHub is connected, but to another account**, or **with a token**. The step says so. Press
   **Copy a message for them** and send it to your admin.
 - *AWS cannot see … on GitHub*: the GitHub owner adds the project to the AWS app. The step has
-  the message for them. Then press **Try again**.
+  the message for them. Then press **Try again**. After Setup is finished, that button is on the agent:
+  on the card **Agents**, press **Open** with the agent's name.
 - The agent says *… couldn't be started or changed*, or shows **Needs a hand**: see
   [In the crew room](#in-the-crew-room).
 - *We could not reach your team* at the last step: send a test message under **Where your team
@@ -889,14 +892,14 @@ The alert e-mail is what still reaches you when a Slack or Teams channel stops w
 **Do this:**
 
 1. In the menu, open **Setup**. During the first steps, press **E-mail** at **Where your team
-   hears it**. Later, press **E-mail** on the card **Channels**.
-2. Press **Send a test**.
+   hears it**. Later, press **For every project** on the card **Channels** and look under **E-mail**.
+2. Press **Send a test**, or later **Send a test e-mail**.
 3. Look in the mailbox. It can take a minute. Then answer the question **Did it arrive?**.
 
-**You should see:** *Works, confirmed* next to **E-mail**.
+**You should see:** *Works* next to **E-mail**, in the window that **For every project** opens.
 
 **If not:**
-- **No address for alerts yet:** `ALERT_EMAILS` is empty. Fill it in (Part 12 shows how to change
+- **No address for alerts yet**, or later **No address yet**: `ALERT_EMAILS` is empty. Fill it in (Part 12 shows how to change
   a setting), then do Part 9.2.
 - **Nothing came:** the crew room lists the usual causes. Most often nobody confirmed the
   subscription yet (Part 9.2), or the message is in the spam folder.
@@ -935,6 +938,7 @@ Press **Slack** in **Setup**. It takes you through four small steps:
 4. **Did it arrive?** Answer **Yes, it arrived** or **No**. After **No** the page lists what
    usually stops it. **Paste another link** puts another channel in the place of this one, and also lets you correct
    the workspace ID. **Do not use this channel** takes it away again, for example to use e-mail instead.
+   Does a project use the channel? The page names it, and the channel is taken off there too.
 
 Then the page asks who Slack should tag when a person is needed. Without a name, no phone
 rings. In Slack, open the person's profile, press **⋮**, then **Copy member ID**.
@@ -943,13 +947,14 @@ Nothing has to be set in `project.env`, and no Slack password or key is stored a
 posts the messages. One crew room works with one Slack workspace. A direct message can't be the
 channel, and answers typed in Slack are not read.
 
-**Is there already a channel that nobody confirmed?** Then **Slack** or **Microsoft Teams** opens that one,
+**Is there already a channel that nobody confirmed, or one where the last message failed?** Then **Slack** or **Microsoft Teams** opens that one,
 or asks **Which channel?** when there are more. Press **Connect another channel** for a new one. The
-others stay as they are.
+others stay as they are. A new channel is for every project when no other one works.
 
 **E-mail instead of a channel?** While a channel for every project is saved, messages go there and not by e-mail,
 also when nobody can read them there. So when you confirm the e-mail and the channel was never
-confirmed, the page asks if you want to stop using that channel.
+confirmed, or does not work any more, the page asks if you want to stop using that channel. A project that
+chose the channel itself keeps it.
 
 **The agent's own findings** can also come in the channel. That is a second app from AWS, so it
 is optional. The channel's window has the steps under **Let the agent post its findings here**.
@@ -2116,7 +2121,7 @@ Find the message you see, then do what the right column says.
 | The `.AppImage` does nothing (Linux) | Your Linux misses a part that such files need. Install it from your browser |
 | No **Add to Home Screen** (iPhone, iPad) | On an iPad, tap **View More** first. Then scroll to the end of the list, tap **Edit Actions** and add it |
 | The app asks for an address | Open the crew room in your browser, press **Get the app** and copy the address there |
-| **Get the app** is gone from the browser | You installed it from this browser. It comes back when you remove the app |
+| **Get the app** is gone from the browser | You installed it from this browser, or pressed **Yes, it is there**. Removed the app, or pressed it by mistake? Press **Not there any more?** at the end of **Setup** |
 
 ### Sign-in problems
 
@@ -2183,7 +2188,7 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | `Help cannot answer yet. The rest is done` after `make bootstrap` | The models of Help are not on yet. The lines above it say why; see *If not* in Part 12.5 |
 | `CREW_RESERVED_CONCURRENCY` is set, and the deploy fails with `ReservedConcurrentExecutions` | Your AWS account's limit is too low. Set it to `0` (Part 5, **One number to look up**) |
 | An e-mail about an alarm whose name ends in `-desk-errors` | A message about an alarm or ticket could not be sent, or ServiceNow could not be read for 15 minutes. Open **Cases** and look for *Nobody was reached*, *Note on the ticket not sent* or *could not be sent*, then open **Setup**. When only one of several places failed, the cases can look fine |
-| An e-mail about an alarm whose name ends in `-alerts-not-sent` | An alert e-mail could not be sent. Open **Setup** and send a test under **E-mail**, on the card **Channels** |
+| An e-mail about an alarm whose name ends in `-alerts-not-sent` | An alert e-mail could not be sent. Open **Setup**, press **For every project** on the card **Channels**, and send a test under **E-mail** |
 | An e-mail about an alarm whose name ends in `-investigation-hours`, `-agent-hours` or `-usage-limit` | The month used more hours than you set, or 80 % of AWS's limit. See **What it costs** in Part 13 |
 | An e-mail about an alarm whose name ends in `-model-tokens` | The chosen models used 80 % of `MODEL_TOKENS_PER_DAY`. At the limit they stop until midnight UTC, and AWS's agent writes the fixes |
 | An e-mail about an alarm whose name ends in `-model-failures` | A chosen model failed three times or more within an hour. Open the agent: its **Model** says what is wrong (Part 12.6) |

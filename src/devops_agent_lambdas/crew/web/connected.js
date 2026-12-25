@@ -38,9 +38,16 @@ function awsCard(step, data) {
     button: button(more.state === "problem" ? "Fix this" : "Add another", page), ...(waits ? { text: more.adminText, label: TEXT_FOR_THEM } : {}) };
 }
 
+// The first project has no card of its own.
+function noProject(github, data) {
+  const project = data.steps.find((x) => x.id === "project");
+  return github.state === "done" && project && project.state !== "done" ? project.help || "There is no project yet." : "";
+}
+
 const CARDS = {
   aws: awsCard,
-  github: (step) => ({
+  github: (step, data) => ({
+    problem: noProject(step, data),
     things: [{ text: step.data.owner || "Not connected" }, { text: count(shell.state.board.repos.length, "project"), open: () => go("agents") }],
     button: button("Add a project", () => shell.addProject()),
   }),
@@ -66,17 +73,24 @@ const CARDS = {
 // The sheet of the channel with the problem; when it is the e-mail, what every project uses.
 const fixMessages = (from) => { const bad = channels.now()?.channels.find((c) => c.problem); if (bad) channels.openOne(bad.id, from); else channels.openAll(from); };
 
+// What Setup needs and is gone again, for the steps that say nothing themselves.
+const GONE = { agent: "No agent is at work, so nobody looks into your alarms.", alarms: "Your alarms are not checked yet." };
+
 function describe(step, data) {
   const card = { id: step.id, problem: "", note: "", off: false, button: null, second: null, text: null, label: undefined, place: "", ...CARDS[step.id](step, data) };
-  if (step.state === "problem") {
-    card.problem = step.help;
-    if (step.adminText.length && !step.who.includes("you")) card.text = step.adminText;
-    else {
+  const gone = !step.optional && step.state === "todo";
+  if (step.state === "problem" || gone) {
+    card.problem = step.help || GONE[step.id] || "This is not done yet.";
+    if (step.adminText.length && !step.who.includes("you")) {
+      card.text = step.adminText;
+      if (step.id === "github") card.second = button("Show the steps", toStep("github"));
+      if (step.id === "agent" && step.data.id) card.second = button(`Open ${step.data.name}`, () => shell.openAgent(step.data.id));
+    } else if (!gone) {
       const agent = step.id === "agent" && step.data.id;
       card.button = button("Fix this", agent ? () => shell.openAgent(agent) : step.id === "messages" ? fixMessages : step.id === "alarms" ? () => go("alarms") : toStep(step.id));
     }
   }
-  if (step.id === "servicenow" && step.state !== "done" && step.who.includes("admin")) card.text = step.adminText;
+  if (step.id === "servicenow" && step.state !== "done" && step.who.includes("admin") && step.adminText.length) card.text = step.adminText;
   return card;
 }
 

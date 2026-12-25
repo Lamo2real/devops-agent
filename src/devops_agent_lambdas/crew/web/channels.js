@@ -135,7 +135,7 @@ async function save(event) {
   const { repo } = s, chosen = choice();
   let news = "Saved.", failed = false;
   const ok = await run("save", async () => {
-    const said = await api("PUT", pathOf(repo), { ...chosen, ...(s.always === null ? {} : { alwaysEmail: s.always }) });
+    const said = await api("PUT", pathOf(repo), { ...chosen, ...(s.always === null || !provenIn(chosen.channels) ? {} : { alwaysEmail: s.always }) });
     const agent = shell.state.board.agents.find((a) => a.id === repoOf(repo)?.agent);
     if (repo) news = rules.ownerNews(repo, chosen.channels.length, said.agentSlack, agent?.name || "Your agent", shell.state.board.channels.length, all.data.email.set);
     failed = said.agentSlack === "failed";
@@ -148,11 +148,13 @@ async function save(event) {
   if (!failed) close();
 }
 
+// Without a confirmed channel among the chosen ones, e-mail always goes out too.
+const provenIn = (ids) => all.data.channels.some((c) => ids.includes(c.id) && c.confirmedAt);
 const connectMore = (text) => h("a", { class: "link-btn", href: "#setup/messages", "data-keep": "connect-more", onclick: () => { forget(); } }, text);
 
 function drawChoice(data) {
   const { channels, mentions } = choice();
-  const proven = data.channels.some((c) => channels.includes(c.id) && c.confirmedAt);
+  const proven = provenIn(channels);
   const always = s.always ?? data.email.always;
   return [
     h("p", null, s.repo ? "When something goes wrong with this project, we post where your team already talks."
@@ -182,7 +184,7 @@ const FINDINGS = {
 };
 
 const linkAgents = (c) => run("link", async () => {
-  for (const place of c.usedBy) await api("PUT", pathOf(place), rules.hears(repoOf(place)));
+  for (const place of c.usedBy) await api("PUT", pathOf(place), { link: true }); // no lists: ours may be old
   await changed();
 });
 
