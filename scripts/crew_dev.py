@@ -19,19 +19,22 @@ It starts with sample projects, and cases in every state (scripts/crew_samples.p
                                 without "ends", each press shows the next ending
     POST /api/dev/github {"owner"?} the GitHub owner presses Install (another owner: the wrong account)
     GET  /api/dev/messages      what Slack, Teams, e-mail and the tickets got, newest first
+
+For "Other tools" in Setup, https://docs.example.com/mcp and https://metrics.example.com/mcp are pretend
+tool servers. They take any key without "wrong" in it (tests/fake_tools.py).
 """
 
 from __future__ import annotations
 
 import base64
+import datetime
 import functools
 import hashlib
 import itertools
 import json
 import os
+import re
 import sys
-import datetime
-import functools
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,8 +42,9 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
 
+import botocore
 import botocore.session
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ParamValidationError
 from botocore.validate import ParamValidator
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -155,11 +159,32 @@ def aws_model() -> Any:
     return botocore.session.get_session().get_service_model("devops-agent")
 
 
-def check_shape(operation: str, request: dict[str, Any]) -> None:
-    """A request with a wrong or missing field fails here as it would in AWS."""
-    report = ParamValidator().validate(request, aws_model().operation_model(operation).input_shape)
+def check_shape(operation: str, request: dict[str, Any], patterns: bool = False) -> None:
+    """A request with a wrong or missing field fails here as it would in boto3. patterns: also what AWS would
+    refuse for the form of a text. operation: as in AWS or as in boto3."""
+    named = {botocore.xform_name(name): name for name in aws_model().operation_names}
+    top = aws_model().operation_model(named.get(operation, operation)).input_shape
+    report = ParamValidator().validate(request, top)
+    if not patterns:  # the made-up ids of this file are shorter than the real ones
+        report._errors = [e for e in report._errors if e[0] != "invalid length"]
     if report.has_errors():
-        raise AssertionError(f"{operation}: {report.generate_report()}")
+        raise ParamValidationError(report=report.generate_report())
+
+    def walk(value: Any, shape: Any, at: str) -> None:
+        if shape.type_name == "structure":
+            for key, inner in value.items():
+                walk(inner, shape.members[key], f"{at}.{key}")
+        elif shape.type_name == "list":
+            for inner in value:
+                walk(inner, shape.member, at)
+        elif shape.type_name == "string":
+            pattern = shape.metadata.get("pattern", "")
+            if shape.enum and value not in shape.enum or len(value) > shape.metadata.get("max", len(value)) \
+                    or (pattern and "\\p{" not in pattern and not re.fullmatch(pattern, value)):
+                raise ClientError({"Error": {"Code": "ValidationException", "Message": f"{at} has the wrong form"}}, operation)
+
+    if patterns:
+        walk(request, top, operation)
 
 
 def check_answer(value: Any, shape: Any, where: str = "") -> None:
@@ -188,6 +213,8 @@ class FakeDevOpsAgent:
         self.associations: list[dict[str, Any]] = []
         self.tokens: dict[Any, str] = {}
         self.assets: dict[str, dict[str, Any]] = {}
+        self.tool_servers: dict[str, dict[str, Any]] = {}  # service id -> what was registered
+        self.more_steps = False                  # a new tool server wants a sign-in window
         self.slack_registered = True
         self.github_owners: list[tuple[str, dict[str, Any]]] = []  # (owner, more details) connected in the AWS console
         self.slack_status = "valid"              # what AWS says about an agent's Slack link
@@ -199,6 +226,8 @@ class FakeDevOpsAgent:
         self.alerts: list[tuple[str, bytes, dict[str, str]]] = []  # (url, body, headers) posted to webhooks
 
     def _call(self, name: str, kwargs: dict[str, Any]) -> None:
+        check_shape(name, kwargs, patterns=name in ("register_service", "deregister_service", "list_services")
+                    or "mcpserver" in (kwargs.get("configuration") or {}))
         self.calls.append((name, kwargs))
         if self.delay:
             time.sleep(self.delay)
@@ -224,7 +253,6 @@ class FakeDevOpsAgent:
 
     def associate_service(self, **kw: Any) -> dict[str, Any]:
         self._call("associate_service", kw)
-        check_shape("AssociateService", kw)
         assoc = {"associationId": f"assoc-{next(self.ids)}", "serviceId": kw["serviceId"],
                  "configuration": kw["configuration"], "agentSpaceId": kw["agentSpaceId"],
                  "status": self.slack_status if kw["serviceId"] == "svc-slack" else "valid"}
@@ -232,8 +260,9 @@ class FakeDevOpsAgent:
                 a["serviceId"] == "event_channel" and a["agentSpaceId"] == kw["agentSpaceId"] for a in self.associations):
             raise ClientError({"Error": {"Code": "ConflictException", "Message": "event_channel already registered"}},
                               "AssociateService")
-        if self.one_slack_link and kw["serviceId"] == "svc-slack":
-            self.associations = [a for a in self.associations if (a["serviceId"], a["agentSpaceId"]) != ("svc-slack", kw["agentSpaceId"])]
+        if self.one_slack_link and kw["serviceId"] == "svc-slack" or kw["serviceId"] in self.tool_servers:
+            # "It overwrites the existing association of the same service."
+            self.associations = [a for a in self.associations if (a["serviceId"], a["agentSpaceId"]) != (kw["serviceId"], kw["agentSpaceId"])]
         self.associations.append(assoc)
         if kw["serviceId"] != "event_channel":
             return {"association": assoc}
@@ -245,13 +274,14 @@ class FakeDevOpsAgent:
     def list_services(self, **kw: Any) -> dict[str, Any]:
         """One service a page, so that whoever forgets the next page finds out."""
         self._call("list_services", kw)
-        check_shape("ListServices", kw)
         when = {"createdAt": datetime.datetime(2026, 10, 1), "updatedAt": datetime.datetime(2026, 10, 1)}
         found = [{"serviceId": f"svc-github-{owner.lower()}", "serviceType": "github", "name": owner, **when,
                   "additionalServiceDetails": {"github": {"owner": owner, "ownerType": "organization", **more}}} for owner, more in self.github_owners]
         if self.slack_registered:
             found.append({"serviceId": "svc-slack", "serviceType": "slack", **when,
                           "additionalServiceDetails": {"slack": {"teamId": "T0DEVTEAM1", "teamName": "Acme"}}})
+        found += [{"serviceId": sid, "serviceType": "mcpserver", **when, "additionalServiceDetails": {"mcpserver": {
+            "name": s["name"], "endpoint": s["endpoint"], "authorizationMethod": s["how"]}}} for sid, s in self.tool_servers.items()]
         found = [s for s in found if kw.get("filterServiceType") in (None, s["serviceType"])]
         at = int(kw.get("nextToken") or 0)
         answer = {"services": found[at:at + 1], **({"nextToken": str(at + 1)} if at + 1 < len(found) else {})}
@@ -262,13 +292,36 @@ class FakeDevOpsAgent:
         self.slack_channels.append(channel)
         self.slack_teams.append(team)
 
+    def register_service(self, **kw: Any) -> dict[str, Any]:
+        self._call("register_service", kw)
+        about = kw["serviceDetails"][kw["service"]]
+        if self.more_steps:  # as documented: no service id until the sign-in is done
+            return {"additionalStep": {"oauth": {"authorizationUrl": "https://signin.example.com/authorize"}}}
+        sid = f"svc-tools-{next(self.ids)}"
+        self.add_tool_server(sid, about["name"], about["endpoint"], "bearer-token" if "bearerToken" in about["authorizationConfig"] else "api-key",
+                             kw.get("tags"))
+        return {"serviceId": sid, "tags": kw.get("tags", {})}
+
+    def add_tool_server(self, sid: str, name: str, endpoint: str, how: str = "bearer-token", tags: dict[str, str] | None = None) -> None:
+        """Without tags: as if somebody added it in the AWS console."""
+        self.tool_servers[sid] = {"name": name, "endpoint": endpoint, "how": how, "tags": tags or {}}
+
+    def deregister_service(self, **kw: Any) -> dict[str, Any]:
+        self._call("deregister_service", kw)
+        server = self.tool_servers.get(kw["serviceId"])
+        if not server:
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "no such service"}}, "DeregisterService")
+        if server["tags"].get("devops-agent-crew") != DEV_ENV["NAME_PREFIX"]:  # crew.tf allows only our own
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "not allowed (simulated)"}}, "DeregisterService")
+        del self.tool_servers[kw["serviceId"]]
+        return {}
+
     def list_associations(self, **kw: Any) -> dict[str, Any]:
         self._call("list_associations", kw)
         return {"associations": [a for a in self.associations if a["agentSpaceId"] == kw["agentSpaceId"]]}
 
     def update_association(self, **kw: Any) -> dict[str, Any]:
         self._call("update_association", kw)
-        check_shape("UpdateAssociation", kw)
         for assoc in self.associations:
             if assoc["associationId"] == kw["associationId"]:
                 assoc["configuration"] = kw["configuration"]
@@ -527,16 +580,17 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     private_visible the code-fix secret holds a token, so private projects show."""
     os.environ.update(DEV_ENV)
     from crew_samples import decide_alarm, sample_alarms
-    from devops_agent_lambdas import cases
+    from devops_agent_lambdas import cases, mcp
     from devops_agent_lambdas.crew import app, desk_routes
     from devops_agent_lambdas.crew.agents import Crew
     from devops_agent_lambdas.crew.skills import available_skills
+    from fake_tools import ToolServers
     from memory_db import MemoryDb
 
     db = MemoryDb()
     cases.use(db)
     desk_routes.forget_numbers()
-    teams, servicenow = FakeTeams(), FakeServiceNowModule()
+    teams, servicenow, tool_servers = FakeTeams(), FakeServiceNowModule(), ToolServers()
     store = FakeStore(db)
     devops = FakeDevOpsAgent(delay=delay)
     secrets = FakeSecretsManager()
@@ -563,6 +617,8 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
         "alarms": sample_alarms,
         "read_alarms": lambda arns: [a for a in sample_alarms() if a["arn"] in arns],
         "decide_alarm": decide_alarm,
+        "tool_servers": tool_servers,
+        "look_at_tools": lambda url, headers: mcp.look(url, headers, request=tool_servers.request),
         "teams": lambda: teams,
         "servicenow": lambda: servicenow,
         "now_ms": lambda: int(time.time() * 1000),

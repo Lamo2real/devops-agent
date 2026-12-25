@@ -9,6 +9,7 @@ import * as path from "./path.js";
 import * as guide from "./guide.js";
 import * as connected from "./connected.js";
 import * as servicenow from "./servicenow.js";
+import * as tools from "./tools.js";
 import { api, box, busyButton, clear, drawerBack, focusOn, go, load, put, report, say, shell, show, toast, when } from "./ui.js";
 
 const look = box(); // {readyAt, current, steps, notify}
@@ -32,18 +33,21 @@ const inGuide = () => guide.started() && (!s.opened || s.opened === "messages");
 const openId = () => (inGuide() ? "messages" : s.opened || (look.data?.readyAt ? "" : rules.openStep(look.data?.steps || [])));
 const showsCards = () => Boolean(look.data?.readyAt) && !s.again && !openId();
 
+// Steps with a page of their own: #setup/<step id>.
+const PAGES = { servicenow, tools };
+
 export function open(sub) {
-  s.sub = sub === "servicenow" ? sub : "";
+  s.sub = Object.hasOwn(PAGES, sub) ? sub : "";
   s.opened = s.sub ? "" : path.isStep(sub) ? sub : "";
   Object.assign(s, { was: null, again: false });
   if (s.opened !== "messages" && look.data?.readyAt) guide.reset();
-  if (s.sub) servicenow.open();
+  if (s.sub) PAGES[s.sub].open();
   else check({ quiet: Boolean(look.data) });
 }
 export function leave() { Object.assign(s, { again: false, ready: false, until: 0, opened: "", was: null }); guide.reset(); clearTimeout(timer); }
-export const refresh = () => (s.sub ? servicenow.refresh() : check());
-export const title = () => (s.sub ? "ServiceNow" : "Setup");
-export function reset() { clearTimeout(timer); Object.assign(s, NEW); guide.reset(); clear(look); servicenow.reset(); }
+export const refresh = () => (s.sub ? PAGES[s.sub].refresh() : check());
+export const title = () => (s.sub ? path.titleOf(s.sub) : "Setup");
+export function reset() { clearTimeout(timer); Object.assign(s, NEW); guide.reset(); clear(look); for (const page of Object.values(PAGES)) page.reset(); }
 
 // ------------------------------------------------------------- looking again
 
@@ -126,7 +130,7 @@ const room = {
 // ------------------------------------------------------------------- drawing
 
 export function render() {
-  if (s.sub) return servicenow.render();
+  if (s.sub) return PAGES[s.sub].render();
   return [
     h("header", { class: "page-head setup-head" }, h("h2", { tabindex: "-1" }, "Setup"), look.data && showsCards() ? connected.status(look.data) : null),
     show(look, () => check({ quiet: false }), draw, { rows: 7 }),

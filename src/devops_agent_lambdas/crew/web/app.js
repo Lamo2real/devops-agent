@@ -17,6 +17,7 @@ import { api, copyRow, drawerBack, go, keepFocus, keepFocusHere, refreshTimes, r
 import * as cases from "./cases.js";
 import * as alarms from "./alarms.js";
 import * as setup from "./setup.js";
+import * as tools from "./tools.js";
 import * as history from "./history.js";
 import * as channels from "./channels.js";
 import * as policy from "./policy.js";
@@ -767,6 +768,7 @@ function renderLoadout(agent, draft) {
         h("textarea", { class: "textarea", maxlength: 4000, "data-keep": "orders", value: draft.orders,
           placeholder: "For example: you look after our checkout. Tell me before anything changes there.",
           oninput: (e) => { draft.orders = e.target.value; refreshFoot(); } }))),
+    tools.pick(agent, draft, refreshFoot),
     agent.consoleUrl ? h("details", { class: "more", "data-keep": `tech-${agent.id}` }, h("summary", null, "Technical details"), h("a", { href: agent.consoleUrl, target: "_blank", rel: "noopener noreferrer" }, "Open in the AWS console")) : null,
   );
 }
@@ -1048,6 +1050,9 @@ function diffLine(c) {
   if (c.addSkills.length) parts.push(["will learn ", join(c.addSkills.map(titleOf))]);
   if (c.dropSkills.length) parts.push(["will stop ", join(c.dropSkills.map(titleOf))]);
   if (c.updateSkills.length) parts.push(["will follow the new version of ", join(c.updateSkills.map(titleOf))]);
+  if (c.addTools.length) parts.push(["will read ", join(c.addTools.map(tools.nameOf))]);
+  if (c.dropTools.length) parts.push(["will stop reading ", join(c.dropTools.map(tools.nameOf))]);
+  if (c.againTools) parts.push(["will try again: ", "other tools"]);
   if (c.orders) parts.push(["", "new instructions"]);
   if (c.review) parts.push(["checking every change: ", state.draft.codeReview ? "on" : "off"]);
   if (c.name) parts.push(["new name: ", state.draft.name.trim()]);

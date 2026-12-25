@@ -84,23 +84,30 @@ export function changes(agent, draft) {
     orders: draft.orders !== agent.orders,
     review: draft.codeReview !== agent.codeReview,
     name: draft.name.trim() !== agent.name,
+    addTools: (draft.tools || []).filter((t) => !toolsOf(agent).includes(t)),
+    dropTools: toolsOf(agent).filter((t) => !(draft.tools || []).includes(t)),
+    againTools: (agent.tools || []).some((t) => t.state === "problem" || t.state === "leaving"),
   };
   c.any = agent.status !== "ready" || Boolean(c.addRepos.length || c.dropRepos.length || c.addSkills.length
-    || c.dropSkills.length || c.updateSkills.length || c.orders || c.review || c.name);
+    || c.dropSkills.length || c.updateSkills.length || c.orders || c.review || c.name
+    || c.addTools.length || c.dropTools.length || c.againTools);
   return c;
 }
 
 // ------------------------------------------------------------------ editing together
 
 // What an operator can change about an agent, and what each is called in a sentence.
-const LOADOUT = { name: "name", skills: "playbooks", orders: "special instructions", codeReview: "“Check every change”", repos: "project" };
+const LOADOUT = { name: "name", skills: "playbooks", orders: "special instructions", codeReview: "“Check every change”", repos: "project", tools: "other tools" };
 
 const plainValue = (v) => JSON.stringify(Array.isArray(v) ? [...v].sort() : typeof v === "string" ? v.trim() : v);
 const same = (a, b) => plainValue(a) === plainValue(b);
 
+// The tool servers chosen for an agent. One that is being taken off is not chosen any more.
+export const toolsOf = (agent) => (agent.tools || []).filter((t) => t.state !== "leaving").map((t) => t.id);
+
 // A playbook deleted elsewhere has no row to untick, so it is left out.
 const loadoutOf = (agent, known) => ({ name: agent.name, skills: agent.skills.filter((s) => known.has(s)), orders: agent.orders,
-  codeReview: agent.codeReview, repos: [...agent.repos] });
+  codeReview: agent.codeReview, repos: [...agent.repos], tools: toolsOf(agent) });
 
 const namesOf = (skills) => new Set(skills.map((s) => s.name));
 
@@ -160,7 +167,7 @@ export function editNews(edit, name) {
   const kept = Object.keys(edit.theirs).filter((f) => !same(edit.draft[f], edit.theirs[f]));
   const took = edit.took.filter((f) => !kept.includes(f));
   const list = (fields) => fields.map((f) => LOADOUT[f]).join(", ");
-  const shown = (f) => (f === "codeReview" ? (edit.theirs[f] ? "on" : "off") : f === "repos" ? edit.theirs[f].join(", ") : edit.theirs[f]) || "none";
+  const shown = (f) => (f === "codeReview" ? (edit.theirs[f] ? "on" : "off") : f === "repos" ? edit.theirs[f].join(", ") : f === "tools" ? edit.theirs[f].length && `${edit.theirs[f].length} chosen` : edit.theirs[f]) || "none";
   const text = [
     took.length ? `Someone else changed ${name} while you were editing. Updated here: ${list(took)}.` : "",
     kept.length ? `You and someone else both changed: ${list(kept)}. Your version is kept here and replaces theirs when you save.` : "",

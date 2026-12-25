@@ -705,6 +705,26 @@ run "crew_sign_in_pool_is_valid" {
     ])
     error_message = "Every secret the crew app makes carries the crew tag."
   }
+  assert {
+    condition = anytrue([
+      for st in data.aws_iam_policy_document.crew[0].statement :
+      st.sid == "RegisterTools" && toset(st.actions) == toset(["aidevops:RegisterService"])
+      && one(st.condition).variable == "aws:RequestTag/devops-agent-crew" && one(one(st.condition).values) == "acme-orders-pilot"
+    ])
+    error_message = "The crew role may only add tool servers that carry the crew tag."
+  }
+  assert {
+    condition = anytrue([
+      for st in data.aws_iam_policy_document.crew[0].statement :
+      st.sid == "RemoveTools" && toset(st.actions) == toset(["aidevops:DeregisterService"])
+      && one(st.resources) == "arn:aws:aidevops:eu-north-1:123456789012:service/*"
+      && one(st.condition).variable == "aws:ResourceTag/devops-agent-crew" && one(one(st.condition).values) == "acme-orders-pilot"
+      ]) && length([
+      for st in data.aws_iam_policy_document.crew[0].statement : st
+      if anytrue([for a in st.actions : contains(["aidevops:*", "aidevops:RegisterService", "aidevops:DeregisterService"], a)])
+    ]) == 2
+    error_message = "The crew role may only remove tool servers with the crew tag, never GitHub, Slack or one from the console."
+  }
 }
 
 run "code_fixes" {

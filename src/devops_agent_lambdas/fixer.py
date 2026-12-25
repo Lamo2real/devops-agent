@@ -35,7 +35,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import alarms, cases, github_app, incidents, notify, slack
+from . import alarms, cases, github_app, incidents, notify, projects, slack
 from .chat import Answer, ChatFailed
 
 LOG = logging.getLogger(__name__)
@@ -624,11 +624,18 @@ def temporary(exc: Exception) -> bool:
     return status == 429 or status >= 500 or (not status and isinstance(exc.__context__, (OSError, http.client.HTTPException)))
 
 
+def read_outside(incident: dict[str, Any]) -> bool:
+    """Did the agent read something from outside this AWS account, or can it now? A tool that was added
+    during the investigation counts as well."""
+    case = cases.get(incident["caseId"]) if incident.get("caseId") else None
+    return bool((case or {}).get("outside")) or projects.reads_outside(incident.get("agentId") or "")
+
+
 def policy_of(incident: dict[str, Any], source: str) -> str:
     """What the agent may do in this project now: 'look', 'suggest' or 'auto'."""
     cfg = settings()
     return cases.effective_policy(cases.db().get("REPO", incident["repo"]) if incident.get("repo") else None,
-                                  cfg["fixes"], cfg["auto_merge"], source)
+                                  cfg["fixes"], cfg["auto_merge"], source, read_outside(incident))
 
 
 def branch_of(incident: dict[str, Any]) -> str:
@@ -1254,6 +1261,8 @@ def follow_up(incident: dict[str, Any], now: float | None = None) -> str:
         incidents.set_asked(incident["repo"], incident["prNumber"], False)  # off, or turned on by a person: from now on it is a person's choice
     if by_us or (incident.get("autoMerge") and not pull.get("auto_merge")):
         stopped = ("The agent is paused, so the fix does not go live by itself." if cases.paused() else
+                   "The agent uses other tools, so a person needs to check the fix and press Merge."
+                   if read_outside(incident) else
                    "This project no longer lets fixes merge by themselves, so a person needs to check it and press Merge."
                    if policy_of(incident, incident.get("source") or "alarm") != "auto" else "")
     if stopped and by_us and not stop_auto_merge(repo, incident, pull):

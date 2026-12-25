@@ -816,3 +816,33 @@ def test_a_ticket_hears_that_only_the_tickets_have_used_their_part(world, monkey
     world.minutes(2)
     case = cases.get(cid)
     assert case["reason"] == "ticket-limit" and "their half" in case["reasonText"] and "tomorrow" in case["todo"][0] and not world.tasks
+# --- agents with other tools --------------------------------------------------------------------------
+
+def test_the_case_remembers_that_its_agent_could_read_outside(world):
+    row = {"pk": "AGENT", "sk": "a1", "id": "a1", "name": "Pixel"}
+    world.db.items[("AGENT", "a1")] = row
+    cid = fire(world)
+    world.minutes(1)
+    assert cases.get(cid)["outside"] is False and world.tasks
+
+
+@pytest.mark.parametrize("agent", [{"tools": ["svc-1"]}, {"applied": {"tools": {"svc-1": {}}}}, None])
+def test_the_case_is_marked_before_the_task_is_made(world, agent):
+    if agent is not None:
+        world.db.items[("AGENT", "a1")] = {"pk": "AGENT", "sk": "a1", "id": "a1", "name": "Pixel", **agent}
+    seen, real = [], world.create_backlog_task
+    world.create_backlog_task = lambda **kw: seen.append(cases.get(cid)["outside"]) or real(**kw)
+    cid = fire(world)
+    world.minutes(1)
+    assert seen == [True] and cases.get(cid)["outside"] is True
+
+
+def test_a_tool_taken_off_between_two_tries_of_one_start_still_counts(world):
+    row = world.db.items[("AGENT", "a1")] = {"pk": "AGENT", "sk": "a1", "id": "a1", "name": "Pixel", "tools": ["svc-1"]}
+    world.create_fails = [refused("ThrottlingException")]
+    cid = fire(world)
+    world.minutes(1)
+    assert not world.tasks and cases.get(cid)["outside"] is True
+    row["tools"] = []
+    world.minutes(3)
+    assert world.tasks and cases.get(cid)["outside"] is True

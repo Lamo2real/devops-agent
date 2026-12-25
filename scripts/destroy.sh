@@ -46,6 +46,27 @@ else
   warn "cannot list secrets; skipping the crew room's secrets (CREW_ENABLED is off)"
 fi
 
+# Tool servers connected in the crew room (Setup, Other tools), tag devops-agent-crew=<prefix>.
+# AWS holds their keys. One that somebody added in the AWS console has no such tag and stays.
+CREW_TOOLS=()
+if tools=$(aws devops-agent list-services --region "$REGION" --filter-service-type mcpserver \
+    --query 'services[].serviceId' --output text); then
+  for id in $tools; do
+    [[ "$id" == "None" ]] && continue
+    arn="arn:aws:aidevops:$REGION:$ACCOUNT:service/$id"
+    if ! tag=$(aws devops-agent list-tags-for-resource --region "$REGION" --resource-arn "$arn" \
+        --query 'tags."devops-agent-crew"' --output text); then
+      UNREAD+=("$arn (remove it in the AWS Ops Agent console if the crew room added it)")
+      continue
+    fi
+    if [[ "$tag" == "$PREFIX" ]]; then CREW_TOOLS+=("$id"); fi
+  done
+elif [[ "$(cfg CREW_ENABLED)" == "true" ]]; then
+  die "cannot list tool servers (update the AWS CLI or check permissions); those of the crew room would be left behind with their keys"
+else
+  warn "cannot list tool servers; skipping them (CREW_ENABLED is off)"
+fi
+
 # Slack owner channels set up in the crew room are an SNS topic <prefix>-slack-<channel>
 # and an Amazon Q channel configuration (tag devops-agent-crew=<prefix>), both made by
 # the app. The configurations use the Slack role Terraform is about to delete.
@@ -92,6 +113,9 @@ fi
 if (( ${#CREW_SECRETS[@]} )); then
   warn "the crew room's ${#CREW_SECRETS[@]} secret(s) are deleted too: ${CREW_SECRETS[*]}"
 fi
+if (( ${#CREW_TOOLS[@]} )); then
+  warn "the crew room's ${#CREW_TOOLS[@]} tool server(s) are disconnected too, with their keys: ${CREW_TOOLS[*]}"
+fi
 if (( ${#SLACK_CONFIGS[@]} + ${#SLACK_TOPICS[@]} )); then
   warn "the crew room's Slack set-up is deleted too: ${#SLACK_CONFIGS[@]} Amazon Q channel configuration(s) and ${#SLACK_TOPICS[@]} topic(s)"
   for arn in ${SLACK_CONFIGS[@]+"${SLACK_CONFIGS[@]}"} ${SLACK_TOPICS[@]+"${SLACK_TOPICS[@]}"}; do warn "  $arn"; done
@@ -107,6 +131,10 @@ fi
 for id in ${CREW_SPACES[@]+"${CREW_SPACES[@]}"}; do
   aws devops-agent delete-agent-space --region "$REGION" --agent-space-id "$id" >/dev/null
   log "deleted crew agent space $id"
+done
+for id in ${CREW_TOOLS[@]+"${CREW_TOOLS[@]}"}; do
+  aws devops-agent deregister-service --region "$REGION" --service-id "$id" >/dev/null
+  log "disconnected tool server $id"
 done
 for name in ${CREW_SECRETS[@]+"${CREW_SECRETS[@]}"}; do
   aws secretsmanager delete-secret --region "$REGION" --secret-id "$name" --force-delete-without-recovery >/dev/null

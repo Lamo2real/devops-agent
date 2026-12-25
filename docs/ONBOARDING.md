@@ -205,17 +205,18 @@ alarms of this setup (those go straight to `ALERT_EMAILS`).
 
 | Who | May |
 | --- | --- |
-| **Operator** (an address in `CREW_ADMIN_EMAILS`) | Everything in the crew room. All operators have the same rights: agents, channels, what the agent may do, the ServiceNow sign-in, the pause. Nothing above what `project.env` allows |
+| **Operator** (an address in `CREW_ADMIN_EMAILS`) | Everything in the crew room. All operators have the same rights: agents, channels, what the agent may do, the ServiceNow sign-in, other tools, the pause. Nothing above what `project.env` allows |
 | **Whoever can merge to `main`** in this repository | Change `project.env`, and so what is allowed at all |
 | **AWS administrator** | Run the bootstrap, invite and remove operators by hand, put in the GitHub key |
 | **ServiceNow administrator** | Decide what the agent's user can read and write |
+| **Anyone who can write in a connected tool** (docs, tickets, monitoring) | Have it read by an agent that uses that tool. Not get a fix merged without a person |
 | **Anyone who can open a ticket** in a chosen group | Start an investigation with their ticket. Not choose the project, and not get a fix merged without a person |
 
 **The agent**
 
 | Part | May | May not |
 | --- | --- | --- |
-| Agents (AWS Ops Agent) | Read the AWS account and the one repository they work on; comment on pull requests when reviews are on | Change AWS resources (also with `DIRECTED_ACTIONS_ENABLED` on: this template gives the agent no role that may), run commands on servers, read secrets or stored data such as S3 objects and table rows |
+| Agents (AWS Ops Agent) | Read the AWS account and the one repository they work on; comment on pull requests when reviews are on; read the [other tools](#other-tools) they are given | Change AWS resources (also with `DIRECTED_ACTIONS_ENABLED` on: this template gives the agent no role that may), run commands on servers, read secrets or stored data such as S3 objects and table rows |
 | Fixer | Open a pull request that raises [a setting on the list](#code-fixes), on a branch `devops-agent/fix-…` | Write to the default branch, or change anything else |
 | Disk fix | Take a snapshot of and enlarge disks with the tag | Touch any other disk, or delete or shrink anything |
 | Desk (the part that sends messages) | Start investigations, send messages, read tickets, and with `notes` add work notes | Close or change tickets, or write comments. Limit it on the ServiceNow side as well: the rights of its user decide |
@@ -234,6 +235,7 @@ from the vendor is the release, from GitHub.
 | **Microsoft Teams** | The same | With a Teams link |
 | **E-mail**, through Amazon SNS | The same | When a person has to act, and when no channel is set |
 | **ServiceNow** | The same as a work note on the ticket | Only with `SERVICENOW_MODE=notes` |
+| **Other tools** you connect (MCP servers) | What the agent asks them: words from the alarm, the ticket or the code can be in its question | Only for agents that use them |
 | **GitHub** | A pull request with the changed setting and why. For a ticket only the change, the ticket number and its link: no text from the ticket and nothing the agent wrote about it | With code fixes on |
 
 Slack, Microsoft, ServiceNow and GitHub keep what they get by their own rules.
@@ -246,6 +248,7 @@ Slack, Microsoft, ServiceNow and GitHub keep what they get by their own rules.
 | Logs of the Lambda functions | 90 days |
 | Projects, channels, what the agent may do, whose alarm it is | Until someone removes them, or the crew room is turned off |
 | Teams links, ServiceNow sign-in, webhook secrets | In AWS Secrets Manager, until someone removes them in the crew room or runs `make destroy` |
+| Keys of other tools | In AWS Ops Agent, until the server is removed in the crew room or by `make destroy`. The crew room keeps only its name, its host and its list of tools |
 | Investigations and their findings | In the Agent Space, by AWS's rules, at most until that agent is removed |
 | Snapshots of disks that were made bigger | Until someone deletes them |
 
@@ -463,6 +466,27 @@ says why.
 These runs do not become cases. The agent's findings are in its Agent Space, and in Slack when
 the agent may post there ([Slack](#slack), step 2).
 
+## Other tools
+
+Agents can read other places through MCP servers that take a key. The steps are in
+[START-HERE, Part 12.2](START-HERE.md#122-other-tools). There is nothing to set in `project.env`, and
+the bootstrap does not have to be run again for it.
+
+- **Which servers:** `https` on port 443, on the public internet, with a bearer token or a key in one
+  header. Not yet: servers that open a sign-in window (OAuth), and servers inside a VPC.
+- **Only tools that read.** The crew room offers the tools that the server marks with `readOnlyHint`,
+  and not those that are also marked `destructiveHint`. It asks the server again before it saves. AWS
+  gets the chosen names only, each as `READ_ONLY`. **The mark is the server's own claim:** nobody checks
+  it. So use a key that can only read.
+- **Fixes wait for a person.** Others can write in those tools, so a pull request of an agent that uses
+  them never merges by itself, whatever the project chose. It also counts when a tool was added during
+  the investigation, or when it cannot be told.
+- **What the tool gets:** the agent's questions, from AWS. Its maker keeps them by its own rules.
+- **The key** goes to AWS Ops Agent and is not stored in the crew room, its history or its logs.
+- **The crew room's role** may add tool servers with its own tag and remove only those. One that was
+  added in the AWS console can be used here, but is removed in the console.
+- **Removing** takes it off every agent, then out of AWS. `make destroy` does the same.
+
 ## Code fixes
 
 With code fixes on, an alarm or a ticket of a project can end in a fix, not just a finding.
@@ -479,7 +503,7 @@ and tell only** no fix is made there.
    Your channel hears "Fix ready: please check it", with the link.
 4. A person checks it and presses **Merge**. Or it merges itself once the repository's
    required checks pass: with `CODE_FIX_AUTO_MERGE=true`, unless the project chose less, and
-   never for a ticket. The repository's own pipeline puts it live.
+   never for a ticket or for an agent that uses [other tools](#other-tools). The repository's own pipeline puts it live.
 5. When the fix is merged and the alarm is back to normal, your channel hears **Fixed**. Check
    that your pipeline finished putting it live. After a fix for a ticket a person is asked to
    check that the problem is gone and to close the ticket: no alarm can tell.
@@ -676,5 +700,6 @@ Put the answer in `DEPLOY_GITHUB_OIDC_SUB_PREFIX` in `project.env`; an empty ans
 - [ ] Crew room, **Setup**: all seven steps done, and the alert e-mail tested
 - [ ] **Check my alarms** run, and every alarm has a project or is *Not ours*
 - [ ] What the agent may do is chosen for each project
+- [ ] Other tools, if any: connected with a key that can only read
 - [ ] Team shown where cases, messages, reviews and upgrade pull requests appear, and how to
       pause the agent

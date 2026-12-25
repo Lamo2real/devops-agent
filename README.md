@@ -224,7 +224,7 @@ repositories without a token, write entries as `name:id`
 | `<prefix>-fn-alarm-trigger` | Lambda | Create, list and read investigations in the main Agent Space; with the crew room on, the crew table and calling the desk; its dead-letter queue | main |
 | `<prefix>-fn-desk` | Lambda | Create and list investigations in the main Agent Space and in those tagged `devops-agent-crew=<prefix>`; read alarms and tags; the crew table; publish to the alert e-mail and Slack topics; read the Teams links and, unless `SERVICENOW_MODE=off`, the ServiceNow sign-in in Secrets Manager | main, `CREW_ENABLED` |
 | `<prefix>-fn-usage-guard` | Lambda | `aidevops:GetAccountUsage`, `cloudwatch:PutMetricData` in its namespace | main |
-| `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; its DynamoDB table; read alarms and tags; Slack topics and channel configurations; the secrets it makes itself (`<prefix>-crew-*`); call the desk; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
+| `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; add tool servers (MCP) with the crew tag and remove only those; its DynamoDB table; read alarms and tags; Slack topics and channel configurations; the secrets it makes itself (`<prefix>-crew-*`); call the desk; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
 | `<prefix>-fn-slack` | Amazon Q Developer in chat | None: it only posts notifications | main, `CREW_ENABLED` |
 | `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic; with the crew room on, read the tags of alarms and of what they watch, the crew table and calling the desk | main, `DISK_REMEDIATION_ENABLED` |
 | `<prefix>-fn-fixer` | Lambda | Read findings of and chat with crew agents, read findings in the main Agent Space; the crew table; call the desk; describe alarms; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
@@ -416,6 +416,9 @@ address. Its design is described in [docs/design](docs/design/README.md).
 - **Failed GitHub Actions runs** go to the agent of their project
   ([setup](docs/ONBOARDING.md#github-actions-failures)). GitHub sends them, signed, to the app's
   public `POST /hooks/github`. Runs from forks are ignored. They count for the daily limit.
+- **Other tools** ([setup](docs/ONBOARDING.md#other-tools)): agents can read docs, monitoring and more
+  through MCP servers that take a key. Only tools that the server marks as reading are used, and the
+  fixes of such an agent always wait for a person.
 - **Private repositories** are listed by name with code fixes on; otherwise they are added by
   name and number (`gh api repos/OWNER/REPO --jq .id`).
 - **Sign-in:** a Cognito user pool with invited people only, their own password and a code from an
@@ -426,7 +429,7 @@ address. Its design is described in [docs/design](docs/design/README.md).
   only shows your crew room, so a new version of the product needs no new app. Where the
   downloads come from: [docs/ONBOARDING.md](docs/ONBOARDING.md#get-the-app).
 - **Try it without AWS:** `make crew-dev` runs the app on http://localhost:8787 against a
-  simulated AWS, Slack, Teams and ServiceNow.
+  simulated AWS, Slack, Teams, ServiceNow and tool servers.
 
 ### Whose alarm is it?
 
@@ -516,7 +519,7 @@ make destroy
 
 This deletes the Agent Space with its investigations, plus everything else in the main
 stack, and first what the crew room made itself: its agents' Agent Spaces, its secrets
-(webhooks, Teams links, the ServiceNow sign-in), its Slack topics and its Amazon Q channel configurations. Anything whose tags it cannot read is
+(webhooks, Teams links, the ServiceNow sign-in), the tool servers it connected, its Slack topics and its Amazon Q channel configurations. Anything whose tags it cannot read is
 listed before the confirmation and left in place, for the operator to remove by hand.
 The bootstrap stack (state bucket, boundaries, CI roles) stays. Its state is in the
 bucket under `bootstrap/<prefix>.tfstate`. An account-level GitHub App registration

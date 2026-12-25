@@ -1145,6 +1145,7 @@ Each extra is optional. Do them in any order, at any time later.
 | Extra | What it does | How |
 | --- | --- | --- |
 | **ServiceNow tickets** (Preview) | The agent looks into new tickets of the groups you choose | Part 12.1, below |
+| **Other tools** | Agents can also read your docs, your monitoring or your tickets, through a tool server (MCP) that takes a key | Part 12.2, below |
 | **Failed GitHub Actions runs** | A failed build or deploy goes to the project's agent, which finds out why | [GitHub Actions failures](ONBOARDING.md#github-actions-failures) |
 | **Code fixes** | The agent opens a pull request that fixes the cause, like a bigger disk, for a person to merge | [Code fixes](ONBOARDING.md#code-fixes) |
 | **Full-disk fix** | A full disk is made bigger on its own, after a snapshot | Set `DISK_REMEDIATION_ENABLED=true` and `FIRST_CONTACT_EMAILS` (see the lines in `project.env`). Tag each volume that may grow `devops-agent-disk-auto-grow=true`. You make the alarm yourself, and its name must start with one of your `ALARM_NAME_PREFIXES`. [Full disks](../README.md#full-disks-fixed-or-escalated) has the alarm, what the server needs, how far a disk may grow, and what to change in Terraform afterwards. Each time a snapshot is kept, which costs money: delete the old ones |
@@ -1303,6 +1304,59 @@ longer close by themselves when their ticket is closed.
 still wait are not sent any more. To stop for a short time only, pause the agent (Part 13): then
 the notes wait. To turn
 it off for good, press **Disconnect** first, then set `SERVICENOW_MODE=off`.
+
+### 12.2 Other tools
+
+Who: **you**, with a key that can only read. The AWS administrator has nothing to do.
+
+An agent can read more places than AWS and your code, like your docs or your monitoring. The other
+side needs an MCP server on the internet that takes a key. Servers that open a sign-in window are not
+supported yet.
+
+**Before you begin:** ask the maker of the tool for the address of its MCP server, and make a key that
+**can only read**. For Jira and Confluence, your Atlassian admin allows API tokens for its MCP server
+and makes a key for a service account that can only read.
+
+**Do this:**
+
+1. Open **Setup**. On the line **Other tools**, press **Set up**.
+2. Type the **Address** and a **Name**. Press **Next**.
+3. Choose **A token** or, when the maker gives you the name of a header, **A key with a name of its
+   own**. Paste the key and press **Look at its tools**.
+4. **This server says these tools only read** shows what agents may read. Untick what they do not
+   need. Press **Connect**.
+5. Open **Agents** and the agent that may use it. Under **Other tools**, tick it. Press **Save
+   changes**.
+
+**You should see:** in **Setup**, **Other tools**, the server with *Connected* and the name of your
+agent. In **Chat**, ask the agent something that only that tool knows.
+
+**Good to know**
+
+- Only tools that the server itself marks as reading are offered. The others are counted and left out.
+  That mark is the server's own word, so the key must not be able to change anything either.
+- **While an agent uses other tools, its fixes always wait for a person.** Text in those tools is
+  written by others. A project that lets fixes go live by themselves says so on its card, and goes back
+  to that when the agent uses no other tools any more.
+- AWS keeps the key. The crew room never shows it again. To use a new key, remove the server and
+  connect it again.
+
+**If not:**
+
+| You see | Do this |
+| --- | --- |
+| *The server did not accept this key* | Copy the key again. Check that it is still valid, and that you chose the right kind |
+| *We found no tool server at this address* | Ask the maker for the address of the MCP server. It is often not the address of the website |
+| *This server opens a sign-in window* | It cannot be used yet. Ask the maker for one that takes a key |
+| *This address is not on the public internet* | Only servers that AWS can reach over the internet can be used |
+| *None of its tools can be used here* | The server marks none of them as reading. Ask the maker to do that |
+| *Not finished yet* | Somebody added it in the AWS console. Press **Finish** and type its key once |
+| *Not supported here yet* | Somebody added it in the AWS console with another kind of sign-in. Only the console can remove it |
+| *AWS could not link this one* on the agent | Press **Save changes** on that agent again |
+
+**To change its tools:** press **Change** and type the key again. **To stop:** press **Remove**, twice.
+It is taken off every agent first, then out of AWS with its key. If that stops half way, press
+**Remove** again.
 
 ---
 
@@ -1464,7 +1518,8 @@ AWS_PROFILE=customer-admin make destroy
 ```
 
 It first lists, in yellow `warning:` lines, what it will delete: the agents, the secrets the
-crew room made (webhooks, Teams links and the ServiceNow sign-in) and the Slack setup. Then it asks **Destroy all of this? (yes/no)**.
+crew room made (webhooks, Teams links and the ServiceNow sign-in), the tool servers it connected and the
+Slack setup. Then it asks **Destroy all of this? (yes/no)**.
 Type `yes`. Anything else stops it, and nothing is deleted.
 
 **This is for good.** All cases, their history, the chats and the crew room's users are gone, and the

@@ -233,6 +233,12 @@ class Crew:
             except (ClientError, BotoCoreError, ApplyError):
                 LOG.warning("agent %s: Slack link not changed", agent.get("name"), exc_info=True)
 
+            # Other tools it may read. Optional too: what went wrong stays on the tool.
+            try:
+                self._link_tools(space, agent, applied, existing, save)
+            except (ClientError, BotoCoreError):
+                LOG.warning("agent %s: tools not changed", agent.get("name"), exc_info=True)
+
             # Failed GitHub Actions runs reach the agent through its webhook. Optional
             # too: without it the agent works, and the next Save tries again.
             if not applied.get("webhook"):
@@ -270,6 +276,18 @@ class Crew:
         """What AWS says now about the agent's Slack links, by association id. A valid one is asked about only again."""
         asked = [link["associationId"] for link in channels.slack_links(applied).values() if again or link.get("status") != "valid"]
         return {i: self.client.get_association(agentSpaceId=applied["agentSpaceId"], associationId=i)["association"].get("status", "") for i in asked}
+
+    def relink_tools(self, agent: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """Bring only the agent's other tools in line, leaving the rest of its deploy alone. Returns what
+        is linked now (applied.tools); a tool that could not be changed says so in its state."""
+        applied: dict[str, Any] = dict(agent.get("applied") or {})
+        space = applied["agentSpaceId"]
+
+        def save() -> None:
+            self.store.set_fields("AGENT", agent["id"], {"applied": applied})
+
+        self._link_tools(space, agent, applied, self._finder(space, {}), save)
+        return applied["tools"]
 
     def _finder(self, space: str, found: dict[str, list[dict[str, Any]]]) -> Callable[..., str | None]:
         """Looks up an association of the space, listing them once (into found["all"])."""
@@ -459,6 +477,46 @@ class Crew:
         if look["state"] == "other-owner":
             return f"GitHub is connected, but to {', '.join(look['others'])}. This crew room is set up for {self.env['GITHUB_OWNER']}."
         return {"token": GITHUB_BY_TOKEN, "unknown": GITHUB_UNKNOWN}.get(look["state"], GITHUB_NOT_CONNECTED)
+    def _link_tools(self, space: str, agent: dict[str, Any], applied: dict[str, Any],
+                    existing: Callable[..., str | None], save: Callable[..., None]) -> None:
+        """Link the tool servers this agent uses, each with only its tools that read (TOOL rows, tools.py).
+        One that fails does not stop the others."""
+        linked = applied.setdefault("tools", {})
+        if not linked and not agent.get("tools"):
+            return
+        rows = {row["sk"]: row for row in self.store.list("TOOL")}
+        wanted = [t for t in agent.get("tools", []) if rows.get(t, {}).get("tools")]
+        for service in [t for t in linked if t not in wanted]:  # first what it may not read any more
+            association = linked[service].get("associationId") or existing(service, lambda c: True)
+            try:
+                if association:
+                    self._disassociate(space, association)
+            except (ClientError, BotoCoreError) as exc:
+                LOG.warning("agent %s: a tool server could not be taken off (%s)", agent.get("name"), type(exc).__name__)
+                linked[service] = {**linked[service], "state": "stuck"}
+            else:
+                linked.pop(service)
+            save()
+        for service in wanted:
+            names = sorted(t["name"] for t in rows[service]["tools"])
+            digest = hashlib.sha256("\n".join(names).encode()).hexdigest()
+            have = linked.get(service) or {}
+            if have.get("hash") == digest and have.get("state") == "valid":
+                continue
+            # Every tool is sent with its class: AWS asks for it, and none that writes is ever in the list.
+            config = {"mcpserver": {"tools": names, "toolDetails": [
+                {"name": name, "toolClassification": "READ_ONLY"} for name in names]}}
+            # On record before the call, so that its fixes wait for a person whatever becomes of the answer.
+            linked[service] = {"associationId": have.get("associationId", ""), "state": "failed", "hash": ""}
+            save()
+            try:
+                link = self._new_association(space, service, config)  # replaces the one it may have
+            except (ClientError, BotoCoreError) as exc:
+                LOG.warning("agent %s: a tool server could not be linked (%s)", agent.get("name"), _error(exc)
+                            if isinstance(exc, ClientError) else type(exc).__name__)
+                continue
+            linked[service] = {"associationId": link["associationId"], "state": link.get("status") or "valid", "hash": digest}
+            save()
 
     def _slack_service(self) -> dict[str, str] | None:
         """The Slack workspace registered in AWS DevOps Agent (console, once), or None.

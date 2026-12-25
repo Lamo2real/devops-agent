@@ -37,7 +37,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import alarms, cases, channels, notify, projects, slack
 from ..table import db
-from . import app, channel_routes, setup_path, vault
+from . import app, channel_routes, setup_path, tools, vault
 from .agents import CREW_TAG
 
 LOG = logging.getLogger(__name__)
@@ -443,10 +443,15 @@ def policy_ceiling() -> str:
     return cases.effective_policy(None, *_allowed(), "alarm")
 
 
-def public_repo(repo: dict[str, Any], connected: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """connected: channels.known(), when the caller has it."""
+def public_repo(repo: dict[str, Any], connected: dict[str, dict[str, Any]] | None = None, agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """connected: channels.known(), and agents: all of them, when the caller has them. waitsForPerson: its
+    fixes never merge by themselves now."""
+    if agents is None:
+        waits = projects.reads_outside(repo.get("agent") or "")
+    else:
+        waits = any(projects.uses_tools(a) for a in agents if a["id"] == repo.get("agent"))
     return {**{k: v for k, v in app._clean(repo).items() if k not in channels.OLD_FIELDS}, "policy": repo.get("policy", ""),
-            **channel_routes.of_repo(repo, connected)}
+            **channel_routes.of_repo(repo, connected), "waitsForPerson": waits}
 
 
 def _repo(req: Request, name: str) -> dict[str, Any]:
@@ -697,6 +702,7 @@ ROUTES: list[tuple[str, dict[str, Callable[..., dict[str, Any]]]]] = [
     (r"/api/servicenow/choices", {"GET": servicenow_choices}),
     (r"/api/servicenow/check", {"POST": check_servicenow}),
     *setup_path.ROUTES,
+    *tools.ROUTES,
 ]
 
 
