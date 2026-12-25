@@ -332,14 +332,22 @@ class FakeDevOpsAgent:
 
     def update_association(self, **kw: Any) -> dict[str, Any]:
         self._call("update_association", kw)
-        for assoc in self.associations:
-            if assoc["associationId"] == kw["associationId"]:
-                assoc["configuration"] = kw["configuration"]
-        return {"association": {"associationId": kw["associationId"], "status": self.slack_status}}
+        assoc = self._association(kw, "UpdateAssociation")
+        assoc["configuration"] = kw["configuration"]
+        return {"association": self._seen(assoc)}
 
     def get_association(self, **kw: Any) -> dict[str, Any]:
         self._call("get_association", kw)
-        return {"association": {"associationId": kw["associationId"], "status": self.slack_status}}
+        return {"association": self._seen(self._association(kw, "GetAssociation"))}
+
+    def _association(self, kw: dict[str, Any], op: str) -> dict[str, Any]:
+        for assoc in self.associations:
+            if (assoc["agentSpaceId"], assoc["associationId"]) == (kw["agentSpaceId"], kw["associationId"]):
+                return assoc
+        raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "Association not found"}}, op)
+
+    def _seen(self, assoc: dict[str, Any]) -> dict[str, Any]:
+        return {**assoc, "status": self.slack_status} if assoc["serviceId"] == "svc-slack" else dict(assoc)
 
     def disassociate_service(self, **kw: Any) -> dict[str, Any]:
         self._call("disassociate_service", kw)
@@ -728,7 +736,7 @@ def other_account(account: str, step: str) -> tuple[int, Any]:
         account_routes.forget()
         return 200, {"ok": True}
     key = "dev" + "0" * 40
-    db().transact([{"update": ("ACCOUNT", account), "set": {"keyHash": hashlib.sha256(key.encode()).hexdigest()}, "if": [("pk", "exists")]}])
+    db().transact([{"update": ("ACCOUNT", account), "set": {"keyHash": hashlib.sha256(key.encode()).hexdigest(), **({"nextKeys": []} if step == "paste" else {})}, "if": [("pk", "exists")]}])
     account_routes.forget()
     event: dict[str, Any] = {"account": account, "region": DEV_ENV["AWS_REGION"], "source": "crew-room.check", "detail-type": "Crew room check", "detail": {}}
     if step in ("alarm", "ok"):

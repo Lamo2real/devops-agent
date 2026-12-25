@@ -4,7 +4,8 @@
     POST   /api/tools/look {url, auth}            the tools of a server that only read; stores nothing
     POST   /api/tools      {name, url, auth, tools: [name]}
     PUT    /api/tools/<id> {auth, tools: [name]}  another choice of tools; also finishes a server that
-                                                  was added in the AWS console
+                                                  was added in the AWS console. The key is only used for
+                                                  our own look: AWS cannot take another one for a server
     POST   /api/tools/<id>/look {auth}            the same look at one that AWS already has: its address
                                                   is never sent to the browser
     DELETE /api/tools/<id>                        off every agent, then out of AWS
@@ -25,6 +26,7 @@ import logging
 import os
 import re
 import secrets
+import time
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import urlsplit
 
@@ -32,7 +34,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import cases, mcp
 from ..table import db
-from .agents import CREW_TAG
+from .agents import CREW_TAG, tools_digest
 
 if TYPE_CHECKING:
     from .desk_routes import Request
@@ -41,6 +43,7 @@ LOG = logging.getLogger(__name__)
 
 MAX_PER_AGENT = 10
 MAX_TOOLS_PER_AGENT = 500  # AWS: MCP tools per agent space, over all its servers
+BUSY_WAIT = 6  # seconds a change waits for agents that somebody else is changing
 KEYS = ("api-key", "bearer-token")  # how AWS calls the two ways we can finish
 ADDRESS = re.compile(r"https://[a-zA-Z0-9.-]+(?::443)?(?:/[!-~]*)?")
 TOKEN = re.compile(r"[!-~]+")
@@ -165,6 +168,17 @@ def _users(agents: list[dict[str, Any]], service: str) -> list[dict[str, Any]]:
     return [a for a in agents if service in a.get("tools", []) or service in ((a.get("applied") or {}).get("tools") or {})]
 
 
+def _behind(service: str, row: dict[str, Any], agents: list[dict[str, Any]]) -> str:
+    """What to say when an agent still has an earlier list of this server: it was busy when the list changed.
+    Read from what is stored, so it goes away by itself when the agent has the new list."""
+    digest = tools_digest([t["name"] for t in row.get("tools", [])])
+    for agent in agents:
+        link = ((agent.get("applied") or {}).get("tools") or {}).get(service) or {}
+        if service in agent.get("tools", []) and link.get("state") == "valid" and link.get("hash") != digest:
+            return f"{agent['name']} still has the old list. Press Change and save it again."
+    return ""
+
+
 def public_tool(service: str, row: dict[str, Any] | None, aws: dict[str, Any] | None, agents: list[dict[str, Any]],
                 sure: bool = True) -> dict[str, Any]:
     """sure: AWS did answer, so a server it does not name is gone."""
@@ -174,6 +188,7 @@ def public_tool(service: str, row: dict[str, Any] | None, aws: dict[str, Any] | 
     if row.get("tools"):
         if gone:
             problem = "This server was removed in the AWS console. Remove it here too."
+        problem = problem or _behind(service, row, agents)
         state = "problem" if problem else "ok"
     elif aws and aws["how"] not in KEYS:
         state, problem = "unsupported", UNSUPPORTED
@@ -181,7 +196,7 @@ def public_tool(service: str, row: dict[str, Any] | None, aws: dict[str, Any] | 
         state = "unfinished"
     return {"id": service, "name": row.get("name") or (aws or {}).get("name", ""), "host": row.get("host") or _host((aws or {}).get("endpoint", "")),
             "tools": row.get("tools", []), "leftOut": row.get("leftOut", 0), "agents": [a["id"] for a in _users(agents, service)],
-            "state": state, "problem": problem, "gone": gone}
+            "state": state, "problem": problem, "gone": gone, "here": bool(row.get("here"))}
 
 
 def overview(req: Request) -> dict[str, Any]:
@@ -353,11 +368,14 @@ def change(req: Request, service: str) -> dict[str, Any]:
     name = row.get("name") or there["name"]
     if not cases.save("TOOL", service, fields, req.user, f"the tool server {name}", must_exist=bool(row)):
         raise refuse(404, GONE)
-    later, failed = [], []
+    later, failed, until = [], [], time.monotonic() + BUSY_WAIT
     for agent in _users(store.list("AGENT"), service):
-        done = _relink(req, agent, {})
+        # A page that looks at an agent's links holds it for a moment.
+        while (done := _relink(req, agent, {})) is None and time.monotonic() < until:
+            time.sleep(0.2)
         if not done:
-            later.append(agent["name"])
+            if service in ((agent.get("applied") or {}).get("tools") or {}):  # else it has no old list: it starts with the new one
+                later.append(agent["name"])
         elif (done.get(service) or {}).get("state") == "failed":
             failed.append(agent["name"])
     if failed:
@@ -367,8 +385,8 @@ def change(req: Request, service: str) -> dict[str, Any]:
 
 
 def _relink(req: Request, agent: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any] | None:
-    """Store these fields on the agent and bring its links in line: what is linked now, or None when the
-    agent is starting up right now (its own start picks up the change)."""
+    """Store these fields on the agent and bring its links in line: what is linked now, or None when
+    somebody else is changing the agent right now. Its start may pick up the change; _behind says when not."""
     from . import app
     store = req.deps["store"]
     if not store.claim("AGENT", agent["id"], "applying", req.deps["now_ms"](), app.APPLY_STALE_MS):
@@ -431,12 +449,14 @@ def remove(req: Request, service: str) -> dict[str, Any]:
 def setup_step(req: Request, row: dict[str, Any]) -> dict[str, Any]:
     """The step "tools" of Setup. It does not ask AWS: Setup is read often, and the list itself
     (GET /api/tools) says when a server is gone or was only half added."""
-    rows = sorted(req.deps["store"].list("TOOL"), key=lambda r: r.get("addedAt", 0))
+    store = req.deps["store"]
+    rows = sorted(store.list("TOOL"), key=lambda r: r.get("addedAt", 0))
+    agents = store.list("AGENT") if rows else []
     names = [r["name"] for r in rows]
     step: dict[str, Any] = {"state": "todo", "who": ["you"], "proof": "", "help": "", "details": [], "adminText": [], "data": {"names": names}}
-    broken = next((r for r in rows if r.get("problem")), None)
-    if broken:
-        return {**step, "state": "problem", "help": f"{broken['name']}: {broken['problem']}"}
+    for row in rows:
+        if problem := row.get("problem") or _behind(row["sk"], row, agents):
+            return {**step, "state": "problem", "help": f"{row['name']}: {problem}"}
     return {**step, "state": "done", "proof": f"Agents can read {', '.join(names[:3])}{' and more' if len(names) > 3 else ''}"} if rows else step
 
 

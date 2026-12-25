@@ -402,6 +402,21 @@ def test_a_broken_change_says_that_the_agent_still_watches(page):
     expect(page.get_by_text("the new standing instructions", exact=False)).to_be_visible()
 
 
+def test_after_github_was_registered_again_save_changes_can_be_pressed(page):
+    start_agent(page)
+
+    def again(route):
+        board = route.fetch().json()
+        board["agents"][0]["staleRepos"] = [PROJECT]
+        route.fulfill(json=board)
+    page.route("**/api/board", again)
+    page.reload()
+    button(page, "Scout, ", exact=False).first.click()
+    expect(page.locator("#sheet-foot")).to_contain_text(f"will connect again to {PROJECT}")
+    expect(button(page, "Save changes")).not_to_have_attribute("aria-disabled", "true")
+    assert fits(page)
+
+
 def chat_answers(page, lines):
     """What the chat says from now on; None: it cannot be read."""
     def answer(route):
@@ -727,3 +742,192 @@ def test_a_slack_channel_the_agent_could_not_move_to_can_be_tried_again(page):
     expect(dialog).to_have_count(0)
     expect(page.locator(".toast").last).to_have_text(f"Saved. Updates about {PROJECT} go to this channel.")
     assert sent == [{"channels": ["slack-C0123ABCD9"], "mentions": {}}] * 2
+
+
+# --- answers that come late ----------------------------------------------------------------
+
+
+def hold(page, method, path, status=None):
+    """Holds the next such request, with the answer it has now. Returns the list of held answers."""
+    held = []
+
+    def keep(route):
+        if route.request.method != method or held:
+            route.fallback()
+            return
+        answer = {"status": status, "json": {}} if status else {"response": route.fetch()}
+        held.append(lambda: route.fulfill(**answer))
+    page.route(path, keep)
+    return held
+
+
+def wait_for(page, held):
+    for _ in range(500):
+        if held:
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError("the request never came")
+
+
+def release(page, held):
+    held[0]()
+    page.wait_for_timeout(300)  # what it would undo is undone by then
+
+
+# The board refreshes when the test says so, so that no newer one hides what an older one did.
+POLL_BY_HAND = "const every = window.setInterval; window.setInterval = (run, ms, ...rest) => { if (ms === 20000) window.poll = run; return every(run, ms, ...rest); };"
+
+
+def older_board(page):
+    """A refresh that has read the board already, and answers only when it is released."""
+    held = hold(page, "GET", "**/api/board")
+    page.evaluate("poll()")
+    wait_for(page, held)
+    return held
+
+
+@pytest.fixture
+def by_hand(page):
+    page.add_init_script(POLL_BY_HAND)
+    page.reload()
+    page.wait_for_function("Boolean(window.poll)")
+    return page
+
+
+def test_a_new_playbook_stays_picked_when_an_older_board_arrives(by_hand):
+    page = by_hand
+    add_agent(page)
+    button(page, "Add your own playbook").click()
+    dialog = page.get_by_role("dialog")
+    dialog.locator("[name=title]").fill("Look for late parcels")
+    dialog.locator("[name=when]").fill("When orders wait too long.")
+    dialog.locator("[name=steps]").fill("Look at the queue first.")
+    boards, late = [], True  # this one, and the refresh after the save: both wait
+    page.route("**/api/board", lambda route: boards.append((route, route.fetch())) if late else route.fallback())
+    page.evaluate("poll()")
+    wait_for(page, boards)
+    button(page, "Save playbook").click()
+    expect(page.get_by_text("is saved and picked for Scout", exact=False)).to_be_visible()
+    route, answer = boards[0]
+    route.fulfill(response=answer)
+    page.wait_for_timeout(300)
+    late = False
+    for route, answer in boards[1:]:
+        route.fulfill(response=answer)
+    row = page.get_by_role("checkbox", name="Look for late parcels")
+    expect(row).to_be_checked()
+    page.wait_for_timeout(300)
+    expect(row).to_be_checked()
+
+
+def test_a_new_agent_and_a_removed_one_stay_so_when_an_older_board_arrives(by_hand):
+    page = by_hand
+    held = older_board(page)
+    add_agent(page)
+    expect(instructions(page)).to_be_visible()
+    instructions(page).fill("Mine")
+    release(page, held)
+    expect(card(page)).to_be_visible()
+    expect(instructions(page)).to_have_value("Mine")
+
+    held = older_board(page)
+    page.locator("#sheet-foot").get_by_role("button", name="Remove", exact=True).click()
+    page.get_by_role("alertdialog").get_by_role("button", name="Remove Scout").click()
+    expect(card(page)).to_have_count(0)
+    release(page, held)
+    expect(card(page)).to_have_count(0)
+
+
+def test_an_added_project_stays_when_an_older_board_arrives(by_hand):
+    page = by_hand
+    held = older_board(page)
+    add_project(page)
+    release(page, held)
+    expect(page.get_by_role("article", name=f"Project {PROJECT}")).to_be_attached()
+
+
+@pytest.mark.parametrize("status", [200, 504])
+def test_a_start_that_ends_after_signing_out_leaves_the_sign_in_form_alone(page, status):
+    page.expected += ["504", "401"]
+    add_agent(page)
+    held = hold(page, "PUT", "**/api/agents/*", status)
+    button(page, "Start agent").click()
+    wait_for(page, held)
+    page.evaluate("document.getElementById('toasts').replaceChildren()")
+    if page.viewport_size["width"] < 500:
+        page.keyboard.press("Escape")
+    button(page, "Sign out").click()
+    button(page, "Get started").click()
+    page.get_by_label("Email").fill("ann@example.com")
+    page.get_by_label("Password", exact=True).fill("made-up-for-this-test")
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
+    release(page, held)
+    assert page.locator("#toasts > *").count() == 0  # at once: a message goes away by itself
+    expect(page.get_by_label("Email")).to_have_value("ann@example.com")
+    expect(page.get_by_label("Password", exact=True)).to_have_value("made-up-for-this-test")
+    assert asked == []
+
+
+def in_again(page):
+    """Signs in on the form without Cognito, which this crew room does not have."""
+    page.route("https://cognito-idp.*/**", lambda route: route.fulfill(json={"AuthenticationResult": {"AccessToken": "again", "RefreshToken": "r2"}}))
+    if button(page, "Get started").is_visible():
+        button(page, "Get started").click()
+    page.get_by_label("Email").fill("ann@example.com")
+    page.get_by_label("Password", exact=True).fill("made-up-for-this-test")
+    button(page, "Sign in").click()
+    expect(page.get_by_role("navigation", name="Screens")).to_be_visible(timeout=10000)
+
+
+@pytest.mark.parametrize("when", ["shown", "on its way"])
+def test_a_webhook_secret_is_gone_when_the_session_ends(by_hand, when):
+    page = by_hand
+    page.expected.append("401")
+    secret = "made-up-secret-of-the-first-person"
+    held = []
+
+    def made(route):
+        answer = lambda: route.fulfill(json={"url": "https://example.com/hook", "secret": secret})  # noqa: E731
+        held.append(answer) if when == "on its way" else answer()
+    page.route("**/api/github/webhook", lambda route: made(route) if route.request.method == "POST" else route.fallback())
+    button(page, "Connect GitHub Actions").first.click()
+    button(page, "Create secret").click()
+    if when == "shown":
+        expect(page.get_by_text(secret)).to_be_visible()
+    else:
+        wait_for(page, held)
+    page.route("**/api/board", lambda route: route.fulfill(status=401, json={"error": "expired"}))
+    page.evaluate("poll()")
+    expect(page.get_by_text("Your session ended. Sign in again.")).to_be_visible()
+    page.unroute("**/api/board")
+    in_again(page)
+    if held:
+        release(page, held)
+    expect(page.locator(".actions-dialog")).to_have_count(0)
+    assert secret not in page.content()
+    button(page, "Connect GitHub Actions").first.click()
+    expect(page.locator(".actions-dialog .make-secret")).to_be_visible()
+    assert secret not in page.content()
+
+
+def test_a_playbook_saved_after_the_session_ended_does_not_reach_the_next_person(by_hand):
+    page = by_hand
+    page.expected.append("401")
+    add_agent(page)
+    button(page, "Add your own playbook").click()
+    dialog = page.get_by_role("dialog")
+    dialog.locator("[name=title]").fill("Look for late parcels")
+    dialog.locator("[name=when]").fill("When orders wait too long.")
+    dialog.locator("[name=steps]").fill("Look at the queue first.")
+    held = hold(page, "POST", "**/api/skills")
+    button(page, "Save playbook").click()
+    wait_for(page, held)
+    page.route("**/api/board", lambda route: route.fulfill(status=401, json={"error": "expired"}))
+    page.evaluate("poll()")
+    expect(page.get_by_text("Your session ended. Sign in again.")).to_be_visible()
+    page.unroute("**/api/board")
+    in_again(page)
+    page.evaluate("document.getElementById('toasts').replaceChildren()")
+    release(page, held)
+    assert page.locator("#toasts > *").count() == 0  # at once: a message goes away by itself

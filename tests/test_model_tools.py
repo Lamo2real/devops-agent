@@ -238,6 +238,11 @@ def test_alarms_that_are_on(aws):
     assert '"cpu"' in text and '"all"' in text and '"errors"' in text and "2026-03-10T11:00:00Z" in text and "more alarms" in text
 
 
+def test_no_alarm_says_where_it_looked(aws):
+    aws.on("cloudwatch", "describe_alarms", {})
+    assert "No alarm is in ALARM now in the main AWS account, in this Region." in good("alarm", {}, context(aws))
+
+
 def test_one_alarm_with_its_history(aws):
     aws.on("cloudwatch", "describe_alarms", {"MetricAlarms": [{"AlarmName": "cpu", "Threshold": 90.0}]},
            {"AlarmTypes": ANY, "AlarmNames": ["cpu"]})

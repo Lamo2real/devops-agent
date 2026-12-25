@@ -106,6 +106,9 @@ assert.equal(rules.changes(running, { ...same, name: " ANN " }).name, false);
 // new standing instructions, for every agent: Save changes brings them too
 assert.deepEqual([rules.changes({ ...running, staleOrders: true }, same).updateOrders, rules.changes({ ...running, staleOrders: true }, same).any], [true, true]);
 assert.equal(rules.changes(running, same).updateOrders, false);
+// GitHub was registered again: there is something to save, unless the project is taken off anyway
+assert.deepEqual([rules.changes({ ...running, staleRepos: ["shop"] }, same).againRepos, rules.changes({ ...running, staleRepos: ["shop"] }, same).any], [["shop"], true]);
+assert.deepEqual(rules.changes({ ...running, staleRepos: ["shop"] }, { ...same, repos: [] }).againRepos, []);
 // a playbook whose text changed since it was saved: Save changes uploads the new version
 const behind = { ...running, staleSkills: ["disk-space"] };
 assert.deepEqual(rules.changes(behind, same).updateSkills, ["disk-space"]);
@@ -500,6 +503,38 @@ assert.deepEqual(["look", "suggest", "auto"].map((p) => policyAllowed(p, "look")
 
 
 @needs_node
+def test_a_colleagues_change_of_the_channels_fits_with_what_is_ticked(tmp_path):
+    run_js(tmp_path, """
+import { edits, hear, openEdit, rebase, rehear } from "./rules.mjs";
+const agent = { name: "Ann", skills: [], orders: "", codeReview: true, repos: ["shop"], tools: [], accounts: [], revision: 1 };
+const board = (channels, mentions = {}) => [{ name: "shop", channels: channels.map((id) => ({ id })), mentions }, { name: "blog", channels: [{ id: "b1" }], mentions: {} }];
+const ticked = (from, choice, mentions = {}) => { const edit = openEdit(agent, []); hear(edit.draft, board(from, mentions), choice); return edit; };
+const later = (edit, repos, now = agent) => { rebase(edit, now, []); rehear(edit.draft, repos); return edits(edit); };
+
+// c2 ticked here, c3 added by a colleague: both stay, also when more boards follow.
+let edit = ticked(["c1"], { channels: ["c1", "c2"], mentions: {} });
+for (let i = 0; i < 2; i++) assert.deepEqual(later(edit, board(["c1", "c3"])).channels.sort(), ["c1", "c2", "c3"]);
+assert.deepEqual(later(edit, board(["c3"])).channels.sort(), ["c2", "c3"]);  // and c1 taken off again by the colleague
+
+// c1 taken off here stays off.
+edit = ticked(["c1", "c2"], { channels: ["c2"], mentions: {} });
+assert.deepEqual(later(edit, board(["c1", "c2", "c3"])).channels.sort(), ["c2", "c3"]);
+
+// The people to tag, one by one: ours for c1, theirs for c2.
+edit = ticked(["c1", "c2"], { channels: ["c1", "c2"], mentions: { c1: "U9" } }, { c1: "U1" });
+assert.deepEqual(later(edit, board(["c1", "c2"], { c1: "U1", c2: "U2" })).mentions, { c1: "U9", c2: "U2" });
+
+// The agent works on another project now: its channels are left alone.
+edit = ticked(["c1"], { channels: ["c1", "c2"], mentions: {} });
+assert.deepEqual(later(edit, board(["c1"]), { ...agent, repos: ["blog"], revision: 2 }), {});
+
+// The board shows what this window saved: nothing is left to save.
+edit = ticked(["c1"], { channels: ["c1", "c2"], mentions: { c2: "U2" } });
+assert.deepEqual(later(edit, board(["c1", "c2"], { c2: "U2" })), {});
+""")
+
+
+@needs_node
 def test_only_changed_channels_are_sent(tmp_path):
     run_js(tmp_path, """
 import { channelLine, edits, hear, hearsOf, openEdit } from "./rules.mjs";
@@ -574,6 +609,7 @@ for (const [repo, agent] of [["infra-terraform", "arn bot"], ["GITHUB_tools", "T
   `${agent} still works on ${repo}. Move ${agent} off this project first.`,
   `An agent was just sent to ${repo}. Move it off this project first.`,
   `${agent} was changed while you were editing. Look over what changed, then save again.`,
+  `Who hears about ${repo} was changed while you were editing. Look over what changed, then save again.`,
   `${agent} uses this playbook. Turn it off for ${agent} and press Save changes first.`,
   `Start ${agent} first, then you can chat.`,
   `${repo} is not a project in the crew room. Add it first.`,
@@ -585,8 +621,8 @@ for (const [repo, agent] of [["infra-terraform", "arn bot"], ["GITHUB_tools", "T
 def test_those_messages_are_what_the_server_says():
     """The page knows them by their words, so a new wording has to be changed on both sides."""
     crew = WEB.parent
-    source = re.sub(r'"\s*\n\s*f?"', "", (crew / "app.py").read_text() + (crew / "desk_routes.py").read_text())
-    for words in ("This project is already here as ", " is still linked to the old ", " still works on ", "An agent was just sent to ", " was changed while you were editing. ",
+    source = re.sub(r'"\s*\n\s*f?"', "", (crew / "app.py").read_text() + (crew / "desk_routes.py").read_text() + (crew / "channel_routes.py").read_text())
+    for words in ("Who hears about ", "This project is already here as ", " is still linked to the old ", " still works on ", "An agent was just sent to ", " was changed while you were editing. ",
                   " uses this playbook. Turn it off ", " first, then you can chat.", " is not a project in the crew room. Add it first.", " was first saved under this name and keeps it. "):
         assert words in source, words
 
@@ -692,6 +728,9 @@ assert.deepEqual(says(account([pixel("waiting-admin")])), ["Waiting for your AWS
 assert.deepEqual(says(account([pixel("waiting-admin", { started: false })])), ["Alarms reach us", "ok"]);
 assert.deepEqual(says(account([pixel("waiting-admin")], { state: "new", seenAt: 0 })), ["Waits for the first signal", "wait"]);
 assert.deepEqual(says(account([pixel("failed")])), ["An agent cannot read it", "warn"]);
+assert.deepEqual(says(account([pixel("failed", { chosen: false })])), ["An agent can still read it", "warn"]);
+assert.deepEqual(says(account([pixel("linked", { chosen: false })])), ["An agent can still read it", "warn"]);
+assert.deepEqual(says(account([pixel("linked", { chosen: true })])), ["Alarms reach us", "ok"]);
 assert.deepEqual(says(account([pixel("failed")], { state: "removing" })), ["Not fully removed", "warn"]);
 const before = { accounts: [account([pixel("waiting-admin")])] }, now = { accounts: [account([pixel("linked")])] };
 assert.deepEqual(r.newLinks(before, now), ["Pixel is linked to Production."]);
@@ -973,6 +1012,35 @@ sent.length = 0;  // refreshed, but the API still says no: no loop
 serve([reply(401), reply(401)], reply(200, { AuthenticationResult: { AccessToken: "new" } }));
 assert.equal((await failure(() => auth.callApi("GET", "/api/board"))).signedOut, true);
 assert.equal(sent.filter((s) => s.url === "/api/board").length, 2);
+""")
+
+
+@needs_node
+def test_a_renewal_that_answers_after_sign_out_saves_nothing(tmp_path):
+    run_js(tmp_path, API + """
+let release;
+const late = () => {
+  sent.length = 0;
+  globalThis.fetch = async (url, init) => { sent.push({ url, init });
+    return url.startsWith("https://cognito-idp.") ? new Promise((done) => { release = () => done(reply(200, { AuthenticationResult: { AccessToken: "late" } })); }) : reply(401); };
+  const call = failure(() => auth.callApi("GET", "/api/board"));
+  return new Promise((ready) => setTimeout(() => ready({ call }), 20));
+};
+let { call } = await late();
+auth.session.clear();
+release();
+assert.equal((await call).signedOut, true);
+assert.equal(auth.session.access, null);
+assert.equal(sent.filter((s) => s.url === "/api/board").length, 1);  // not asked again
+
+auth.session.save({ AccessToken: "ann", RefreshToken: "ann-r" }, "ann@example.com");
+({ call } = await late());
+auth.session.clear();
+auth.session.save({ AccessToken: "bo", RefreshToken: "bo-r" }, "bo@example.com");  // the next person
+release();
+assert.equal((await call).signedOut, true);
+assert.deepEqual([auth.session.access, auth.session.refresh, auth.session.email], ["bo", "bo-r", "bo@example.com"]);
+assert.equal(sent.filter((s) => s.url === "/api/board").length, 1);
 """)
 
 

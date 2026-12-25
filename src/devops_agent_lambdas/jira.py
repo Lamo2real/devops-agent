@@ -9,7 +9,7 @@ Jira cannot make a ticket "only once". So before we ask for one the case says th
 (jiraUnsure), and when no clear answer came we look for the ticket by its label, the id of the case.
 
 Stored: the case's jira {key, url}, jiraDelivery ok|failed, jiraUnsure {at, tries, ref}, jiraFrom and
-jiraAgain (see _store), jiraBefore [{key, url}] (closed tickets, see _leave) and jiraGone; an alarm's ROUTE row jira {key, url, repo, projectKey, at};
+jiraAgain (see _store), jiraBefore [{key, url}] (earlier tickets, see _leave and cases._new_project) and jiraGone; an alarm's ROUTE row jira {key, url, repo, projectKey, at};
 SETTING/jira {site, connectedAt, by, problem, problemAt}; a project's REPO row jira {projectKey,
 projectName, typeId, typeName}, empty for no tickets.
 """
@@ -55,6 +55,7 @@ TEST_EVERY = 60
 MAX_TYPES, MAX_PAGES = 20, 5
 LABEL = "crew-room"
 REFUSED = "Jira refused the sign-in."
+READ_ONLY = "The sign-in may only read. Ask your Atlassian admin to tick write:jira-work too."
 UNSURE = "We could not tell whether the Jira ticket was made. Please look in Jira."
 REMINDERS = ("reminder", "fix-reminder")  # they repeat what a ticket says, so they never lead to a new one
 FOOTER = "A person moves and closes this ticket. The agent only adds comments."
@@ -101,6 +102,7 @@ class Client:
         self._id, self._secret, self._cloud = str(secret["clientId"]), str(secret["clientSecret"]), str(secret.get("cloudId") or "")
         self._request = request
         self._token, self._until = "", 0.0
+        self._scopes: set[str] = set()  # what the sign-in may do; empty when Atlassian does not say it
 
     def url(self, key: str) -> str:
         return f"https://{self.site}/browse/{key}"
@@ -109,6 +111,8 @@ class Client:
         """The id by which Atlassian's API knows the site, found among the sites this sign-in may use. For a
         service account Atlassian may list none. Then a person tells us the id, and the site has to confirm it."""
         self._sign_in()  # a wrong sign-in is its own error
+        if self.only_reads():
+            raise JiraError(READ_ONLY, 403)
         try:
             found = self._ask("GET", f"{API}/oauth/token/accessible-resources")
         except JiraError as exc:
@@ -124,6 +128,10 @@ class Client:
                 return self._cloud
         raise JiraError(f"This sign-in has no access to {self.site}. Check the address, and ask your Atlassian admin to give the "
                         "service account access to it.", 403)
+
+    def only_reads(self) -> bool:
+        """Did the admin tick no permission to write? Known after a sign-in."""
+        return bool(self._scopes) and "write:jira-work" not in self._scopes and not {"write:issue:jira", "write:comment:jira"} <= self._scopes
 
     def _confirmed(self, told: str) -> str:
         if not told:
@@ -273,6 +281,7 @@ class Client:
         token = data.get("access_token") if isinstance(data, dict) else None
         if not isinstance(token, str) or not token:
             raise JiraError(REFUSED, 401)
+        self._scopes = set(str(data.get("scope") or "").split())
         seconds = data.get("expires_in")
         self._token, self._until = token, time.time() + max(0, (seconds if isinstance(seconds, (int, float)) else 0) - 60)
         return self._token
@@ -380,7 +389,7 @@ def _links(case: dict[str, Any], note: dict[str, Any] | None = None) -> list[Any
 def _ticket_text(case: dict[str, Any]) -> list[Any]:
     """The case as it is now."""
     parts = _parts({k: case.get(k) for k in ("found", "did", "todo")})
-    before = [("a", f"The closed Jira ticket {t['key']}", t["url"]) for t in case.get("jiraBefore") or ()]
+    before = [("a", f"The earlier Jira ticket {t['key']}", t["url"]) for t in case.get("jiraBefore") or ()]
     return [notify.clip(notify.redact(case["reasonText"]), 4000) or "A person has to look at this.", *parts, *_links(case), *before, FOOTER, notify.LAST_LINE]
 
 
@@ -449,7 +458,7 @@ def write(case: dict[str, Any] | None, note: dict[str, Any]) -> bool:
         except NotConnected:
             return False
         except JiraError as exc:
-            if exc.status in (401, 403):
+            if exc.status == 401:  # 403 is about a right in one Jira project, and the case says so
                 _problem(setting, REFUSED)
             raise notify.NotDelivered(exc.plain, exc.retry_after, final=exc.status in (400, 404)) from None
         if done:
@@ -481,13 +490,13 @@ def _write(client: Client, case: dict[str, Any], note: dict[str, Any], ref: str,
         if not (waiting and _closed(client, case, note, ref)):
             return _comment(client, case, note, ref)
         _hold(case)
-        case = _leave(case)
+        case = _leave(client, case)
     before = case.get("jiraUnsure") or {}
     if before:
         left = before["at"] + SURE_AFTER - int(time.time())
         if left > 0:
             raise notify.NotYet(left)
-        found = client.labelled(case["sk"], tuple(t["key"] for t in case.get("jiraBefore") or ()))
+        found = client.labelled(case["sk"], tuple(t["key"] for t in case.get("jiraBefore") or () if t["url"] == client.url(t["key"])))
         if found:
             return _comment(client, _store(client, case, found, before, made=before["ref"]), note, ref)
     if not waiting:
@@ -515,17 +524,21 @@ def _hold(case: dict[str, Any]) -> None:
 
 
 def _closed(client: Client, case: dict[str, Any], note: dict[str, Any], ref: str) -> bool:
-    """Is a person asked to act, while the case's ticket was closed? Nobody reads a comment there. A ticket that
-    is gone is for _comment()."""
+    """Is a person asked to act, while the case's ticket was closed or is on the site we used before? Nobody reads
+    a comment there. A ticket that is gone is for _comment()."""
     return (notify.asks(note) and note["key"] not in REMINDERS and case.get("jiraFrom") != ref
-            and case["jira"]["url"] == client.url(case["jira"]["key"]) and client.open(case["jira"]["key"]) is False)
+            and (_elsewhere(client, case) or client.open(case["jira"]["key"]) is False))
 
 
-def _leave(case: dict[str, Any]) -> dict[str, Any]:
-    """The closed ticket stays as it is; the case gets a new one, with a link to it."""
-    old = case["jira"]
+def _elsewhere(client: Client, case: dict[str, Any]) -> bool:
+    return case["jira"]["url"] != client.url(case["jira"]["key"])
+
+
+def _leave(client: Client, case: dict[str, Any]) -> dict[str, Any]:
+    """The old ticket stays as it is; the case gets a new one, with a link to it."""
+    old, why = case["jira"], "is on the site we used before" if _elsewhere(client, case) else "is closed"
     if not cases.edit(case["sk"], {"jira": {}, "jiraFrom": "", "jiraAgain": "", "jiraBefore": [*(case.get("jiraBefore") or ()), old][-5:]},
-                      was={"jira": old}, line=f"The Jira ticket {old['key']} is closed, so a new one is needed."):
+                      was={"jira": old}, line=f"The Jira ticket {old['key']} {why}, so a new one is needed."):
         raise notify.NotYet(BUSY)
     return cases.get(case["sk"]) or {**case, "jira": {}}
 
@@ -588,8 +601,8 @@ def _store(client: Client, case: dict[str, Any], key: str, unsure: dict[str, Any
 
 def _comment(client: Client, case: dict[str, Any], note: dict[str, Any], ref: str) -> bool:
     key = case["jira"]["key"]
-    if case["jira"]["url"] != client.url(key):
-        return False  # the ticket is on the site we used before
+    if _elsewhere(client, case):
+        return False
     if case.get("jiraFrom") == ref:
         return True
     try:
@@ -629,7 +642,7 @@ def check(client: Client, choice: dict[str, Any]) -> list[dict[str, Any]]:
         at = "may-create"
         may = client.may(choice["projectKey"])
         lacks = [text for name, text in (("BROWSE_PROJECTS", "see tickets"), ("CREATE_ISSUES", "make tickets"), ("ADD_COMMENTS", "add comments")) if not may[name]]
-        step(at, not lacks, f"The service account may not {' or '.join(lacks)} in this Jira project. Ask your Atlassian admin." if lacks else
+        step(at, not lacks and not client.only_reads(), READ_ONLY if client.only_reads() else f"The service account may not {' or '.join(lacks)} in this Jira project. Ask your Atlassian admin." if lacks else
              "The service account may make tickets and add comments.")
     except JiraError as exc:
         step(at, False, exc.plain)

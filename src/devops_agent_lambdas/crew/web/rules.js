@@ -92,6 +92,7 @@ export function changes(agent, draft) {
     addSkills: draft.skills.filter((s) => !deployedSkills.has(s)),
     dropSkills: agent.deployedSkills.filter((s) => !draft.skills.includes(s)),
     updateSkills: agent.staleSkills.filter((s) => draft.skills.includes(s)),
+    againRepos: (agent.staleRepos || []).filter((r) => draft.repos.includes(r)),
     updateOrders: Boolean(agent.staleOrders),
     orders: draft.orders !== agent.orders,
     review: draft.codeReview !== agent.codeReview,
@@ -106,7 +107,7 @@ export function changes(agent, draft) {
     againTools: (agent.tools || []).some((t) => t.state === "problem" || t.state === "leaving"),
   };
   c.other = Boolean(c.addRepos.length || c.dropRepos.length || c.addSkills.length
-    || c.dropSkills.length || c.updateSkills.length || c.updateOrders || c.orders || c.review || c.name
+    || c.dropSkills.length || c.updateSkills.length || c.againRepos.length || c.updateOrders || c.orders || c.review || c.name
     || c.addTools.length || c.dropTools.length || c.againTools
     || c.addAccounts.length || c.dropAccounts.length || c.againAccounts || c.hears);
   c.any = agent.status !== "ready" || c.model || c.other;
@@ -161,7 +162,23 @@ export function hear(draft, repos, choice = null) {
   const now = hears(projectOf(draft, repos));
   const people = (who) => JSON.stringify(Object.entries(who).sort());
   const kept = !choice || (same(choice.channels, now.channels) && people(choice.mentions) === people(now.mentions));
-  Object.assign(draft, kept ? { channels: null, mentions: null } : { channels: choice.channels, mentions: choice.mentions });
+  Object.assign(draft, kept ? { channels: null, mentions: null, heard: null }
+    : { channels: choice.channels, mentions: choice.mentions, heard: { repo: draft.repos[0], ...now } });
+}
+
+// Brings such a choice up to date with the board. `heard` is what the project had when it was made. Channels
+// and people to tag fit together one by one, as playbooks do; a choice for another project is over.
+export function rehear(draft, repos) {
+  const { heard, channels, mentions } = draft;
+  if (!channels || !heard) return;
+  if (draft.repos[0] !== heard.repo) { hear(draft, repos); return; }
+  const project = projectOf(draft, repos);
+  if (!project) return;
+  const now = hears(project);
+  const ids = [...now.channels.filter((id) => channels.includes(id) || !heard.channels.includes(id)),
+    ...channels.filter((id) => !heard.channels.includes(id) && !now.channels.includes(id))];
+  const who = (id) => ((mentions[id] || "") === (heard.mentions[id] || "") ? now : { mentions }).mentions[id];
+  hear(draft, repos, { channels: ids, mentions: Object.fromEntries(ids.filter(who).map((id) => [id, who(id)])) });
 }
 
 const namesOf = (skills) => new Set(skills.map((s) => s.name));
@@ -728,6 +745,7 @@ export const linkWords = (account, agent) => (agent.started === false ? "Starts 
 // One line about an account, and how it looks: ok, wait, or warn when a person has to do something.
 export function accountLine(a) {
   if (a.state === "removing") return { text: "Not fully removed", tone: "warn" };
+  if (a.agents.some((x) => x.chosen === false)) return { text: "An agent can still read it", tone: "warn" };
   if (a.agents.some((x) => x.state === "failed")) return { text: "An agent cannot read it", tone: "warn" };
   if (!a.seenAt) return { text: "Waits for the first signal", tone: "wait" };
   if (a.agents.some((x) => x.state !== "linked" && x.started !== false)) return { text: "Waiting for your AWS admin", tone: "wait" };

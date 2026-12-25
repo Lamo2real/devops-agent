@@ -94,15 +94,15 @@ async function save(event) {
     const done = await (fresh ? api("POST", "/api/tools", { ...body, name, url: s.url.trim() }) : api("PUT", `/api/tools/${id}`, body));
     name = done.tool.name;
     later = done.later || [];
-    s.auth = { ...NEW }; // AWS has it now
+    s.auth = { ...NEW }; // not needed any more
     shell.changes++;
-    await Promise.all([refresh(), shell.refreshBoard()]); // before the form goes: a list without a tool opens a new one
+    await refresh(); // before the form goes: a list without a tool opens a new one
+    s.reset(); // at once: from here on its row can be pressed, and what that opens must stay
   });
   if (!ok) return;
-  s.reset();
-  toast(later.length ? `Saved. ${later.join(" and ")} gets it at the next start.` : fresh ? `${name} is connected. Now tick it on an agent.` : `${name} is saved.`, "good");
-  shell.render();
+  toast(later.length ? `Saved. ${later.join(" and ")} ${later.length === 1 ? "was busy and still has" : "were busy and still have"} the old list. Press Change and save it again in a moment.` : fresh ? `${name} is connected. Now tick it on an agent.` : `${name} is saved.`, "good");
   keepFocus('[data-keep="tools-agents"]', '[data-keep="tools-add"]', "#content h2");
+  await shell.refreshBoard();
 }
 
 function askRemove(id) { Object.assign(s, { removing: id, error: "" }); shell.render(); focusOn('[data-keep="tools-stay"]'); }
@@ -186,7 +186,7 @@ function field(label, name, value, set, attrs, hint) {
 function wizard(tool) {
   const fresh = !tool, at = fresh ? s.at : s.at - 1, of = fresh ? 3 : 2;
   const [heading, submit, parts, button] = s.at === 1 ? ["Address and name", toKey, address(), ["next", "Next", "Next"]]
-    : s.at === 2 ? ["Key", look, keyFields(), ["look", "Look at its tools", "Looking…"]]
+    : s.at === 2 ? ["Key", look, keyFields(tool), ["look", "Look at its tools", "Looking…"]]
     : ["What agents may read", save, found(), ["save", fresh ? "Connect" : "Save", fresh ? "Connecting…" : "Saving…"]];
   const [busy, label, busyLabel] = button;
   const none = s.at === 3 && !s.found.tools.length;
@@ -212,16 +212,18 @@ function kind(id, label, about) {
     onchange: () => { s.auth.kind = id; shell.render(); } }), h("span", null, h("strong", null, label), h("span", { class: "hint" }, about)));
 }
 
-function keyFields() {
+function keyFields(tool) { // AWS cannot take another key for a server it already has
   const bearer = s.auth.kind === "bearer", slot = bearer ? "token" : "value";
   return [
-    h("p", null, h("strong", null, "Use a key that can only read. "), "Then nothing can be changed, whatever the server says about itself."),
+    tool ? h("p", null, h("strong", null, "Type its key again, so that we can look at its tools. "), "This key is not stored. Agents go on with the key that AWS already has. ",
+      tool.here ? "To use a new key, remove the server and connect it again." : "It was added in the AWS console, so its key can only be changed there. That key must only be able to read.")
+      : h("p", null, h("strong", null, "Use a key that can only read. "), "Then nothing can be changed, whatever the server says about itself."),
     h("fieldset", { class: "choices" }, h("legend", { class: "sr" }, "How the server takes its key"),
       kind("bearer", "A token", "Most servers. It may also be called an access token or a bearer token."),
       kind("header", "A key with a name of its own", "The maker tells you the name, like X-Api-Key.")),
     bearer ? null : field("Name of the header", "tools-header", s.auth.header, (v) => { s.auth.header = v; }, { class: "input mono", placeholder: "X-Api-Key", autocapitalize: "none", spellcheck: "false", maxlength: 64 }),
     field(bearer ? "Token" : "Key", "tools-key", s.auth[slot], (v) => { s.auth[slot] = v; }, { class: "input mono", type: "password", autocomplete: "new-password", maxlength: 8192 },
-      "AWS keeps it. It is never shown again."),
+      tool ? "We use it once, to look at the tools." : "AWS keeps it. It is never shown again."),
   ];
 }
 

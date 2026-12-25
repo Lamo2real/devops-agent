@@ -271,12 +271,21 @@ def test_the_build_puts_the_guides_and_the_sign_in_help_in_the_package(tmp_path)
 
 # --- releases ----------------------------------------------------------------------------------
 
-def test_a_release_tells_only_when_its_default_model_is_another():
-    config_py, example = ((ROOT / p).read_bytes() for p in pkg.BOOTSTRAP_INPUT_SOURCES)
-    now = pkg.default_help_models(config_py, example)
-    assert now == f"eu.{SONNET},eu.{HAIKU}"
-    assert pkg.default_help_models(config_py.replace(b"claude-sonnet-5-5", b"claude-sonnet-9"), example) != now
-    assert pkg.default_help_models(b"# a release without Help", example) == ""
+def test_a_release_tells_which_choices_of_the_model_are_another():
+    config_py, example = now = tuple((ROOT / p).read_bytes() for p in pkg.BOOTSTRAP_INPUT_SOURCES)
+    assert pkg.help_models(*now) == {"sonnet": f"eu.{SONNET},eu.{HAIKU}", "opus": f"eu.{OPUS},eu.{HAIKU}", "haiku": f"eu.{HAIKU}"}
+
+    def changed(older):
+        return pkg.changed_help_models(older, now)
+    assert changed(now) == []
+    for choice in ("sonnet", "opus"):
+        assert changed((config_py.replace(f"claude-{choice}-5-5".encode(), b"claude-x-9"), example)) == [choice]
+    assert changed((config_py.replace(b"claude-haiku-5-5", b"claude-x-9"), example)) == ["sonnet", "opus", "haiku"]  # it also cleans dictated text
+    assert changed((b"# a release without Help", example)) == []
+    # A release that adds a choice, and one that makes another choice the default.
+    without = config_py.replace(b'    "opus": "anthropic.claude-opus-5-5",\n', b"")
+    assert set(pkg.help_models(without, example)) == {"sonnet", "haiku"} and changed((without, example)) == []
+    assert changed((config_py, example.replace(b"ASSISTANT_MODEL=sonnet", b"ASSISTANT_MODEL=opus"))) == ["sonnet"]
 
 
 def test_the_contract_is_whole():

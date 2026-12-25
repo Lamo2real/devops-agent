@@ -142,6 +142,8 @@ def test_auto_merge_is_turned_on_and_off():
     sent = []
 
     def call(method, url, token, body=None):
+        if method == "GET":
+            return {}
         sent.append((url, body))
         return {"errors": [{"message": "no"}]} if len(sent) == 3 else {}
     repo, pull = gh.Repo("acme-ab/orders-service", "t", call), {"node_id": "PR_1", "number": 7, "html_url": "https://github.com/x"}
@@ -203,3 +205,43 @@ def test_paths_are_the_files_without_links_and_submodules():
             {"path": "a", "mode": "040000"}, {"path": "a/b.tf", "mode": "100644"}, {"path": "a/run", "mode": "100755"},
             {"path": "a/link", "mode": "120000"}, {"path": "vendor", "mode": "160000"}]}
     assert gh.Repo("acme-ab/orders-service", "t", call).paths("c0") == (["a/b.tf", "a/run"], True)
+
+
+@pytest.mark.parametrize("settings,method", [
+    ({"allow_squash_merge": True, "allow_merge_commit": True, "allow_rebase_merge": True}, "SQUASH"),
+    ({"allow_squash_merge": False, "allow_merge_commit": True, "allow_rebase_merge": True}, "MERGE"),
+    ({"allow_squash_merge": False, "allow_merge_commit": False, "allow_rebase_merge": True}, "REBASE"),
+    ({}, "SQUASH"),  # GitHub does not say
+    (gh.GitHubError("GitHub answered 502", 502), "SQUASH"),
+])
+def test_auto_merge_uses_a_way_of_merging_the_repository_allows(settings, method):
+    sent = []
+
+    def call(verb, url, token, body=None):
+        if verb == "GET":
+            assert url.endswith("/repos/acme-ab/orders-service")
+            if isinstance(settings, Exception):
+                raise settings
+            return settings
+        sent.append(body["query"])
+        return {}
+    assert gh.Repo("acme-ab/orders-service", "t", call).auto_merge({"node_id": "PR_1", "number": 7}) is True
+    assert len(sent) == 1 and f"mergeMethod: {method}}}" in sent[0]
+
+
+@pytest.mark.parametrize("rule,on,methods", [
+    ("MERGE", True, ["SQUASH", "MERGE"]),  # the branch rule allows only merge commits
+    ("none", False, ["SQUASH", "MERGE", "REBASE"]),
+    ("busy", False, ["SQUASH"]),  # GitHub refused nothing, it was only too busy
+])
+def test_auto_merge_tries_the_next_way_when_the_branch_rule_refuses_one(rule, on, methods):
+    sent = []
+
+    def call(verb, url, token, body=None):
+        if verb == "GET":
+            return {"allow_squash_merge": True, "allow_merge_commit": True, "allow_rebase_merge": True}
+        sent.append(body["query"].split("mergeMethod: ")[1].split("}")[0])
+        return {} if sent[-1] == rule else {"errors": [{"message": "no", "type": "RATE_LIMITED" if rule == "busy" else "UNPROCESSABLE"}]}
+    repo = gh.Repo("acme-ab/orders-service", "t", call)
+    assert repo.auto_merge({"node_id": "PR_1", "number": 7}) is on
+    assert sent == methods and repo.refused == (rule == "none")

@@ -10,7 +10,7 @@ import pytest
 import crew_dev
 import crew_samples
 from crew_samples import GAME, SHOP, alarm
-from devops_agent_lambdas import cases, notify, slack
+from devops_agent_lambdas import accounts, cases, notify, slack
 from devops_agent_lambdas.crew import app, assistant_places, desk_routes, setup_path
 from devops_agent_lambdas.table import db
 from devops_agent_lambdas.crew.agents import GITHUB_BY_TOKEN, GITHUB_NOT_CONNECTED, GITHUB_UNKNOWN
@@ -124,6 +124,7 @@ def test_every_step_looks_on_its_own(d, monkeypatch):
             found = steps()
             assert (found[name]["state"], found[name]["help"]) == ("problem", "We could not look just now. Try again.")
             assert not any(s["help"] == "We could not look just now. Try again." for key, s in found.items() if key != name)
+            assert found[name]["data"] == {"tools": {"names": []}, "jira": {"site": "", "routes": []}, "accounts": {"accounts": []}}.get(name, {})  # the page reads these
     monkeypatch.setattr(app, "github_reader", broken)
     assert steps()["project"]["state"] == "todo" and steps()["project"]["data"]["privateVisible"] is None
 
@@ -150,6 +151,17 @@ def test_done_wins_over_skipped(d, monkeypatch):
     monkeypatch.setenv("CODE_FIXES", "true")
     d["secrets"].secrets[os.environ["GITHUB_SECRET_ARN"]] = {"value": '{"token": "x"}', "tags": []}
     assert steps()["code-fixes"]["state"] == "done"
+
+
+def test_a_skip_does_not_hide_that_an_admin_has_to_act(d):
+    agent = start_agent()
+    assert call("PUT", "/api/setup/skip", {"step": "accounts", "skip": True})[0] == 200
+    assert steps()["accounts"]["state"] == "skipped"
+    other = "210987654321"
+    cases.save("ACCOUNT", other, {"name": "Production", "region": "eu-north-1", "repo": "", "roleArn": f"arn:aws:iam::{other}:role/read", "state": accounts.CONNECTED}, "x", "x")
+    d["store"].set_fields("AGENT", agent, {"accounts": [other]})
+    step = steps()["accounts"]
+    assert step["state"] == "waiting" and step["adminText"]
 
 
 # --- GitHub ----------------------------------------------------------------------------------
@@ -351,6 +363,24 @@ def test_setup_works_when_aws_does_not_answer_about_slack(d):
     assert agent_in_slack()[0] == "invalid"
 
 
+def test_a_channel_of_a_project_that_fails_is_said_once_setup_was_finished(d):
+    call("POST", "/api/repos", {"name": GAME})
+    oncall, shop = connect_channel("C0123ABCD9", "#oncall"), connect_channel("C0123ABCD8", "#shop")
+    arrived(oncall)
+    arrived(shop)
+    hears(NOTIFY, oncall)
+    hears(OWNER, shop)
+    assert steps()["messages"]["proof"] == "#oncall and 1 more"
+    failing(f"{notify.SLACK}:{shop}", now() + 5)
+    step = steps()["messages"]
+    assert (step["state"], step["proof"]) == ("done", "#oncall")  # on the way one that works is enough
+    cases.save("SETTING", "setup", {"readyAt": now()}, "x", "x")
+    step = steps()["messages"]
+    assert step["state"] == "problem" and "could not be sent" in step["help"]
+    hears(NOTIFY, oncall, shop)  # used twice, and said once
+    assert [x["id"] for x in steps()["messages"]["details"]].count(shop) == 1
+
+
 def test_a_missing_alert_address_and_what_did_not_arrive_are_said(d, monkeypatch):
     assert arrived(connect_channel("C0123ABCD9"), yes=False)[1]["causes"][0].startswith("@Amazon Q is not in the channel")
     assert steps()["messages"]["state"] == "todo"
@@ -381,6 +411,18 @@ def test_servicenow_turns_green_step_by_step(full, monkeypatch):  # noqa: F811
     assert steps()["servicenow"]["state"] == "todo" and "SERVICENOW_MODE=read" in steps()["servicenow"]["adminText"][0]["text"]
 
 
+def test_a_new_servicenow_sign_in_is_not_ticked_before_it_was_used(full):  # noqa: F811
+    from test_crew_desk import GROUP
+    call("PUT", "/api/servicenow", SIGN_IN)
+    call("PUT", "/api/servicenow", {"groups": [GROUP]})
+    call("PUT", "/api/servicenow", {"routes": [{"kind": "group", **GROUP, "repo": SHOP}]})
+    cases.db().transact([{"update": ("SETTING", "poll"), "set": {"lastGoodPoll": now() - 5, "lastError": ""}}])
+    call("PUT", "/api/servicenow", {**SIGN_IN, "clientSecret": "wrong"})
+    step = steps()["servicenow"]
+    assert step["state"] == "waiting" and "on its way" in step["help"]
+    assert (step["details"][0]["ok"], step["details"][0]["plain"]) == (None, "The sign-in is saved")
+
+
 def test_setup_shows_a_key_or_secret_it_cannot_read(d, monkeypatch):
     assert "CODE_FIXES_ENABLED=true" in steps()["code-fixes"]["adminText"][0]["text"]
     monkeypatch.setenv("CODE_FIXES", "true")
@@ -389,6 +431,8 @@ def test_setup_shows_a_key_or_secret_it_cannot_read(d, monkeypatch):
     assert steps()["code-fixes"]["state"] == "problem" and "not in the form" in steps()["code-fixes"]["help"]
     d["secrets"].fail = True
     assert steps()["code-fixes"]["state"] == steps()["servicenow"]["state"] == "problem"
+    [message] = steps()["servicenow"]["adminText"]
+    assert message["who"] == "admin" and "ServiceNow sign-in" in message["text"]
 
 
 def test_one_finished_check_of_the_alarms_is_enough(d, monkeypatch):

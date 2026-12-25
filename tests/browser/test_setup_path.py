@@ -22,8 +22,14 @@ def room(page):
 def desk(room):
     fake = FakeDesk()
     fake.attach(room)
-    room.reload()
+    again(room)
     return fake
+
+
+def again(page):
+    """Load the page again, and wait until it is there."""
+    page.reload()
+    expect(page.get_by_role("navigation", name="Screens")).to_be_visible(timeout=15000)
 
 
 MAIN = "#app .btn.go, .btn.go:visible"  # orange buttons; those in the closed panel of Help are not on the screen
@@ -258,6 +264,80 @@ def test_a_channel_that_does_not_work_is_put_away_for_e_mail(room, desk):
     assert desk.rows == []
 
 
+FAILED = "The last message could not be sent: the channel is gone. Send a test message."
+
+
+def test_a_channel_that_stopped_working_is_tested_or_replaced_on_the_path(room, desk):
+    page = room
+    desk.new_room("github", "project", "agent")
+    desk.channel("#oncall", problem=FAILED)
+    desk.step("messages", state="problem", help=FAILED)
+    visit(page, "setup")
+    page.locator('[data-keep="pick-slack"]').click()
+    expect(page.locator(".guide")).to_contain_text(FAILED)
+    expect(button(page, "Send a test message")).to_be_visible()
+    expect(button(page, "Do not use this channel")).to_be_visible()
+    assert fits(page)
+    button(page, "Connect another channel").click()
+    button(page, "I have done that").click()
+    page.locator("[name=link]").fill("C0456EFGH1")
+    page.locator("[name=name]").fill("#two")
+    button(page, "Send a test message").click()
+    button(page, "Yes, it arrived").wait_for()
+    assert desk.sent[0][2]["default"] is True
+
+
+def test_a_broken_channel_does_not_keep_e_mail_from_being_used(room, desk):
+    page = room
+    desk.new_room("github", "project", "agent")
+    desk.channel("#oncall", problem=FAILED)
+    visit(page, "setup")
+    button(page, "E-mail").click()
+    button(page, "Send a test").click()
+    button(page, "Yes, it arrived").click()
+    expect(page.locator("#guide-title")).to_have_text("Stop using #oncall?")
+
+
+def test_a_broken_teams_channel_gets_its_new_link_and_stays_the_same_one(room, desk):
+    page = room
+    desk.new_room("github", "project", "agent")
+    old = desk.channel("Ops", "teams", problem=FAILED)
+    visit(page, "setup")
+    page.locator('[data-keep="pick-teams"]').click()
+    button(page, "Paste another link").click()
+    page.locator("[name=link]").fill("https://prod.eu.api.powerplatform.com/new-part")
+    button(page, "Send a test message").click()
+    button(page, "Yes, it arrived").wait_for()
+    assert ("PUT", f"/api/channels/{old['id']}") in [(method, path) for method, path, _ in desk.sent] and len(desk.rows) == 1
+
+
+def test_do_not_use_this_channel_takes_it_off_its_project_too(room, desk):
+    page = room
+    desk.new_room("github", "project", "agent")
+    desk.channel("#pay", default=False, repos=("orders-service",), confirmed=0)
+    visit(page, "setup")
+    page.locator('[data-keep="pick-slack"]').click()
+    button(page, "Send a test message").click()
+    button(page, "No").click()
+    expect(page.locator(".guide")).to_contain_text("Used by orders-service. It is taken off there too.")
+    button(page, "Do not use this channel").click()
+    expect(page.locator(".toast")).to_contain_text("#pay is not used any more.")
+    assert desk.rows == [] and desk.sent[-1][0] == "DELETE"
+
+
+def test_e_mail_instead_of_a_channel_leaves_the_channel_of_a_project(room, desk):
+    page = room
+    desk.new_room("github", "project", "agent")
+    pay = desk.channel("#pay", repos=("orders-service",), confirmed=0)
+    visit(page, "setup")
+    button(page, "E-mail").click()
+    button(page, "Send a test").click()
+    button(page, "Yes, it arrived").click()
+    button(page, "Stop using #pay").click()
+    expect(page.locator(".toast")).to_contain_text("#pay is not used for every project any more.")
+    assert desk.rows == [pay] and pay["usedBy"] == ["orders-service"] and not pay["default"]
+
+
 def test_a_channel_of_a_colleague_is_never_replaced_without_asking(room, desk):
     page = room
     desk.new_room("github", "project", "agent")
@@ -419,3 +499,103 @@ def test_the_card_with_a_problem_comes_first(room, desk):
     expect(cards.nth(0).get_by_role("button", name="Fix this")).to_be_focused()
     cards.nth(1).get_by_role("button", name="Choose for 2 alarms").click()
     expect(page.get_by_role("heading", level=2, name="Alarms")).to_be_focused()
+
+
+def test_what_setup_needs_and_is_gone_is_a_problem_on_its_card(room, desk):
+    page = room
+    desk.step("github", state="todo", proof="", help="Not connected yet.")
+    visit(page, "setup")
+    first = page.locator(".conn").first
+    expect(page.get_by_text("1 thing needs a look")).to_be_visible()
+    expect(first).to_contain_text("Not connected yet.")
+    expect(first.get_by_role("button", name="Copy a message for them")).to_be_visible()
+    assert fits(page)
+    first.get_by_role("button", name="Show the steps").click()
+    opened(page, "github")
+
+    desk.step("github", state="done", proof="Connected to acme-ab", help="")
+    desk.step("agent", state="todo", proof="", data={"id": "", "name": "", "repo": ""})
+    again(page)
+    expect(page.locator("#setup-github")).to_be_visible()
+    visit(page, "setup")
+    expect(first).to_contain_text("No agent is at work, so nobody looks into your alarms.")
+    expect(first.get_by_role("button", name="Open Agents")).to_be_visible()
+    desk.step("project", state="todo", proof="", data={"name": "", "privateVisible": True})
+    again(page)
+    expect(page.get_by_text("2 things need a look")).to_be_visible()
+    expect(page.locator("#setup-github")).to_contain_text("There is no project yet.")
+    expect(page.locator("#setup-github").get_by_role("button", name="Add a project")).to_be_visible()
+
+
+def test_an_agent_that_waits_for_the_github_owner_can_be_opened_from_its_card(room, desk):
+    page = room
+    agent = page.request.get(page.url.split("#")[0] + "api/board").json()["agents"]
+    if not agent:  # the crew room of this file starts empty
+        page.request.post(page.url.split("#")[0] + "api/agents", data={"name": "Scout"})
+        again(page)
+        agent = page.request.get(page.url.split("#")[0] + "api/board").json()["agents"]
+    desk.step("agent", state="problem", who=["github-owner"], help="AWS cannot see shop on GitHub.", data={"id": agent[0]["id"], "name": agent[0]["name"], "repo": "shop"},
+              adminText=[{"who": "github-owner", "text": "Hi. Please let AWS read shop."}])
+    visit(page, "setup")
+    card = page.locator("#setup-agent")
+    expect(card.get_by_role("button", name="Copy a message for them")).to_be_visible()
+    card.get_by_role("button", name=f"Open {agent[0]['name']}").click()
+    expect(page.locator("#sheet-foot")).to_be_visible()
+
+
+def test_a_card_without_its_sign_in_has_a_message_for_the_admin(room, desk):
+    page = room
+    step = desk.step("servicenow", state="problem", who=["admin"], proof="", details=[], help="The ServiceNow sign-in could not be read.",
+                     adminText=[{"who": "admin", "text": "Hi. Please check the ServiceNow sign-in."}])
+    visit(page, "setup")
+    card = page.locator("#setup-servicenow")
+    expect(card.get_by_role("button", name="Copy a message for them")).to_be_visible()
+    step["adminText"] = []  # never a card without a button
+    again(page)
+    expect(card.get_by_role("button", name="Fix this")).to_be_visible()
+
+
+@pytest.mark.parametrize("name, data", [("tools", {"names": []}), ("jira", {"site": "", "routes": []}), ("accounts", {"accounts": []})])
+def test_a_step_that_cannot_look_leaves_the_other_cards(room, desk, name, data):
+    desk.step(name, state="problem", who=["you"], proof="", details=[], adminText=[], help="We could not look just now. Try again.", data=data)
+    visit(room, "setup")
+    expect(room.locator(".conn")).to_have_count(9)
+    expect(room.locator("#setup-aws" if name == "accounts" else f"#setup-{name}")).to_contain_text("We could not look just now. Try again.")
+
+
+def test_a_step_that_waits_for_an_admin_cannot_be_skipped(room, desk):
+    desk.new_room()
+    desk.step("accounts", state="waiting", help="Waiting for your AWS admin to link an agent.", adminText=[{"who": "aws-admin", "text": "aws ..."}])
+    visit(room, "setup")
+    button(room, "Show the optional steps").click()
+    room.locator("#setup-accounts button").click()
+    opened(room, "accounts")
+    expect(button(room, "Skip for now")).to_have_count(0)
+
+
+def test_e_mail_goes_on_by_itself_when_the_confirmed_channel_is_unticked(room, desk):
+    page = room
+    desk.channel("#ops")
+    desk.channel("#new", default=False, confirmed=0)
+    visit(page, "setup")
+    button(page, "For every project", exact=False).click()
+    dialog = page.get_by_role("dialog")
+    dialog.locator('[data-keep="always-email"]').uncheck()
+    dialog.locator(".cartridge", has_text="#ops").click()
+    dialog.locator(".cartridge", has_text="#new").click()
+    expect(dialog.locator('[data-keep="always-email"]')).to_be_checked()
+    dialog.locator('[data-keep="channels-save"]').click()
+    expect(dialog).to_have_count(0)
+    [body] = [body for method, path, body in desk.sent if (method, path) == ("PUT", "/api/settings/notify")]
+    assert body["channels"] == [desk.rows[1]["id"]] and "alwaysEmail" not in body
+
+
+def test_linking_the_agent_sends_no_channels(room, desk):
+    page = room
+    desk.channel("#shop", default=False, repos=("orders-service",))
+    visit(page, "setup")
+    button(page, "#shop").click()
+    page.get_by_text("Let the agent post its findings here").click()
+    button(page, "Link the agent").click()
+    expect(button(page, "Link the agent")).to_be_enabled()
+    assert [body for method, path, body in desk.sent if path == "/api/repos/orders-service/owner"] == [{"link": True}]

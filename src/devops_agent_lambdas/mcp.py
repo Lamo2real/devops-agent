@@ -83,7 +83,8 @@ class _Events:
         return True
 
     def _read(self, event: bytes) -> None:
-        lines = event.decode("utf-8", "replace").splitlines()
+        # Not splitlines(): it also splits at marks like U+2028, which JSON may hold inside a text.
+        lines = re.split(r"\r\n|\n|\r", event.decode("utf-8", "replace"))
         text = "\n".join(line[5:].removeprefix(" ") for line in lines if line.startswith("data:"))
         try:
             message = json.loads(text)

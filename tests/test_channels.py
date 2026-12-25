@@ -224,6 +224,23 @@ def test_the_agents_dialog_stores_channels_on_its_project(d):  # noqa: F811
     assert d["store"].get("REPO", GAME) == before
 
 
+def test_a_save_that_does_not_know_a_colleagues_channel_is_refused(d):  # noqa: F811
+    agent = recruit(repos=(GAME,))
+    connect(A), connect(B), connect(C)
+    path = f"/api/agents/{agent['id']}"
+    row = lambda: next(r for r in call("GET", "/api/board")[1]["repos"] if r["name"] == GAME)  # noqa: E731
+    lists = lambda: {"channels": [c["id"] for c in row()["channels"]], "mentions": row()["mentions"]}  # noqa: E731
+    assert call("PUT", path, {"repos": [GAME], "channels": [SA], "mentions": {SA: WHO}, "heard": lists()})[0] in (200, 202)
+    seen = lists()
+    assert call("PUT", OWNER, {"channels": [SA, SC]})[0] == 200  # a colleague
+    status, body, _ = call("PUT", path, {"channels": [SA, SB], "mentions": {SA: WHO}, "heard": seen})
+    assert status == 409 and f"Who hears about {GAME} was changed while you were editing." in body["error"]
+    assert lists()["channels"] == [SA, SC] and not d["store"].get("AGENT", agent["id"])["applying"]
+    assert call("PUT", path, {"channels": [SA, SC, SB], "mentions": {SA: WHO}, "heard": lists()})[0] in (200, 202)
+    # The same list once more, for example after a save whose answer was lost: nothing to refuse.
+    assert call("PUT", path, {"channels": [SA, SC, SB], "mentions": {SA: WHO}, "heard": seen})[0] in (200, 202)
+
+
 # --- removing --------------------------------------------------------------------------------------
 
 def test_a_removed_channel_is_off_every_project_and_removing_twice_is_fine(d):  # noqa: F811
@@ -407,6 +424,20 @@ def test_when_aws_keeps_one_link_the_first_channel_gets_it_back(d, started):  # 
     calls = d["devops"].names().count("associate_service")
     assert call("PUT", f"/api/agents/{started['id']}", {"repos": [GAME]})[0] in (200, 202)  # a deploy works and does not try again
     assert d["store"].get("AGENT", started["id"])["status"] == "ready" and d["devops"].names().count("associate_service") == calls
+
+
+def test_linking_the_agent_again_leaves_who_hears_it_alone(d, started, monkeypatch):  # noqa: F811
+    connect(A)
+    connect(B)
+    call("PUT", OWNER, {"channels": [SA]})
+    assert call("PUT", OWNER, {"channels": [SA, SB], "mentions": {SB: WHO}})[0] == 200  # a colleague, meanwhile
+    asked = []
+    monkeypatch.setattr(app, "relink_agent", lambda name: asked.append(name) or "linked")
+    status, body, _ = call("PUT", OWNER, {"link": True})
+    assert status == 200 and body["agentSlack"] == "linked" and asked == [GAME]
+    assert [c["id"] for c in body["channels"]] == [SA, SB] and body["mentions"] == {SB: WHO}
+    assert call("PUT", OWNER, {"mentions": {}})[1]["agentSlack"] == "none" and asked == [GAME]
+    assert call("PUT", OWNER, {"link": "yes"})[0] == 400
 
 
 def test_a_link_from_before_the_lists_is_kept(d, started):  # noqa: F811

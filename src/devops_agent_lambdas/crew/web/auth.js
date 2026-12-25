@@ -7,6 +7,8 @@ export const session = {
   get access() { return sessionStorage.getItem("crew.access"); },
   get refresh() { return sessionStorage.getItem("crew.refresh"); },
   get email() { return sessionStorage.getItem("crew.email") || ""; },
+  // The server's own name for this person: what was typed at sign-in can have other capitals.
+  set email(who) { if (who) sessionStorage.setItem("crew.email", who); },
   save(result, email) {
     sessionStorage.setItem("crew.access", result.AccessToken);
     if (result.RefreshToken) sessionStorage.setItem("crew.refresh", result.RefreshToken);
@@ -113,11 +115,13 @@ const SIGNED_OUT = ["NotAuthorizedException", "UserNotFoundException", "Password
 
 // False: sign in again. Anything else that goes wrong is worth another try, so the session stays.
 export async function refreshTokens() {
-  if (!session.refresh) return false;
+  const mine = session.refresh;
+  if (!mine) return false;
   try {
     const data = await cognito("InitiateAuth", {
-      AuthFlow: "REFRESH_TOKEN_AUTH", ClientId: config.clientId, AuthParameters: { REFRESH_TOKEN: session.refresh },
+      AuthFlow: "REFRESH_TOKEN_AUTH", ClientId: config.clientId, AuthParameters: { REFRESH_TOKEN: mine },
     });
+    if (session.refresh !== mine) return false; // signed out meanwhile
     session.save(data.AuthenticationResult);
     return true;
   } catch (e) {

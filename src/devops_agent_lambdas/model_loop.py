@@ -23,6 +23,9 @@ LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 LIMITS = {"chat": {"steps": 20, "counted": 600_000}, "ask": {"steps": 20, "counted": 1_000_000}}
 CONTEXT_TOKENS = 150_000
 MAX_TOKENS = 8_000
+NEXT_RESULT_TOKENS = 5_000    # kept free for one more tool result: 12 KB at most
+LAST_TURN_TOKENS = 100        # the words of the last turn, and what stands around a tool result
+KEEP_QUESTION = 8_000         # characters of the newest question that are never cut (model_lambda.QUESTION_MOST)
 LAST_SECONDS = 45             # kept for the last turn
 LEAST_SECONDS = 10            # a call with less time than this is not worth sending
 BUSY_WAITS = (2, 5, 15)
@@ -70,6 +73,15 @@ def turns(lines: list[dict[str, str]]) -> list[dict[str, Any]]:
     return found
 
 
+def _cut(text: str, tokens: int) -> str:
+    """The beginning of a tool result that fits into so many tokens, still between its tags."""
+    size = model_limits.tokens_in(text)
+    if size <= tokens:
+        return text
+    end = model_tools.CUT + (model_tools.CLOSE if text.endswith(model_tools.CLOSE) else "")
+    return text[:max(len(model_tools.OPEN), len(text) * max(tokens, 0) // size - len(end))] + end
+
+
 def _text(content: list[dict[str, Any]]) -> str:
     return "\n\n".join(b["text"].strip() for b in content if (b.get("text") or "").strip())
 
@@ -83,8 +95,29 @@ class _Run:
         self.tools = model_tools.specs(ctx.kind, ctx.code is not None)
         self.tokens = _no_tokens()
         self.steps = 0
-        self.context = model_limits.tokens_in([system, self.messages, self.tools])
+        self.max_tokens = models.most_out(self.entry, MAX_TOKENS)
+        # What still fits next to the longest answer, and when to stop looking things up.
+        self.room = self.entry["context"] - self.max_tokens
+        self.most = min(CONTEXT_TOKENS, self.room - NEXT_RESULT_TOKENS)
+        self.context = self.size()
+        if ctx.kind == "chat":
+            self.shorten()
         self.said = ""
+
+    def size(self) -> int:
+        return model_limits.tokens_in([self.system, self.messages, self.tools])
+
+    def shorten(self) -> None:
+        """Leaves out the oldest lines of a chat that would fill more than half of what the model can hold."""
+        while self.context > self.most // 2 and len(self.messages) > 1:
+            del self.messages[:2]  # a question and its answer, so that a person still begins
+            self.context = self.size()
+        over = self.context - self.most // 2
+        if over > 0:  # several questions without an answer between them are one message, the newest at its end
+            text = self.messages[0]["content"][0]["text"]
+            keep = max(KEEP_QUESTION, len(text) - 3 * over)
+            self.messages = [{"role": "user", "content": [{"text": text[-keep:]}]}]
+            self.context = self.size()
 
     def left(self) -> float:
         return self.deadline - self.clock()
@@ -94,7 +127,7 @@ class _Run:
         if self.left() < LAST_SECONDS:
             return "too-slow"
         most = LIMITS[self.ctx.kind]
-        if self.steps >= most["steps"] or self.tokens["counted"] >= most["counted"] or self.context >= CONTEXT_TOKENS:
+        if self.steps >= most["steps"] or self.tokens["counted"] >= most["counted"] or self.context >= self.most:
             return "used-up"
         return ""
 
@@ -108,7 +141,7 @@ class _Run:
             "system": [{"text": self.system}, *cache, *([{"text": LAST_TURN}] if last else [])],
             "messages": [*self.messages[:-1], {**newest, "content": [*newest["content"], *cache]}],
             "toolConfig": {"tools": self.tools, "toolChoice": {"auto": {}}},
-            "inferenceConfig": {"maxTokens": MAX_TOKENS},
+            "inferenceConfig": {"maxTokens": self.max_tokens},
             **({"projectIdentifier": project} if project else {}),
         }
 
@@ -166,15 +199,17 @@ class _Run:
         # Everything goes back as it came, reasoning too. Only empty text is left out: models refuse it.
         self.messages.append({"role": "assistant", "content": [
             b for b in content if "text" not in b or b["text"].strip()]})
-        results = []
-        for tool in asked:
+        results: list[dict[str, Any]] = []
+        for n, tool in enumerate(asked):
             progress(model_tools.doing(tool["name"]))
             result = model_tools.run(tool["name"], tool.get("input") or {}, self.ctx)
+            # Several results can be too much together: each gets its share of the room that is left.
+            share = (self.room - LAST_TURN_TOKENS - self.context) // (len(asked) - n)
             failed = not result.ok and self.model.get("company") in TAKES_STATUS
-            results.append({"toolResult": {"toolUseId": tool["toolUseId"], "content": [{"text": result.text}],
+            results.append({"toolResult": {"toolUseId": tool["toolUseId"], "content": [{"text": _cut(result.text, share - LAST_TURN_TOKENS)}],
                                            **({"status": "error"} if failed else {})}})
+            self.context += model_limits.tokens_in(results[-1])
         self.messages.append({"role": "user", "content": results})
-        self.context += model_limits.tokens_in(results)
 
     def answer(self, progress: Callable[[str], None], stopped: Callable[[], str]) -> str:
         progress(READING)
@@ -193,6 +228,8 @@ class _Run:
             if why in STOPS:
                 raise _Stop(STOPS[why])
             asked = [b["toolUse"] for b in content if "toolUse" in b]
+            if limit and asked:  # what it wrote says what it wanted to do next: that is no answer
+                raise _Stop(limit)
             if limit or not asked:
                 if text:
                     return text

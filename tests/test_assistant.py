@@ -343,6 +343,9 @@ def test_lookups_end(d):
     ([aws_error("AccessDeniedException", 403, "Your subscription is still being processed. Try again after 2 minutes")], "starting", "starting"),
     ([aws_error("ResourceNotFoundException", 404, "Model use case details have not been submitted")], "not-ready", "model-access"),
     ([aws_error("ValidationException")], "failed", ""),
+    ([aws_error("ValidationException", 400, "The model returned the following errors: prompt is too long: 1412625 tokens > 1000000 maximum")], "length", ""),
+    ([aws_error("ValidationException", 400, "Input is too long for requested model.")], "length", ""),
+    ([[stream_error("validationException", "Input is too long for requested model.")]], "length", ""),
     ([RuntimeError("x")], "failed", ""),
     ([say("I", stop="content_filtered")], "refused", ""),
     ([say("I", stop="guardrail_intervened")], "refused", ""),
@@ -411,6 +414,71 @@ def test_stop(d, monkeypatch):
     assert (line["role"], line["code"], line["done"]) == ("help", "stopped", True) and line["text"].startswith("One two") and "six" not in line["text"]
     assert free() and bot(d).closed == 1
     assert call("POST", "/api/assistant/stop") == (200, {})  # nothing to stop
+
+
+def stopped_at_the_fourth_event(monkeypatch, events, rest=lambda: None):
+    """The person presses Stop while the model writes. `rest` runs when the first later event is read."""
+    ticks = iter(range(10_000))
+    monkeypatch.setattr(assistant._Writer.__init__, "__defaults__", (lambda: float(next(ticks)),))
+
+    def turn():
+        for n, event in enumerate(events):
+            if n == 4:
+                assert call("POST", "/api/assistant/stop") == (200, {})
+            if n == 5:
+                rest()
+            if isinstance(event, BaseException):
+                raise event
+            yield event
+    monkeypatch.setattr("crew_help._Stream.__iter__", lambda self: turn())
+
+
+def test_a_stopped_answer_costs_what_aws_counted(d, monkeypatch):
+    real = usage(500, 40, model.system_tokens())
+    seen = []
+
+    def rest():  # the person does not wait for the count, and the place keeps its money until it is there
+        db = table.db()
+        slot = db.get("HELPSTATE", "slot-1")
+        seen.append((state()["busy"], last()["code"], last()["text"], slot["busyAt"], slot["held"] == used() > 0, state("bo")["budget"]["usedUsd"]))
+    stopped_at_the_fourth_event(monkeypatch, say("One two three four five six", used=real), rest)
+    ask()
+    assert seen == [(False, "stopped", "One two three four", NOW, True, 0)]
+    line = last()
+    assert (line["code"], line["done"], line["text"]) == ("stopped", True, "One two three four") and free() and bot(d).closed == 1
+    price = model.cost(assistant.model_id(), model.counts(real["metadata"]["usage"]))
+    assert used() == price == table.db().get("HELP#sub-ana", f"{NOW}-1")["usdMicro"] < 20_000
+
+
+def test_the_next_question_can_come_before_the_stopped_one_is_counted(d, monkeypatch):
+    tasks = []
+
+    def rest():
+        d["invoke"] = tasks.append
+        d["clock"].ms += 1
+        assert ask("The next one")[0] == 202
+    stopped_at_the_fourth_event(monkeypatch, say("One two three four five six"), rest)
+    ask()
+    assert state()["busy"] and not free()  # the end of the first one does not take the turn of the second
+    monkeypatch.undo()
+    for name, value in {**crew_dev.DEV_ENV, **HELP_ENV}.items():
+        monkeypatch.setenv(name, value)
+    app.handler(tasks.pop())
+    assert free() and last()["role"] == "help" and last()["code"] == ""
+
+
+@pytest.mark.parametrize("after", [[ProtocolError("Connection broken")], [], "slow"])
+def test_a_stopped_answer_without_a_count_costs_the_estimate(d, monkeypatch, after):
+    events = say("One two three four five six")
+    if after == "slow":
+        clock = iter(range(0, 10_000_000, model.COUNT_SECONDS))
+        monkeypatch.setattr(model.time, "monotonic", lambda: float(next(clock)))
+    else:
+        events = [*events[:6], *after]
+    stopped_at_the_fourth_event(monkeypatch, events)
+    ask()
+    assert last()["code"] == "stopped" and free() and bot(d).closed == 1
+    assert used() >= model.estimate(assistant.model_id(), model.system_tokens(), 0)
 
 
 def test_a_lambda_that_dies_leaves_nothing_locked_for_long(d):
@@ -634,6 +702,25 @@ def test_the_team_hears_once_that_most_is_used(d):
     assert len(jobs) == len(assistant.notify.default_targets())
 
 
+@pytest.mark.parametrize("name, limit", [("opus", 3), ("opus", 5), ("sonnet", 2)])
+def test_the_team_hears_it_before_help_stops_for_the_day(d, monkeypatch, name, limit):
+    """A question has to fit with its highest price, so with a low limit Help stops before 80 % is spent."""
+    monkeypatch.setenv("ASSISTANT_MODEL_ID", f"eu.anthropic.claude-{name}-5-5")
+    monkeypatch.setenv("ASSISTANT_DAILY_USD", str(limit))
+    for _ in range(200):
+        bot(d).script = [say("Yes.", used=usage(500, 1_500, model.system_tokens()))]
+        status, body = ask()
+        if status != 202:
+            break
+        d["clock"].ms += 1
+    assert (status, body) == (429, {"error": f"Help has reached today's limit of {limit} USD.", "code": "budget"})
+    row = table.db().get("COUNT", DAY)
+    assert row["n"] < limit * 800_000 and row["told"] == 1
+    jobs = [j for j in table.db().jobs() if j["note"]["key"] == "help-80"]
+    assert len(jobs) == len(assistant.notify.default_targets()) > 0
+    assert "one more question may not fit" in jobs[0]["note"]["waiting"]
+
+
 def test_three_answers_at_once(d):
     d["invoke"] = lambda payload: None
     for who in ("ana", "bo", "cy"):
@@ -759,6 +846,26 @@ def test_costly_files_ask_first(d):
     assert (status, body["code"], body["usd"]) == (409, "confirm", 0.7) and used() == 0
     assert ask("Sum it up", files=[ident], confirm=True)[0] == 202
     assert ask("cheap", files=[add("a.pdf", files.sample("pdf"))[0]])[0] == 202
+
+
+def test_more_than_the_model_can_read_is_refused_before_the_price(d, monkeypatch):
+    monkeypatch.setenv("ASSISTANT_MODEL_ID", "eu.anthropic.claude-haiku-5-5")
+    log = b"2025-12-24 10:00:00 ERROR the disk is full\n" * 4_200
+    logs = [add(f"{n}.log", log)[0] for n in range(40)]
+    for more in ({}, {"confirm": True}):
+        assert ask("Why?", files=logs, **more) == (413, {"error": assistant.SAID["length"]})
+    assert used() == 0 and not bot(d).calls
+    assert ask("Why?", files=logs[:25], confirm=True)[0] == 202 and last()["code"] == ""
+    # Files of the question before come along only while all of it fits.
+    d["clock"].ms += 1
+    assert ask("And these?", files=logs[25:], confirm=True)[0] == 202 and last()["code"] == ""
+    row = table.db().get("HELP#sub-ana", f"{NOW + 1}-0")
+    assert 0 < len(row["earlier"]) < 25 and row["size"] <= model.WINDOW
+    # The pages of a PDF are guessed high, so they alone refuse nothing.
+    d["clock"].ms += 1
+    book, _ = add("book.pdf", pdf(300))
+    assert table.db().get("HELPFILE#sub-ana", book)["tokens"] > model.WINDOW
+    assert ask("Sum it up", files=[book], confirm=True)[0] == 202
 
 
 def test_a_file_that_is_gone_from_the_bucket(d):

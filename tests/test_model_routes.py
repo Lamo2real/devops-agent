@@ -46,7 +46,7 @@ def pretend_models(store):
     fake.LASTING = frozenset(CONTRACT["codes"]["lasting"])
     fake.text_of = lambda code: tuple(CONTRACT["codes"]["texts"][code][k] for k in ("text", "step")) if code else ("", "")
     fake.stored = lambda: store.get("SETTING", "models") or {
-        "models": [], "notHere": [], "refreshedAt": 0, "refreshingAt": 0, "problem": ""}
+        "models": [], "notHere": [], "refreshedAt": 0, "refreshingAt": 0, "problem": "", "allowGlobal": None}
     fake.find = lambda model: next((m for m in fake.stored()["models"] if m["id"] == model), None)
 
     def state_of(row, now):
@@ -67,7 +67,7 @@ def pretend_models(store):
         return {**{k: m[k] for k in ("id", "name", "company", "where", "whereText", "legacy", "legacyAt", "endsAt")}, **got,
                 "figure": CONTRACT["characters"]["companies"][m["company"].lower()], "outfit": 2, "about": "A text model.",
                 "price": "medium" if known else "unknown", "mostPerDay": per_day // 1_000_000 * 3 if known else None,
-                "statusText": text, "step": step, "investigates": False, "fixes": False, "suggested": known}
+                "statusText": text, "step": step, "investigates": False, "fixes": False, "suggested": known, **({"other": True} if m.get("other") else {})}
 
     def claim(pk, sk, flag, now, stale):
         if (store.get(pk, sk) or {}).get(flag, 0) > now - stale:
@@ -130,6 +130,18 @@ def started():
     status, body, _ = call("PUT", f"/api/agents/{agent['id']}", {"repos": [PROJECT]})
     assert status == 200 and body["status"] == "ready"
     return body
+
+
+@pytest.mark.parametrize("made_with, setting, current", [
+    (False, "true", False), (True, "false", False), (True, "true", True), (False, "false", True), (None, "true", True)])
+def test_a_list_made_with_another_setting_counts_as_old(on, made_with, setting, current):
+    """The page asks for a new list by itself when refreshedAt is long ago."""
+    os.environ["MODELS_ALLOW_GLOBAL"] = setting
+    if made_with is not None:  # a list stored before this field existed does not have it
+        on["store"].upsert("SETTING", "models", {"allowGlobal": made_with})
+    status, body, _ = call("GET", "/api/models")
+    assert status == 200 and body["allowGlobal"] is (setting == "true")
+    assert body["refreshedAt"] == (1766570400000 if current else 0)
 
 
 def save(agent, **data):
@@ -206,6 +218,19 @@ def test_a_retired_model_is_listed_only_while_an_agent_uses_it(on):
     agent = started()
     on["store"].set_fields("AGENT", agent["id"], {"model": NOVA, "modelName": "Nova Pro"})
     assert NOVA in [m["id"] for m in call("GET", "/api/models")[1]["models"]]
+
+
+def test_a_route_that_is_not_the_nearest_any_more_stays_with_its_agent_only(on):
+    agent = started()
+    relist(on, SONNET, other=True)
+    assert save(agent, model=SONNET) == (400, refused("model is not a text, not in the list or hidden"))
+    on["store"].set_fields("AGENT", agent["id"], {"model": SONNET, "modelName": "Claude Sonnet 5.5"})
+    assert save(agent, model=SONNET, orders="Be short.")[0] == 200
+    shown = {m["id"]: m for m in call("GET", "/api/models")[1]["models"]}
+    assert shown[SONNET]["other"] is True  # the page hides it from the other agents
+    assert call("POST", "/api/models/check", {"id": SONNET})[0] == 202
+    on["store"].set_fields("AGENT", agent["id"], {"model": ""})
+    assert SONNET not in [m["id"] for m in call("GET", "/api/models")[1]["models"]]
 
 
 def test_the_list_says_when_the_bootstrap_is_missing(on):

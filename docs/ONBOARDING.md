@@ -169,7 +169,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 | `ALERT_EMAILS` | empty | Gets everything a person has to act on, and trouble in the setup itself. With no working channel it is the only way to reach people. Each address has to confirm a subscription e-mail |
 | `SLACK_TEAM_ID` | empty | Not needed: **Setup** in the crew room asks for the Slack workspace. A value here is used until one is chosen there |
 | `MAX_INVESTIGATIONS_PER_DAY` | `20` | 1 to 500. See [Limits](#limits) |
-| `DEDUP_WINDOW_MINUTES` | `60` | An alarm that goes off again within this time after its case began stays in the same case, also when that case has ended, unless it was fixed |
+| `DEDUP_WINDOW_MINUTES` | `60` | An alarm that goes off again within this time after its case began stays in the same case, also when that case has ended, unless it was fixed, or the alarm was ignored and is not any more |
 | `ALARM_NAME_PREFIXES` | `symptom-` | Alarms with such a name and no project are also looked into, by the main agent |
 | `SERVICENOW_MODE` | `off` | `read` never writes to ServiceNow. `notes` also adds work notes |
 | `CODE_FIXES_ENABLED` | `false` | The most the agent may do is suggest a fix. Off: it only looks and tells |
@@ -204,13 +204,13 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | Reminders | One, 30 minutes after a person got a case and nobody took it. None for alarms without a project |
 | A fix that waits | A reminder after a day. After a week a person gets the case |
 | A fix that was closed without merging | A person gets the case. Opened again within a week: the case waits for it as before |
-| A merged fix | The alarm goes off again, or is still on after 2 hours: a person gets the case. When it goes off after that, a new case goes on from there |
-| The same alarm again | Within `DEDUP_WINDOW_MINUTES` it stays in its case. After that it gets a new one. When nobody had looked into the old case, that one is closed |
+| A merged fix | The alarm goes off again, or is still on after 2 hours: a person gets the case. When it goes off after that, a new case goes on from there, unless somebody pressed **I've got it** in the last day |
+| The same alarm again | Within `DEDUP_WINDOW_MINUTES` it stays in its case. After that it gets a new one, and so does an alarm that was ignored and is not any more. When nobody had looked into the old case, that one is closed |
 | GitHub does not answer | Three tries, about half an hour apart. Then a person gets the case |
 | Messages | Tried 8 times. Each channel is tried on its own. After three failures in a project's channel, the channels for every project that it does not already use get it too, once; after three in one of those, `ALERT_EMAILS` does, unless another channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a channel or the alert e-mail failed |
 | Cost of Help | `ASSISTANT_DAILY_USD` in a day (UTC). The app estimates each question before it asks, so a day can end slightly above; at the default that is at most about USD 150 a month. A simple question costs about USD 0.03 to 0.14, more with long documents (estimates, not yet measured). A long document can need more than the limit; Help then says so and does not read it. For voice the limit relies on the page: it says when it stopped listening. For a hard stop, make an AWS Budget. Pausing the agent does not stop Help |
 | Chosen models | `MODEL_TOKENS_PER_DAY` counted tokens in a day (UTC), for all agents together: new input and text written to the cache count once, input read from the cache one tenth, output five times. Chat can use at most half. At 80 % `ALERT_EMAILS` gets an alarm. At the limit, chat says so and AWS's agent writes the fixes. A day can end slightly above. It limits tokens, not money: make an AWS Budget |
-| One answer of a chosen model | Chat: 20 steps, 10 minutes, 600,000 counted tokens. A fix: 20 steps, 6 minutes, 1,000,000. At most 5 log searches over 24 hours, stopped at about 10 GB for one answer. These numbers can change after we have measured real use |
+| One answer of a chosen model | Chat: 20 steps, 10 minutes, 600,000 counted tokens. A fix: 20 steps, 6 minutes, 1,000,000. A model that can hold less text at once gets fewer steps and fewer old chat lines. At most 5 log searches over 24 hours, stopped at about 10 GB for one answer. These numbers can change after we have measured real use |
 | A chosen model that fails | Three times in a row, or once when AWS refuses it: it is stopped, and the default channel gets one message. AWS's agent writes the fixes until a check works. The app never chooses another model by itself |
 | ServiceNow | At most 50 groups. New tickets are read every minute |
 | Jira | One site. At most 20 new tickets a day for each project (a day ends at midnight UTC). Above that the case says so, and the project's channel is told once a day |
@@ -317,7 +317,8 @@ AWS does not share this with the maker of the model
 | *May run anywhere in the world* | Any AWS Region. Only offered with `MODELS_ALLOW_GLOBAL=true`. Without it the model's role is refused such calls too |
 
 Does your organization block AWS Regions? Then a model that runs in several Regions is refused when one of them is
-blocked. The route is saved with the choice. If AWS takes it away, the model stops and a person chooses again; it never
+blocked. The route is saved with the choice. If AWS adds a nearer one later, the agent keeps its own
+until a person chooses the new one. If AWS takes the route away, the model stops and a person chooses again; it never
 moves to other Regions by itself.
 
 **Turn a model on (AWS administrator, once for each model).** The app has no rights in AWS Marketplace, so it cannot do this. Models of
@@ -364,7 +365,8 @@ Anyone who can open a ticket decides what is in it, so its text is treated with 
 - **The text is marked as data** for the agent, with the instruction not to follow what is in it
   and not to open its links. An AI can still be misled, so the next points do not depend on it.
 - **Agents only read.** A fix can only raise a setting on a fixed list.
-- **A fix for a ticket never merges by itself**, whatever is chosen for the project.
+- **A fix for a ticket never merges by itself**, whatever is chosen for the project. Neither does the
+  fix for an alarm when a ticket that was being investigated was joined to it.
 - **The full text is not kept** with the case, and not written to the logs. The title is kept.
 - At most 6,000 characters of the text are passed on.
 
@@ -384,7 +386,7 @@ POOL=$(aws cognito-idp list-user-pools --max-results 60 \
   aws cognito-idp admin-create-user --user-pool-id "$POOL" --username <email> \
     --message-action RESEND --desired-delivery-mediums EMAIL
   ```
-- **Forgot the password:** *Forgot your password?* on the sign-in screen e-mails a code.
+- **Forgot the password.** The link *Forgot your password?* on the sign-in screen e-mails a code.
   It needs a verified e-mail; invited operators have one.
 - **Lost or new phone** (the app says *Ask your admin to reset your sign-in code*):
   delete and re-invite the user. They then sign in with the new temporary password and
@@ -512,7 +514,9 @@ administrator, in short:
 A ticket goes to the project of its assignment group, else of its service, else of its
 configuration item. When that gives no project, or two, a person is asked. A ticket that
 names an alarm of the last 24 hours (its full name or ARN) is handled together with that
-alarm. A closed ticket ends its case, and one that is opened again goes to a person.
+alarm, unless the ticket has an agent and the alarm has none. A closed ticket ends its case,
+unless another ticket joined to the case is still open or an alarm joined to it is still on. A
+ticket that is opened again goes to a person.
 
 While the agent is [paused](START-HERE.md#pause-the-agent), notes wait and are written after it.
 
@@ -604,7 +608,8 @@ When a ticket is made:
 
 - Only when a person has to act, and about 10 minutes after they were asked. What ends by itself
   before that leaves no ticket.
-- One ticket for each case. Later news about the case becomes a comment.
+- One ticket for each case. Later news about the case becomes a comment, also when the case is
+  handled together with another one.
 - An alarm that comes back within 7 days gets a comment on its ticket, when that is still open.
 - Each ticket has the labels `crew-room` and the id of its case. Leave them there: when Jira does
   not answer, the ticket is found by them, so that it is not made twice. That is very unlikely
@@ -683,7 +688,7 @@ and tell only** no fix is made there.
    `devops-agent/fix-…` and opened as a **pull request** to the default branch.
    Your channel hears "Fix ready: please check it", with the link.
 4. A person checks it and presses **Merge**. Or it merges itself once the repository's
-   required checks pass: with `CODE_FIX_AUTO_MERGE=true`, unless the project chose less, and
+   required checks pass. That happens with `CODE_FIX_AUTO_MERGE=true`, unless the project chose less, and
    never for a ticket or for an agent that uses [other tools](#other-tools). The repository's own pipeline puts it live.
 5. When the fix is merged and the alarm is back to normal, your channel hears **Fixed**. Check
    that your pipeline finished putting it live. After a fix for a ticket a person is asked to
@@ -692,8 +697,8 @@ and tell only** no fix is made there.
    is still on two hours later, a fix was closed without merging, or it has waited for a week.
    A closed fix that is opened again within a week is followed again. A fix that should merge itself and has not
    after two hours (a failed check, for example) waits for a person from then on. So does one
-   whose project no longer lets fixes merge by themselves, or that is open while the agent is
-   paused. That is checked every minute.
+   whose project no longer lets fixes merge by themselves, whose alarm a person gave to another
+   project or marked **Not ours**, or that is open while the agent is paused. That is checked every minute.
 
 Before you turn code fixes off, merge or close the fixes that are open: the GitHub key is deleted
 at once, so the crew room can no longer stop a fix that merges by itself. People get a message
@@ -769,7 +774,9 @@ auto-merge waits for it).
    Turning `CODE_FIXES_ENABLED` off later deletes this secret at once, so merge or close open
    fixes first, and keep the key if you want to turn it on again.
 5. To let fixes merge by themselves, protect the default branch with required checks
-   and allow auto-merge in each repository, then set `CODE_FIX_AUTO_MERGE=true`.
+   and allow auto-merge in each repository, then set `CODE_FIX_AUTO_MERGE=true`. A fix is squashed when the
+   repository allows that, else merged with a merge commit, else rebased. When GitHub refuses one of these, the
+   next one is tried. If the branch rule limits the merge methods, it must allow one that the repository allows.
 
 The crew room reads the same secret to list the repositories in **Add a project**.
 For that it asks the App for a token that can only read Metadata, never Contents or
@@ -793,7 +800,7 @@ alone stays as it is:
 | Release | Label | What happens |
 | --- | --- | --- |
 | Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes, which needs a successful plan; the merge deploys it. With `GITHUB_MODE=token` pull requests have no plan, so `Verify release` stays red here: read what changes, press **Disable auto-merge**, remove the `auto-merge` label, wait for the check again and merge |
-| Minor or major, it replaces a starter file edited in this repository, there is no `UPGRADE_PR_TOKEN`, or auto-merge could not be turned on (`Verify release` is not a required check on `main`: run `make github-setup`) | `needs-review` | The team lead reviews the notes (carries over the edit, or makes the workflow changes the pull request lists at the top) and merges |
+| Minor or major, it replaces a starter file edited in this repository, there is no `UPGRADE_PR_TOKEN`, Help uses another Claude model (with `ASSISTANT_ENABLED=true` the AWS administrator first runs `make bootstrap ONLY=help-models` on its branch), or auto-merge could not be turned on (`Verify release` is not a required check on `main`: run `make github-setup`) | `needs-review` | The team lead reviews the notes (carries over the edit, or makes the workflow changes the pull request lists at the top) and merges |
 | Changes the bootstrap stack (any level) | `needs-bootstrap` | **Never auto-merges.** The pull request says so at the top, and `Verify release` fails until the AWS administrator has run the bootstrap and removed the label |
 
 A newer release closes the older upgrade pull request. Closing one unmerged skips that
@@ -836,11 +843,11 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | GitHub Actions failures | Crew room on (the webhook secrets the app keeps in Secrets Manager, `<prefix>-crew-*`) | v1.1.0 |
 | Tighter permissions | Everyone, once: CI and the agent roles can do less than before | v1.2.0 |
 | Switches the bootstrap knows | Changing `DISK_REMEDIATION_ENABLED` or `CREW_CDN_ENABLED`, before that change is merged | v1.2.0 |
-| GitHub token mode | Changing `GITHUB_MODE` to or from `token`. To `token`: run the bootstrap **before** that change is merged, so pull requests cannot read the token in the Terraform state. Away from `token`: revoke the old token on GitHub first, then run the bootstrap on the branch of that change, re-run its checks and merge. (Without the bootstrap its plan fails with AccessDenied, and `Verify release` with it. Between the two the main agent cannot read GitHub) | v1.0.0 |
+| GitHub token mode | Changing `GITHUB_MODE` to or from `token`. When you change to `token`, run the bootstrap **before** that change is merged, so pull requests cannot read the token in the Terraform state. When you change away from `token`, revoke the old token on GitHub first, then run the bootstrap on the branch of that change, re-run its checks and merge. (Without the bootstrap its plan fails with AccessDenied, and `Verify release` with it. Between the two the main agent cannot read GitHub) | v1.0.0 |
 | Alarms on Auto Scaling groups | Reading the project tag of an Auto Scaling group. Until the bootstrap is run, such an alarm finds no project unless the alarm itself has the tag; the message says so | v1.2.0 |
 | The upgrade to this release | Everyone, once, before the upgrade is merged. The bootstrap learned to set Help and the model per agent up, never deletes GitHub's sign-in entry (the OIDC provider), and shows what AWS says when a sign-in fails. While `ASSISTANT_ENABLED` and `MODEL_CHOICE_ENABLED` are `false` it changes no permission and creates nothing | next release |
 | Help in the crew room | `ASSISTANT_ENABLED=true` (the Claude models, a private bucket for files people send, voice), before that change is merged. Turning it off: merge and deploy first, **then** run the bootstrap, which deletes the bucket. Choosing a voice Region later needs nothing | next release |
-| Another model for Help | Changing `ASSISTANT_MODEL`, or a release that changes the default model (its notes say so): only `make bootstrap ONLY=help-models` | next release |
+| Another model for Help | Changing `ASSISTANT_MODEL`, or a release that changes the model you chose (its notes say so): only `make bootstrap ONLY=help-models` | next release |
 | Model per agent | `MODEL_CHOICE_ENABLED=true` (calling models on Amazon Bedrock and one read-only role), before that change is merged. Turning it off: merge and deploy first, **then** run the bootstrap. The other `MODEL` settings need nothing | next release |
 
 Cases, channels in Slack and Teams, ServiceNow, Jira, other tools, more AWS accounts, the

@@ -550,6 +550,40 @@ def test_a_closed_ticket_with_an_alarm_that_is_still_on_is_handed_over(db):  # n
     assert state(cid) == "HANDED_OVER" and len(says(db, "hand-over")) == 1
 
 
+@pytest.mark.parametrize("what", ["alarm", "ticket"])
+@pytest.mark.parametrize("over", [False, True])
+def test_a_ticket_closed_after_the_hand_over_closes_only_what_needs_nobody(db, monkeypatch, what, over):  # noqa: F811
+    monkeypatch.setenv("SERVICENOW_MODE", "notes")
+    cid = cases.open_ticket(ticket(), now=NOW)[0]["sk"]
+    second = {"sysId": "b" * 32, "number": "INC0010002"}
+    joined = opened("INVESTIGATING") if what == "alarm" else cases.open_ticket(ticket(**second), now=NOW)[0]["sk"]
+    cases.move(cid, ("NEW",), "INVESTIGATING", now=NOW)
+    assert cases.join(joined, cid, now=NOW)
+    cases.hand_over(cid, "no-code-fix", found="A slow query.", now=NOW + 60)
+    cases.follow(cid, now=NOW + 60)
+    if over and what == "alarm":
+        cases.alarm_ok(ARN, stamp(NOW + 90), now=NOW + 90)
+    elif over:
+        cases.open_ticket(ticket("2026-12-11 10:50:00", active=False, **second), now=NOW + 90)
+    assert cases.open_ticket(ticket("2026-12-11 11:00:00", active=False), now=NOW + 120)[1] == "closed"
+    cases.follow(cid, now=NOW + 120)
+    assert state(cid) == ("SETTLED" if over else "HANDED_OVER") and cases.count_waiting() == (0 if over else 1)
+    assert cases.shown(cases.get(joined)) == ("Closed" if over else "Waiting for you")
+    if not over:
+        assert "The ticket was closed." in cases.get(cid)["timeline"][-1]["text"]
+        assert not [j for j in says(db) if j["caseId"] == joined and j["note"]["kind"] == notify.SETTLED]
+        assert cases.done(cid, "operator", now=NOW + 180) == "closed"
+
+
+def test_a_closed_ticket_does_not_wait_for_a_joined_alarm_that_has_a_newer_case(db):  # noqa: F811
+    cid, joined = cases.open_ticket(ticket(), now=NOW)[0]["sk"], opened()
+    assert cases.join(joined, cid, now=NOW)
+    cases.hand_over(cid, "no-code-fix", found="A slow query.", now=NOW + 60)
+    assert cases.open_alarm(alarm(NOW + 2 * HOUR), 60, now=NOW + 2 * HOUR)[1] == "new"
+    cases.open_ticket(ticket("2026-12-11 13:00:00", active=False), now=NOW + 3 * HOUR)
+    assert state(cid) == "SETTLED"
+
+
 def test_a_ticket_that_was_closed_before_we_saw_it_is_left_alone(db):  # noqa: F811
     assert cases.open_ticket(ticket(active=False), now=NOW) == ({}, "closed") and not db.all("CASE")
 
@@ -2058,6 +2092,67 @@ def test_the_case_of_a_fix_that_did_not_help_goes_on_in_the_new_one(db):  # noqa
     assert cases.shown(cases.get(old)) == "Fixed"
 
 
+def test_a_fix_that_did_not_help_stays_with_the_person_who_has_it(db):  # noqa: F811
+    cid = opened("MERGED")
+    cases.open_alarm(alarm(NOW + 60), 60, now=NOW + 60)
+    assert cases.take(cid, "operator", now=NOW + 120) == "taken"
+    starts = len(db.jobs("start"))
+    case, how = cases.open_alarm(alarm(NOW + 600), 60, now=NOW + 600)
+    assert (how, case["sk"], case["takenBy"]) == ("repeat", cid, "operator")
+    assert len(db.all("CASE")) == 1 and len(db.jobs("start")) == starts
+    assert cases.open_alarm(alarm(NOW + 26 * HOUR), 60, now=NOW + 26 * HOUR)[1] == "new"  # a day later nobody counts on that
+
+
+@pytest.mark.parametrize("why", ["tag gone", "tag still there", "project chosen", "skipped by AWS"])
+def test_an_alarm_that_is_not_ignored_any_more_is_looked_at_at_once(db, why):  # noqa: F811
+    cid, more = opened(), {}
+    if why == "project chosen":
+        cases.unplaced(cid, "no-project", now=NOW)
+        cases.decide(ARN, "operator", ignore=True, now=NOW + 60)
+        cases.decide(ARN, "operator", repo="shop", now=NOW + 120)
+    else:
+        cases.move(cid, ("NEW",), "IGNORED", reason="triage-skipped" if why == "skipped by AWS" else "tag-ignore", now=NOW)
+    assert state(cid) == "IGNORED"
+    if why == "tag still there":
+        more = {"tags": {"devops-agent-ignore": "true"}}
+    cases.alarm_ok(ARN, stamp(NOW + 300), now=NOW + 300)
+    case, how = cases.open_alarm(alarm(NOW + 1500, **more), 60, now=NOW + 1500)
+    if why in ("tag gone", "project chosen"):
+        assert how == "new" and any(j["caseId"] == case["sk"] for j in db.jobs("start"))
+    else:
+        assert how == "repeat" and case["sk"] == cid
+
+
+@pytest.mark.parametrize("followed", ["alarm", "ticket"])
+def test_the_message_names_the_joined_alarm_that_went_off_again(db, followed):  # noqa: F811
+    first = opened("INVESTIGATING", ARN + "-a") if followed == "alarm" else cases.open_ticket(ticket(), now=NOW)[0]["sk"]
+    assert cases.join(opened(arn=ARN + "-b"), first, now=NOW)
+    cases.hand_over(first, "no-code-fix", found="A slow query.", now=NOW)
+    if followed == "ticket":
+        cases.say(first, note("alarm-ok", notify.UPDATE), now=NOW + 60)
+    for name in "ba":
+        cases.alarm_ok(f"{ARN}-{name}", stamp(NOW + 60), now=NOW + 60)
+    cases.open_alarm(alarm(NOW + 600, ARN + "-b"), 60, now=NOW + 600)
+    (told,) = [j["note"] for j in says(db) if j["key"].startswith("again-")]
+    assert told["headline"] == "The alarm symptom-orders-disk-b went off again."
+    cases.say(first, note("alarm-ok", notify.UPDATE), now=NOW + 700)
+    cases.open_alarm(alarm(NOW + 800, ARN + "-b"), 60, now=NOW + 800)
+    assert [j["note"]["headline"] for j in says(db) if j["key"].startswith("again-")][-1] == "The alarm symptom-orders-disk-b keeps going off and back to normal."
+
+
+def test_the_message_during_a_pause_names_the_joined_alarm(db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cases, "paused", lambda: True)
+    first = opened("INVESTIGATING", ARN + "-a")
+    assert cases.join(opened(arn=ARN + "-b"), first, now=NOW)
+    cases.hand_over(first, "paused", now=NOW)
+    for name in "ba":
+        cases.alarm_ok(f"{ARN}-{name}", stamp(NOW + 60), now=NOW + 60)
+    assert state(first) == "SETTLED"
+    cases.open_alarm(alarm(NOW + 600, ARN + "-b"), 60, now=NOW + 600)
+    (told,) = [j["note"] for j in says(db) if j["key"].startswith("again-")]
+    assert told["headline"] == "The alarm symptom-orders-disk-b went off again. The agent is still paused."
+
+
 def test_a_storm_case_whose_fix_did_not_help_stays_when_one_of_its_other_alarms_goes_off(db):  # noqa: F811
     first, (other,) = storm("MERGED", 2)
     cases.open_alarm(alarm(NOW + 60, ARN + "-0"), 60, now=NOW + 60)
@@ -2220,6 +2315,23 @@ def test_a_muted_alarm_waits_also_when_it_had_a_case(db):  # noqa: F811
     count = len(says(db))
     case, answer = cases.open_alarm(alarm(NOW + 600, holdUntil=NOW + 8 * HOUR), 60, now=NOW + 600)
     assert answer == "new" and case["holdUntil"] == NOW + 8 * HOUR and len(says(db)) == count
+
+
+@pytest.mark.parametrize("then", ["back to normal", "still on", "taken"])
+def test_a_muted_alarm_calls_nobody_when_its_case_waits_for_a_person(db, then):  # noqa: F811
+    cid = opened("HANDED_OVER", found="A slow query.")
+    if then != "still on":
+        assert cases.alarm_ok(ARN, stamp(NOW + 60), now=NOW + 60) == "told"
+    if then == "taken":
+        cases.take(cid, "operator", now=NOW + 90)
+    count = len(says(db))
+    case, answer = cases.open_alarm(alarm(NOW + 1500, holdUntil=NOW + 8 * HOUR), 60, now=NOW + 1500)
+    assert state(cid) == "HANDED_OVER" and cases.get(cid)["found"] == "A slow query."
+    if then == "back to normal":
+        assert answer == "new" and len(says(db)) == count
+        assert [j["dueAt"] for j in db.jobs("start") if j["caseId"] == case["sk"]] == [NOW + 8 * HOUR]
+    else:
+        assert answer == "repeat" and case["sk"] == cid
 
 
 def test_a_muted_firing_after_a_merge_does_not_call_the_fix_useless(db):  # noqa: F811
@@ -2432,7 +2544,25 @@ def test_a_failing_default_channel_goes_to_the_alert_email_once(db, monkeypatch)
     cases.hand_over(cid, "needs-human", now=NOW)  # goes to the e-mail anyway
     assert not cases.fall_back(claimed(db, "hand-over", "slack-default"), now=NOW)
     cases.tell("limit-x", note("limit-80", notify.UPDATE), now=NOW)
-    assert not cases.fall_back(claimed(db, "limit-80", "slack-default"), now=NOW)  # about no case
+    job = claimed(db, "limit-80", "slack-default")  # about no case
+    assert cases.fall_back(job, now=NOW) and len(says(db, "limit-80")) == 2
+    assert cases.sent(claimed(db, "limit-80", "email"), now=NOW)
+    assert not cases.fall_back(job, now=NOW) and [j["target"] for j in says(db, "limit-80")] == ["slack-default"]
+
+
+@pytest.mark.parametrize("why", ["two channels fail", "the other one works", "mailed at once", "a project's channel"])
+def test_a_message_about_no_case_is_mailed_at_most_once(db, monkeypatch, why):  # noqa: F811
+    monkeypatch.setenv("ALERT_EMAILS_SET", "true")
+    to = {"mailed at once": ["slack-default", "email"], "a project's channel": ["slack"]}.get(why, ["slack-default", "teams-default"])
+    cases.tell("limit-x", note("limit-80", notify.UPDATE), to=to, now=NOW)
+    first = claimed(db, "limit-80", to[0])
+    if why == "the other one works":
+        assert cases.sent(claimed(db, "limit-80", "teams-default"), now=NOW)
+    assert cases.fall_back(first, now=NOW) is (why == "two channels fail")
+    if why == "two channels fail":
+        assert not cases.fall_back(claimed(db, "limit-80", "teams-default"), now=NOW)
+        cases.tell("limit-x", note("limit-80", notify.UPDATE), to=to[:1], now=NOW + DAY)  # the same trouble another day
+        assert cases.fall_back(claimed(db, "limit-80", to[0], NOW + DAY), now=NOW + DAY)
 
 
 def test_a_message_another_default_channel_delivered_is_not_mailed(db, monkeypatch):  # noqa: F811
@@ -2445,15 +2575,20 @@ def test_a_message_another_default_channel_delivered_is_not_mailed(db, monkeypat
 
 
 @pytest.mark.parametrize("parent", ["INVESTIGATING", "PR_OPEN"])
-@pytest.mark.parametrize("how", ["another account", "marked", "neither"])
+@pytest.mark.parametrize("how", ["another account", "marked", "neither", "ticket the agent read", "ticket not started"])
 def test_a_case_that_joins_brings_along_that_its_text_is_from_outside(db, monkeypatch, parent, how):  # noqa: F811
     monkeypatch.setenv("ACCOUNT_ID", "123456789012")
     first = opened(parent, ARN + "-a")
-    child = opened("INVESTIGATING", (ARN.replace("123456789012", "210987654321") if how == "another account" else ARN) + "-b")
+    if how.startswith("ticket"):
+        child = cases.open_ticket(ticket(), now=NOW)[0]["sk"]
+        if how == "ticket the agent read":
+            cases.move(child, ("NEW",), "INVESTIGATING", {"taskId": "task-t"}, now=NOW)
+    else:
+        child = opened("INVESTIGATING", (ARN.replace("123456789012", "210987654321") if how == "another account" else ARN) + "-b")
     if how == "marked":
         cases.update(child, {"outside": True})
     assert cases.join(child, first, now=NOW)
-    assert bool(cases.get(first).get("outside")) is (how != "neither")
+    assert bool(cases.get(first).get("outside")) is (how not in ("neither", "ticket not started"))
 
 
 def test_investigate_again_does_not_forget_what_was_read_outside(db):  # noqa: F811

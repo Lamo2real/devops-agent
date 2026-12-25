@@ -586,6 +586,7 @@ def servicenow_view(req: Request) -> dict[str, Any]:
     return {"mode": servicenow_mode(), "connected": connected, "instanceUrl": row.get("instanceUrl", ""),
             "groups": groups, "routes": row.get("routes") or [], "minPriority": row.get("minPriority", 3),
             "lastGoodPoll": poll.get("lastGoodPoll", 0), "lastError": error,
+            "signedIn": connected and poll.get("lastGoodPoll", 0) > (row.get("connectedAt") or 0),  # this sign-in, not the one before
             "late": connected and bool(groups) and poll.get("lastGoodPoll", 0) <= long_ago and (row.get("connectedAt") or 0) <= long_ago}
 
 

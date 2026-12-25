@@ -44,6 +44,8 @@ TRY_AGAIN = 10 * 60          # a second press this soon opens the same test case
 JUST_NOW = 60                # so long a started test may take to have its case
 REAL_CASES = 30 * cases.DAY  # how far back a real case is looked for as proof
 NO_LOOK = "We could not look just now. Try again."
+# What the page reads of these steps, also when one could not look.
+EMPTY: dict[str, dict[str, Any]] = {"tools": {"names": []}, "jira": {"site": "", "routes": []}, "accounts": {"accounts": []}}
 REGIONS = {
     "us-east-1": "N. Virginia", "us-east-2": "Ohio", "us-west-1": "N. California", "us-west-2": "Oregon",
     "eu-north-1": "Stockholm", "eu-west-1": "Ireland", "eu-west-2": "London", "eu-west-3": "Paris",
@@ -177,12 +179,17 @@ def _messages(req: Any, row: Step) -> Step:
         details.append(_detail(c["id"], False if c["problem"] else bool(c["confirmedAt"]) or None, plain))
     names = [c["name"] for c in notices["channels"] if c["confirmedAt"] and not c["problem"]]
     mail = notices["emailsSet"] and bool(notices["emailConfirmedAt"]) and not notices["emailProblem"]
+    known, own = channels.known(), []
+    for repo in req.deps["store"].list("REPO"):
+        for c in channels.of(repo, repo["name"], known):
+            problem = channels.problem_of(c)
+            if problem and all(d["id"] != c["id"] for d in details):  # it may be used in several places
+                details.append(_detail(c["id"], False, problem))
+            if c["confirmedAt"] and not problem:
+                own.append(f"{c['name']} for {repo['name']}")
     # Messages go to the default channels that are saved, and by e-mail only without one (notify.targets).
     if names or not notices["channels"]:
-        known = channels.known()
-        for repo in req.deps["store"].list("REPO"):
-            names += [f"{c['name']} for {repo['name']}" for c in channels.of(repo, repo["name"], known) if c["confirmedAt"]]
-        names += ["E-mail"] if mail else []
+        names += own + (["E-mail"] if mail else [])
     if not notices["emailsSet"]:
         details.append(_detail("email", None, "Your admin has not set an address for alerts."))
     elif notices["emailProblem"]:
@@ -320,18 +327,19 @@ def _servicenow(req: Any, row: Step) -> Step:
     try:
         view = desk_routes.servicenow_view(req)
     except app.HttpError as exc:
-        return _step("problem", ["admin"], help=exc.message)
+        return _step("problem", ["admin"], help=exc.message, adminText=[{"who": "admin", "text":
+                     "Hi. Our crew room cannot read its ServiceNow sign-in in AWS Secrets Manager. Please check that the app may read that secret."}])
     if not view["connected"]:
         return _step("todo", who, help="Enter the address, the client ID and the client secret.", adminText=text)
     error = "" if view["lastError"] == "ServiceNow is not connected." else view["lastError"]  # from just before the sign-in
     late = view["late"]
-    read = view["lastGoodPoll"] > 0 and not error and not late
+    read = view["signedIn"] and not error and not late
     # Without a rule for a service or an item, tickets of a group without a project never reach an agent.
     routed = {r["sysId"] for r in view["routes"] if r["kind"] == "group"}
     left_open = "" if any(r["kind"] != "group" for r in view["routes"]) else next((g["name"] for g in view["groups"] if g["sysId"] not in routed), "")
     placed = bool(view["routes"]) and not left_open
     details = [
-        _detail("sign-in", False if error and not view["lastGoodPoll"] else True if view["lastGoodPoll"] else None, "Signed in" if view["lastGoodPoll"] else "The sign-in is saved"),
+        _detail("sign-in", False if error and not view["signedIn"] else True if view["signedIn"] else None, "Signed in" if view["signedIn"] else "The sign-in is saved"),
         _detail("groups", bool(view["groups"]) or None, "" if view["groups"] else "Choose the groups whose tickets the agent takes."),
         _detail("projects", placed or None, "" if placed else f"Say which project the tickets of {left_open if view['routes'] else 'a group'} belong to."),
         _detail("read", False if error or late else read or None, error or ("No tickets were read in the last 15 minutes. Press Check connection." if late else
@@ -388,8 +396,8 @@ def view(req: Any) -> dict[str, Any]:
             step = LOOKS[name](req, row)
         except Exception:  # noqa: BLE001 - one step that cannot look must not take the page with it
             LOG.warning("setup could not look at %s", name, exc_info=True)
-            step = _step("problem", ["you"], help=NO_LOOK)
-        if name in OPTIONAL and step["state"] in ("todo", "waiting") and name in (row.get("skipped") or {}):
+            step = _step("problem", ["you"], help=NO_LOOK, data=EMPTY.get(name, {}))
+        if name in OPTIONAL and step["state"] == "todo" and name in (row.get("skipped") or {}):
             step["state"] = "skipped"
         steps.append({"id": name, "optional": name in OPTIONAL, **step})
     ready = row.get("readyAt") or 0

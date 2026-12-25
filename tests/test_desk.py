@@ -535,6 +535,19 @@ def test_a_closed_ticket_needs_nobody(world):
     assert (cases.get(cid)["state"], cases.get(cid)["reason"]) == ("SETTLED", "ticket-closed") and not world.sent
 
 
+def test_a_closed_ticket_with_an_alarm_that_is_still_on_is_looked_into_again(world):
+    cid, on = ticket(world), fire(world, SYMPTOM)
+    world.minutes(1)
+    assert cases.join(on, cid)
+    cases.hand_over(cid, "no-findings")
+    assert cases.restart(cid, "op") == "restarted"
+    world.ticket = {**world.ticket, "active": False, "updatedOn": "2026-12-11 10:50:00"}
+    cases.open_ticket(world.ticket)
+    assert cases.get(cid)["state"] == "NEW"
+    world.minutes(2)
+    assert cases.get(cid)["state"] == "INVESTIGATING" and cases.shown(cases.get(on)) == "Working on it"
+
+
 @pytest.mark.parametrize("answer", [None, RuntimeError("ServiceNow is down")])
 def test_a_ticket_we_cannot_read_goes_to_a_person(world, answer):
     cid = ticket(world)
@@ -568,6 +581,79 @@ def test_an_alarm_after_the_ticket_takes_the_ticket_with_it(world, monkeypatch):
     world.minutes(1)
     assert cases.get(cid)["state"] == "INVESTIGATING"
     alarm_case = fire(world)
+    world.minutes(1)
+    assert cases.get(cid)["joinedTo"] == alarm_case
+
+
+def test_a_ticket_that_joins_while_the_alarm_starts_keeps_the_fix_for_a_person(world, monkeypatch):
+    monkeypatch.setenv("SERVICENOW_MODE", "read")
+    monkeypatch.setattr(alarms, "every", lambda children_of="": [alarm(world)])
+    monkeypatch.setattr(desk.accounts, "outside", lambda *a: False)
+    cid = ticket(world, text="The alarm orders-errors worries me")
+    world.minutes(1)
+    assert cases.get(cid)["taskId"] and not cases.get(cid)["outside"]
+    alarm_case = fire(world)
+    world.minutes(1)
+    assert cases.get(cid)["joinedTo"] == alarm_case and cases.get(alarm_case)["state"] == "INVESTIGATING"
+    assert cases.get(alarm_case)["outside"] is True
+
+
+def apart(world, monkeypatch, for_alarm=NO_PROJECT):
+    """The ticket's group has a project with an agent, the alarm has none."""
+    monkeypatch.setenv("SERVICENOW_MODE", "read")
+    monkeypatch.setattr(alarms, "every", lambda children_of="": [alarm(world)])
+    monkeypatch.setattr(desk.projects, "decide_alarm", lambda alarm: for_alarm)
+
+
+@pytest.mark.parametrize("when", ["waits for a person", "over again", "at the same time"])
+def test_a_ticket_with_an_agent_does_not_follow_an_alarm_nobody_looks_into(world, monkeypatch, when):
+    apart(world, monkeypatch)
+    alarm_case = fire(world)
+    if when != "at the same time":
+        world.minutes(1)
+        assert cases.get(alarm_case)["state"] == "HANDED_OVER"
+    if when == "over again":
+        cases.alarm_ok(ARN)
+        assert cases.get(alarm_case)["state"] == "SETTLED"
+    cid = ticket(world, text="The alarm orders-errors is on")
+    if when == "at the same time":
+        desk.run(f"{cid}#1#start#desk")
+    world.minutes(2)
+    assert cases.get(cid)["state"] == "INVESTIGATING" and len(world.tasks) == 1
+
+
+def test_an_alarm_without_an_agent_does_not_take_a_ticket_away_from_its_agent(world, monkeypatch):
+    apart(world, monkeypatch)
+    cid = ticket(world, text="The alarm orders-errors worries me")
+    world.minutes(1)
+    alarm_case = fire(world)
+    world.minutes(2)
+    assert (cases.get(cid)["state"], cases.get(cid)["taskId"]) == ("INVESTIGATING", "task-1")
+    assert cases.get(alarm_case)["reason"] == "no-project"
+
+
+@pytest.mark.parametrize("why", ["paused", "daily-limit", "no-findings"])
+def test_an_alarm_without_an_agent_does_not_close_a_ticket_that_waits_for_a_person(world, monkeypatch, why):
+    """The ticket has a project of its own. An alarm that nobody looked into says nothing about it when it is OK again."""
+    apart(world, monkeypatch)
+    cid = ticket(world, text="The alarm orders-errors worries me")
+    if why == "no-findings":
+        world.minutes(1)
+    cases.hand_over(cid, why)
+    cases.update(cid, {"mentions": {ARN}})
+    fire(world)
+    world.minutes(2)
+    cases.alarm_ok(ARN)
+    world.minutes(2)
+    assert cases.get(cid)["state"] == "HANDED_OVER" and cases.shown(cases.get(cid)) == "Waiting for you"
+
+
+def test_a_ticket_without_an_agent_still_follows_an_alarm_without_one(world, monkeypatch):
+    apart(world, monkeypatch)
+    alarm_case = fire(world)
+    world.minutes(1)
+    world.decision = NO_PROJECT
+    cid = ticket(world, text="The alarm orders-errors is on")
     world.minutes(1)
     assert cases.get(cid)["joinedTo"] == alarm_case
 
@@ -612,6 +698,14 @@ def told(world, code="no-code-fix"):
     world.sent.clear()
     cases.hand_over(cid, code)
     return cid
+
+
+def test_a_message_about_no_case_goes_to_the_alert_email_when_the_default_channel_fails(world, monkeypatch):
+    monkeypatch.setenv("ALERT_EMAILS_SET", "true")
+    world.send_fails["slack-default"] = notify.NotDelivered("Slack did not take it.")
+    cases.tell("limit-x", notify.note("limit-80", notify.UPDATE, "16 of 20 investigations for today are used."))
+    world.minutes(90)
+    assert world.keys("email") == ["limit-80"] and not world.db.jobs()
 
 
 def test_a_failing_channel_is_retried_and_the_default_channel_hears_it_after_three(world):

@@ -87,6 +87,20 @@ def drag(page, selector, kind, names=("a.txt",)):
       document.querySelector(selector).dispatchEvent(new DragEvent(kind, { bubbles: true, cancelable: true, dataTransfer: data })); }""", [selector, kind, list(names)])
 
 
+def with_sign_in(page):
+    """This crew room asks for an e-mail address and a password, and takes any."""
+    page.context.route("**/api/config", lambda route: route.fulfill(json={**route.fetch().json(), "dev": False}))
+    page.context.route("https://cognito-idp.*/**", lambda route: route.fulfill(json={"AuthenticationResult": {"AccessToken": "again", "RefreshToken": "r2"}}))
+    page.reload()
+
+
+def sign_in(page, email):
+    page.locator("input[type=email]").fill(email)
+    page.locator("input[type=password]").fill("made-up-for-this-test")
+    page.keyboard.press("Enter")
+    expect(button(page, "Help").or_(panel(page)).first).to_be_visible(timeout=10000)
+
+
 # ------------------------------------------------------------------ the panel
 
 
@@ -291,6 +305,33 @@ def test_show_me_asks_before_a_window_with_typed_text_closes(page, helper):
     expect(page.locator('[data-place="setup.servicenow"]')).to_have_css("outline-width", "4px")
 
 
+def test_the_next_step_asks_before_a_window_with_typed_text_closes(page, helper):
+    if not phone(page):
+        return  # there is room for both: Help does not fold, so there is no strip
+    helper.had("Where?", STEPS)
+    open_help(page)
+    button(page, "Show me: Setup, ServiceNow").click()
+    expect(page.locator('[data-place="setup.servicenow"]')).to_have_css("outline-width", "4px")
+    visit(page, "agents")
+    button(page, "Add a project").first.click()
+    typed = page.locator(".drawer").get_by_role("textbox").last
+    typed.fill("orders")
+    button(page, "Next step").click()
+    button(page, "Next step").click()
+    asks = panel(page).get_by_text("This closes the open window. Your text there is lost.")
+    expect(asks).to_be_visible()
+    button(page, "Stay here").click()
+    expect(typed).to_have_value("orders")
+    button(page, "Show me: Setup, ServiceNow").click()  # and from the start once more
+    expect(asks).to_be_visible()
+    button(page, "Stay here").click()
+    button(page, "Show me: Setup, Pause the agent").click()
+    button(page, "Show me anyway").click()
+    expect(page.locator(".drawer")).to_have_count(0)
+    expect(page.locator('[data-place="setup.pause"]')).to_have_css("outline-width", "4px")
+    expect(page.locator(".help-strip").get_by_text("3. Pause the agent.")).to_be_visible()
+
+
 # ------------------------------------------------------------- ask about this
 
 
@@ -316,6 +357,32 @@ def test_an_error_waits_for_a_question_and_help_offers_the_last_one(page, helper
     error = helper.asked[0]["about"]["error"]
     assert (error["shown"], error["method"], error["path"], error["status"]) == (shown, "PUT", "/api/pause", 500)
     assert helper.asked[0]["recent"][-1]["path"] == "/api/pause"
+
+
+def test_an_error_asked_about_while_a_question_waits_stays(page, helper, desk):
+    page.expected += ["429", "500"]
+    helper.will("The first answer.", "The second answer.")
+    visit(page, "setup")
+    helper.dev(full=True)
+    open_help(page)
+    ask(page, "First")
+    expect(panel(page).get_by_text("Help is answering others.", exact=False)).to_be_visible()
+    if phone(page):
+        button(page, "Close").click()
+    desk.fail["PUT /api/pause"] = (500, "Something went wrong on our side. Try again in a minute.")
+    button(page, "Pause the agent").click()
+    page.locator('[data-keep="pause-now"]').click()
+    page.locator(".toast.bad").get_by_role("button", name="Ask about this").click()
+    chip = page.locator(".help-chip")
+    expect(chip).to_contain_text("“")
+    helper.dev(full=False)
+    expect(panel(page).get_by_text("The first answer.")).to_be_visible(timeout=12000)
+    expect(chip).to_contain_text("“")
+    expect(box(page)).to_have_value("What does this mean, and what should I do?")
+    button(page, "Send").click()
+    expect(panel(page).get_by_text("The second answer.")).to_be_visible()
+    assert helper.asked[-1]["about"]["error"]["path"] == "/api/pause"
+    expect(chip).not_to_contain_text("“")
 
 
 def test_a_failed_screen_and_an_open_step_can_be_asked_about(page, helper, desk):
@@ -392,7 +459,7 @@ def test_the_daily_limit_says_when_it_ends_and_shows_the_guide(page, helper, des
     helper.dev(used=4.9)  # colleagues asked meanwhile
     ask(page, "What now?")
     at = page.evaluate("at => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })", helper.state()["budget"]["resetsAt"])
-    expect(panel(page).get_by_text(f"Help has used today's 5 USD. It works again at {at}.")).to_be_visible()
+    expect(panel(page).get_by_text(f"Help has reached today's limit of 5 USD. It works again at {at}.")).to_be_visible()
     expect(panel(page).get_by_text("Open the guide")).to_be_visible()
     expect(box(page)).to_have_value("What now?")
     expect(button(page, "Send")).to_have_attribute("aria-disabled", "true")
@@ -415,6 +482,84 @@ def test_no_connection_keeps_the_question(page, helper):
     expect(panel(page).get_by_text("Here is the answer.")).to_be_visible()
     expect(box(page)).to_have_value("")
     assert len([m for m in helper.state()["messages"] if m["role"] == "person"]) == 1
+
+
+def test_try_again_sends_what_is_in_the_box_now(page, helper):
+    page.expected += ["ERR_INTERNET_DISCONNECTED"]
+    helper.will("Here is the answer.", "And another one.")
+    open_help(page)
+    for first, then, sent in (("Old words", "Corrected words", "Corrected words"), ("Only these", "", "Only these")):  # the second time the box is empty
+        page.context.set_offline(True)
+        ask(page, first)
+        expect(button(page, "Try again").first).to_be_visible()
+        box(page).fill(then)
+        page.context.set_offline(False)
+        page.locator('[data-keep="help-again"]').click()
+        expect(box(page)).to_have_value("")
+        until(page, lambda: [m["text"] for m in helper.state()["messages"] if m["role"] == "person"][-1:] == [sent])  # noqa: B023
+        expect(button(page, "Stop")).to_have_count(0, timeout=15000)
+    assert helper.asked[-1]["text"] == "Only these"
+
+
+def test_try_again_never_sends_a_file_that_is_still_asked_about(page, helper):
+    page.expected += ["ERR_INTERNET_DISCONNECTED"]
+    helper.will("I read it.")
+    open_help(page)
+    page.context.set_offline(True)
+    ask(page, "What is wrong here?")
+    expect(button(page, "Try again").first).to_be_visible()
+    page.context.set_offline(False)
+    give(page, ("app.log", "text/plain", b"password=not-a-real-one"))
+    question = panel(page).get_by_text("This looks like it has a password in it. Remove it, or send it anyway?")
+    expect(question).to_be_visible()
+    asked = len(helper.asked)
+    page.locator('[data-keep="help-again"]').click()
+    page.wait_for_timeout(500)
+    assert helper.in_bucket() == 0 and len(helper.asked) == asked
+    expect(question).to_be_visible()
+    expect(box(page)).to_have_value("What is wrong here?")
+    button(page, "Send it anyway").click()
+    button(page, "Send").click()
+    expect(panel(page).get_by_text("I read it.")).to_be_visible()
+    assert [f["name"] for f in helper.sent_files()] == ["app.log"]
+
+
+def test_try_again_pressed_twice_asks_once(page, helper):
+    helper.will("failed", "Now it works.")
+    open_help(page)
+    ask(page, "Hello?")
+    again = page.locator('[data-keep="help-again"]')
+    expect(again).to_be_visible()
+    held, stops = [], []
+    page.on("request", lambda r: stops.append(r.url) if r.url.endswith("/api/assistant/stop") else None)
+    page.route("**/api/assistant/messages", lambda route: held.append(route))
+    again.evaluate("(el) => { el.click(); el.click(); }")
+    until(page, lambda: held)
+    page.wait_for_timeout(200)
+    expect(again).to_have_count(0)
+    for route in held:
+        route.fallback()
+    expect(panel(page).get_by_text("Now it works.")).to_be_visible()
+    assert len(helper.asked) == 2 and not stops
+
+
+def test_a_question_after_one_that_was_taken_back_on_its_way_is_sent(page, helper):
+    helper.will("The first answer takes its time. " + "word " * 600, "The second answer.")
+    open_help(page)
+    held = []
+    page.route("**/api/assistant/messages", lambda route: held.append(route))
+    ask(page, "First")
+    until(page, lambda: len(held) == 1)
+    answer = held[0].fetch()  # the server has it, the page does not know yet
+    button(page, "Stop").click()
+    ask(page, "Second")
+    until(page, lambda: len(held) == 2)
+    with page.expect_response("**/api/assistant/stop"):
+        held[0].fulfill(response=answer)
+    until(page, lambda: not helper.state()["busy"])
+    held[1].fallback()
+    expect(panel(page).get_by_text("The second answer.")).to_be_visible(timeout=10000)
+    expect(box(page)).to_have_value("")
 
 
 @pytest.mark.parametrize("code,words", [("busy", "AWS is busy. Try again in a minute."), ("refused", "I can't help with that one."), ("failed", "That didn't work. Try again in a moment.")])
@@ -541,7 +686,7 @@ def test_a_document_over_the_limit_of_a_day_is_refused_without_a_price(page, hel
     expect(page.locator(".help-file")).to_contain_text("Ready")
     ask(page, "Read this")
     expect(panel(page).get_by_text("This is too long for the limit of 5 USD a day", exact=False)).to_be_visible()
-    expect(panel(page).get_by_text("Help has used today's", exact=False)).to_have_count(0)
+    expect(panel(page).get_by_text("Help has reached today's limit", exact=False)).to_have_count(0)
     button(page, "Remove book.pdf").click()
     button(page, "Send").click()
     expect(panel(page).get_by_text("Yes, it does.")).to_be_visible()
@@ -624,18 +769,31 @@ def test_a_file_that_is_gone_goes_up_again(page, helper):
     assert [f["data"] for f in helper.sent_files()] == [b"notes"]
 
 
+def test_a_refused_question_does_not_answer_for_a_file_added_meanwhile(page, helper):
+    page.expected.append("400")
+    open_help(page)
+    with page.expect_response(lambda answer: answer.url.endswith("/api/assistant/files")) as made:
+        give(page, ("notes.txt", "text/plain", b"notes"))
+    expect(page.locator(".help-file")).to_contain_text("Ready")
+    page.request.delete(f"{helper.home}api/assistant/files/{made.value.json()['id']}")  # as after a day
+    held = []
+    page.route("**/api/assistant/messages", lambda route: held.append(route))
+    ask(page, "Read this")
+    until(page, lambda: held)
+    give(page, ("app.log", "text/plain", b"password=not-a-real-one"))
+    question = panel(page).get_by_text("This looks like it has a password in it. Remove it, or send it anyway?")
+    expect(question).to_be_visible()
+    held[0].fallback()
+    expect(panel(page).get_by_text("A file is no longer here. Add it again.")).to_be_visible()
+    expect(question).to_be_visible()
+    button(page, "Try again").click()
+    page.wait_for_timeout(300)
+    assert helper.in_bucket() == 0
+
+
 def test_a_session_that_ends_keeps_the_question_only_for_the_same_person(page, helper, desk):
     page.expected.append("401")
-    page.context.route("**/api/config", lambda route: route.fulfill(json={**route.fetch().json(), "dev": False}))
-    page.context.route("https://cognito-idp.*/**", lambda route: route.fulfill(json={"AuthenticationResult": {"AccessToken": "again", "RefreshToken": "r2"}}))
-    page.reload()
-
-    def sign_in(email):
-        page.locator("input[type=email]").fill(email)
-        page.locator("input[type=password]").fill("made-up-for-this-test")
-        page.keyboard.press("Enter")
-        expect(button(page, "Help").or_(panel(page)).first).to_be_visible(timeout=10000)
-
+    with_sign_in(page)
     for who, kept in ((ME.upper(), True), ("somebody.else@example.com", False)):
         if not panel(page).is_visible():
             open_help(page)
@@ -647,13 +805,32 @@ def test_a_session_that_ends_keeps_the_question_only_for_the_same_person(page, h
         expect(panel(page)).to_be_hidden()
         assert "My half question" not in page.content()
         helper.well("/api/assistant/messages")
-        sign_in(who)
+        desk.me = who.lower()
+        sign_in(page, who)
         if kept:
             expect(box(page)).to_have_value("My half question")
         else:
             expect(button(page, "Help")).to_be_visible()
             open_help(page)
             expect(box(page)).to_have_value("")
+
+
+def test_a_session_that_ends_for_two_requests_at_once_keeps_the_question(page, helper, desk):
+    page.expected.append("401")
+    with_sign_in(page)
+    poll_quickly(page)
+    visit(page, "cases")
+    expect(page.locator(".case-row").first).to_be_visible()
+    open_help(page)
+    box(page).fill("My half question")
+    page.evaluate("sessionStorage.removeItem('crew.refresh')")
+    desk.fail.update({"GET /api/board": (401, "sign in"), "GET /api/cases": (401, "sign in")})
+    expect(page.get_by_text("Your session ended. Sign in again.")).to_be_visible(timeout=10000)
+    page.wait_for_timeout(300)  # the second refusal
+    expect(page.get_by_text("Your session ended. Sign in again. Your question is kept.")).to_be_visible()
+    desk.fail.clear()
+    sign_in(page, ME)
+    expect(box(page)).to_have_value("My half question")
 
 
 def test_signing_out_leaves_nothing_on_the_page(page, helper):
@@ -673,6 +850,28 @@ def test_signing_out_leaves_nothing_on_the_page(page, helper):
     assert "private" not in page.content() and "notes.txt" not in page.content()
     assert page.evaluate("document.querySelector('#help-text').value") == ""
     expect(button(page, "Help")).to_be_hidden()
+
+
+def test_a_question_that_failed_is_gone_for_the_next_person(page, helper, desk):
+    page.expected += ["ERR_INTERNET_DISCONNECTED"]
+    with_sign_in(page)
+    open_help(page)
+    page.context.set_offline(True)
+    ask(page, "private question")
+    expect(panel(page).get_by_text("No connection.", exact=False).first).to_be_visible()
+    page.context.set_offline(False)
+    if phone(page):
+        button(page, "Close").click()
+    button(page, "Sign out").click()
+    button(page, "Get started").click()
+    asked = len(helper.asked)
+    desk.me = "somebody.else@example.com"
+    sign_in(page, desk.me)
+    open_help(page)
+    expect(panel(page).get_by_text("Knows this app.", exact=False)).to_be_visible()
+    expect(panel(page).get_by_text("No connection.", exact=False)).to_have_count(0)
+    expect(button(page, "Try again")).to_have_count(0)
+    assert len(helper.asked) == asked
 
 
 def test_a_new_conversation_and_what_is_kept(page, helper):
@@ -788,6 +987,15 @@ def test_a_likely_password_is_asked_about_before_it_leaves(page, helper):
     expect(button(page, "Send")).to_have_attribute("aria-disabled", "true")
     button(page, "Send it anyway").click()
     until(page, lambda: helper.in_bucket() == 1)
+
+
+def test_an_empty_file_and_one_in_other_letters_say_what_is_wrong(page, helper):
+    open_help(page)
+    give(page, ("a.log", "text/plain", b""), ("export.csv", "text/csv", b"Namn;\xc5r\r\n"))
+    cards = page.locator(".help-file")
+    expect(cards.nth(0)).to_contain_text("This file is empty.")
+    expect(cards.nth(1)).to_contain_text("The letters in this file can't be read. Save it as UTF-8 and add the new one. In Excel, choose CSV UTF-8.")
+    assert helper.in_bucket() == 0
 
 
 def test_very_long_text_becomes_a_file_and_a_pasted_picture_a_card(page, helper):

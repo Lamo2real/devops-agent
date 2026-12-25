@@ -390,6 +390,8 @@ def check_upgrade(root: Path, fetch: Fetcher, has_pr_token: bool = True) -> tupl
     if changed_in:
         reasons.append("release notes of " + ", ".join(sorted(changed_in, key=parse)) + " say so")
     bootstrap = bool(reasons)
+    # AWS turns each Claude model on separately: an administrator does that before the new one is used.
+    help_model = any((manifest(fetch, r) or {}).get("help_model_changed") for r in newer)
 
     changed, removed, differs, outdated = {}, [], [], []
     target_starter = starter_archive(fetch, target)
@@ -402,7 +404,7 @@ def check_upgrade(root: Path, fetch: Fetcher, has_pr_token: bool = True) -> tupl
     edited = [path for path in differs if path not in outdated]
     left_out = [] if has_pr_token else sorted(p for p in [*changed, *removed] if p.startswith(WORKFLOWS))
     # Without the token the checks do not start, so auto-merge would wait forever.
-    auto_merge = lvl == "patch" and not bootstrap and not edited and has_pr_token
+    auto_merge = lvl == "patch" and not bootstrap and not help_model and not edited and has_pr_token
 
     labels = ["upgrade", f"upgrade:{lvl}"]
     labels.append("needs-bootstrap" if bootstrap else ("auto-merge" if auto_merge else "needs-review"))
@@ -411,6 +413,7 @@ def check_upgrade(root: Path, fetch: Fetcher, has_pr_token: bool = True) -> tupl
         "version": new,
         "level": lvl,
         "bootstrap_required": bootstrap,
+        "help_model_changed": help_model,
         "auto_merge": auto_merge,
         "labels": labels,
         "branch": f"upgrade/devops-agent-{new}",
@@ -437,6 +440,23 @@ def pr_body(plan: dict, repo: str, newer: list[dict], reasons: list[str], has_pr
             ">",
             *(f"> - `{p}`: " + ("delete it" if p in plan["removed_files"] else "copy it from the archive")
               for p in plan["left_out_files"]),
+            "",
+        ]
+    if plan["help_model_changed"] and not plan["bootstrap_required"]:  # the full bootstrap does this step too
+        lines += [
+            "> [!IMPORTANT]",
+            "> **Help can use another Claude model from this version on.** The release notes below name the settings.",
+            "> Is one of them yours? Then the AWS administrator turns the new model on before this is merged,",
+            "> from a clone of this repository, with admin credentials for the account:",
+            ">",
+            "> ```bash",
+            f"> git fetch && git checkout {plan['branch']}",
+            "> make pull-env    # only if project.env is not committed",
+            "> AWS_PROFILE=customer-admin make bootstrap ONLY=help-models",
+            "> ```",
+            ">",
+            "> Merging first stops Help until this is done; everything else works. Without",
+            "> `ASSISTANT_ENABLED=true` there is nothing to do: just merge.",
             "",
         ]
     if plan["bootstrap_required"]:

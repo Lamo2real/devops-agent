@@ -188,6 +188,13 @@ function signInSteps() {
     h("p", { class: "hint" }, "Lost your phone or got a new one? Ask your admin to reset your sign-in code."));
 }
 
+// Only the button is drawn again: the form keeps what is typed in it.
+function redrawSound() {
+  const corner = $app.querySelector(".start-corner");
+  corner.replaceChildren(soundToggle(redrawSound));
+  corner.firstChild.focus();
+}
+
 function renderStart() {
   const s = signin;
   const body = signInSteps();
@@ -199,7 +206,7 @@ function renderStart() {
   const hero = agentSprite({ size: 112, eyes: s.step === "start" ? "square" : "happy", motion: s.step === "start" ? "idle wave" : "idle", seed: "hero" });
   $app.replaceChildren(h("main", { class: "start", id: "content", tabindex: "-1" },
     h("div", { class: "start-card frame" },
-      h("div", { class: "start-corner" }, soundToggle(renderStart)),
+      h("div", { class: "start-corner" }, soundToggle(redrawSound)),
       h("div", { class: "start-hero" }, hero, h("h1", null, "Crew Room"), h("p", null, "Your team of agents")),
       body,
       s.step === "start" ? null : h("button", { class: "link-btn trouble", type: "button", onclick: () => help.openSignIn() }, "Trouble signing in?"),
@@ -297,8 +304,12 @@ async function onMfa(form) {
   }));
 }
 
+// Goes up when somebody leaves. An answer that comes later belongs to a room that is gone.
+let visit = 0;
+
 // `ended`: the session ran out by itself, so a question that was not sent yet waits for the same person.
 function leaveRoom({ ended = false } = {}) {
+  visit++;
   finishRemovals();
   session.clear();
   composing = false;
@@ -306,6 +317,8 @@ function leaveRoom({ ended = false } = {}) {
   cancelDrag();
   Object.assign(state, { board: null, selected: null, draft: null, drafts: {}, deploying: new Set(), recruiting: false, recruitName: "", stale: "", importOpen: false,
     chat: {}, confirm: null, removing: false, skillFilter: "", playbook: null });
+  Object.assign(actionsState, { open: false, loading: false, loadError: "", saveError: "", url: "", configured: false, last: null,
+    secret: "", busy: false, replacing: false });
   for (const part of [...Object.values(SCREENS), channels, policy, getapp, models]) part.reset();
   help.reset({ ended });
 }
@@ -348,7 +361,12 @@ Object.assign(shell, {
   state,
   render: () => renderRoom(),
   refreshBoard: () => refreshBoard(),
-  signedOut: (e) => { leaveRoom({ ended: true }); Object.assign(signin, { step: "signin", error: e.message + (help.kept() ? " Your question is kept." : "") }); renderStart(); },
+  signedOut: (e) => {
+    if (!session.access && !state.board) return; // left already: the sign-in form stays as it is
+    leaveRoom({ ended: true });
+    Object.assign(signin, { step: "signin", error: e.message + (help.kept() ? " Your question is kept." : "") });
+    renderStart();
+  },
   where,
   closeDialogs,
 });
@@ -464,18 +482,23 @@ function renderNav() {
 // ------------------------------------------------------------------ room
 
 async function startRoom({ wipe = false } = {}) {
+  const mine = visit;
   $app.replaceChildren(skeleton());
   try {
-    state.board = await api("GET", "/api/board");
+    const board = await api("GET", "/api/board");
+    if (mine !== visit) return;
+    state.board = board;
   } catch (e) {
-    if (!e.signedOut) showBootError("We couldn't open your Crew Room", e.message, () => startRoom({ wipe }));
+    if (!e.signedOut && mine === visit) showBootError("We couldn't open your Crew Room", e.message, () => startRoom({ wipe }));
     return;
   }
+  session.email = state.board.me;
   help.turn(state.board.help);
   openScreen();
   // After sign-in the pixel wipe is the entrance; on a reload the room drops in.
   const show = () => { state.entering = !wipe && !fx.still(); renderRoom(); state.entering = false; };
   if (wipe) await fx.pixelWipe(show); else show();
+  if (mine !== visit) return;
   help.comeBack();
   setTimeout(() => document.querySelector(".room.enter")?.classList.remove("enter"), 1400);
   startPolling();
@@ -1042,8 +1065,11 @@ async function savePlaybook() {
   const first = Object.keys(rules.playbookProblems(fields))[0];
   if (first) { refreshPlaybook(); document.querySelector(`.playbook-dialog [name=${first}]`)?.focus(); return; }
   p.busy = true; p.error = ""; renderRoom();
+  const mine = visit;
   try {
     const saved = await api(p.name ? "PUT" : "POST", p.name ? `/api/skills/${encodeURIComponent(p.name)}` : "/api/skills", fields);
+    if (mine !== visit) return;
+    shell.changes++; // a board read before this does not know the playbook
     const i = state.board.skills.findIndex((s) => s.name === saved.name);
     if (i >= 0) state.board.skills[i] = saved; else state.board.skills.unshift(saved);
     const agent = agentById(state.selected);
@@ -1055,7 +1081,7 @@ async function savePlaybook() {
     renderRoom();
     document.querySelector(`[data-keep="skill-${CSS.escape(saved.name)}"]`)?.focus();
   } catch (e) {
-    if (e.signedOut) return;
+    if (e.signedOut || mine !== visit) return;
     p.busy = false; p.error = e.message;
     renderRoom();
   }
@@ -1072,8 +1098,11 @@ async function deletePlaybook() {
   if (p.busy) return;
   const title = skillByName(p.name)?.title || p.title;
   p.busy = true; p.error = ""; renderRoom();
+  const mine = visit;
   try {
     await api("DELETE", `/api/skills/${encodeURIComponent(p.name)}`);
+    if (mine !== visit) return;
+    shell.changes++;
     state.board.skills = state.board.skills.filter((s) => s.name !== p.name);
     syncDrafts();
     state.playbook = null;
@@ -1081,7 +1110,7 @@ async function deletePlaybook() {
     renderRoom();
     document.querySelector('[data-keep="add-playbook"]')?.focus();
   } catch (e) {
-    if (e.signedOut) return;
+    if (e.signedOut || mine !== visit) return;
     Object.assign(p, { busy: false, confirmDelete: false, error: e.message });
     renderRoom();
   }
@@ -1092,6 +1121,7 @@ function diffLine(c) {
   const join = (xs) => xs.join(", ");
   if (c.addRepos.length) parts.push(["will join ", join(c.addRepos)]);
   if (c.dropRepos.length) parts.push(["will leave ", join(c.dropRepos)]);
+  if (c.againRepos.length) parts.push(["will connect again to ", join(c.againRepos)]);
   if (c.addSkills.length) parts.push(["will learn ", join(c.addSkills.map(titleOf))]);
   if (c.dropSkills.length) parts.push(["will stop ", join(c.dropSkills.map(titleOf))]);
   if (c.updateSkills.length) parts.push(["will follow the new version of ", join(c.updateSkills.map(titleOf))]);
@@ -1137,6 +1167,7 @@ function discardEdit(agentId) {
   const edit = state.drafts[agentId];
   const typed = structuredClone(edit.draft);
   rules.discard(edit);
+  models.forget(agentId);
   renderRoom();
   document.querySelector('[data-keep="save"]')?.focus();
   toast("Your changes were discarded.", "", { label: "Undo", run: () => {
@@ -1376,8 +1407,11 @@ async function onRecruit(event) {
   renderRoom();
   state.spawned = null;
   fx.sound("recruit");
+  const mine = visit;
   try {
     const agent = await api("POST", "/api/agents", { name });
+    if (mine !== visit) return;
+    shell.changes++; // a board read before this does not know the agent
     state.recruitName = "";
     const i = state.board.agents.findIndex((a) => a.id === temp.id);
     if (i >= 0) state.board.agents[i] = agent; else state.board.agents.push(agent);
@@ -1387,6 +1421,7 @@ async function onRecruit(event) {
     if (card) setTimeout(() => card.isConnected && fx.sparkle(card.getBoundingClientRect(), 14), 100);
     toast(`${agent.name} joined your team. ${byHand("Drag them onto a project.", "Next, send them to a project.")}`, "good");
   } catch (e) {
+    if (mine !== visit) return;
     state.board.agents = state.board.agents.filter((a) => a.id !== temp.id);
     state.recruiting = true;
     state.recruitName = name;
@@ -1403,7 +1438,9 @@ const FIRST_NAME = "Pixel";
 async function firstAgent(repo, id) {
   let agent = agentById(id);
   if (!agent) {
+    const mine = visit;
     agent = await api("POST", "/api/agents", { name: rules.freeName(FIRST_NAME, state.board.agents) });
+    if (mine !== visit) return;
     shell.changes++;
     state.board.agents.push(agent);
   }
@@ -1438,18 +1475,23 @@ Object.assign(shell, { addProject: (then) => openImport({ then }), addAgent: fir
 async function deploy(agentId) {
   const agent = agentById(agentId);
   if (!agent || isDeploying(agent)) return;
+  models.forget(agentId);
   const edit = state.drafts[agentId];
   edit.sent = rules.edits(edit);
   // The revision lets the server refuse an edit that started from an older version.
   const body = rules.unsaved(edit) ? { ...edit.sent, revision: edit.revision } : {};
+  // So does the list the channels were chosen from: a project's channels have no revision of their own.
+  if (body.channels && edit.draft.heard) body.heard = { channels: edit.draft.heard.channels, mentions: edit.draft.heard.mentions };
   if (body.model && edit.draft.priceUnknownOk) body.priceUnknownOk = true;
   const onlyModel = rules.onlyModel(rules.changes(agent, edit.draft), agent);
   state.deploying.add(agentId);
   if (fromSetup === agentId && state.view === "agents") go("setup"); // its step shows how far it is
   fromSetup = "";
   renderRoom();
+  const mine = visit;
   try {
     const updated = await api("PUT", `/api/agents/${agentId}`, body);
+    if (mine !== visit) return;
     state.deploying.delete(agentId);
     // The board may have been replaced by a poll while deploying.
     const i = state.board.agents.findIndex((a) => a.id === agentId);
@@ -1467,6 +1509,7 @@ async function deploy(agentId) {
     if (state.view === "setup") setup.refresh();
     if ("tools" in body) refreshBoard(); // the fixes of its project wait for a person now, or no longer
   } catch (e) {
+    if (mine !== visit) return;
     state.deploying.delete(agentId);
     report(e);
     await refreshBoard({ tell: e.status !== 409 }); // a refused save already said it
@@ -1539,8 +1582,11 @@ async function dismiss(agentId) {
   const agent = agentById(agentId);
   state.removing = true;
   renderRoom();
+  const mine = visit;
   try {
     await api("DELETE", `/api/agents/${agentId}`);
+    if (mine !== visit) return;
+    shell.changes++;
     state.removing = false;
     state.confirm = null;
     fx.sound("dismiss");
@@ -1551,6 +1597,7 @@ async function dismiss(agentId) {
     toast(`${agent.name} left your team.`);
     closeSheet();
   } catch (e) {
+    if (mine !== visit) return;
     state.removing = false;
     state.confirm = null;
     report(e);
@@ -1565,6 +1612,7 @@ function removeRepo(name) {
   const timer = setTimeout(async () => {
     try {
       await api("DELETE", `/api/repos/${encodeURIComponent(name)}`);
+      shell.changes++;
       if (state.board) state.board.repos = state.board.repos.filter((r) => r.name !== name);
       const row = importState.repos?.find((r) => r.name === name);
       if (row) row.imported = false;
@@ -1683,11 +1731,16 @@ async function makeSecret() {
   if (actionsState.busy) return;
   Object.assign(actionsState, { busy: true, saveError: "", replacing: false });
   renderRoom();
+  const mine = visit;
   try {
     const made = await api("POST", "/api/github/webhook");
+    if (mine !== visit) return; // the secret goes with the person who asked for it
     Object.assign(actionsState, { url: made.url, secret: made.secret, configured: true });
     state.board.github.actionsHook = true;
-  } catch (e) { if (!e.signedOut) actionsState.saveError = e.message; }
+  } catch (e) {
+    if (mine !== visit) return;
+    if (!e.signedOut) actionsState.saveError = e.message;
+  }
   actionsState.busy = false;
   renderRoom();
   document.querySelector(actionsState.secret ? ".actions-dialog .copy-secret" : ".actions-dialog .make-secret")?.focus();
@@ -1853,8 +1906,11 @@ async function importRepo(body, button, settle = () => {}) {
     hiddenRepos.get(removed).message?.remove();
     hiddenRepos.delete(removed);
   }
+  const mine = visit;
   try {
     const repo = await api("POST", "/api/repos", body);
+    if (mine !== visit) return;
+    shell.changes++;
     const known = state.board.repos.findIndex((r) => r.name === repo.name);
     if (known >= 0) state.board.repos[known] = { ...state.board.repos[known], ...repo };
     else { state.board.repos.push(repo); state.arrived = repo.name; }
@@ -1864,7 +1920,11 @@ async function importRepo(body, button, settle = () => {}) {
     settle(null);
     importState.added = true;
     if (importState.then && state.importOpen) { closeImport(); state.arrived = null; return; }
-  } catch (e) { report(e); settle(e); }
+  } catch (e) {
+    if (mine !== visit) return;
+    report(e);
+    settle(e);
+  }
   renderRoom();
   state.arrived = null;
 }
@@ -2001,8 +2061,10 @@ let chatTimer = null;
 
 // The server's lines replace ours: a chat cleared in another window clears here too.
 async function loadChat(agentId) {
+  const mine = visit;
   try {
     const data = await api("GET", `/api/agents/${agentId}/messages`);
+    if (mine !== visit) return;
     const chat = chatOf(agentId);
     if (chat.clearing) return; // these are the lines being cleared
     const lines = new Map(data.messages.map((m) => [m.key, m]));
@@ -2020,7 +2082,7 @@ async function loadChat(agentId) {
     for (const key of lines.keys()) chat.seen.add(key);
     pollChat(agentId, data.busy, 1500);
   } catch (e) {
-    if (e.signedOut) return;
+    if (e.signedOut || mine !== visit) return;
     const chat = chatOf(agentId);
     const first = !chat.pollFailed;
     chat.pollFailed = true;
@@ -2047,15 +2109,17 @@ async function sendMessage(agentId, text, { aws = false } = {}) {
   const dialog = document.getElementById("dialog");
   if (dialog) dialog.scrollTop = dialog.scrollHeight; // their own message comes into view
   fx.sound("send");
+  const mine = visit;
   try {
     await api("POST", `/api/agents/${agentId}/messages`, aws ? { text, aws } : { text });
     agent.busy = true;
     if (chat.draft.trim() === text) chat.draft = ""; // kept until it was sent, so a failure loses nothing
   } catch (e) {
-    report(e);
+    if (mine === visit) report(e);
   } finally {
     chat.sending = false;
   }
+  if (mine !== visit) return;
   if (agent.busy) await loadChat(agentId);
   renderRoom();
 }
@@ -2067,11 +2131,14 @@ async function newConversation(agentId) {
   if (agent.busy || chat.sending) { toast(`Wait for ${agent.name} to finish answering, then start a new conversation.`); return; }
   Object.assign(chat, { clearing: true, asking: false });
   renderRoom();
+  const mine = visit;
   try {
     await api("DELETE", `/api/agents/${agentId}/messages`);
+    if (mine !== visit) return;
     chat.lines = new Map();
     toast(`New conversation started. ${agent.name} starts fresh, without your earlier messages.`, "good");
   } catch (e) {
+    if (mine !== visit) return;
     report(e);
   } finally {
     chat.clearing = false;
@@ -2092,6 +2159,7 @@ function syncDrafts(tell = false) {
     const agent = agentById(id);
     if (!agent) { delete state.drafts[id]; continue; }
     const { took, kept } = rules.rebase(edit, agent, state.board.skills);
+    rules.rehear(edit.draft, state.board.repos);
     if (tell && kept.length) toast(`${agent.name} was changed while you were editing. See the note at the top of What it does.`, "bad");
     if (id === state.selected && took.length + kept.length) moved = true;
   }
@@ -2100,16 +2168,20 @@ function syncDrafts(tell = false) {
 
 async function refreshBoard({ tell = true } = {}) {
   try {
-    const { changes } = shell;
+    const { changes } = shell, mine = visit;
     const board = await api("GET", "/api/board");
-    if (!session.access || changes !== shell.changes) return; // read before something was saved here
+    if (!session.access || mine !== visit || changes !== shell.changes) return; // read before something was saved here
     const typing = ["orders", "name", "skill-filter"].includes(document.activeElement?.dataset?.keep) || Boolean(state.playbook);
     // An answer that was on its way during a save may be older than what the save returned.
     board.agents = board.agents.map((a) => { const have = agentById(a.id); return have?.revision > a.revision ? have : a; });
     board.agents.push(...state.board.agents.filter((a) => a.pending));
+    const hearing = () => state.draft && JSON.stringify(rules.hearsOf(state.draft, state.board.repos));
+    const heard = hearing();
     state.board = board;
     if (state.selected && !agentById(state.selected)) { state.selected = null; state.draft = null; }
-    const moved = syncDrafts(tell);
+    // The ticks on the channels are drawn again also while somebody types: the next tick starts from them.
+    const moved = syncDrafts(tell) || heard !== hearing();
+    session.email = board.me;
     help.turn(board.help);
     setStale("");
     // Nothing new to show: leave the page, and what is selected or open in it, alone.

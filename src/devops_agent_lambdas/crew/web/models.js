@@ -16,7 +16,7 @@ const s = {
   all: false,       // every card is shown, not only the first ones
   asking: null,     // {agentId, id}: a model without a known price waits for "Use it anyway"
   checked: new Set(), // the models whose check is under way: how it ends is told to a screen reader
-  sending: "",      // the model whose check is being asked for, or "refresh"
+  sending: new Set(), // the models whose check is being asked for, and "refresh"
   until: 0,         // asks again every 2 seconds until then, while something is being checked
   timer: 0,
   looked: 0,        // when this page last asked for a new list by itself
@@ -29,7 +29,7 @@ const FIRST = 5; // the cards shown before "Show all"
 export function reset() {
   clearTimeout(s.timer);
   clear(look);
-  Object.assign(s, { agentId: "", readAt: 0, company: "", all: false, asking: null, checked: new Set(), sending: "", until: 0, timer: 0, looked: 0 });
+  Object.assign(s, { agentId: "", readAt: 0, company: "", all: false, asking: null, checked: new Set(), sending: new Set(), until: 0, timer: 0, looked: 0 });
 }
 
 // ------------------------------------------------------------ asking the server
@@ -41,8 +41,10 @@ const waiting = () => Date.now() < s.until;
 async function read() {
   clearTimeout(s.timer);
   Object.assign(s, { timer: 0, readAt: Date.now() });
-  await load(look, () => api("GET", "/api/models"), { quiet: true });
-  if (!shell.state.board) return; // signed out meanwhile
+  const loading = load(look, () => api("GET", "/api/models"), { quiet: true });
+  const { seq } = look;
+  await loading;
+  if (seq !== look.seq || !shell.state.board) return; // a newer read goes on with it, or signed out meanwhile
   const { data } = look;
   for (const m of data?.models || []) {
     if (m.status === "checking") s.checked.add(m.id);
@@ -55,21 +57,22 @@ async function read() {
   }
   if (!underWay()) { s.until = 0; return; }
   if (!s.until) s.until = Date.now() + ASK_FOR; // someone else started it
-  if (waiting()) s.timer = setTimeout(() => { if (onScreen()) read(); }, ASK_EVERY);
+  // Without its id the timer counts as over: renderModel asks on when the section is back.
+  if (waiting()) s.timer = setTimeout(() => { s.timer = 0; if (onScreen()) read(); }, ASK_EVERY);
   else shell.render(); // "Check again" comes back
 }
 
 // Something that takes a moment: the server answers at once, and the list says when it is done.
 async function start(what, path, body, { quiet = false } = {}) {
-  if (s.sending) return;
-  s.sending = what;
+  if (s.sending.has(what)) return;
+  s.sending.add(what);
   if (!quiet) shell.render();
   try {
     await api("POST", path, body);
     if (body.id) s.checked.add(body.id);
     s.until = Date.now() + ASK_FOR;
   } catch (e) { if (!quiet) report(e); }
-  s.sending = "";
+  s.sending.delete(what);
   await read();
   if (shell.state.board) shell.render();
 }
@@ -110,6 +113,9 @@ function answerPrice(agent, draft, ok, onChange) {
   focusOn(`[data-keep="model-${CSS.escape(ok ? id : draft.model || "aws")}"]`, { preventScroll: true });
 }
 
+// Save and Discard end the question: the card shows what is really chosen.
+export const forget = (agentId) => { if (s.asking?.agentId === agentId) s.asking = null; };
+
 function priceQuestion(agent, draft, onChange) {
   return h("div", { class: "model-ask", role: "group", "aria-label": SAYS.priceAsk },
     h("p", { role: "status" }, SAYS.priceAsk),
@@ -123,7 +129,7 @@ function statusOf(m, state) {
   const checking = state === "checking";
   const text = ["ready", "unchecked", "checking"].includes(state) ? SAYS.status[state] : m.statusText || SAYS.status[state] || "";
   const button = state === "ready" || ["gone", "not-here"].includes(m.status) || (checking && waiting()) ? null
-    : busyButton({ busy: s.sending === m.id, label: state === "unchecked" ? SAYS.check : SAYS.checkAgain, busyLabel: SAYS.status.checking, kind: "small",
+    : busyButton({ busy: s.sending.has(m.id), label: state === "unchecked" ? SAYS.check : SAYS.checkAgain, busyLabel: SAYS.status.checking, kind: "small",
         "data-keep": `model-check-${m.id}`, "aria-label": `${state === "unchecked" ? SAYS.check : SAYS.checkAgain}: ${m.name}`, onclick: () => check(m) });
   return h("div", { class: `model-state is-${state}`, id: `model-state-${m.id}`, tabindex: "-1", "data-keep": `model-state-${m.id}` },
     h("p", null, h("b", null, text)),
@@ -169,7 +175,7 @@ function awsCard(agent, draft, onChange) {
 // The agent's own model has a card even when AWS's list does not hold it any more.
 function cardsFor(agent, draft) {
   const keep = [agent.model.id, chosenId(agent, draft)];
-  const models = look.data.models.filter((m) => !m.legacy || keep.includes(m.id));
+  const models = look.data.models.filter((m) => !(m.legacy || m.other) || keep.includes(m.id));
   const { model } = agent;
   return model.id && !listed(model.id) ? [{ about: "", price: "", whereText: "", step: "", checkedAt: 0, ...model }, ...models] : models;
 }
@@ -187,7 +193,7 @@ function companyButtons(companies) {
 function problem(data) {
   const text = data.problemText || SAYS.listFailed;
   return h("div", { class: "banner", role: "note" }, h("p", null, text),
-    busyButton({ busy: s.sending === "refresh" || data.refreshing, label: SAYS.checkAgain, busyLabel: SAYS.status.checking, kind: "small", "data-keep": "model-refresh",
+    busyButton({ busy: s.sending.has("refresh") || data.refreshing, label: SAYS.checkAgain, busyLabel: SAYS.status.checking, kind: "small", "data-keep": "model-refresh",
       onclick: () => start("refresh", "/api/models/refresh", {}) }), askAbout({ error: text }));
 }
 
@@ -215,11 +221,11 @@ function named(agent, draft, onChange) {
       shell.render();
       focusOn(`.model-card[data-model="${CSS.escape(next.id)}"] :is(input:enabled, button)`);
     } }, SAYS.showAll(found.length)) : null,
-    every.length || data.problem ? null : h("p", { class: "hint", role: "status" }, looking || s.sending ? SAYS.looking : SAYS.none),
+    every.length || data.problem ? null : h("p", { class: "hint", role: "status" }, looking || s.sending.has("refresh") ? SAYS.looking : SAYS.none),
     data.notHere.length ? h("details", { class: "more", "data-keep": "models-not-here" }, h("summary", null, SAYS.notHere),
       h("ul", { class: "not-here" }, data.notHere.map((x) => h("li", null, h("b", null, fullName(x)), ` ${x.why}`)))) : null,
     data.problem ? null : h("div", { class: "model-tools" },
-      busyButton({ busy: s.sending === "refresh" || looking, label: SAYS.refresh, busyLabel: SAYS.looking, kind: "ghost small", "data-keep": "model-refresh",
+      busyButton({ busy: s.sending.has("refresh") || looking, label: SAYS.refresh, busyLabel: SAYS.looking, kind: "ghost small", "data-keep": "model-refresh",
         onclick: () => start("refresh", "/api/models/refresh", {}) }),
       data.refreshedAt ? h("span", { class: "hint" }, "Last looked ", when(data.refreshedAt)) : null),
     data.tokens?.most ? h("p", { class: "hint num" }, SAYS.used(data.tokens)) : null,

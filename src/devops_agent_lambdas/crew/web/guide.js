@@ -25,24 +25,26 @@ const PATHS = { slack: ["connect", "invite", "paste", "arrived"], teams: ["open"
 const of = (kind) => (channels.now()?.channels || []).filter((c) => c.kind === kind);
 const mine = () => channels.find(g.id);
 const label = () => (mine() ? rules.channelName(mine()) : NAMES[g.kind]);
-// Some Slack channel works, so Slack is connected to AWS.
+// Somebody said that messages arrive there, and none has failed since.
+const works = (c) => Boolean(c.confirmedAt && !c.problem);
+// Some Slack channel was confirmed, so Slack is connected to AWS.
 const slackWorks = () => of("slack").some((c) => c.confirmedAt);
 const pathOf = () => PATHS[g.kind].filter((x) => x !== "connect" || !slackWorks());
 // Messages have to go somewhere: until a channel for everything works, the next one is for everything too.
-const forAll = () => !channels.now().channels.some((c) => c.default && c.confirmedAt);
+const forAll = () => !channels.now().channels.some((c) => c.default && works(c));
 
 const to = (at, focus = "") => { Object.assign(g, { at, error: "", failed: "" }); shell.render(); focusOn(focus || "#guide-title", { preventScroll: true }); showStep("messages"); };
 
 function pick(kind) {
   reset();
   g.kind = kind;
-  // One that is connected but was never confirmed only needs its test message. With several, a person says which.
+  // One that is connected but does not work, or was never confirmed, only needs its test message. With several, a person says which.
   const waiting = pending(kind);
   if (waiting.length === 1) g.id = waiting[0].id;
   to(waiting.length > 1 ? "which" : g.id ? "arrived" : pathOf()[0]);
 }
 
-const pending = (kind) => of(kind).filter((c) => !c.confirmedAt);
+const pending = (kind) => of(kind).filter((c) => !works(c));
 function another() { const { kind } = g; reset(); g.kind = kind; to(pathOf()[0]); }
 
 function pasteAgain(team) {
@@ -71,12 +73,12 @@ async function save(event, team, room) {
   const { kind } = g, before = g.swap ? channels.find(g.swap) : null, name = g.name.trim(), address = g.link.trim();
   let answer = null;
   const ok = await run("save", async () => {
-    // A Teams link that nobody confirmed is replaced; its channel stays the same one.
-    if (kind === "teams" && before && !before.confirmedAt) { await api("PUT", `/api/channels/${before.id}`, { address, ...(name ? { name } : {}) }); await channels.changed(); return; }
+    // A Teams link that does not work is replaced; its channel stays the same one.
+    if (kind === "teams" && before && !works(before)) { await api("PUT", `/api/channels/${before.id}`, { address, ...(name ? { name } : {}) }); await channels.changed(); return; }
     answer = await api("POST", "/api/channels", { kind, address, name, ...(team ? { slackTeamId: team } : {}), ...(forAll() || before?.default ? { default: true } : {}) });
     Object.assign(g, { id: answer.channel.id, here: true });
     // The wrong Slack channel this one was pasted for: no project uses it, so it goes.
-    if (before && !before.confirmedAt && before.id !== g.id && !before.usedBy.length) await api("DELETE", `/api/channels/${before.id}`).catch(() => {});
+    if (before && !works(before) && before.id !== g.id && !before.usedBy.length) await api("DELETE", `/api/channels/${before.id}`).catch(() => {});
     await channels.changed();
   }, (e) => {
     if (e.code === "need-team" && !g.needTeam) g.needTeam = true; // asked for, not a mistake
@@ -136,25 +138,26 @@ async function answer(arrived, room) {
   if (!arrived) { Object.assign(g, { causes, sent: false }); shell.render(); focusOn("#guide-title"); room.look(); return; }
   // E-mail is only used without a channel, so one that nobody confirmed would still get everything.
   const all = (channels.now()?.channels || []).filter((c) => c.default);
-  g.left = kind === "email" && !all.some((c) => c.confirmedAt) ? all : [];
+  g.left = kind === "email" && !all.some(works) ? all : [];
   if (kind === "email" && !g.left.length) { toast(all.length ? "E-mail works." : "E-mail works. Everyone hears about everything there until you choose otherwise.", "good"); end(room); return; }
-  g.at = "after"; shell.render(); focusOn("#guide-title");
+  to("after"); // on a phone the title of the step is shown again, too
 }
 
 const end = (room) => { reset(); room.finish(); };
 
-// Nothing goes to these channels any more. One that a project chose stays connected for that project.
-async function stopUsing(list, room) {
-  const names = rules.listed(list.map(rules.channelName));
+// Nothing goes to these channels any more. One that a project chose stays connected for that project,
+// unless everywhere is true: then it is taken off its projects too.
+async function stopUsing(list, room, everywhere = false) {
+  const names = rules.listed(list.map(rules.channelName)), kept = !everywhere && list.some((c) => c.usedBy.length);
   const ok = await run("stop", async () => {
     for (const c of list) {
-      if (!c.usedBy.length) await api("DELETE", `/api/channels/${c.id}`);
+      if (everywhere || !c.usedBy.length) await api("DELETE", `/api/channels/${c.id}`);
       else await api("PUT", channels.pathOf(""), { channels: channels.now().defaults.filter((id) => !list.some((x) => x.id === id)) });
     }
     await channels.changed();
   }, (e) => { g.failed = e.message; });
   if (!ok) return;
-  toast(`${names} is not used any more.`, "good");
+  toast(`${names} is not used ${kept ? "for every project " : ""}any more.`, "good");
   const more = g.kind !== "email"; // back to the choice of a way, or on when e-mail works
   end(room);
   if (more) { shell.render(); focusOn("#setup-messages h3"); }
@@ -184,10 +187,10 @@ const errorLine = () => (g.error ? [h("p", { class: "error-text", role: "alert" 
 function cards() {
   const { email } = channels.now();
   return h("ul", { class: "picks", "aria-label": "Ways to reach your team" }, Object.keys(PATHS).map((kind) => {
-    const have = of(kind), works = kind === "email" ? email.set && email.confirmedAt : have.some((c) => c.confirmedAt);
+    const have = of(kind), on = kind === "email" ? email.set && works(email) : have.some(works);
     const state = kind === "email" ? (!email.set || email.confirmedAt ? rules.emailState(email) : "")
-      : have.length > 2 ? `${have.length} connected` : rules.listed(have.map((c) => `${rules.channelName(c)}${c.confirmedAt ? "" : ", not confirmed yet"}`));
-    return h("li", null, h("button", { class: `pick ${works ? "on" : ""}`, type: "button", "data-keep": `pick-${kind}`, onclick: () => pick(kind) },
+      : have.length > 2 ? `${have.length} connected` : rules.listed(have.map((c) => `${rules.channelName(c)}${works(c) ? "" : c.problem ? ", needs a look" : ", not confirmed yet"}`));
+    return h("li", null, h("button", { class: `pick ${on ? "on" : ""}`, type: "button", "data-keep": `pick-${kind}`, onclick: () => pick(kind) },
       picture(KIND[kind], 56), h("strong", null, NAMES[kind]), state ? h("span", { class: "hint" }, state) : null));
   }));
 }
@@ -246,7 +249,7 @@ const sendButton = (label, room) => h("div", { class: "step-actions" }, mainButt
 
 function arrived(step, room) {
   const mail = g.kind === "email";
-  const now = mine();
+  const now = mine(), stop = now && (now.problem || (g.causes && !now.confirmedAt));
   if (g.sent) {
     return ["Did it arrive?",
       h("p", null, `We sent a test ${mail ? "e-mail" : `message to ${label()}`}. It can take a minute.`),
@@ -258,37 +261,38 @@ function arrived(step, room) {
   return [sending ? "Sending a test" : g.causes ? "This is what usually stops it" : g.failed ? "The test could not be sent" : "Send a test message",
     g.causes ? h("ol", { class: "causes" }, g.causes.map((c) => h("li", null, c))) : null,
     g.failed ? [h("p", { class: "error-text", role: "alert" }, g.failed), askAbout({ error: g.failed, place: "setup.messages" })] : null,
-    !g.causes && !g.failed && !sending ? h("p", null, `Then we know that ${label()} works.`) : null,
+    !g.causes && !g.failed && !sending ? h("p", null, now?.problem || `Then we know that ${label()} works.`) : null,
+    stop && now.usedBy.length ? h("p", { class: "hint" }, `Used by ${rules.listed(now.usedBy)}. It is taken off there too.`) : null,
     h("div", { class: "step-actions" }, mainButton(g.causes || g.failed ? "Send again" : "Send a test message", () => send(room), { busy: sending, busyLabel: "Sending…" }),
       mail ? null : quietButton("Paste another link", () => pasteAgain(step.data.slackTeamId), "guide-other"),
       mail || g.here ? null : quietButton("Connect another channel", another, "guide-another"),
-      g.causes && now && !now.confirmedAt ? busyButton({ busy: g.busy === "stop", label: "Do not use this channel", busyLabel: "One moment…", kind: "ghost", "data-keep": "guide-stop", onclick: () => stopUsing([now], room) }) : null)];
+      stop ? busyButton({ busy: g.busy === "stop", label: "Do not use this channel", busyLabel: "One moment…", kind: "ghost", "data-keep": "guide-stop", onclick: () => stopUsing([now], room, true) }) : null)];
 }
 
 function which() {
-  return ["Which channel?", h("p", null, "Nobody has said yet that messages arrive in these."),
+  return ["Which channel?", h("p", null, "We are not sure that messages arrive in these."),
     h("ul", { class: "picks", "aria-label": "Channels that wait for a test" }, pending(g.kind).map((c) => h("li", null,
       h("button", { class: "pick", type: "button", "data-keep": `which-${c.id}`, onclick: () => { g.id = c.id; to("arrived"); } }, picture(KIND[g.kind], 56), h("strong", null, `Test ${rules.channelName(c)}`))))),
     h("div", { class: "step-actions" }, quietButton("Connect another channel", another, "guide-another"))];
 }
 
 function after(room) {
-  const works = h("p", { class: "notice" }, mine()?.default ? "It works. Everyone hears about everything here until you choose otherwise." : "It works.");
+  const good = h("p", { class: "notice" }, mine()?.default ? "It works. Everyone hears about everything here until you choose otherwise." : "It works.");
   if (g.kind === "email") {
     const names = rules.listed(g.left.map(rules.channelName));
     return [`Stop using ${names}?`, h("p", { class: "notice" }, "E-mail works."),
-      h("p", null, `But everything still goes to ${names}, where nobody has said that a test arrived. E-mail is used only without a channel.`),
+      h("p", null, `But everything still goes to ${names}, and we are not sure that it arrives there. E-mail is used only without a channel.`),
       g.failed ? [h("p", { class: "error-text", role: "alert" }, g.failed), askAbout({ error: g.failed, place: "setup.messages" })] : null,
       h("div", { class: "step-actions" }, mainButton(`Stop using ${names}`, () => stopUsing(g.left, room), { busy: g.busy === "stop", busyLabel: "One moment…" }),
         quietButton("Keep it and test it again", () => { const [{ kind, id }] = g.left; reset(); Object.assign(g, { kind, id }); to("arrived"); room.look(); }, "guide-keep"))];
   }
   const owner = g.kind === "teams" ? h("p", null, "Add a colleague as co-owner in Teams, so it keeps working when you leave.") : null;
   if (!places().length) {
-    return [`${label()} is connected`, works, owner, h("p", null, "Now tick it on the agents whose news should go there."),
+    return [`${label()} is connected`, good, owner, h("p", null, "Now tick it on the agents whose news should go there."),
       h("div", { class: "step-actions" }, mainButton("Choose who uses it", () => { reset(); go("agents"); }), quietButton("Done", () => end(room), "guide-done"))];
   }
-  if (g.kind === "teams") return ["Teams is connected", works, owner, h("div", { class: "step-actions" }, mainButton("Continue", () => end(room)))];
-  return ["Who should Slack tag when a person is needed?", works, h("p", null, "Without a name, no phone rings."),
+  if (g.kind === "teams") return ["Teams is connected", good, owner, h("div", { class: "step-actions" }, mainButton("Continue", () => end(room)))];
+  return ["Who should Slack tag when a person is needed?", good, h("p", null, "Without a name, no phone rings."),
     h("form", { class: "guide-form", novalidate: true, onsubmit: (e) => saveMention(e, room) },
       pictures([["person", "Open their profile in Slack"], ["list", "Press ⋮"], ["ticket", "Copy member ID"]]),
       field("person", "Their member ID", "It starts with U.", { maxlength: 20, placeholder: "U0123ABCD", class: "input mono" }),

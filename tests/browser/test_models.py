@@ -203,6 +203,21 @@ def test_an_unknown_price_is_asked_once(page, room):
     assert room.sent[-1][1]["model"] == SONNET and room.sent[-1][1]["priceUnknownOk"] is True
 
 
+@pytest.mark.parametrize("press, chosen", [("Save changes", "Nova Pro"), ("Discard your changes to Scout", "AWS chooses")])
+def test_an_open_price_question_ends_with_save_and_discard(page, room, press, chosen):
+    start_agent(page)
+    ask = section(page).get_by_role("group", name=SAYS["priceAsk"])
+    radio(page, "Nova Pro").check()
+    radio(page, "Claude Sonnet 5.5").check()
+    expect(ask).to_be_visible()
+    button(page, press).click()
+    expect(page.locator("#sheet-foot")).to_contain_text("Nothing to do")
+    expect(radio(page, chosen)).to_be_checked()
+    expect(ask).to_have_count(0)
+    saved = [body["model"] for what, body in room.sent if what == "agent" and "model" in body]
+    assert saved == (["eu.amazon.nova-pro-v1:0"] if press == "Save changes" else [])
+
+
 def test_a_change_can_be_discarded_and_a_refusal_keeps_it(page, room):
     start_agent(page)
     radio(page, "Nova Pro").check()
@@ -248,6 +263,65 @@ def test_a_check_ends_by_itself_and_then_the_model_can_be_chosen(page, room):
     expect(page.locator(".model-card :focus, .model-card:focus")).to_have_count(1)
 
 
+def test_a_check_goes_on_after_the_section_was_left(page, room):
+    add_agent(page)
+    button(page, "Check: gpt-oss-120b").click()
+    expect(card(page, "gpt-oss-120b")).to_contain_text(SAYS["status"]["checking"])
+    page.get_by_role("tab", name="Chat").click()
+    expect(section(page)).to_have_count(0)
+    page.wait_for_timeout(3000)  # the page asks every 2 seconds, so one turn passes while the section is away
+    room.set("openai.gpt-oss-120b-1:0", status="ready", checkedAt=int(time.time() * 1000))
+    page.get_by_role("tab", name="What it does").click()
+    expect(radio(page, "gpt-oss-120b")).to_be_enabled()
+    expect(card(page, "gpt-oss-120b")).to_contain_text(SAYS["status"]["ready"])
+
+
+def test_two_models_can_be_checked_at_once(page, room):
+    room.set("eu.amazon.nova-pro-v1:0", status="unchecked", checkedAt=0)
+    held, asked = [], []
+
+    def hold_the_first(route):
+        asked.append(route.request.post_data_json["id"])
+        if held:
+            return route.fallback()
+        held.append(route)
+
+    page.route("**/api/models/check", hold_the_first)
+    add_agent(page)
+    button(page, "Check: gpt-oss-120b").click()
+    button(page, "Check: Nova Pro").click()
+    expect(card(page, "Nova Pro").locator(".model-state")).to_have_class(re.compile("is-checking"))
+    held[0].fallback()
+    for name in ("gpt-oss-120b", "Nova Pro"):
+        expect(card(page, name).locator(".model-state")).to_have_class(re.compile("is-checking"))
+    assert asked == ["openai.gpt-oss-120b-1:0", "eu.amazon.nova-pro-v1:0"]
+
+
+def test_a_read_that_a_newer_one_replaced_says_nothing(page, room):
+    """Two checks at once make two reads at once: the older one still holds the list from before the checks."""
+    room.set("eu.amazon.nova-pro-v1:0", status="unchecked", checkedAt=0)
+    add_agent(page)
+    expect(button(page, "Check: Nova Pro")).to_be_visible()
+    page.evaluate("""() => { window.said = []; const el = document.getElementById("say");
+        new MutationObserver(() => window.said.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true }); }""")
+    held = []
+    page.route("**/api/models", lambda route: held.append(route))
+    for number, name in enumerate(("gpt-oss-120b", "Nova Pro"), 1):
+        button(page, f"Check: {name}").click()
+        for _ in range(50):
+            if len(held) == number:
+                break
+            page.wait_for_timeout(100)
+        assert len(held) == number
+    page.unroute("**/api/models")
+    held[0].fallback()
+    page.wait_for_timeout(500)
+    held[1].fallback()
+    for name in ("gpt-oss-120b", "Nova Pro"):
+        expect(card(page, name).locator(".model-state")).to_have_class(re.compile("is-checking"))
+    assert not [text for text in page.evaluate("window.said") if text.startswith(("gpt-oss-120b:", "Nova Pro:"))]
+
+
 def test_an_old_check_does_not_count(page, room):
     room.set("eu.amazon.nova-pro-v1:0", checkedAt=int(time.time() * 1000) - 8 * 24 * 3600 * 1000)
     add_agent(page)
@@ -281,6 +355,18 @@ def test_a_long_list_starts_short(page, room):
     button(page, "Show all 11 models").click()
     expect(section(page).get_by_role("radio")).to_have_count(1 + 11)
     expect(radio(page, "Model 0")).to_be_focused()
+
+
+def test_an_older_route_has_a_card_only_for_the_agent_that_uses_it(page, room):
+    older = {**room.list["models"][0], "id": "global.example.older", "name": "Older route", "other": True}
+    room.list["models"].append(older)
+    add_agent(page)
+    expect(radio(page, "Claude Sonnet 5.5")).to_be_visible()
+    expect(radio(page, "Older route")).to_have_count(0)
+    room.use(older["id"], name="Older route", other=True)
+    page.reload()
+    button(page, "Scout, ", exact=False).first.click()
+    expect(radio(page, "Older route")).to_be_checked()
 
 
 def test_a_model_that_ends_is_said_in_the_room(page, room):

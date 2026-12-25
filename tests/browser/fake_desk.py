@@ -110,13 +110,14 @@ class FakeDesk:
         self.ceiling = "suggest"
         self.today = {"used": 3, "limit": 20}
         self.pause = {"on": False, "by": "", "at": 0}
-        self.sn = {"mode": "notes", "connected": True, "instanceUrl": "https://example.service-now.com", "minPriority": 3, "lastGoodPoll": NOW - 40, "lastError": "", "late": False,
+        self.sn = {"mode": "notes", "connected": True, "instanceUrl": "https://example.service-now.com", "minPriority": 3, "lastGoodPoll": NOW - 40, "signedIn": True, "lastError": "", "late": False,
                    "groups": [{"sysId": "g1", "name": "E-commerce operations"}, {"sysId": "g2", "name": "Platform"}],
                    "routes": [{"kind": "group", "sysId": "g2", "name": "Platform", "repo": "platform-infra"}, {"kind": "service", "sysId": "s1", "name": "Checkout", "repo": "web-storefront"}]}
         self.checks = [{"step": "sign-in", "ok": True, "plain": "ServiceNow accepts our sign-in."}, {"step": "group", "ok": True, "plain": "We can read tickets of Platform."},
                        {"step": "note", "ok": False, "plain": "This user may not write work notes. Ask your ServiceNow admin for the role sn_incident_write."}]
         self.ready_at = NOW - 9 * DAY
         self.steps = setup_steps()
+        self.me = ME  # who the server says is signed in
         self.help = {"state": "off", "help": "Optional. Answers questions about this app."}
         self.lines = [
             {"id": "4", "at": NOW - 20 * MINUTE, "by": ME, "what": "what the agent may do on orders-service", "old": '{"policy": ""}', "new": '{"policy": "look"}'},
@@ -170,7 +171,7 @@ class FakeDesk:
 
     def board(self, board: dict) -> dict:
         repos = [self.repo(r["name"], r) for r in board["repos"]]
-        return {**board, "repos": repos, "channels": [{k: c[k] for k in ("id", "kind", "name", "confirmedAt")} for c in self.rows if c["default"]], "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "today": self.today,
+        return {**board, "me": self.me, "repos": repos, "channels": [{k: c[k] for k in ("id", "kind", "name", "confirmedAt")} for c in self.rows if c["default"]], "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "today": self.today,
                 "waiting": sum(c["state"] in ("HANDED_OVER", "PR_OPEN") for c in self.cases)}
 
     def repo(self, name: str, base: dict | None = None) -> dict:

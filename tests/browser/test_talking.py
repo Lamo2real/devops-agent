@@ -36,6 +36,7 @@ const voice = createVoice({ config: () => settings.voice, api,
   onstate: (s) => seen.states.push({ mode: s.mode, name: s.name, text: s.text, unsent: s.unsent, error: String(s.error || "") }),
   onwords: (w) => seen.words.push(w), onlevel: (l) => seen.levels.push(l) });
 shell.signedOut = () => voice.reset();
+sessionStorage.setItem("crew.access", "made-up");
 Object.assign(window, { voice, putWords, seen, settings, ready: true });
 """
 # A microphone that makes a tone when told to, and a clock that can be moved.
@@ -463,6 +464,20 @@ def test_its_own_voice_twice_switches_to_tapping(aws):
     page.wait_for_timeout(1600)
     assert page.evaluate("seen.asked.length") == 1  # the echo never became a question
     assert page.evaluate("seen.stops") == 1
+
+
+def test_a_sentence_that_was_interrupted_is_no_echo_later(aws):
+    page = aws.page
+    stream = ask_and_speak(aws, "You can pause the agent in Setup, and then no new case is started until you press Resume there. Then wait.", seconds=4.0)
+    page.evaluate("voice.interrupt()")
+    aws.state("listening")
+    page.evaluate("pass(9)")  # its sound is long gone
+    stream.hear("What about alarms ?", "r2")
+    aws.until(lambda: page.evaluate("seen.asked.length") == 2, "the second question")
+    aws.answer("Alarms still reach your team by e-mail. Good.", key="1002-1")
+    aws.state("speaking")
+    stream.hear("And then can you start the agent", "r3", partial=True)
+    aws.state("listening")
 
 
 def test_a_language_without_a_voice_and_speech_that_fails(aws):

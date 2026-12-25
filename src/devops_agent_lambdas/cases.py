@@ -23,6 +23,7 @@ Stored (pk, sk):
   TICKET   <instance>#<sys_id>                        a ticket's case; 90 days after the ticket closed
   STORM    <repository>                               the alarms of a project that went off together
   COUNT    <YYYY-MM-DD>#investigations | #no-project  what the daily limits count
+           <name>#<time>#<key>#reached                a message about no case that people got, or that was mailed
   SETTING  pause | notify | servicenow | poll | ...   see setting()
   LOG      <iso time>#<4 hex>                         who changed what, 400 days
 
@@ -250,6 +251,29 @@ def _set(case: dict[str, Any], fields: dict[str, Any] | None) -> None:
     if case["state"] == JOINED:  # what happens to its fix is shown from the case it follows
         fields = {k: v for k, v in fields.items() if k != "autoMerge"}
     case.update(fields, links=links)
+
+
+def _new_project(case: dict[str, Any], repo: str, now: int) -> None:
+    """Call it before the case gets this project. A Jira ticket is read by the team it was made for, so with another
+    Jira project the case leaves it behind (as jira._leave does) and gets one of its own, also when the old one is gone."""
+    if not repo or repo == case["repo"] or not (notify.has_ticket(case) or case.get("jiraGone")):
+        return
+    ticket = case.get("jira") or {}
+    if case["repo"]:
+        old = _jira_project(case["repo"])
+    else:  # its tag could not be read the last time: the alarm knows where its ticket was made
+        made = ((db().get("ROUTE", case["alarm"]["arn"]) or {}).get("jira") or {}) if case.get("alarm") else {}
+        old = made.get("projectKey") if made and ticket.get("key") in (None, made["key"]) else ""
+    if old and old == _jira_project(repo):
+        return
+    if ticket.get("key"):
+        case["jiraBefore"] = [*(case.get("jiraBefore") or ()), ticket][-5:]
+        _line(case, f"The Jira ticket {ticket['key']} belongs to another project, so it gets no more comments.", now)
+    case.update(jira={}, jiraFrom="", jiraAgain="", jiraUnsure={}, jiraGone=False)
+
+
+def _jira_project(repo: str) -> str:
+    return ((db().get("REPO", repo) or {}).get("jira") or {}).get("projectKey") or ""
 
 
 def _line(case: dict[str, Any], text: str, now: int) -> None:
@@ -539,14 +563,15 @@ def _newer(timestamp: str, than: str) -> bool:
     return a > b if a and b else timestamp != than
 
 
-def _went_off_again(case: dict[str, Any], window: int, now: int) -> dict[str, Any] | None:
-    """A message for a firing while the case waits for a person, at most one in this window."""
+def _went_off_again(case: dict[str, Any], name: str, window: int, now: int) -> dict[str, Any] | None:
+    """A message for a firing while the case waits for a person, at most one in this window. name: the alarm
+    that went off, which can be one that was joined to the case."""
     if case.get("againAt", 0) > now - window:
         if not _used(case, "alarm-ok") or case.get("flapping"):
             return None
         # The last thing people read is that it is back to normal, so they hear once more. Its next OK is not told.
         case["flapping"] = True
-        return notify.note(f"again-{case['firedCount']}", notify.UPDATE, f"The alarm {case['title']} keeps going off and back to normal.",
+        return notify.note(f"again-{case['firedCount']}", notify.UPDATE, f"The alarm {name} keeps going off and back to normal.",
                            waiting="It may be on now. We do not write about every change.")
     case.update(againAt=now, flapping=False)
     if case["state"] == PR_OPEN:
@@ -554,7 +579,7 @@ def _went_off_again(case: dict[str, Any], window: int, now: int) -> dict[str, An
         return notify.note(f"again-{case['firedCount']}", notify.UPDATE,
                            f"It went off again. The fix is still waiting: {pr}".rstrip(": ") + ("" if pr else "."),
                            waiting="The alarm can go off again until the pull request is merged.")
-    key, headline = f"again-{case['firedCount']}", f"The alarm {case['title']} went off again."
+    key, headline = f"again-{case['firedCount']}", f"The alarm {name} went off again."
     _forget(case, ["alarm-ok"])  # the next OK is news again
     if case.get("takenBy"):
         return notify.note(key, notify.UPDATE, headline, waiting="Nothing new if you are already working on it.")
@@ -569,8 +594,9 @@ def open_alarm(alarm: dict[str, Any], window_minutes: int, now: float | None = N
     'repeat'   it belongs to a case that exists: counted there, once per firing
     'again'    the same, and that case was handed to a person because of it
 
-    A new case is made when there is none, when the last one is FIXED or its fix did not help, or when
-    it has ended and began more than window_minutes ago. Safe for any number of callers at once."""
+    A new case is made when there is none, when the last one is FIXED, was ignored and is not any more, or
+    its fix did not help and nobody has it, or when it has ended and began more than window_minutes ago.
+    Safe for any number of callers at once."""
     at, window = _now(now), window_minutes * 60
     arn, timestamp = alarm["arn"], alarm["timestamp"]
     cid = case_id("alarm", arn, timestamp)
@@ -592,13 +618,13 @@ def open_alarm(alarm: dict[str, Any], window_minutes: int, now: float | None = N
             continue
         seen = {"seenAt": at, "name": alarm["name"], "lastFiredAt": timestamp, "ignoredWhy": "",
                 "firedCount": int((route or {}).get("firedCount") or 0) + 1, **({"test": True} if alarm.get("test") else {})}
-        if not case or _starts_over(case, window, at, int(alarm.get("holdUntil") or 0) > at + SUPPRESSED):
+        if not case or _starts_over(case, window, at, int(alarm.get("holdUntil") or 0) > at + SUPPRESSED, _says_ignore(alarm)):
             # Only the alarm's own case: one it was joined to also speaks for other alarms.
             old: list[Op] = []
-            if last and last["state"] == HANDED_OVER and _untouched(last) and not last.get("followers"):
+            if last and last["state"] == HANDED_OVER and untouched(last) and not last.get("followers"):
                 _enter(_begin(last), SETTLED, at, "replaced")  # nobody has to act on it any more
                 old = [_save(last, at)]
-            elif last and last["state"] == HANDED_OVER and (last["reason"] == "fix-did-not-help" or _untouched(last)):
+            elif last and last["state"] == HANDED_OVER and (last["reason"] == "fix-did-not-help" or untouched(last)):
                 replaced = last["sk"]
             case = _new_alarm_case(alarm, at)
             ops = [{"put": case, "if": [("pk", "missing")]}, _route_op(route, arn, at, **seen, caseId=cid),
@@ -625,26 +651,37 @@ def _pair(own: dict[str, Any], case: dict[str, Any]) -> list[dict[str, Any]]:
     return [_begin(own)] if own["sk"] == case["sk"] else [_begin(case), _begin(own)]
 
 
-def _untouched(case: dict[str, Any]) -> bool:
+def untouched(case: dict[str, Any]) -> bool:
     """Nobody looked into it: no investigation, now or before, and no person. The disk fix left no steps."""
     return not (case.get("takenBy") or case["taskId"] or case["found"] or (case.get("disk") or {}).get("todo"))
 
 
-def _starts_over(case: dict[str, Any], window: int, now: int, held: bool = False) -> bool:
+def _says_ignore(alarm: dict[str, Any]) -> bool:
+    """Does the event itself carry the tag that keeps us away? It does not always bring the tags; the desk asks for them."""
+    return str((alarm.get("tags") or {}).get("devops-agent-ignore") or "").strip().lower() == "true"
+
+
+def _starts_over(case: dict[str, Any], window: int, now: int, held: bool = False, ignore: bool = False) -> bool:
+    """held: it went off in a mute window. ignore: its event still says that nobody has to look."""
     if case["state"] in OPEN:
         return False
+    # An alarm that is still marked "Not ours" never gets here, and one that has the tag is ignored again by the desk.
+    if case["state"] == IGNORED and case["reason"] in ("operator-ignore", "tag-ignore") and not ignore:
+        return True
     # Nobody looked into it then: it had no project or agent, or was muted and OK again before the start.
     # That can be different now, so the desk decides again. It tells people once a day about the same alarm.
     if case["state"] == SETTLED and case["reason"] == "alarm-ok" and case["settledFrom"] in UNPLACED | {"", "no-agent"}:
         return True
     if case["state"] == SETTLED and case["reason"] == "alarm-ok" and case["settledFrom"] == "paused" and not paused():
         return True
-    if case["state"] == SETTLED and held:  # in a mute window: a new case waits until that ends
-        return True
-    if case["state"] == FIXED or case["reason"] == "fix-did-not-help":
+    # In a mute window: a new case waits until that ends. A hand-over only when people read that the alarm is back
+    # to normal: before that a firing says nothing, and every part of the alarm would make a case.
+    if held and (case["state"] == SETTLED or (case["state"] == HANDED_OVER and not case.get("takenBy") and _used(case, "alarm-ok"))):
         return True
     if case["state"] == HANDED_OVER and case.get("takenBy") and case["takenAt"] > now - TAKEN_FOR:
         return False
+    if case["state"] == FIXED or case["reason"] == "fix-did-not-help":
+        return True
     return case.get("restartedAt", case["createdAt"]) <= now - window
 
 
@@ -668,14 +705,14 @@ def _count_firing(case: dict[str, Any], route: dict[str, Any], alarm: dict[str, 
             ops = _give(case, "paused", now, tell=False)
             case["flapping"] = True
             return "repeat", ops + ([] if told else _queue(case, notify.note(
-                f"again-{case['firedCount']}", notify.UPDATE, f"The alarm {case['title']} went off again. The agent is still paused.",
+                f"again-{case['firedCount']}", notify.UPDATE, f"The alarm {alarm['name']} went off again. The agent is still paused.",
                 waiting="It can go on and off. We do not write about every change."), now))
         if before and before == route.get("toldCode") and route["toldAt"] > now - TOLD_FOR:  # told today already
             return "repeat", _give(case, before, now, detail=f"Told on {_day(route['toldAt'])}.", tell=False)
         return "again", _give(case, "again", now, key="again")
     # A case nobody took is told again when the last thing people read is that the alarm is back to normal.
     if case["state"] == PR_OPEN or (case["state"] == HANDED_OVER and (case.get("takenBy") or _used(case, "alarm-ok"))):
-        return "repeat", _queue(case, _went_off_again(case, window, now), now)
+        return "repeat", _queue(case, _went_off_again(case, alarm["name"], window, now), now)
     return "repeat", []
 
 
@@ -879,7 +916,8 @@ def open_ticket(ticket: dict[str, Any], now: float | None = None) -> tuple[dict[
 
     'new'       made now, with its start job
     'known'     it has a case; nothing changed that matters here
-    'closed'    it is closed (active false): remembered, and a case that waits for a person is closed too
+    'closed'    it is closed (active false): remembered, and a case that waits for a person is closed too,
+                unless a ticket joined to it is still open or an alarm joined to it is still on
     'reopened'  it was closed and is active again: its case is handed over, once per time
 
     ticket: sysId, number, url, instance, short, createdOn, updatedOn, active (false also for the
@@ -920,10 +958,10 @@ def open_ticket(ticket: dict[str, Any], now: float | None = None) -> tuple[dict[
                 answer = "reopened"
             else:
                 row.update(closed=at, expires_at=at + KEEP)
-                if case and case["state"] in (NEW, HANDED_OVER):
+                if case and case["state"] in (NEW, HANDED_OVER) and others_done(case):
                     _enter(_begin(case), SETTLED, at, "ticket-closed")
                     ops += [_save(case, at), *_followers(case, at)]
-                elif case and case["state"] in OPEN:
+                elif case and case["state"] in (*OPEN, HANDED_OVER):  # handed over: something joined to it still needs its person
                     # Written too, so a hand-over at this moment reads again and sees the closed ticket.
                     _line(_begin(case), "The ticket was closed.", at)
                     ops.append(_save(case, at))
@@ -955,9 +993,14 @@ def ticket_closed(case: dict[str, Any]) -> bool:
     return bool(ticket and (db().get("TICKET", f"{ticket['instance']}#{ticket['sysId']}") or {}).get("closed"))
 
 
-def _needs_nobody(case: dict[str, Any]) -> bool:
-    """Its ticket is closed, and so is every ticket joined to it; every alarm joined to it is OK."""
-    return ticket_closed(case) and all(ticket_closed(child) or child.get("okAt") for child in _joined(case))
+def others_done(case: dict[str, Any]) -> bool:
+    """Every ticket joined to it is closed, and no alarm joined to it is on. One that a newer case has does not count."""
+    return not still_on(case) and all(ticket_closed(child) for child in _joined(case) if child.get("ticket"))
+
+
+def needs_nobody(case: dict[str, Any]) -> bool:
+    """Its ticket is closed, and nothing joined to it is still open or on."""
+    return ticket_closed(case) and others_done(case)
 
 
 def tickets_about(arn: str, now: float | None = None) -> list[dict[str, Any]]:
@@ -1035,6 +1078,7 @@ def update(case_id: str, fields: dict[str, Any], *, line: str = "", attempt: int
     def step(case: dict[str, Any]) -> tuple[str, list[Op] | None]:
         if attempt is not None and case["attempt"] != attempt:
             return "wrong-state", None
+        _new_project(case, fields.get("repo") or "", at)
         _set(case, fields)
         if line:
             _line(case, line, at)
@@ -1105,7 +1149,7 @@ def hand_over(case_id: str, code: str, *, headline: str = "", happened: str = ""
         if case["state"] in from_states and case.get("test"):
             return "moved", _end_test(case, code, found, detail, at)
         if case["state"] in from_states or skipped:
-            if _needs_nobody(case):
+            if needs_nobody(case):
                 case.update({k: v for k, v in (("found", found), ("did", did)) if v})
                 _enter(case, SETTLED, at, "ticket-closed")
                 return "moved", _followers(case, at)
@@ -1158,6 +1202,7 @@ def unplaced(case_id: str, code: str, *, headline: str = "", happened: str = "",
             return "already" if case["state"] == HANDED_OVER else "wrong-state", None
         arn = case["alarm"]["arn"]
         route = db().get("ROUTE", arn)
+        _new_project(case, repo, at)
         case["repo"] = repo or case["repo"]
         told = int((route or {}).get("toldAt") or 0)
         if told > at - TOLD_FOR and route.get("toldCode") == code:
@@ -1186,10 +1231,10 @@ def unplaced(case_id: str, code: str, *, headline: str = "", happened: str = "",
 def join(child_id: str, parent_id: str, why: str = "joined", now: float | None = None) -> bool:
     """The child follows the parent (or the case that one was joined to) from now on. why: a REASONS
     code. False when it cannot: one of them is gone, they are the same, or the child has a fix of its
-    own or has ended in another way than HANDED_OVER. A ticket gets a line in ServiceNow. When the
-    parent has ended already, the child gets its outcome at once, and people hear about it: what was
-    said about the parent was said before. In a storm people hear once that more alarms went off; it is
-    also False when no investigation covers the storm any more."""
+    own or has ended in another way than HANDED_OVER. A ticket gets a line in ServiceNow, and so does the child's
+    own Jira ticket. When the parent has ended already, the child gets its outcome at once, and people hear
+    about it: what was said about the parent was said before. In a storm people hear once that more alarms
+    went off; it is also False when no investigation covers the storm any more."""
     at = _now(now)
     for turn in range(TRIES):
         child, parent = get(child_id), get(parent_id)
@@ -1209,15 +1254,19 @@ def join(child_id: str, parent_id: str, why: str = "joined", now: float | None =
         parent["earlier"] = set(parent.get("earlier") or ()) | set(child.get("earlier") or ()) | ({child_id} if own else set())
         if child["links"].get("ticket"):
             parent["links"].setdefault("ticket", child["links"]["ticket"])
-        if child.get("outside") or (child.get("alarm") and not here(child["alarm"]["arn"])):
-            parent["outside"] = True  # its text is part of this investigation now, so a person merges the fix
+        # Its text is part of this investigation now, so a person merges the fix. A ticket that was never
+        # investigated has not reached the agent.
+        if child.get("outside") or (child.get("ticket") and child["taskId"]) or (child.get("alarm") and not here(child["alarm"]["arn"])):
+            parent["outside"] = True
         _line(parent, f"Joined by {child['title']}.", at)
         _enter(child, JOINED, at, why, f"See {parent['title']}.")
         child.update(joinedTo=parent["sk"], followed="")
         ops: list[Op] = []
-        if child.get("ticket") and os.environ.get("SERVICENOW_MODE") == "notes":
+        tickets = _own_tickets(child, parent)
+        # With only a Jira ticket, a storm and a parent that has ended keep their own message: that one goes to Jira too.
+        if notify.SERVICENOW in tickets or (tickets and why != "storm" and parent["state"] not in ENDED):
             ops = _queue(child, notify.note("joined", notify.WORKING, f"This has the same cause as {parent['title']}. "
-                                            "We handle them together."), at, to=(notify.SERVICENOW,))
+                                            "We handle them together."), at, to=tickets)
         elif why == "storm":
             ops = _queue(parent, notify.note(
                 "storm", notify.UPDATE, f"More alarms of {parent['repo'] or 'this project'} went off: {child['title']}. They are handled together.",
@@ -1234,8 +1283,19 @@ def join(child_id: str, parent_id: str, why: str = "joined", now: float | None =
     raise Busy("the cases could not be joined")
 
 
+def _own_tickets(child: dict[str, Any], parent: dict[str, Any]) -> list[str]:
+    """The tickets of a joined case itself, which hear what happens to the case it follows: the one in ServiceNow,
+    and a Jira ticket the other case does not write to."""
+    found = [notify.SERVICENOW] if child.get("ticket") and os.environ.get("SERVICENOW_MODE") == "notes" else []
+    key = (child.get("jira") or {}).get("key")
+    theirs = (parent.get("jira") or {}).get("key")
+    if key and not theirs and parent.get("alarm") and shown(parent) == WAITING_FOR_YOU:
+        theirs = (route_of(parent["alarm"]["arn"]).get("jira") or {}).get("key")  # it goes on in this one, see jira._ticket_of_the_alarm
+    return [*found, notify.JIRA] if key and key != theirs else found
+
+
 def follow(parent_id: str, now: float | None = None) -> int:
-    """The 'follow' job: every joined case gets the parent's outcome, and its ticket the parent's
+    """The 'follow' job: every joined case gets the parent's outcome, and its own tickets the parent's
     message. How many were changed. Can run any number of times, also side by side. An ignored alarm says
     nothing about a ticket that a person wrote: while that is open, it is investigated by itself."""
     at, first = _now(now), get(parent_id)
@@ -1259,15 +1319,15 @@ def follow(parent_id: str, now: float | None = None) -> int:
                     "links": {k: v for k, v in parent["links"].items() if k in ("pr", "repo", "investigation") and v}})
         case.update(outcome=parent["state"], followed=mark, reasonText=parent["reasonText"] or f"{REASONS[case['reason']]} See {parent['title']}.")
         _line(case, _story(case, parent), at)
-        writes = case.get("ticket") and os.environ.get("SERVICENOW_MODE") == "notes"
-        if not writes or parent["state"] not in (*ENDED, PR_OPEN):
+        tickets = _own_tickets(case, parent)
+        if not tickets or parent["state"] not in (*ENDED, PR_OPEN):
             return "moved", []
         ready = parent["state"] == PR_OPEN and not parent["autoMerge"]
         kind = {FIXED: notify.FIXED, HANDED_OVER: notify.NEEDS_YOU, SETTLED: notify.SETTLED, IGNORED: notify.SETTLED}.get(
             parent["state"], notify.PR_READY if ready else notify.UPDATE)
         note = notify.note(f"joined-{news}", kind, parent["reasonText"] or f"There is a fix for {parent['title']}.",
                            found=parent["found"], did=parent["did"], todo=[] if kind == notify.SETTLED else parent["todo"])
-        return "moved", _queue(case, note, at, to=(notify.SERVICENOW,))
+        return "moved", _queue(case, note, at, to=tickets)
     if first["state"] == IGNORED:
         for child in _joined(first):
             if child.get("ticket") and not ticket_closed(child):
@@ -1334,6 +1394,7 @@ def restart(case_id: str, by: str, now: float | None = None) -> str:
             more = [_route_op(route, case["alarm"]["arn"], at, **fields, caseId=case["sk"])]
             chosen = ((route or {}).get("decision") or {}).get("repo") or ""
         if chosen and chosen != case["repo"]:  # what a person chose since is shown at once, not only when the desk has run
+            _new_project(case, chosen, at)
             case.update(repo=chosen, how="operator", agentName="", links={k: v for k, v in case["links"].items() if k != "repo"})
         if case["found"]:  # kept until the agent finds something new: it may not get that far
             case["lastLook"] = {"found": case["found"], "did": case["did"],
@@ -1528,9 +1589,10 @@ def tell(name: str, note: dict[str, Any], to: Iterable[str] | None = None, also:
     `also` has to hold what makes it go out once."""
     at = _now(now)
     subject = {"sk": name, "attempt": 1, "state": "", "rev": 0}
-    jobs = [_job(subject, "say", note["key"], t, at, note=note) for t in (notify.default_targets() if to is None else to)]
+    targets = list(notify.default_targets() if to is None else to)
+    jobs = [_job(subject, "say", note["key"], t, at, note=note) for t in targets]
     for job in jobs:
-        job["put"]["caseId"] = ""
+        job["put"].update(caseId="", mailed=notify.EMAIL in targets)
     return _commit([*jobs, *also]) if jobs or also else False
 
 
@@ -1610,7 +1672,13 @@ def sent(job: dict[str, Any], now: float | None = None) -> bool:
                 case["sentTo"] = {**before, job["key"]: sorted({*(before.get(job["key"]) or ()), job["target"]})}
         _line(case, f"Sent to {_place(job)}: {notify.heading(job['note'])}.", at)
         return "sent"
-    return _end_job(job, step, at, lambda case: _went(job, case, at))
+    return _end_job(job, step, at, lambda case: [*_went(job, case, at), *([] if job["caseId"] else [_reached(job, at)])])
+
+
+def _reached(job: dict[str, Any], at: int) -> Op:
+    """A message about no case has no case to say that it got through, so this row does. createdAt: the same
+    message can be needed again another day."""
+    return {"update": ("COUNT", f"{job['sk'].rsplit('#', 1)[0]}#{job['createdAt']}#reached"), "set": {"expires_at": at + 7 * DAY}}
 
 
 def gave_up(job: dict[str, Any], error: str, now: float | None = None, gone: bool = False) -> bool:
@@ -1691,8 +1759,16 @@ def fall_back(job: dict[str, Any], now: float | None = None) -> bool:
     once, whichever of its channels fail. A default channel that failed so often: the alert e-mail gets it, unless
     it did already or another channel reached people. The job itself goes on trying. True when this call queued it."""
     at, own = _now(now), not notify.is_default(job["target"])
-    if not job["caseId"] or notify.kind_of(job["target"]) not in (notify.SLACK, notify.TEAMS):
+    if notify.kind_of(job["target"]) not in (notify.SLACK, notify.TEAMS):
         return False
+
+    def copy_to(target: str) -> Op:
+        return {"put": {**job, "sk": f"{job['sk'].rsplit('#', 1)[0]}#{target}", "target": target, "dueAt": at, "leaseUntil": 0,
+                        "lease": "", "attempts": 0, "lastError": "", "createdAt": at}}
+    if not job["caseId"]:
+        if own or job.get("mailed") or os.environ.get("ALERT_EMAILS_SET") != "true":
+            return False
+        return _commit([copy_to(notify.EMAIL), {**_reached(job, at), "if": [("expires_at", "missing")]}])
 
     def step(case: dict[str, Any]) -> tuple[str, list[Op] | None]:
         # No note can have this key. The attempt of the message: the case may have been started again since.
@@ -1704,8 +1780,7 @@ def fall_back(job: dict[str, Any], now: float | None = None) -> bool:
         mailed = notify.asks(job["note"]) and setting("notify").get("alwaysEmail") is not False
         mail = [notify.EMAIL] if os.environ.get("ALERT_EMAILS_SET") == "true" else []
         targets = [t for t in (notify.default_targets(str(case.get("repo") or "")) if own else mail) if not (t == notify.EMAIL and mailed)]
-        jobs = [{"put": {**job, "sk": f"{job['caseId']}#{job['attempt']}#{job['key']}#{t}", "target": t, "dueAt": at, "leaseUntil": 0,
-                         "lease": "", "attempts": 0, "lastError": "", "createdAt": at}} for t in targets]
+        jobs = [copy_to(t) for t in targets]
         return "queued" if jobs else "nowhere", jobs
     return _change(job["caseId"], step, at) == "queued"
 

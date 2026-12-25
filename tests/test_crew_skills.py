@@ -207,7 +207,8 @@ def test_editing_a_playbook_marks_its_agents_for_save_and_save_uploads_it(d):
     assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
     uploads = [c for n, c in d["devops"].calls if n == "create_asset" and c["metadata"].get("name") == name]
     assert len(uploads) == 2 and "worker logs first" in uploads[1]["content"]["file"]["body"]["text"]
-    assert d["devops"].names()[-1] == "delete_asset"  # the old text is retired
+    # The old text is retired. After it comes only a look at the project's link.
+    assert [n for n in d["devops"].names() if n != "get_association"][-1] == "delete_asset"
     assert call("GET", "/api/board")[1]["agents"][0]["staleSkills"] == []
 
 

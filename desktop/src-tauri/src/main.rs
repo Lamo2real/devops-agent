@@ -44,6 +44,19 @@ struct Shell {
     view: Mutex<View>,
     room: Mutex<Option<Url>>,
     opened: AtomicU32,
+    request: AtomicU32,
+}
+
+/// Opening a Crew Room takes seconds, and meanwhile the person may ask for something else. Only
+/// the newest request may still change anything.
+impl Shell {
+    fn begin(&self) -> u32 {
+        self.request.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn is_newest(&self, request: u32) -> bool {
+        self.request.load(Ordering::SeqCst) == request
+    }
 }
 
 fn main() {
@@ -165,11 +178,20 @@ fn start_view(shell: State<'_, Shell>) -> View {
 /// `agent` is the browser name the start page has, which is the normal one of this computer.
 #[tauri::command]
 async fn open_room(app: AppHandle, address: String, agent: String) -> Result<(), String> {
+    let request = app.state::<Shell>().begin();
     let room = address::read(&address)?;
     let version = app.package_info().version.to_string();
-    check::check(&room, &version).await?;
+    let answer = check::check(&room, &version).await;
+    if !app.state::<Shell>().is_newest(request) {
+        return Ok(());
+    }
+    answer?;
     if saved(&app).is_some_and(|before| before != room) {
         forget(&app).await;
+        // That takes a moment too.
+        if !app.state::<Shell>().is_newest(request) {
+            return Ok(());
+        }
     }
     if let Err(e) = save(&app, &room) {
         eprintln!("the address could not be saved: {e}"); // it is asked again at the next start
@@ -250,7 +272,9 @@ fn build(app: &AppHandle, window: WebviewWindowBuilder<'_, Wry, AppHandle>) -> t
 }
 
 fn show_start(app: &AppHandle, view: View) {
-    *app.state::<Shell>().view.lock().unwrap() = view;
+    let shell = app.state::<Shell>();
+    shell.begin(); // an opening that still runs would close this page
+    *shell.view.lock().unwrap() = view;
     let shown = match app.get_webview_window(START) {
         Some(window) => window.reload().and_then(|()| window.set_focus()),
         None => build(
@@ -311,6 +335,8 @@ fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
         .prevent_overflow()
         .center()
         .user_agent(agent)
+        // Tauri would keep every dropped file for itself. Help takes them, with the page's own events.
+        .disable_drag_drop_handler()
         .initialization_script(include_str!("session.js"))
         .on_navigation({
             let (app, room) = (app.clone(), room.clone());
@@ -355,9 +381,10 @@ fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
     let (app, room) = (app.clone(), room.clone());
     thread::spawn(move || {
         thread::sleep(Duration::from_secs(30));
-        if !loaded.load(Ordering::Relaxed) && app.get_webview_window(&label).is_some() {
+        if !loaded.load(Ordering::Relaxed) {
             back_to_start(
                 &app,
+                &label,
                 &room,
                 "Your Crew Room did not open. Check your internet connection, then try again.".into(),
             );
@@ -366,16 +393,21 @@ fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
     Ok(())
 }
 
-fn back_to_start(app: &AppHandle, room: &Url, problem: String) {
-    let old = rooms(app);
-    show_start(app, View { address: room.to_string(), open: false, problem });
-    old.iter().for_each(|window| drop(window.destroy()));
+/// The window `label` failed. This is known only seconds later: another Crew Room may be open by then,
+/// or the person is already typing another address on the start page, which then stays as it is.
+fn back_to_start(app: &AppHandle, label: &str, room: &Url, problem: String) {
+    let Some(old) = app.get_webview_window(label) else { return };
+    if app.get_webview_window(START).is_none() {
+        show_start(app, View { address: room.to_string(), open: false, problem });
+    }
+    drop(old.destroy());
 }
 
 /// Asks first whether the Crew Room answers: a page that can't be reached would leave a blank window.
 async fn reload(app: AppHandle) {
     let Some(window) = rooms(&app).pop() else {
         if let Some(start) = app.get_webview_window(START) {
+            app.state::<Shell>().begin(); // the page starts again, and so does its opening
             drop(start.reload());
         }
         return;
@@ -383,7 +415,7 @@ async fn reload(app: AppHandle) {
     let Some(room) = app.state::<Shell>().room.lock().unwrap().clone() else { return };
     match check::check(&room, &app.package_info().version.to_string()).await {
         Ok(()) => drop(window.reload()),
-        Err(problem) => drop(thread::spawn(move || back_to_start(&app, &room, problem))),
+        Err(problem) => drop(thread::spawn(move || back_to_start(&app, window.label(), &room, problem))),
     }
 }
 
@@ -404,6 +436,15 @@ mod tests {
         );
         assert_eq!(user_agent("a\r\nX: b\u{e9}", "1.2.3"), "aX: b CrewRoomApp/1.2.3");
         assert_eq!(user_agent("", "1.2.3"), "CrewRoomApp/1.2.3");
+    }
+
+    #[test]
+    fn only_the_newest_request_is_still_wanted() {
+        let shell = Shell::default();
+        let slow = shell.begin();
+        assert!(shell.is_newest(slow));
+        let newer = shell.begin(); // Change address, or another address
+        assert!(!shell.is_newest(slow) && shell.is_newest(newer));
     }
 
     #[test]

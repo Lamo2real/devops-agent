@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 from real_help import Help
 from test_crew_room import button, fits
 from test_desk_screens import until, visit
-from test_help import ask, box, open_help, panel, phone
+from test_help import ask, box, give, open_help, panel, phone
 from test_talking import FAKES, Stream, microphone_is_off
 
 HELP = True
@@ -169,7 +169,7 @@ def test_the_limit_ends_a_talk_and_keeps_the_words(page, talk):
     stream = talk.listening()
     talk.dev(used=4.9)
     stream.hear("Is there money left ?")
-    expect(panel(page).get_by_text("Help has used today's 5 USD.", exact=False)).to_be_visible(timeout=10000)
+    expect(panel(page).get_by_text("Help has reached today's limit of 5 USD.", exact=False)).to_be_visible(timeout=10000)
     expect(box(page)).to_have_value("Is there money left?")
     expect(talk.bar).to_be_hidden()
     if not phone(page):
@@ -187,6 +187,18 @@ def test_a_full_house_keeps_a_spoken_question_waiting(page, talk):
     expect(talk.bar).to_contain_text("Thinking")
     talk.dev(full=False)
     expect(panel(page).get_by_text("Your turn.")).to_be_visible(timeout=15000)
+
+
+def test_a_spoken_question_leaves_a_file_that_is_still_asked_about(page, talk):
+    talk.will("Without the file.")
+    stream = talk.listening()
+    give(page, ("app.log", "text/plain", b"password=not-a-real-one"))
+    question = panel(page).get_by_text("This looks like it has a password in it. Remove it, or send it anyway?")
+    expect(question).to_be_visible()
+    stream.hear("What is wrong here ?")
+    expect(panel(page).get_by_text("Without the file.")).to_be_visible(timeout=10000)
+    assert talk.asked[0]["files"] == [] and talk.in_bucket() == 0
+    expect(question).to_be_visible()
 
 
 def test_the_microphone_never_stays_on_behind_a_closed_panel(page, talk):

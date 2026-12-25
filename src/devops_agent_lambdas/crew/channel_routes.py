@@ -7,7 +7,7 @@
     DELETE /api/channels/<id>               off every project; safe to repeat when it was cut off
     POST   /api/channels/<id>/test
     POST   /api/channels/<id>/confirm {arrived?}      "Did it arrive?" false gives the usual causes
-    PUT    /api/repos/<name>/owner {channels?, mentions?}
+    PUT    /api/repos/<name>/owner {channels?, mentions?, link?}   link: true links its agent again, and changes no list
     GET    /api/settings/notify             PUT {channels?, mentions?, alwaysEmail?}: for every project
     POST   /api/settings/notify/test        the alert e-mail; and /confirm {arrived}
 
@@ -154,9 +154,13 @@ def of_agent(data: Row) -> Row:
     return out
 
 
-def choose(name: str, lists: Row, by: str, always_email: bool | None = None) -> Row:
-    """Store what of_agent() returned for a project, or for everything else ('')."""
+def choose(name: str, lists: Row, by: str, always_email: bool | None = None, heard: Any = None) -> Row:
+    """Store what of_agent() returned for a project, or for everything else (''). heard: the lists the
+    page chose from. When they are not the ones stored now, somebody else changed them meanwhile."""
     def step(ids: list[str], mentions: dict[str, str]) -> Lists:
+        now = {"channels": ids, "mentions": mentions}
+        if heard is not None and heard != now and {**now, **lists} != now:
+            raise refuse(409, f"Who hears about {name} was changed while you were editing. Look over what changed, then save again.")
         ids = lists.get("channels", ids)
         people = lists.get("mentions", mentions)
         if "mentions" in lists and set(people) - set(ids):
@@ -569,10 +573,11 @@ def set_notify(req: Any) -> dict[str, Any]:
 def set_owner(req: Any, name: str) -> dict[str, Any]:
     data = req.body()
     desk_routes._repo(req, name)
+    link = "link" in data and desk_routes._flag(data, "link")
     lists = of_agent(data)
     if lists:
         choose(name, lists, req.user)
-    moved = app.relink_agent(name) if "channels" in data else "none"
+    moved = app.relink_agent(name) if "channels" in data or link else "none"
     return app.respond(200, {**desk_routes.public_repo(desk_routes._repo(req, name)), "agentSlack": moved})
 
 

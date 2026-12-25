@@ -690,6 +690,7 @@ export function createVoice({ config, api, ask, stopAnswer, onstate = () => {}, 
     r.asking?.abort();
     r.mouth?.stop();
     r.mouth = null;
+    for (const s of r.spoken) s.until = Math.min(s.until, Date.now() + ECHO_LASTS); // a sentence that is cut off has no end of its own
     r.echoUntil = Math.min(r.echoUntil, r.ear.clock + 0.3);
     if (!r.answered) r.stopping = Promise.resolve(r.sent).then(() => stopAnswer()).catch(() => {});
     r.answered = true;
