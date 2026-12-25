@@ -980,6 +980,15 @@ def test_a_ticket_closed_meanwhile_needs_nobody(by_ticket):
     assert keys(by_ticket) == [] and not by_ticket["agent"].asked
 
 
+def test_a_ticket_closed_meanwhile_still_needs_somebody_while_a_joined_alarm_is_on(by_ticket):
+    cid, on = by_ticket["store"].case("task-t")["sk"], by_ticket["store"].case()["sk"]
+    assert cases.join(on, cid)
+    cases.open_ticket(ticket(active=False, updatedOn="2026-12-11 10:00:00"))
+    assert ending(by_ticket, task="task-t")["status"] == "pr"
+    cases.follow(cid)
+    assert cases.get(cid)["state"] == "PR_OPEN" and cases.shown(cases.get(on)) == "Waiting for you"
+
+
 @pytest.mark.parametrize("kind,code", [("Investigation Failed", "investigation-failed"), ("Investigation Timed Out", "investigation-timed-out"),
                                        ("Investigation Cancelled", "investigation-canceled")])
 def test_an_investigation_that_did_not_finish_is_handed_over_once(world, kind, code):

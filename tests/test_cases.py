@@ -550,6 +550,31 @@ def test_a_closed_ticket_with_an_alarm_that_is_still_on_is_handed_over(db):  # n
     assert state(cid) == "HANDED_OVER" and len(says(db, "hand-over")) == 1
 
 
+@pytest.mark.parametrize("what", ["alarm", "ticket"])
+@pytest.mark.parametrize("over", [False, True])
+def test_a_ticket_closed_after_the_hand_over_closes_only_what_needs_nobody(db, monkeypatch, what, over):  # noqa: F811
+    monkeypatch.setenv("SERVICENOW_MODE", "notes")
+    cid = cases.open_ticket(ticket(), now=NOW)[0]["sk"]
+    second = {"sysId": "b" * 32, "number": "INC0010002"}
+    joined = opened("INVESTIGATING") if what == "alarm" else cases.open_ticket(ticket(**second), now=NOW)[0]["sk"]
+    cases.move(cid, ("NEW",), "INVESTIGATING", now=NOW)
+    assert cases.join(joined, cid, now=NOW)
+    cases.hand_over(cid, "no-code-fix", found="A slow query.", now=NOW + 60)
+    cases.follow(cid, now=NOW + 60)
+    if over and what == "alarm":
+        cases.alarm_ok(ARN, stamp(NOW + 90), now=NOW + 90)
+    elif over:
+        cases.open_ticket(ticket("2026-12-11 10:50:00", active=False, **second), now=NOW + 90)
+    assert cases.open_ticket(ticket("2026-12-11 11:00:00", active=False), now=NOW + 120)[1] == "closed"
+    cases.follow(cid, now=NOW + 120)
+    assert state(cid) == ("SETTLED" if over else "HANDED_OVER") and cases.count_waiting() == (0 if over else 1)
+    assert cases.shown(cases.get(joined)) == ("Closed" if over else "Waiting for you")
+    if not over:
+        assert "The ticket was closed." in cases.get(cid)["timeline"][-1]["text"]
+        assert not [j for j in says(db) if j["caseId"] == joined and j["note"]["kind"] == notify.SETTLED]
+        assert cases.done(cid, "operator", now=NOW + 180) == "closed"
+
+
 def test_a_ticket_that_was_closed_before_we_saw_it_is_left_alone(db):  # noqa: F811
     assert cases.open_ticket(ticket(active=False), now=NOW) == ({}, "closed") and not db.all("CASE")
 

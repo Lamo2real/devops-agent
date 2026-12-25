@@ -940,7 +940,7 @@ def fix(incident: dict[str, Any], status: str, record_id: str = "", now: float |
         made = already_made(incident, case, found, now)
         if made:
             return made
-        if cases.ticket_closed(case) and cases.move(case["sk"], (cases.INVESTIGATING,), cases.SETTLED, {"found": found},
+        if cases.needs_nobody(case) and cases.move(case["sk"], (cases.INVESTIGATING,), cases.SETTLED, {"found": found},
                                                     reason="ticket-closed", attempt=case["attempt"]) == "moved":
             incidents.update(task, {"state": incidents.NO_FIX, "reason": cases.REASONS["ticket-closed"]})
             return {"status": "settled"}

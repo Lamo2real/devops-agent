@@ -535,6 +535,19 @@ def test_a_closed_ticket_needs_nobody(world):
     assert (cases.get(cid)["state"], cases.get(cid)["reason"]) == ("SETTLED", "ticket-closed") and not world.sent
 
 
+def test_a_closed_ticket_with_an_alarm_that_is_still_on_is_looked_into_again(world):
+    cid, on = ticket(world), fire(world, SYMPTOM)
+    world.minutes(1)
+    assert cases.join(on, cid)
+    cases.hand_over(cid, "no-findings")
+    assert cases.restart(cid, "op") == "restarted"
+    world.ticket = {**world.ticket, "active": False, "updatedOn": "2026-12-11 10:50:00"}
+    cases.open_ticket(world.ticket)
+    assert cases.get(cid)["state"] == "NEW"
+    world.minutes(2)
+    assert cases.get(cid)["state"] == "INVESTIGATING" and cases.shown(cases.get(on)) == "Working on it"
+
+
 @pytest.mark.parametrize("answer", [None, RuntimeError("ServiceNow is down")])
 def test_a_ticket_we_cannot_read_goes_to_a_person(world, answer):
     cid = ticket(world)

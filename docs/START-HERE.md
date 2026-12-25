@@ -1366,6 +1366,8 @@ few minutes.
 - Someone closes the ticket before the agent is ready: the case is closed too, once the agent
   has finished. Is a fix
   waiting on GitHub already? Then the case stays open until you merge or close that fix.
+- Another ticket or an alarm was joined to the case, and that one is still open or on: the case
+  stays with a person when the first ticket is closed. Press **Done** when all of it is over.
 - A closed ticket is opened again: a person gets the case.
 - The ticket names an alarm that went off in the last 24 hours: they become one case.
 - Tickets use at most half of the investigations of a day. Above that, a person gets the

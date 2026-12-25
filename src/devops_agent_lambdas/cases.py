@@ -879,7 +879,8 @@ def open_ticket(ticket: dict[str, Any], now: float | None = None) -> tuple[dict[
 
     'new'       made now, with its start job
     'known'     it has a case; nothing changed that matters here
-    'closed'    it is closed (active false): remembered, and a case that waits for a person is closed too
+    'closed'    it is closed (active false): remembered, and a case that waits for a person is closed too,
+                unless a ticket joined to it is still open or an alarm joined to it is still on
     'reopened'  it was closed and is active again: its case is handed over, once per time
 
     ticket: sysId, number, url, instance, short, createdOn, updatedOn, active (false also for the
@@ -920,10 +921,10 @@ def open_ticket(ticket: dict[str, Any], now: float | None = None) -> tuple[dict[
                 answer = "reopened"
             else:
                 row.update(closed=at, expires_at=at + KEEP)
-                if case and case["state"] in (NEW, HANDED_OVER):
+                if case and case["state"] in (NEW, HANDED_OVER) and others_done(case):
                     _enter(_begin(case), SETTLED, at, "ticket-closed")
                     ops += [_save(case, at), *_followers(case, at)]
-                elif case and case["state"] in OPEN:
+                elif case and case["state"] in (*OPEN, HANDED_OVER):  # handed over: something joined to it still needs its person
                     # Written too, so a hand-over at this moment reads again and sees the closed ticket.
                     _line(_begin(case), "The ticket was closed.", at)
                     ops.append(_save(case, at))
@@ -955,9 +956,14 @@ def ticket_closed(case: dict[str, Any]) -> bool:
     return bool(ticket and (db().get("TICKET", f"{ticket['instance']}#{ticket['sysId']}") or {}).get("closed"))
 
 
-def _needs_nobody(case: dict[str, Any]) -> bool:
-    """Its ticket is closed, and so is every ticket joined to it; every alarm joined to it is OK."""
-    return ticket_closed(case) and all(ticket_closed(child) or child.get("okAt") for child in _joined(case))
+def others_done(case: dict[str, Any]) -> bool:
+    """Every ticket joined to it is closed, and every alarm joined to it is OK."""
+    return all(ticket_closed(child) or child.get("okAt") for child in _joined(case))
+
+
+def needs_nobody(case: dict[str, Any]) -> bool:
+    """Its ticket is closed, and nothing joined to it is still open or on."""
+    return ticket_closed(case) and others_done(case)
 
 
 def tickets_about(arn: str, now: float | None = None) -> list[dict[str, Any]]:
@@ -1105,7 +1111,7 @@ def hand_over(case_id: str, code: str, *, headline: str = "", happened: str = ""
         if case["state"] in from_states and case.get("test"):
             return "moved", _end_test(case, code, found, detail, at)
         if case["state"] in from_states or skipped:
-            if _needs_nobody(case):
+            if needs_nobody(case):
                 case.update({k: v for k, v in (("found", found), ("did", did)) if v})
                 _enter(case, SETTLED, at, "ticket-closed")
                 return "moved", _followers(case, at)

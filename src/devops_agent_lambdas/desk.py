@@ -247,7 +247,7 @@ def _start(job: dict[str, Any], case: dict[str, Any]) -> None:
             LOG.exception("could not read the ticket of case %s", cid)
         if not ticket:
             return _give(case, "could-not-start", detail="The ticket could not be read in ServiceNow.")
-        if not ticket["active"]:
+        if not ticket["active"] and cases.others_done(case):  # else an alarm or ticket joined to it still needs an answer
             cases.move(cid, (cases.NEW,), cases.SETTLED, reason="ticket-closed", attempt=attempt)
             return None
     decision = _decide(job, case, ticket)
