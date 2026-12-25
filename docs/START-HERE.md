@@ -889,14 +889,14 @@ The alert e-mail is what still reaches you when a Slack or Teams channel stops w
 **Do this:**
 
 1. In the menu, open **Setup**. During the first steps, press **E-mail** at **Where your team
-   hears it**. Later, press **E-mail** on the card **Channels**.
-2. Press **Send a test**.
+   hears it**. Later, press **For every project** on the card **Channels** and look under **E-mail**.
+2. Press **Send a test**, or later **Send a test e-mail**.
 3. Look in the mailbox. It can take a minute. Then answer the question **Did it arrive?**.
 
-**You should see:** *Works, confirmed* next to **E-mail**.
+**You should see:** *Works* next to **E-mail**, in the window that **For every project** opens.
 
 **If not:**
-- **No address for alerts yet:** `ALERT_EMAILS` is empty. Fill it in (Part 12 shows how to change
+- **No address for alerts yet**, or later **No address yet**: `ALERT_EMAILS` is empty. Fill it in (Part 12 shows how to change
   a setting), then do Part 9.2.
 - **Nothing came:** the crew room lists the usual causes. Most often nobody confirmed the
   subscription yet (Part 9.2), or the message is in the spam folder.
@@ -2158,7 +2158,7 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | `Help cannot answer yet. The rest is done` after `make bootstrap` | The models of Help are not on yet. The lines above it say why; see *If not* in Part 12.5 |
 | `CREW_RESERVED_CONCURRENCY` is set, and the deploy fails with `ReservedConcurrentExecutions` | Your AWS account's limit is too low. Set it to `0` (Part 5, **One number to look up**) |
 | An e-mail about an alarm whose name ends in `-desk-errors` | A message about an alarm or ticket could not be sent, or ServiceNow could not be read for 15 minutes. Open **Cases** and look for *Nobody was reached*, *Note on the ticket not sent* or *could not be sent*, then open **Setup**. When only one of several places failed, the cases can look fine |
-| An e-mail about an alarm whose name ends in `-alerts-not-sent` | An alert e-mail could not be sent. Open **Setup** and send a test under **E-mail**, on the card **Channels** |
+| An e-mail about an alarm whose name ends in `-alerts-not-sent` | An alert e-mail could not be sent. Open **Setup**, press **For every project** on the card **Channels**, and send a test under **E-mail** |
 | An e-mail about an alarm whose name ends in `-investigation-hours`, `-agent-hours` or `-usage-limit` | The month used more hours than you set, or 80 % of AWS's limit. See **What it costs** in Part 13 |
 | An e-mail about an alarm whose name ends in `-model-tokens` | The chosen models used 80 % of `MODEL_TOKENS_PER_DAY`. At the limit they stop until midnight UTC, and AWS's agent writes the fixes |
 | An e-mail about an alarm whose name ends in `-model-failures` | A chosen model failed three times or more within an hour. Open the agent: its **Model** says what is wrong (Part 12.6) |

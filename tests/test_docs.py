@@ -30,6 +30,17 @@ def test_every_link_to_a_heading_finds_it(name):
         assert guide not in known or wanted in known[guide], f"{path}#{wanted}"
 
 
+def test_the_guide_tests_the_alert_e_mail_with_the_words_of_the_page():
+    guide = (ROOT / "docs/START-HERE.md").read_text()
+    web = ROOT / "src/devops_agent_lambdas/crew/web"
+    part = guide.split("### 11.1 ")[1].split("### 11.2 ")[0]
+    states = re.findall(r'"([^"]+)"', re.search(r"export const emailState = .*", (web / "rules.js").read_text())[0])
+    seen = re.search(r"\*\*You should see:\*\* \*([^*]+)\*", part)[1]
+    assert seen in states and "**No address yet**" in part and "No address yet" in states
+    for button in ("For every project", "Send a test e-mail"):
+        assert f"**{button}**" in part and f'"{button}"' in (web / "connected.js").read_text() + (web / "channels.js").read_text()
+
+
 def test_the_guide_says_how_get_the_app_comes_back():
     row = re.search(r"^\| \*\*Get the app\*\* is gone from the browser .*", (ROOT / "docs/START-HERE.md").read_text(), re.M)[0]
     assert "**Not there any more?**" in row
