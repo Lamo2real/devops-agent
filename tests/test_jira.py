@@ -19,7 +19,7 @@ from botocore.exceptions import ClientError
 from devops_agent_lambdas import cases, desk, jira, notify, outbound
 from fake_jira import FakeJira
 from memory_db import db  # noqa: F401
-from test_desk import ARN, fire, ticket, world  # noqa: F401 - world is a fixture
+from test_desk import AGENT, ARN, decision, fire, ticket, world  # noqa: F401 - world is a fixture
 
 DAY = cases.DAY
 
@@ -347,16 +347,24 @@ def test_another_run_that_is_at_it_is_waited_for(world, site):  # noqa: F811
 
 # --- refusals --------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("status", ["401", "403"])
-def test_a_refused_sign_in_is_shown_and_tried_again(world, site, status):  # noqa: F811
+def test_a_refused_sign_in_is_shown_and_tried_again(world, site):  # noqa: F811
     cid = asked(world)
     world.minutes(10)
-    site.fail(status, status)
+    site.fail("401", "401")
     world.minutes(1)
     assert cases.setting("jira")["problem"] == "Jira refused the sign-in." and cases.setting("jira")["problemAt"]
     site.faults.clear()
     world.minutes(3)
     assert of(cid)["jira"] and cases.setting("jira")["problem"] == ""
+
+
+def test_a_missing_right_is_said_on_the_case_and_not_called_a_refused_sign_in(world, site):  # noqa: F811
+    cid = asked(world)
+    world.minutes(10)
+    site.fail(*["403"] * 50)
+    world.minutes(100)
+    assert cases.setting("jira")["problem"] == "" and of(cid)["jiraDelivery"] == "failed"
+    assert any("check what the service account may do" in t for t in texts(cid))
 
 
 def test_a_token_that_ended_early_is_replaced(world, site):  # noqa: F811
@@ -405,6 +413,60 @@ def test_the_ticket_of_another_site_is_left_alone(world, site):  # noqa: F811
     cases.say(cid, notify.note("update-1", notify.UPDATE, "More."))
     world.minutes(2)
     assert site.comments("SHOP-1") == [] and not jobs(world)
+
+
+def test_a_person_who_is_asked_after_a_change_of_site_gets_a_ticket_there(world, site):  # noqa: F811
+    cid = asked(world)
+    world.minutes(12)
+    old = "https://before.atlassian.net/browse/SHOP-1"
+    world.db.items[("CASE", cid)]["jira"]["url"] = old
+    site.issues.clear()  # the new site is empty, so its first ticket is a SHOP-1 too
+    cases.restart(cid, "Ann")
+    cases.move(cid, (cases.NEW,), cases.INVESTIGATING, {"repo": "orders"})
+    cases.hand_over(cid, "needs-human", found="Still full.")
+    world.minutes(9)
+    assert not site.issues
+    world.minutes(1)
+    site.fail("timeout-after-saving")  # it is found by its label, although the old one had the same key
+    world.minutes(6)
+    assert site.made() == 1 and of(cid)["jira"] == {"key": "SHOP-1", "url": "https://example.atlassian.net/browse/SHOP-1"}
+    assert old in json.dumps(site.issues["SHOP-1"]["fields"]["description"]) and not jobs(world)
+    assert "The Jira ticket SHOP-1 is on the site we used before, so a new one is needed." in texts(cid)
+
+
+# --- another project --------------------------------------------------------------------------------------
+
+def moved(world, cid, how, repo="billing"):  # noqa: F811
+    """The case is investigated again, now for another project, and a person is asked again."""
+    if how == "a person chose it":
+        cases.decide(ARN, "Ann", repo=repo)
+    world.decision = decision(repo=repo, how="alarm tag", agent=AGENT)
+    assert cases.restart(cid, "Ann") == "restarted"
+    world.minutes(1)
+    assert of(cid)["state"] == cases.INVESTIGATING and of(cid)["repo"] == repo
+    cases.hand_over(cid, "needs-human", found="Billing finding.")
+    world.minutes(12)
+
+
+@pytest.mark.parametrize("how", ["a person chose it", "its tag was changed"])
+def test_a_case_that_moves_to_another_project_gets_a_ticket_there(world, site, how):  # noqa: F811
+    project(world, "billing", jira={"projectKey": "OPS", "projectName": "Operations", "typeId": "10001", "typeName": "Task"})
+    cid = asked(world)
+    world.minutes(12)
+    before = site.comments("SHOP-1")
+    moved(world, cid, how)
+    assert of(cid)["jira"]["key"] == "OPS-1" and [t["key"] for t in of(cid)["jiraBefore"]] == ["SHOP-1"]
+    assert site.comments("SHOP-1") == before and "Billing finding." in json.dumps(site.issues["OPS-1"]["fields"])
+    assert "The earlier Jira ticket SHOP-1" in json.dumps(site.issues["OPS-1"]["fields"])
+    assert "The Jira ticket SHOP-1 belongs to another project, so it gets no more comments." in texts(cid) and not jobs(world)
+
+
+def test_two_projects_with_the_same_jira_project_keep_the_ticket(world, site):  # noqa: F811
+    project(world, "billing")
+    cid = asked(world)
+    world.minutes(12)
+    moved(world, cid, "a person chose it")
+    assert site.made() == 1 and of(cid)["jira"]["key"] == "SHOP-1" and any("Billing finding." in c for c in site.comments("SHOP-1"))
 
 
 # --- the client --------------------------------------------------------------------------------------------
@@ -607,3 +669,21 @@ def test_a_wrong_sign_in_is_not_taken_for_a_missing_cloud_id(site):
     with pytest.raises(jira.JiraError, match="refused the sign-in") as caught:
         jira.Client({**site.secret, "clientSecret": "wrong"}).site_id()
     assert not isinstance(caught.value, jira.NeedsCloudId)
+
+
+# --- what the sign-in may do -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("scope, fine", [
+    ("read:jira-work", False), ("read:jira-work write:issue:jira", False), ("read:jira-work write:jira-work", True),
+    ("read:jira-work write:issue:jira write:comment:jira", True), (None, True)])
+def test_a_sign_in_that_may_only_read_is_no_sign_in(site, scope, fine):
+    site.scope = scope
+    choice = {"projectKey": "SHOP", "typeId": "10001"}
+    steps = jira.check(jira.Client(site.secret), choice)
+    assert [s["ok"] for s in steps] == [True, True, True, fine]
+    if fine:
+        assert jira.Client(site.secret).site_id()
+        return
+    assert steps[-1]["plain"] == "The sign-in may only read. Ask your Atlassian admin to tick write:jira-work too."
+    with pytest.raises(jira.JiraError, match="may only read"):
+        jira.Client(site.secret).site_id()

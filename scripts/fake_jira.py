@@ -65,6 +65,7 @@ class FakeJira:
         self.may = {"BROWSE_PROJECTS": True, "CREATE_ISSUES": True, "ADD_COMMENTS": True}
         self.issues: dict[str, dict[str, Any]] = {}
         self.listed = True  # False: accessible-resources is empty, as it may be for a service account
+        self.scope: str | None = "read:jira-work write:jira-work"  # what the sign-in may do; None: the answer does not say it
         self.search_lag = 0
         self.token_seconds = 3600
         self.tokens: dict[str, float] = {}
@@ -99,7 +100,8 @@ class FakeJira:
                 return self._json(401, {"error": "access_denied", "error_description": "Unauthorized"})
             token = f"token-{len(self.tokens) + 1}"
             self.tokens[token] = self.clock() + self.token_seconds
-            return self._json(200, {"access_token": token, "expires_in": self.token_seconds, "token_type": "Bearer"})
+            return self._json(200, {"access_token": token, "expires_in": self.token_seconds, "token_type": "Bearer",
+                                    **({} if self.scope is None else {"scope": self.scope})})
         assert parts.netloc == "api.atlassian.com", where
         if self.tokens.get(headers.get("authorization", "").removeprefix("Bearer "), 0) <= self.clock():
             return self._json(401, {"code": 401, "message": "Unauthorized"})

@@ -1421,6 +1421,7 @@ makes tickets where.
 | *This sign-in has no access to …* | Check the site address. The Atlassian administrator gives the service account access to that site |
 | Your Jira project is not in the list | The service account cannot see it, or it is a project for customer service. Those are left out, because customers can read comments there |
 | *… cannot be used. It needs a field we do not fill in* | Choose another type of ticket, or ask who manages the Jira project to make that field optional |
+| *The sign-in may only read …* | The Atlassian administrator makes the credentials again with both permissions, `read:jira-work` and `write:jira-work`. Sign in with the new client ID and client secret |
 | *The service account may not make tickets …* | The Atlassian administrator gives it that right in the Jira project |
 
 **What happens with a case**
@@ -1430,6 +1431,9 @@ makes tickets where.
 - Each case has one ticket. What happens later becomes a comment on it. The case shows a link to it.
 - The same alarm goes off again within 7 days, and its ticket is still open: it gets a comment.
 - Did somebody close the ticket, and the case needs a person again? Then the case gets a new ticket.
+  The same when you use another Jira site since.
+- Did you move the case to another of your projects, with another Jira project? Then it gets a new
+  ticket there when it needs a person. The old ticket gets no more comments.
 - At most 20 new tickets a day are made for each project. Your channel hears it when that is reached.
 - A Jira ticket does not count as a person who was told. So keep a Slack or Teams channel.
 

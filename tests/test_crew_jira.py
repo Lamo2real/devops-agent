@@ -133,6 +133,25 @@ def test_the_check_says_what_is_missing(site):
     assert (last["step"], last["ok"]) == ("type", False) and "not there any more" in last["plain"]
 
 
+def test_a_green_check_ends_the_trouble_and_a_failed_one_does_not(site):
+    connect()
+    choose()
+    cases.db().transact([{"update": ("SETTING", "jira"), "set": {"problem": "Jira refused the sign-in.", "problemAt": 1}}])
+    site.may["CREATE_ISSUES"] = False
+    call("POST", "/api/jira/check", {"repo": SHOP})
+    assert get("/api/jira")["problem"] == "Jira refused the sign-in."
+    site.may["CREATE_ISSUES"] = True
+    call("POST", "/api/jira/check", {"repo": SHOP})
+    assert get("/api/jira")["problem"] == "" and step()["state"] == "done"
+
+
+def test_a_sign_in_that_may_only_read_is_not_stored(full, site):  # noqa: F811
+    site.scope = "read:jira-work"
+    status, body, _ = call("PUT", "/api/jira", SIGN_IN)
+    assert status == 502 and "tick write:jira-work too" in body["error"]
+    assert SECRET not in full["secrets"].secrets and not cases.setting("jira").get("site")
+
+
 def test_disconnect_removes_the_sign_in_and_the_choices(full, site):  # noqa: F811
     connect()
     choose()
