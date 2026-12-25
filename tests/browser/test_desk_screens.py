@@ -56,7 +56,7 @@ def names_of_buttons_that_do_not_fit(page) -> list[str]:
 # --- cases --------------------------------------------------------------------------------
 
 def test_every_case_is_one_line_with_its_state_and_reason(page, desk):
-    page.get_by_role("link", name="Cases 5 waiting for you").click()
+    page.get_by_role("link", name="Cases 4 waiting for you").click()
     expect(rows(page)).to_have_count(8)
     expect(rows(page).nth(0)).to_contain_text("Waiting for you")
     expect(rows(page).nth(0)).to_contain_text("The agent may only look and tell here, so it did not change the code.")
@@ -66,7 +66,7 @@ def test_every_case_is_one_line_with_its_state_and_reason(page, desk):
     expect(rows(page).nth(3)).to_contain_text("A fix is ready. Review it and merge it.")
     expect(rows(page).nth(5)).to_contain_text(f"{COLLEAGUE} has it")
     summary = page.get_by_role("region", name="cases in the last 30 days")
-    for words in ("64", "23 Fixed", "5 Waiting for you", "2 Working on it", "34 Closed", "14 min", "1 time"):
+    for words in ("64", "23 Fixed", "5 Waiting for you", "2 Working on it", "34 Closed", "14 min", "1 case"):
         expect(summary).to_contain_text(words)
     assert page.title() == "Cases · Crew Room"
     assert fits(page)
@@ -130,6 +130,44 @@ def test_what_can_be_pressed_depends_on_the_case(page, desk):
     expect(page.get_by_role("heading", level=2, name="orders-queue-age-high")).to_be_focused()
 
 
+@pytest.mark.parametrize("reason, label", [("fix-waiting", "Review the fix"), ("no-github-access", "Review the fix"), ("fix-closed", "Open the fix")])
+def test_a_fix_that_came_back_to_a_person_keeps_its_button(page, desk, reason, label):
+    desk.cases[3].update(state="HANDED_OVER", reason=reason, reasonText="Said by the server.")
+    open_case(page, desk, 3)
+    actions = page.locator(".case-actions .btn")
+    expect(actions).to_have_text([label, "I've got it", "Done", "Investigate again"])
+    expect(page.locator(".case-actions .btn.go")).to_have_text([label])  # one main button
+    assert actions.first.get_attribute("href").endswith("/pull/41")
+    desk.cases[3].update(reason="needs-human")
+    page.reload()
+    expect(actions).to_have_text(["I've got it", "Done", "Investigate again"])  # an old fix is not pushed
+
+
+def test_a_case_with_a_person_says_if_the_alarm_is_back_to_normal(page, desk):
+    open_case(page, desk, 0)
+    expect(page.locator(".facts")).to_contain_text("We have not heard that it is back to normal.")
+    desk.cases[0]["okAt"] = 1766480000
+    page.reload()
+    expect(page.locator(".facts")).to_contain_text("Back to normal since")
+    open_case(page, desk, 4)
+    expect(page.locator(".facts")).not_to_contain_text("ack to normal")
+
+
+def test_a_bigger_disk_still_shows_what_to_change_in_the_code(page, desk):
+    desk.cases[4]["todo"] = ["Set the new size, 120 GB, in Terraform."]
+    open_case(page, desk, 4)
+    expect(heading(page, "What to do next")).to_be_visible()
+    expect(page.locator(".next-steps")).to_contain_text("Set the new size, 120 GB, in Terraform.")
+
+
+def test_a_note_that_was_not_sent_is_red_in_the_list_and_on_the_case(page, desk):
+    desk.cases[1]["ticketDelivery"] = "failed"
+    visit(page, "cases")
+    expect(rows(page).nth(1).locator(".case-marks .bad")).to_have_text("Note on the ticket not sent")
+    open_case(page, desk, 1)
+    expect(page.get_by_role("alert")).to_contain_text("The note on the ServiceNow ticket could not be sent.")
+
+
 def test_taking_finishing_and_investigating_again(page, desk):
     open_case(page, desk, 0)
     button(page, "I've got it").focus()
@@ -139,7 +177,7 @@ def test_taking_finishing_and_investigating_again(page, desk):
     expect(page.get_by_role("heading", level=2)).to_be_focused()  # not lost with the button
     button(page, "Done").click()
     expect(page.locator(".case-head")).to_contain_text("A person closed it.")
-    expect(page.locator(".nav .count")).to_contain_text("4")
+    expect(page.locator(".nav .count")).to_contain_text("3")
     button(page, "Investigate again").click()
     expect(page.locator(".case-head")).to_contain_text("Working on it")
     assert [path.rsplit("/", 1)[1] for _, path, _ in desk.sent] == ["take", "done", "investigate"]
@@ -307,6 +345,15 @@ def test_not_ours_can_be_undone(page, desk):
     assert fits(page)
 
 
+def test_save_without_a_project_says_what_is_missing(page, desk):
+    visit(page, "alarms")
+    card = alarm_card(page, "shared-cache-evictions")
+    card.get_by_role("button", name="Save the project of shared-cache-evictions").click(force=True)
+    expect(page.locator(".toast")).to_have_text("Choose a project first.")
+    expect(card.get_by_role("combobox")).to_be_focused()
+    assert desk.sent == []
+
+
 def test_a_choice_that_is_refused_stays_chosen(page, desk):
     page.expected += ["400"]
     visit(page, "alarms")
@@ -334,6 +381,23 @@ def test_every_alarm_has_its_place(page, desk):
     desk.check.update(placed=41, unplaced=[])
     visit(page, "alarms")
     expect(page.get_by_text("Every alarm we know has its place")).to_be_visible()
+
+
+def test_alarms_without_an_agent_at_work_are_named(page, desk):
+    desk.needs, desk.ignored, desk.decided = [], [], []
+    desk.check.update(total=41, placed=41, unplaced=[], ignored=2, noAgent=[{"name": "web-storefront", "count": 4}])
+    visit(page, "alarms")
+    expect(page.get_by_text("41 of 41 alarms have a project. 2 more are left alone.")).to_be_visible()
+    expect(page.get_by_text("4 alarms belong to a project without an agent at work: web-storefront. Start one on Agents.")).to_be_visible()
+    expect(page.get_by_text("Every alarm we know has its place")).to_have_count(0)
+
+
+def test_todays_investigations_are_on_agents_and_on_cases(page, desk):
+    said = page.get_by_text("3 of 20 investigations used today").locator("visible=true")
+    expect(said).to_have_count(1)
+    visit(page, "cases")
+    expect(rows(page).first).to_be_visible()
+    expect(said).to_have_count(1)
 
 
 def test_no_good_news_before_every_alarm_was_looked_at(page, desk):
@@ -380,6 +444,21 @@ def test_a_full_disk_is_said_when_nothing_was_chosen(page, desk):
     page.reload()
     button(page, "Change what the agent may do on orders-service").click()
     expect(page.get_by_role("dialog")).to_contain_text("a full disk that your admin opted in is still made bigger")
+
+
+def test_a_card_says_that_a_full_disk_is_still_made_bigger(page, desk):
+    """Code fixes were turned off later: the card says "Look and tell only", but nobody saved that."""
+    desk.ceiling, desk.policy = "look", {"orders-service": "suggest", "web-storefront": "look"}
+    page.reload()
+    project = page.get_by_role("article", name="Project orders-service")
+    expect(project).to_contain_text("A full disk that your admin opted in is still made bigger.")
+    expect(page.get_by_role("article", name="Project web-storefront")).not_to_contain_text("full disk")
+    assert fits(page)
+    button(page, "Change what the agent may do on orders-service").click()
+    expect(page.get_by_role("dialog")).to_contain_text("Look and tell only is not saved for this project yet")
+    button(page, "Save").click()
+    expect(project).not_to_contain_text("full disk")
+    assert desk.sent == [("PUT", "/api/repos/orders-service/policy", {"policy": "look"})]
 
 
 def test_a_project_hears_in_slack_and_teams_with_a_test_of_each(page, desk):
@@ -515,6 +594,7 @@ def test_pausing_is_asked_said_everywhere_and_undone(page, desk):
     page.get_by_role("alertdialog").get_by_role("button", name="Pause the agent").click()
     note = page.locator(".paused")
     expect(note).to_contain_text("You paused it just now.")
+    expect(note).to_contain_text("no new investigation starts and no fix is made")  # one that runs goes on
     for screen in ("agents", "alarms", "history"):
         visit(page, screen)
         expect(note).to_be_visible()
@@ -564,6 +644,23 @@ def test_signing_in_to_servicenow_needs_all_three_and_keeps_no_secret(page, desk
     expect(page.locator("[name=clientSecret]")).to_have_value("")
 
 
+def test_a_saved_sign_in_is_not_called_a_working_one(page, desk):
+    desk.sn["lastGoodPoll"] = 0
+    visit(page, "setup/servicenow")
+    expect(page.locator(".signed-in")).to_contain_text("Sign-in saved for https://example.service-now.com")
+    expect(page.locator(".signed-in .notice")).to_have_count(0)
+
+
+def test_another_servicenow_address_says_what_it_removes(page, desk):
+    visit(page, "setup/servicenow")
+    button(page, "Change sign-in").click()
+    expect(page.locator(".sn-form")).to_contain_text("Your groups and project rules belong to https://example.service-now.com. When you save another address, they are removed")
+    desk.sn.update(groups=[], routes=[])
+    page.reload()
+    button(page, "Change sign-in").click()
+    expect(page.locator(".sn-form")).not_to_contain_text("belong to")
+
+
 def test_groups_and_projects_are_added_to_what_somebody_else_saved(page, desk):
     visit(page, "setup/servicenow")
     page.get_by_label("Add another group").fill("operations")
@@ -608,12 +705,19 @@ def test_the_check_names_the_step_that_fails(page, desk):
     assert desk.sent[-1][2] == {"ticket": "INC0010001", "writeTest": True}
 
 
+def test_servicenow_that_is_not_read_says_so(page, desk):
+    desk.sn["late"] = True
+    visit(page, "setup/servicenow")
+    expect(page.get_by_role("alert")).to_contain_text("No tickets were read in the last 15 minutes. Press Check connection below. The last good read was")
+
+
 def test_servicenow_problems_and_leaving(page, desk):
     desk.sn["lastError"] = "ServiceNow did not answer."
     visit(page, "setup/servicenow")
     expect(page.get_by_role("alert")).to_contain_text("The last read did not work. ServiceNow did not answer.")
     button(page, "Disconnect").click()
     expect(button(page, "Stay connected")).to_be_focused()
+    expect(page.locator(".ask")).to_contain_text("Your groups and projects are kept for this address.")
     button(page, "Disconnect").click()
     expect(page.locator("[name=clientSecret]")).to_be_visible()
     desk.sn["mode"] = "off"

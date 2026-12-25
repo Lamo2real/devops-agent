@@ -438,6 +438,7 @@ resource "aws_lambda_function" "crew" {
       GITHUB_OWNER      = var.github_owner
       GITHUB_OWNER_TYPE = var.github_owner_type
       GITHUB_SECRET_ARN = local.fixes_count == 1 ? aws_secretsmanager_secret.github_fixer[0].arn : ""
+      CODE_REVIEW       = tostring(var.github_code_review) # what a new agent starts with
       AGENT_LOCALE      = var.agent_locale
       APP_REPOSITORY    = var.crew_app_repository # "Get the app" looks there for the desktop app
       SLACK_TEAM_ID     = var.slack_team_id

@@ -32,7 +32,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import cases, channels, notify, projects
 from ..table import db
-from . import account_routes, app, channel_routes, desk_routes, jira_routes, tools
+from . import account_routes, app, channel_routes, desk_routes, github, jira_routes, tools
 
 LOG = logging.getLogger(__name__)
 
@@ -42,7 +42,6 @@ OPTIONAL = ("servicenow", "jira", "tools", "accounts", "code-fixes")
 TRY_AGAIN = 10 * 60          # a second press this soon opens the same test case
 JUST_NOW = 60                # so long a started test may take to have its case
 REAL_CASES = 30 * cases.DAY  # how far back a real case is looked for as proof
-FIRST_READ = 15 * 60         # ServiceNow is read every minute; this long the first read may take
 NO_LOOK = "We could not look just now. Try again."
 REGIONS = {
     "us-east-1": "N. Virginia", "us-east-2": "Ohio", "us-west-1": "N. California", "us-west-2": "Oregon",
@@ -226,7 +225,11 @@ def _alarms(req: Any, row: Step) -> Step:
         return _step("todo", ["you"], data={"total": 0, "placed": 0, "unplaced": 0})
     total, placed = check["total"], check["placed"]
     data = {"total": total, "placed": placed, "unplaced": max(0, total - placed)}
-    proof = f"{placed} of {total} have a project" if total else "No alarms here yet. New ones are found on their own."
+    proof = (f"{placed} of {total} have a project" if total else
+             f"No alarm here needs a project. {check['ignored']} {'is' if check['ignored'] == 1 else 'are'} left alone." if check["ignored"] else
+             "No alarms here yet. New ones are found on their own.")
+    if check["noAgent"]:
+        proof += f", but {', '.join(x['name'] for x in check['noAgent'])} has no agent at work" if len(check["noAgent"]) == 1 else f", but {len(check['noAgent'])} projects have no agent at work"
     if check["state"] != "done" and cases.setting("alarm-check").get("doneAt"):  # one check has finished: that stays
         return _step("done", ["you"], proof, data=data, help="We are looking at your alarms again. This can take a few minutes." if check["state"] == "running"
                      else "The last check did not finish. These numbers are from the one before.")
@@ -317,13 +320,16 @@ def _servicenow(req: Any, row: Step) -> Step:
     if not view["connected"]:
         return _step("todo", who, help="Enter the address, the client ID and the client secret.", adminText=text)
     error = "" if view["lastError"] == "ServiceNow is not connected." else view["lastError"]  # from just before the sign-in
-    since = cases.setting("servicenow").get("connectedAt") or 0
-    late = bool(view["groups"]) and view["lastGoodPoll"] <= req.now - desk_routes.POLL_LATE and since <= req.now - FIRST_READ
+    late = view["late"]
     read = view["lastGoodPoll"] > 0 and not error and not late
+    # Without a rule for a service or an item, tickets of a group without a project never reach an agent.
+    routed = {r["sysId"] for r in view["routes"] if r["kind"] == "group"}
+    left_open = "" if any(r["kind"] != "group" for r in view["routes"]) else next((g["name"] for g in view["groups"] if g["sysId"] not in routed), "")
+    placed = bool(view["routes"]) and not left_open
     details = [
         _detail("sign-in", False if error and not view["lastGoodPoll"] else True if view["lastGoodPoll"] else None, "Signed in" if view["lastGoodPoll"] else "The sign-in is saved"),
         _detail("groups", bool(view["groups"]) or None, "" if view["groups"] else "Choose the groups whose tickets the agent takes."),
-        _detail("projects", bool(view["routes"]) or None, "" if view["routes"] else "Say which project the tickets of a group belong to."),
+        _detail("projects", placed or None, "" if placed else f"Say which project the tickets of {left_open if view['routes'] else 'a group'} belong to."),
         _detail("read", False if error or late else read or None, error or ("No tickets were read in the last 15 minutes. Press Check connection." if late else
                 "" if read else "The first look at your tickets is on its way.")),
     ]
@@ -351,6 +357,13 @@ def _code_fixes(req: Any, row: Step) -> Step:
         LOG.warning("the GitHub key for code fixes could not be read", exc_info=True)
         return _step("problem", who, help="The GitHub key could not be read. Ask your admin to check the app's permissions.", adminText=ask)
     if secret:
+        try:
+            app.read_github(lambda reader: reader.check_key())
+        except github.GitHubError:  # out of reach or busy: that says nothing about the key
+            LOG.warning("could not ask GitHub about the key for code fixes", exc_info=True)
+        if app.key_refused():
+            return _step("problem", who, help="GitHub refuses the key for code fixes. It may be wrong or have expired, or the GitHub App is not installed. Your admin can put it right.",
+                         adminText=[{"who": "admin", "text": f"Hi. GitHub does not accept the key for code fixes of our crew room. Please check the key in AWS Secrets Manager, and that the GitHub App is installed on our account. {guide}"}])
         return _step("done", who, "Agents can open pull requests")
     return _step("todo", who, help="The GitHub key for pull requests is missing.", adminText=ask)
 
@@ -420,7 +433,7 @@ def try_it(req: Any) -> dict[str, Any]:
         raise just_now
     if cases.paused():
         raise refuse(409, "The agent is paused. Resume it first.")
-    if cases.investigations_today(req.now) >= int(os.environ.get("MAX_INVESTIGATIONS_PER_DAY") or 20):
+    if cases.investigations_today(req.now) >= app.daily_limit():
         raise refuse(409, "The limit of investigations for today is reached. Try again tomorrow.")
     if not projects.agent_for(repo):
         raise refuse(409, "This project has no agent at work yet. Start one first.")

@@ -29,6 +29,7 @@ import os
 import re
 import statistics
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -45,7 +46,7 @@ LOG = logging.getLogger(__name__)
 
 NOT_SHOWN = {"pk", "sk", "rev", "said", "followed", "newsRev", "copyRev", "noteUnsure", "counted", "countedOn", "reached", "asked", "associationId",
              "followers", "earlier", "sentTo", "jiraUnsure", "jiraFrom", "jiraAgain", "jiraAt"}
-NEEDS_PROJECT = cases.UNPLACED | {"conflict"}
+NEEDS_PROJECT = (cases.UNPLACED - {"other-account"}) | {"conflict", "lookup-failed"}  # a person can choose one
 POLICIES = ("", "look", "suggest", "auto")
 CHECK_SECONDS = 15 * 60       # as long as this Lambda may run
 CHECK_KEPT = 300              # alarms listed after a check; the numbers count all of them
@@ -125,7 +126,7 @@ def known_projects(req: Request) -> set[str]:
 
 def decided_repo(req: Request, case: dict[str, Any]) -> str:
     """The project a person chose for this case's alarm since we asked whose it is, or ''."""
-    if case["state"] != cases.HANDED_OVER or case["source"] != "alarm" or case["reason"] not in ("no-project", "conflict", "not-on-board"):
+    if case["state"] != cases.HANDED_OVER or case["source"] != "alarm" or case["reason"] not in NEEDS_PROJECT:
         return ""
     repo = (cases.route_of(case["alarm"]["arn"]).get("decision") or {}).get("repo", "")
     return repo if repo and req.deps["store"].get("REPO", repo) else ""
@@ -228,18 +229,30 @@ def board_fields(d: dict[str, Any]) -> dict[str, Any]:
     now = d["now_ms"]() // 1000
     if _WAITING.get("until", 0) <= now:
         _WAITING.update(until=now + WAITING_TTL, count=cases.count_waiting())
-    return {"paused": pause_view(), "policyCeiling": policy_ceiling(), "waiting": _WAITING["count"]}
+    return {"paused": pause_view(), "policyCeiling": policy_ceiling(), "waiting": _WAITING["count"],
+            "today": {"used": cases.investigations_today(now), "limit": app.daily_limit()}}
 
 
 # --- alarms ----------------------------------------------------------------------------------
 
-def _tag_line(candidates: list[str]) -> str:
+def _tag_line(candidates: list[str], known: set[str]) -> str:
+    """The tag to copy. A name that is no project here is left out: it can be the misspelled tag itself."""
+    candidates = [name for name in candidates if name in known]
     return f"{projects.tag_key()}={candidates[0] if len(candidates) == 1 else 'NAME-OF-YOUR-PROJECT'}"
 
 
-def _why_no_project(route: dict[str, Any], case: dict[str, Any] | None, checked_at: int = 0) -> str:
+def _why_no_project(route: dict[str, Any], case: dict[str, Any] | None, checked_at: int = 0, found: bool = False, said: str = "") -> str:
     """Why this alarm needs a person to say whose it is, or '' when it does not. checked_at: when a check of
-    all alarms last finished; it lists the alarms without a project itself."""
+    all alarms last finished; it lists the alarms without a project itself. found: that check knew its project.
+    said: why it did not."""
+    why = _asks_for_project(route, case, checked_at, said)
+    return FOUND_SINCE if why and found and case and checked_at > case["stateAt"] else why
+
+
+FOUND_SINCE = "The last check found its project. Open its case and press Investigate again."
+
+
+def _asks_for_project(route: dict[str, Any], case: dict[str, Any] | None, checked_at: int, said: str) -> str:
     if case and case["reason"] == "operator-ignore":
         return cases.REASONS["no-project"]  # the decision was taken back
     if not case or route.get("ignoredWhy"):
@@ -252,7 +265,8 @@ def _why_no_project(route: dict[str, Any], case: dict[str, Any] | None, checked_
             and checked_at < case["closedFromAt"]):  # Done is no answer to it
         return cases.REASONS[case["closedFrom"]]
     if case.get("agentSpaceId") and not case["repo"]:
-        return f"{cases.REASONS['no-project']} The main agent looks at it."
+        looks = "looks" if case["state"] in (cases.NEW, cases.INVESTIGATING) else "looked"
+        return f"{said or cases.REASONS['no-project']} The main agent {looks} at it."
     return ""
 
 
@@ -270,11 +284,16 @@ def last_check(now: int, routes: dict[str, dict[str, Any]], known: set[str]) -> 
     unplaced = row.get("unplaced") or []
     since = [decided[a["arn"]] for a in unplaced if a["arn"] in decided]
     fired = lambda arn: {k: routes[arn][k] for k in ("lastFiredAt", "firedCount", "caseId")} if arn in routes else {}  # noqa: E731
-    left = [{**a, **fired(a["arn"]), "why": " ".join(t for t in (cases.REASONS.get(a["code"], ""), a["detail"]) if t), "tag": _tag_line(a["candidates"])}
+    left = [{**a, **fired(a["arn"]), "why": " ".join(t for t in (cases.REASONS.get(a["code"], ""), a["detail"]) if t), "tag": _tag_line(a["candidates"], known)}
             for a in unplaced if a["arn"] not in decided]
     state = "failed" if row["state"] == "running" and row["at"] <= now - CHECK_SECONDS else row["state"]
-    return {"at": row["at"], "state": state, "unplaced": left,
-            "total": row.get("total", 0) - sum(bool(x.get("ignore")) for x in since),
+    by_repo = Counter(row.get("byRepo") or {})
+    by_repo.update(x["repo"] for x in since if x.get("repo"))
+    # Asked now, so it is right as soon as an agent starts or is removed.
+    no_agent = [{"name": name, "count": count} for name, count in sorted(by_repo.items()) if count > 0 and not projects.agent_for(name)]
+    ignored = sum(bool(x.get("ignore")) for x in since)
+    return {"at": row["at"], "state": state, "unplaced": left, "noAgent": no_agent, "ignored": row.get("ignored", 0) + ignored,
+            "total": row.get("total", 0) - ignored,
             "placed": row.get("placed", 0) + sum(bool(x.get("repo")) for x in since)}
 
 
@@ -290,6 +309,9 @@ def list_alarms(req: Request) -> dict[str, Any]:
     known = known_projects(req)
     check = last_check(req.now, {r["sk"]: r for r in rows}, known)
     guesses = {a["arn"]: a.get("candidates") or [] for a in (check or {}).get("unplaced", [])}
+    reasons = {a["arn"]: a["why"] for a in (check or {}).get("unplaced", [])}
+    checked_at = check["at"] if check and check["state"] == "done" else 0
+    found_since = set(cases.setting("alarm-check").get("found") or ()) if checked_at else set()
     needs, ignored, decided = [], [], []
     # A decision already says where its alarm goes, so only the others need their case.
     db()  # made here, not by ten threads at once
@@ -301,7 +323,7 @@ def list_alarms(req: Request) -> dict[str, Any]:
         if decision.get("repo") and not _stands(decision, known):
             candidates = [c for c in guesses.get(route["sk"]) or [] if c != decision["repo"]]
             needs.append({**seen, "why": f"Your team gave it to {decision['repo']}, which is not in the crew room any more.",
-                          "tag": _tag_line(candidates), "candidates": candidates, "caseId": route["caseId"], "firedCount": route["firedCount"]})
+                          "tag": _tag_line(candidates, known), "candidates": candidates, "caseId": route["caseId"], "firedCount": route["firedCount"]})
             continue
         if decision.get("repo"):
             decided.append({k: v for k, v in alarm_row(route).items() if k in ("arn", "name", "repo", "by", "at")})
@@ -309,11 +331,11 @@ def list_alarms(req: Request) -> dict[str, Any]:
         if decision.get("ignore"):
             ignored.append({**seen, "why": cases.REASONS["operator-ignore"], "byPerson": True})
             continue
-        why = _why_no_project(route, case, check["at"] if check and check["state"] == "done" else 0)
+        why = _why_no_project(route, case, checked_at, route["sk"] in found_since, reasons.get(route["sk"], ""))
         code = route.get("ignoredWhy") or ("tag-ignore" if case and case["reason"] == "tag-ignore" else "")
         if why:
             candidates = guesses.get(route["sk"]) or ([case["repo"]] if case and case["repo"] else [])
-            needs.append({**seen, "why": why, "tag": _tag_line(candidates), "candidates": candidates,
+            needs.append({**seen, "why": why, "tag": _tag_line(candidates, known), "candidates": candidates,
                           "caseId": route["caseId"], "firedCount": route["firedCount"]})
         elif code:
             ignored.append({**seen, "why": cases.REASONS[code], "byPerson": False})
@@ -366,10 +388,10 @@ def _ours_again(req: Request, arn: str) -> None:
 
 
 def _to_place(d: dict[str, Any], alarm: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """The verdict about this alarm, and what the Alarms screen needs when no project is found."""
+    """The verdict about this alarm, and its project or what the Alarms screen needs when none is found."""
     found = d["decide_alarm"](alarm)
     if found.verdict != "unknown":
-        return found.verdict, {}
+        return found.verdict, {"repo": found.repo} if found.verdict == "ours" else {}
     return found.verdict, {"arn": alarm["arn"], "name": alarm["name"], "code": found.code,
                            "detail": notify.clip(found.detail, 300), "candidates": list(found.candidates)[:5]}
 
@@ -389,8 +411,12 @@ def _unplace_again(req: Request, arn: str, before: dict[str, Any]) -> None:
         verdict, entry = "unknown", {"arn": arn, "name": cases.route_of(arn)["name"], "code": "lookup-failed", "detail": "", "candidates": []}
     if verdict != "unknown":
         return
-    counted = bool(before.get("repo")) and before.get("at", 0) <= row["at"]
-    _store_check(unplaced=[entry, *unplaced][:CHECK_KEPT], placed=row["placed"] - counted, total=row["total"] + (not counted))
+    at_check = before.get("at", 0) <= row["at"]
+    counted, by_repo = bool(before.get("repo")) and at_check, dict(row.get("byRepo") or {})
+    if counted and before["repo"] in by_repo:
+        by_repo[before["repo"]] -= 1
+    _store_check(unplaced=[entry, *unplaced][:CHECK_KEPT], placed=row["placed"] - counted, total=row["total"] + (not counted), byRepo=by_repo,
+                 ignored=max(0, row.get("ignored", 0) - (bool(before.get("ignore")) and at_check)), found=[a for a in row.get("found") or [] if a != arn])
 
 
 def check_alarms(req: Request) -> dict[str, Any]:
@@ -404,7 +430,7 @@ def check_alarms(req: Request) -> dict[str, Any]:
         except Exception:
             _store_check(state="failed")
             raise
-    return app.respond(202, {"lastCheck": last_check(req.now, {}, set())})
+    return app.respond(202, {"lastCheck": last_check(req.now, {}, known_projects(req))})
 
 
 def _store_check(**fields: Any) -> None:
@@ -417,7 +443,9 @@ def alarm_check_task(d: dict[str, Any]) -> None:
     if not token:
         return
     try:
-        placed, unplaced, errors = 0, [], 0
+        by_repo: Counter[str] = Counter()
+        unplaced, found, ignored, errors = [], [], 0, 0
+        asked = {r["sk"] for r in cases.routes() if r["caseId"] and not r.get("decision")}  # their card may ask for a project
         for alarm in d["alarms"]():
             try:
                 verdict, entry = _to_place(d, alarm)
@@ -430,10 +458,15 @@ def alarm_check_task(d: dict[str, Any]) -> None:
                 unplaced.append({"arn": alarm["arn"], "name": alarm["name"], "code": "lookup-failed", "detail": "", "candidates": []})
                 continue
             if verdict == "ours":
-                placed += 1
+                by_repo[entry["repo"]] += 1
+                found += [alarm["arn"]] if alarm["arn"] in asked else []
             elif verdict == "unknown":
                 unplaced.append(entry)
-        _store_check(state="done", at=int(time.time()), total=placed + len(unplaced), placed=placed, unplaced=unplaced[:CHECK_KEPT])
+            else:
+                ignored += 1
+        placed = by_repo.total()
+        _store_check(state="done", at=int(time.time()), total=placed + len(unplaced), placed=placed, unplaced=unplaced[:CHECK_KEPT],
+                     byRepo=dict(by_repo), ignored=ignored, found=found[:CHECK_KEPT])
     except Exception:  # noqa: BLE001 - shown in the crew room; raising would only make AWS run it again
         LOG.exception("the check of all alarms failed")
         _store_check(state="failed")
@@ -548,9 +581,11 @@ def servicenow_view(req: Request) -> dict[str, Any]:
     connected, error = _servicenow_secret(req) is not None, poll.get("lastError", "")
     if connected and error == "ServiceNow is not connected.":
         error = ""  # from the last look before the sign-in was saved
+    groups, long_ago = row.get("groups") or [], req.now - POLL_LATE
     return {"mode": servicenow_mode(), "connected": connected, "instanceUrl": row.get("instanceUrl", ""),
-            "groups": row.get("groups") or [], "routes": row.get("routes") or [], "minPriority": row.get("minPriority", 3),
-            "lastGoodPoll": poll.get("lastGoodPoll", 0), "lastError": error}
+            "groups": groups, "routes": row.get("routes") or [], "minPriority": row.get("minPriority", 3),
+            "lastGoodPoll": poll.get("lastGoodPoll", 0), "lastError": error,
+            "late": connected and bool(groups) and poll.get("lastGoodPoll", 0) <= long_ago and (row.get("connectedAt") or 0) <= long_ago}
 
 
 def get_servicenow(req: Request) -> dict[str, Any]:
@@ -583,10 +618,10 @@ def set_servicenow(req: Request) -> dict[str, Any]:
 def _connect(req: Request, data: dict[str, Any]) -> None:
     host = INSTANCE.fullmatch(_text(data, "instanceUrl", 200))
     if not host:
-        raise refuse(400, "the address looks like https://yourcompany.service-now.com")
+        raise refuse(400, "The address looks like https://yourcompany.service-now.com.")
     client, secret = _text(data, "clientId", 200), _text(data, "clientSecret", 500)
     if not client or not secret:
-        raise refuse(400, "give the client ID and the client secret")
+        raise refuse(400, "Fill in the client ID and the client secret.")
     url = f"https://{host[1].lower()}.service-now.com"
     save_secret(req, req.deps["servicenow"]().secret_name(os.environ["NAME_PREFIX"]),
                   json.dumps({"instanceUrl": url, "clientId": client, "clientSecret": secret}))
@@ -595,7 +630,8 @@ def _connect(req: Request, data: dict[str, Any]) -> None:
         # Groups of another instance would match nothing here, in silence.
         fields.update(groups=[], routes=[], enabledAt=0)
     cases.save("SETTING", "servicenow", fields, req.user, "the ServiceNow sign-in")
-    db().transact([{"update": ("SETTING", "servicenow"), "set": {"connectedAt": req.now}}])  # the first look has not come yet
+    db().transact([{"update": ("SETTING", "servicenow"), "set": {"connectedAt": req.now}},  # the first look has not come yet
+                   {"update": ("SETTING", "poll"), "set": {"lastError": "", "notBefore": 0}}])  # that was the sign-in before
 
 
 def _ticket_rules(req: Request, data: dict[str, Any]) -> dict[str, Any]:
@@ -603,8 +639,10 @@ def _ticket_rules(req: Request, data: dict[str, Any]) -> dict[str, Any]:
 
     def items(key: str, most: int) -> list[dict[str, Any]]:
         found = data[key]
-        if not isinstance(found, list) or len(found) > most or not all(isinstance(x, dict) for x in found):
+        if not isinstance(found, list) or not all(isinstance(x, dict) for x in found):
             raise refuse(400, f"{key}: a list of at most {most}")
+        if len(found) > most:
+            raise refuse(400, f"You can choose up to {most} groups. Take one out first." if key == "groups" else f"You can have up to {most} rules. Remove one first.")
         for x in found:
             if not SYS_ID.fullmatch(_text(x, "sysId", 32)):
                 raise refuse(400, f"{key}: choose from the list")

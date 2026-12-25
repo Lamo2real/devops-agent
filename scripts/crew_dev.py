@@ -379,6 +379,12 @@ class FakeDevOpsAgent:
         del self.assets[kw["assetId"]]
         return {}
 
+    def get_agent_space(self, **kw: Any) -> dict[str, Any]:
+        self._call("get_agent_space", kw)
+        if kw["agentSpaceId"] not in self.spaces:
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "no such agent space"}}, "GetAgentSpace")
+        return {"agentSpace": {"agentSpaceId": kw["agentSpaceId"], "name": self.spaces[kw["agentSpaceId"]].get("name", "")}}
+
     def delete_agent_space(self, **kw: Any) -> dict[str, Any]:
         self._call("delete_agent_space", kw)
         self.spaces.pop(kw["agentSpaceId"], None)
@@ -492,6 +498,8 @@ PRIVATE_REPOS = [
 
 def fake_github(method: str, url: str, token: str = "", body: Any = None) -> Any:
     from devops_agent_lambdas.crew.github import GitHubError
+    if url.endswith("/rate_limit"):
+        return {"resources": {}}
     visible = SAMPLE_REPOS + (PRIVATE_REPOS if token else [])
     if "/repos?" in url:
         return visible

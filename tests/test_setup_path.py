@@ -589,3 +589,44 @@ def test_no_link_or_secret_reaches_the_history(new):
 
 def test_slack_messages_keep_going_to_the_same_topic(new):
     assert slack.topic_arn("C0123ABCD9").endswith(":acme-pilot-slack-C0123ABCD9")
+
+
+def test_every_chosen_group_needs_a_project(full):  # noqa: F811
+    from test_crew_desk import GROUP
+    other = {"sysId": "b2" * 16, "name": "Payments"}
+    detail = lambda: next(x for x in steps()["servicenow"]["details"] if x["id"] == "projects")  # noqa: E731
+    call("PUT", "/api/servicenow", SIGN_IN)
+    call("PUT", "/api/servicenow", {"groups": [GROUP, other]})
+    assert detail()["plain"] == "Say which project the tickets of a group belong to."
+    rules = [{"kind": "group", **GROUP, "repo": SHOP}]
+    call("PUT", "/api/servicenow", {"routes": rules})
+    assert (detail()["ok"], detail()["plain"]) == (None, "Say which project the tickets of Payments belong to.")
+    service = {"kind": "service", "sysId": "c3" * 16, "name": "Checkout", "repo": SHOP}
+    for more in (service, {"kind": "group", **other, "repo": SHOP}):  # a service can place any ticket
+        call("PUT", "/api/servicenow", {"routes": [*rules, more]})
+        assert detail()["ok"] is True
+
+
+def test_a_key_github_refuses_is_a_problem_and_a_busy_github_is_not(d, monkeypatch):  # noqa: F811
+    from devops_agent_lambdas.crew import github
+    monkeypatch.setenv("CODE_FIXES", "true")
+    d["secrets"].secrets[os.environ["GITHUB_SECRET_ARN"]] = {"value": '{"token": "x"}', "tags": []}
+    asked = []
+
+    def answers(error):
+        def http(method, url, token="", body=None):
+            asked.append(url)
+            if token:
+                raise error
+            return crew_dev.fake_github(method, url, token, body)
+        app._GITHUB.clear()
+        d["github_call"] = http
+        return steps()["code-fixes"]
+    step = answers(github.GitHubError("GitHub answered 401", 401))
+    assert step["state"] == "problem" and step["help"].startswith("GitHub refuses the key for code fixes.") and "Secrets Manager" in step["adminText"][0]["text"]
+    assert any(url.endswith("/rate_limit") for url in asked)
+    assert answers(github.GitHubError("GitHub is busy", 403, busy=True))["state"] == "done"
+    assert answers(github.GitHubError("GitHub could not be reached"))["state"] == "done"
+    d["github_call"] = crew_dev.fake_github
+    app._GITHUB.clear()
+    assert steps()["code-fixes"]["state"] == "done"

@@ -220,6 +220,7 @@ p { margin: 0; }
 .meters { display: flex; gap: var(--sp-5); }
 .meter { display: grid; gap: 6px; width: 148px; min-width: 0; }
 .meters-note { color: var(--cloud); font-size: var(--t-sm); justify-self: end; }
+.allowance .meters-note { justify-self: start; }
 .meter .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: var(--t-sm); color: var(--dim); white-space: nowrap; }
 .meter .row .num { color: var(--bone); font-weight: 600; font-variant-numeric: tabular-nums; }
 .meter .bar { height: 6px; background: var(--night-3); border-radius: 99px; position: relative; overflow: hidden; }
@@ -462,6 +463,7 @@ p { margin: 0; }
 .line .agent-sprite, .face-gap { flex: none; width: 32px; margin-bottom: 18px; }
 .line.agent:not(.last) .agent-sprite, .line.agent:not(.last) .face-gap { margin-bottom: 0; }
 .who-tag { font: 600 var(--t-xs)/1 var(--body); color: var(--cloud); margin: 0 0 6px 12px; }
+.line.operator .who-tag { margin: 0 12px 6px; overflow-wrap: anywhere; }
 .stamp { font: var(--t-xs)/1 var(--body); color: var(--cloud); margin: 6px 12px 0; font-variant-numeric: tabular-nums; }
 
 .bubble { max-width: 100%; min-width: 0; padding: 9px 14px; font-size: var(--t-md); line-height: 1.5; overflow-wrap: anywhere; border-radius: 20px; }
@@ -486,6 +488,7 @@ p { margin: 0; }
 .bubble.dots i:nth-of-type(2) { animation-delay: 0.15s; }
 .bubble.dots i:nth-of-type(3) { animation-delay: 0.3s; }
 .line.system { justify-content: center; margin: var(--sp-3) 0; }
+.dialog > .older { text-align: center; }
 .notice-line { max-width: 85%; text-align: center; font-size: var(--t-sm); line-height: 1.45; color: var(--bad-ink); background: var(--bad-wash); padding: 8px 12px; border-radius: 12px; }
 
 .composer { flex: none; display: grid; gap: var(--sp-2); padding: var(--sp-3) var(--s2) var(--s2); border-top: 1px solid var(--stone); background: var(--night-2); }
@@ -565,11 +568,13 @@ p { margin: 0; }
   .stage.with-sheet .barracks { position: static; }
   .stage.with-sheet .sheet-inner { max-height: none; }
 }
+/* Cases says how much of today's limit is used, where the bar at the top does not */
+@media (min-width: 1361px) { .used-today { display: none; } }
 @media (max-width: 1360px) {
   .hud { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--sp-3); }
-  .allowance, .meters-note { grid-row: 3; grid-column: 1 / -1; justify-self: stretch; margin-bottom: var(--sp-3); }
+  .allowance { grid-row: 3; grid-column: 1 / -1; justify-self: stretch; margin-bottom: var(--sp-3); }
   /* the hours belong to the agents; the other screens keep their room */
-  .room:not(.at-agents):not(.skeleton) :is(.allowance, .meters-note) { display: none; }
+  .room:not(.at-agents):not(.skeleton) .allowance { display: none; }
   .meter { flex: 1; width: auto; }
   .who .email { max-width: 160px; }
 }
@@ -615,6 +620,7 @@ p { margin: 0; }
 /* owner in Slack, per repository */
 .owner-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px var(--s3) 0; font-size: var(--t-sm); color: var(--dim); }
 .owner-line > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.owner-line > .policy-now { flex-direction: column; align-items: flex-start; gap: 2px; }
 .owner-line svg { flex: none; }
 .owner-line b { color: var(--bone); font-weight: 400; }
 .owner-line.missing > span { color: var(--warn-ink); }

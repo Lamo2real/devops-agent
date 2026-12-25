@@ -141,7 +141,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 
    | Feature | Settings in `project.env` | Also needed |
    | --- | --- | --- |
-   | Repositories and pull request reviews | `GITHUB_MODE=app`, `GITHUB_OWNER`, `GITHUB_REPOS`, `GITHUB_CODE_REVIEW=true` (for the main agent; each crew room agent has its own switch, *Check every change*). For a personal account also `GITHUB_OWNER_TYPE=user` | GitHub App registered in the AWS console with **Read and write**, installed on the chosen repositories ([README](../README.md#github-access)) |
+   | Repositories and pull request reviews | `GITHUB_MODE=app`, `GITHUB_OWNER`, `GITHUB_REPOS`, `GITHUB_CODE_REVIEW=true` (for the main agent and new crew room agents; each crew room agent also has its own switch, *Check every change*). For a personal account also `GITHUB_OWNER_TYPE=user` | GitHub App registered in the AWS console with **Read and write**, installed on the chosen repositories ([README](../README.md#github-access)) |
    | Crew room (web app): cases, channels, alarms of every project | `CREW_ENABLED=true`, `CREW_ADMIN_EMAILS`, `ALERT_EMAILS` | Operators accept the invitation e-mail and set up an authenticator app |
    | Full-disk fix | `DISK_REMEDIATION_ENABLED=true`, `FIRST_CONTACT_EMAILS`, optional `OWNER_CONTACTS` | CloudWatch agent `disk_used_percent` alarms named `symptom-…`; tag volumes that may grow `devops-agent-disk-auto-grow=true` and servers `devops-agent-owner=<owner>`; contacts confirm the SNS e-mail |
    | Messages in Slack | None (crew room on) | The steps under [Slack](#slack) |
@@ -189,7 +189,8 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | Cost at that limit | 20 a day of 8 minutes, every day, is about USD 2,400 a month; 5 a day about USD 600. Longer ones cost more. Chats and pull request reviews are extra and are not limited here |
 | Start | If an investigation cannot start, people hear it after about 10 minutes, and a person gets the case after about 30 |
 | Length | After 45 minutes people hear that the agent is still looking. After 2 hours a person gets the case; findings that come later are sent as an update |
-| Alarms without a project | A message once a day for the same alarm and reason, at most 10 in a day, then one message that there are more. All of them are in the crew room |
+| Alarms without a project | A message once a day for the same alarm and reason, at most 10 in a day, then one message that there are more. All of them are in the crew room. An alarm that seems to belong to more than one project is also told once a day, but does not count in the 10 and gets a reminder |
+| Check my alarms | The list shows at most 300 alarms without a project. The numbers count all of them |
 | Many alarms at once | From the third alarm of one project within 5 minutes, they are handled together with the first, and one message says so. When nobody investigates the first (the agent is paused, or the daily limit is reached), each alarm is told by itself |
 | Reminders | One, 30 minutes after a person got a case and nobody took it. None for alarms without a project |
 | A fix that waits | A reminder after a day. After a week a person gets the case |
@@ -267,7 +268,8 @@ be brought back by an AWS administrator for that long.
 
 Before a message is sent or stored, text that looks like a password, key or token is taken
 out. That catches the usual forms, not every one: keep passwords out of logs and tickets. It
-does not take out personal details. Mask those in your application logs.
+does not take out personal details. Mask those in your application logs. Chats are not covered: what
+somebody types to an agent is stored and sent as it is.
 
 ### Text of a ticket
 
@@ -336,6 +338,9 @@ Playbooks are what an agent can do. Operators pick them per agent under *What it
 
   Keep the values on one line without `: ` or ` #`. `make test` refuses an unknown
   group or `acts`, and a description over 1024 characters.
+
+A new version of a playbook reaches an agent when somebody presses *Save changes* on it. A changed
+`knowledge/AGENTS.md`, the instructions for all agents, works the same way.
 
 Agents investigate with read access. No playbook lets them run commands on servers;
 they say what a person should do, or propose a change for a person to approve.
@@ -788,7 +793,7 @@ Put the answer in `DEPLOY_GITHUB_OIDC_SUB_PREFIX` in `project.env`; an empty ans
 - [ ] That pull request merged, first deploy green, `make smoke-test` passed
 - [ ] GitHub App installed with Read and write on the chosen repositories
 - [ ] Optional features turned on (bootstrap re-run first if the release needs it)
-- [ ] Everyone in `ALERT_EMAILS` (and `FIRST_CONTACT_EMAILS`) confirmed the subscription e-mail
+- [ ] Everyone in `ALERT_EMAILS` (and `FIRST_CONTACT_EMAILS` and `OWNER_CONTACTS`) confirmed the subscription e-mail
 - [ ] Crew room, **Setup**: all seven steps done, and the alert e-mail tested
 - [ ] **Check my alarms** run, and every alarm has a project or is *Not ours*
 - [ ] What the agent may do is chosen for each project
