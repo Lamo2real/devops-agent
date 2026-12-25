@@ -6,7 +6,7 @@
     DELETE /api/jira                      the sign-in and the choices go; tickets stay as they are
     GET    /api/jira/projects?q=          /types?project=
     PUT    /api/repos/<name>/jira {projectKey, typeId}  or {projectKey: ""} for no tickets
-    POST   /api/jira/check {repo}         makes nothing
+    POST   /api/jira/check {repo}         makes nothing in Jira; when all is well a stored problem goes
     POST   /api/jira/test {repo}          one real test ticket
 
 No answer ever holds the client ID or the client secret.
@@ -180,7 +180,11 @@ def _chosen(req: Any) -> tuple[Any, Any, str, dict[str, str]]:
 
 def check(req: Any) -> dict[str, Any]:
     jira, client, _, choice = _chosen(req)
-    return app.respond(200, {"steps": jira.check(client, choice)})
+    setting = cases.setting("jira")
+    steps = jira.check(client, choice)
+    if all(s["ok"] for s in steps):
+        jira_module._problem(setting, "")  # it works again, so Setup stops asking for a new sign-in
+    return app.respond(200, {"steps": steps})
 
 
 def test(req: Any) -> dict[str, Any]:

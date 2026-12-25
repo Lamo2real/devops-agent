@@ -644,8 +644,9 @@ def test_signing_in_to_servicenow_needs_all_three_and_keeps_no_secret(page, desk
     expect(page.locator("[name=clientSecret]")).to_have_value("")
 
 
-def test_a_saved_sign_in_is_not_called_a_working_one(page, desk):
-    desk.sn["lastGoodPoll"] = 0
+@pytest.mark.parametrize("last", [0, 1_700_000_000])  # never, and with the sign-in before
+def test_a_saved_sign_in_is_not_called_a_working_one(page, desk, last):
+    desk.sn.update(lastGoodPoll=last, signedIn=False)
     visit(page, "setup/servicenow")
     expect(page.locator(".signed-in")).to_contain_text("Sign-in saved for https://example.service-now.com")
     expect(page.locator(".signed-in .notice")).to_have_count(0)

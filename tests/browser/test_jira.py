@@ -86,6 +86,68 @@ def test_no_tickets_back_and_disconnect(page):
     assert not get(page, "api/jira")["connected"]
 
 
+def test_another_sign_in_forgets_the_old_check(page):
+    visit(page, "setup/jira")
+    button(page, "I have the client ID and secret").click()
+    sign_in(page)
+    choose(page)
+    button(page, "Next").click()
+    button(page, "Check it").click()
+    expect(page.locator(".checks li.ok")).to_have_count(4)
+    button(page, "Back").click()
+    button(page, "Back").click()
+    button(page, "Change sign-in").click()
+    sign_in(page)
+    expect(heading(page, "Try it")).to_be_focused()
+    expect(page.locator(".checks")).to_have_count(0)
+    expect(page.get_by_text("It works.")).to_have_count(0)
+    expect(page.locator(".jira-step .btn.go")).to_have_text("Check it")
+
+
+def trouble(page, text):
+    """What the desk stores when Jira refuses the sign-in. The page asks the real server for the rest."""
+    def answer(route):
+        got = route.fetch()
+        body = got.json()
+        route.fulfill(response=got, json={**body, "problem": text[0] if body.get("connected") else ""})
+    page.route("**/api/jira", lambda route: answer(route) if route.request.method == "GET" else route.fallback())
+
+
+def test_jira_can_be_disconnected_while_it_refuses_the_sign_in(page):
+    visit(page, "setup/jira")
+    button(page, "I have the client ID and secret").click()
+    sign_in(page)
+    choose(page)
+    trouble(page, ["Jira refused the sign-in."])
+    page.reload()
+    expect(page.locator(".jira-step form")).to_contain_text("Jira refused the sign-in.")
+    button(page, "Disconnect").click()
+    expect(page.get_by_text("Disconnect Jira?")).to_be_visible()
+    button(page, "Stay connected").click()
+    expect(button(page, "Disconnect")).to_be_focused()
+    assert fits(page)
+    button(page, "Disconnect").click()
+    button(page, "Disconnect").click()
+    expect(heading(page, "Ask your Atlassian admin")).to_be_visible()
+    assert not get(page, "api/jira")["connected"]
+
+
+def test_a_green_check_takes_the_trouble_off_the_page(page):
+    visit(page, "setup/jira")
+    button(page, "I have the client ID and secret").click()
+    sign_in(page)
+    choose(page)
+    button(page, "Next").click()
+    said = ["Jira refused the sign-in."]
+    trouble(page, said)
+    page.evaluate("import('./jira.js').then((m) => m.refresh())")
+    expect(page.locator(".banner")).to_contain_text("Jira refused the sign-in.")
+    said[0] = ""  # the server forgets it with the green check (tests/test_crew_jira.py)
+    button(page, "Check it").click()
+    expect(page.locator(".checks li.ok")).to_have_count(4)
+    expect(page.locator(".banner", has_text="Jira refused")).to_have_count(0)
+
+
 def test_the_cloud_id_is_asked_for_only_when_atlassian_does_not_tell_it(page):
     page.expected.append("409")
     sent = []

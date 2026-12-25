@@ -203,7 +203,7 @@ function signIn(d) {
           h("button", { class: "btn small", type: "button", "data-keep": "sn-stay", onclick: () => { s.leaving = false; shell.render(); focusOn('[data-keep="sn-leave"]'); } }, "Stay connected"),
           busyButton({ busy: s.busy === "disconnect", label: "Disconnect", busyLabel: "Disconnecting…", kind: "small danger", "data-keep": "sn-leave-now", onclick: disconnect })));
     }
-    const works = d.lastGoodPoll && !d.lastError; // Save only stores the sign-in
+    const works = d.signedIn && !d.lastError; // Save only stores the sign-in
     return h("div", { class: "signed-in" }, h("p", { class: works ? "notice" : "hint" }, h("span", null, works ? "Signed in to " : "Sign-in saved for ", h("b", null, d.instanceUrl))),
       h("div", { class: "button-row" },
         h("button", { class: "btn small", type: "button", "data-keep": "sn-edit", onclick: () => { Object.assign(s, { editing: true, error: "", form: { ...EMPTY, instanceUrl: d.instanceUrl } }); shell.render(); focusOn("[name=clientId]"); } }, "Change sign-in"),
