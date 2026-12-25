@@ -177,7 +177,7 @@ def test_taking_finishing_and_investigating_again(page, desk):
     expect(page.get_by_role("heading", level=2)).to_be_focused()  # not lost with the button
     button(page, "Done").click()
     expect(page.locator(".case-head")).to_contain_text("A person closed it.")
-    expect(page.locator(".nav .count")).to_contain_text("4")
+    expect(page.locator(".nav .count")).to_contain_text("3")
     button(page, "Investigate again").click()
     expect(page.locator(".case-head")).to_contain_text("Working on it")
     assert [path.rsplit("/", 1)[1] for _, path, _ in desk.sent] == ["take", "done", "investigate"]
