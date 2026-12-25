@@ -210,7 +210,7 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | Messages | Tried 8 times. Each channel is tried on its own. After three failures in a project's channel, the channels for every project that it does not already use get it too, once; after three in one of those, `ALERT_EMAILS` does, unless another channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a channel or the alert e-mail failed |
 | Cost of Help | `ASSISTANT_DAILY_USD` in a day (UTC). The app estimates each question before it asks, so a day can end slightly above; at the default that is at most about USD 150 a month. A simple question costs about USD 0.03 to 0.14, more with long documents (estimates, not yet measured). A long document can need more than the limit; Help then says so and does not read it. For voice the limit relies on the page: it says when it stopped listening. For a hard stop, make an AWS Budget. Pausing the agent does not stop Help |
 | Chosen models | `MODEL_TOKENS_PER_DAY` counted tokens in a day (UTC), for all agents together: new input and text written to the cache count once, input read from the cache one tenth, output five times. Chat can use at most half. At 80 % `ALERT_EMAILS` gets an alarm. At the limit, chat says so and AWS's agent writes the fixes. A day can end slightly above. It limits tokens, not money: make an AWS Budget |
-| One answer of a chosen model | Chat: 20 steps, 10 minutes, 600,000 counted tokens. A fix: 20 steps, 6 minutes, 1,000,000. At most 5 log searches over 24 hours, stopped at about 10 GB for one answer. These numbers can change after we have measured real use |
+| One answer of a chosen model | Chat: 20 steps, 10 minutes, 600,000 counted tokens. A fix: 20 steps, 6 minutes, 1,000,000. A model that can hold less text at once gets fewer steps and fewer old chat lines. At most 5 log searches over 24 hours, stopped at about 10 GB for one answer. These numbers can change after we have measured real use |
 | A chosen model that fails | Three times in a row, or once when AWS refuses it: it is stopped, and the default channel gets one message. AWS's agent writes the fixes until a check works. The app never chooses another model by itself |
 | ServiceNow | At most 50 groups. New tickets are read every minute |
 | Jira | One site. At most 20 new tickets a day for each project (a day ends at midnight UTC). Above that the case says so, and the project's channel is told once a day |
@@ -317,7 +317,8 @@ AWS does not share this with the maker of the model
 | *May run anywhere in the world* | Any AWS Region. Only offered with `MODELS_ALLOW_GLOBAL=true`. Without it the model's role is refused such calls too |
 
 Does your organization block AWS Regions? Then a model that runs in several Regions is refused when one of them is
-blocked. The route is saved with the choice. If AWS takes it away, the model stops and a person chooses again; it never
+blocked. The route is saved with the choice. If AWS adds a nearer one later, the agent keeps its own
+until a person chooses the new one. If AWS takes the route away, the model stops and a person chooses again; it never
 moves to other Regions by itself.
 
 **Turn a model on (AWS administrator, once for each model).** The app has no rights in AWS Marketplace, so it cannot do this. Models of

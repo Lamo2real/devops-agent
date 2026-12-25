@@ -347,7 +347,7 @@ def _alarm(given: dict[str, Any], ctx: Context) -> str:
     alarms = [a for kind in _ALARM_KINDS for a in answer.get(kind) or []]
     if not name:
         if not alarms:
-            return "No alarm is in ALARM now."
+            return "No alarm is in ALARM now in the main AWS account, in this Region."
         rows = [_clean(_pick(a, "AlarmName", "StateReason", "StateUpdatedTimestamp", "Namespace", "MetricName", "Dimensions")) for a in alarms]
         return _lines(rows) + ("\nThere are more alarms than these." if answer.get("NextToken") else "")
     if not alarms:

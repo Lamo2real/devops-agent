@@ -283,6 +283,18 @@ def test_a_long_list_starts_short(page, room):
     expect(radio(page, "Model 0")).to_be_focused()
 
 
+def test_an_older_route_has_a_card_only_for_the_agent_that_uses_it(page, room):
+    older = {**room.list["models"][0], "id": "global.example.older", "name": "Older route", "other": True}
+    room.list["models"].append(older)
+    add_agent(page)
+    expect(radio(page, "Claude Sonnet 5.5")).to_be_visible()
+    expect(radio(page, "Older route")).to_have_count(0)
+    room.use(older["id"], name="Older route", other=True)
+    page.reload()
+    button(page, "Scout, ", exact=False).first.click()
+    expect(radio(page, "Older route")).to_be_checked()
+
+
 def test_a_model_that_ends_is_said_in_the_room(page, room):
     room.use(SONNET, legacy=True, legacyAt=1, endsAt=int(time.mktime((time.gmtime().tm_year, 3, 30, 12, 0, 0, 0, 0, 0))) * 1000)
     add_agent(page)

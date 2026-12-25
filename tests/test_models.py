@@ -68,7 +68,7 @@ def aws_error(code, message="", operation="Converse", status=400):
 
 
 def by_name(built):
-    return {m["name"]: m for m in built["models"]}
+    return {m["name"]: m for m in built["models"] if not m.get("other")}
 
 
 def reasons(built):
@@ -197,6 +197,24 @@ def test_the_longest_match_wins_and_only_whole_words_match():
     assert models.entry("Claude Opus 5.6")["review"] and not models.entry("Claude Opus 5.5")["review"]
 
 
+def test_models_of_every_company_have_a_size():
+    """The names as AWS writes them."""
+    for name, outfit in {"Qwen3-Coder-30B-A3B-Instruct": 1, "Kimi K2.5": 2, "Kimi K2 Thinking": 2, "gpt-oss-20b": 1, "gpt-oss-120b": 2,
+                         "GPT-6 Astra": 4, "GPT-6 Sol": 3, "GPT-5.6 Sol": 3, "GPT-5.6 Terra": 2, "GPT-5.6 Luna": 1, "Pixtral Large": 3,
+                         "NVIDIA Nemotron 3 Super 120B": 3, "Nemotron 3 Super 120B": 3, "NVIDIA Nemotron Nano 9B v2": 1,
+                         "Nemotron Nano 3 30B": 2, "Grok 4.7": 3, "Grok 4.6": 3, "Gemma 4 31B": 3, "Command R+": 2,
+                         "Llama 3.1 405B Instruct": 3, "Mistral Large": 3}.items():
+        assert models.entry(name)["outfit"] == outfit, name
+
+
+def test_every_model_says_how_much_it_can_hold_and_write():
+    for known in [*models.catalogue()["models"], models.entry("nobody knows it")]:
+        assert 0 < known["maxOutput"] <= known["context"], known["match"]
+    assert (models.entry("Qwen3 32B")["context"], models.entry("Mistral Large (24.02)")["maxOutput"]) == (32_000, 4_000)
+    none = CONTRACT["catalogue"]["noEntry"]
+    assert {k: models.entry("nobody knows it")[k] for k in ("context", "maxOutput")} == {k: none[k] for k in ("context", "maxOutput")}
+
+
 def test_the_figure_follows_the_beginning_of_the_companys_name():
     assert [models.figure(c) for c in ("Mistral AI", "Z.AI", "AI21 Labs", "Meta", "xAI")] == ["mistral", "zai", "ai21", "metaB", "other"]
 
@@ -283,7 +301,41 @@ def test_refresh_reads_every_page_and_stores_the_list(db, bedrock):  # noqa: F81
     assert result == {"models": len(have["models"]), "problem": ""}
     assert (have["refreshedAt"], have["refreshingAt"]) == (NOW, 0)
     assert models.find(SONNET)["baseId"] == SONNET_BASE
-    assert models.find("eu.amazon.nova-pro-v1:0") is None and models.find("") is None
+    assert models.find("eu.amazon.nova-pro-v1:0")["other"] and models.find("") is None
+    assert "other" not in models.find("amazon.nova-pro-v1:0")
+    assert not any(m["where"] == "world" for m in db.get("SETTING", "models")["models"])  # not even stored
+
+
+GLOBAL_SONNET = profile("global.anthropic.claude-sonnet-5-5", SONNET_BASE, REGION, "")
+
+
+@pytest.mark.parametrize("allow, before, after, model, text", [
+    ("true", ([fm(SONNET_BASE, "Claude Sonnet 5.5", "Anthropic")], [GLOBAL_SONNET]),
+     ([fm(SONNET_BASE, "Claude Sonnet 5.5", "Anthropic")], [GLOBAL_SONNET, profile(SONNET, SONNET_BASE, "eu-north-1", "eu-west-1")]),
+     "global.anthropic.claude-sonnet-5-5", "May run anywhere in the world"),
+    ("false", ([fm(SONNET_BASE, "Claude Sonnet 5.5", "Anthropic")], [profile(SONNET, SONNET_BASE, "eu-north-1", "eu-west-1")]),
+     ([fm(SONNET_BASE, "Claude Sonnet 5.5", "Anthropic", on_demand=True)], [profile(SONNET, SONNET_BASE, "eu-north-1", "eu-west-1")]),
+     SONNET, "Stays in the EU"),
+])
+def test_a_saved_route_goes_on_when_aws_adds_a_nearer_one(db, bedrock, runtime, limits, monkeypatch, allow, before, after, model, text):  # noqa: F811
+    monkeypatch.setenv("MODELS_ALLOW_GLOBAL", allow)
+    expect_list(bedrock, *before)
+    models.refresh(bedrock, NOW)
+    assert "other" not in models.find(model)
+    agent(db, "Bo", model)
+    expect_list(bedrock, *after)
+    runtime.stub.add_response("converse", PONG, ping_request(model))
+    assert models.daily(bedrock, runtime, NOW + DAY)["checked"] == 1
+    assert models.state(model, NOW + DAY)["status"] == "ready"
+    line = models.find(model)
+    assert (line["other"], line["whereText"], line["suggested"]) == (True, text, False)
+    assert models.public(line, None, NOW, 1)["other"] is True
+    [nearest] = [m for m in models.stored()["models"] if not m.get("other")]
+    assert nearest["suggested"] and nearest["id"] != model
+    # When AWS takes the route away it is gone, as before.
+    expect_list(bedrock, [fm(SONNET_BASE, "Claude Sonnet 5.5", "Anthropic", on_demand=True)], [])
+    models.refresh(bedrock, NOW + 2 * DAY)
+    assert models.check(model, bedrock, runtime, NOW + 2 * DAY)["status"] == "gone"
 
 
 def test_refresh_allows_worldwide_models_only_with_the_setting(db, bedrock, monkeypatch):  # noqa: F811
@@ -336,6 +388,13 @@ def test_only_one_refresh_and_one_check_run_at_a_time(db):  # noqa: F811
     (aws_error("ValidationException", "This model doesn't support tool use"), True, "no-tools"),
     (aws_error("ValidationException", "This model doesn't support tool use"), False, "failed"),
     (aws_error("ValidationException", "bad"), True, "failed"),
+    (aws_error("ValidationException", "Input is too long for requested model."), False, "used-up"),
+    (aws_error("ValidationException", "This model's maximum context length is 32768 tokens"), False, "used-up"),
+    (aws_error("ValidationException", "prompt is too long: 201000 tokens > 200000 maximum"), False, "used-up"),
+    (aws_error("ValidationException", "Input is too long for requested model."), True, "failed"),  # no question to make smaller
+    # Too long an answer was asked for: no question would work, so this must count towards stopping.
+    (aws_error("ValidationException", "The maximum tokens you requested exceeds the model limit of 4096"), False, "failed"),
+    (aws_error("ValidationException", "max_tokens is too large: 8000"), False, "failed"),
     (EndpointConnectionError(endpoint_url="https://x"), False, "busy"),
     (ReadTimeoutError(endpoint_url="https://x"), False, "busy"),
     (ParamValidationError(report="x"), False, "failed"),
@@ -384,6 +443,23 @@ def test_a_model_that_ignores_the_tool_twice_has_no_tools(db, bedrock, runtime, 
     for _ in range(2):
         runtime.stub.add_response("converse", answer({"text": "pong"}), ping_request())
     assert models.check(SONNET, bedrock, runtime, NOW) == {"status": "no-tools", "code": "no-tools"}
+
+
+@pytest.mark.parametrize("stop", ["max_tokens", "content_filtered", "malformed_tool_use"])
+def test_a_check_that_was_cut_off_says_nothing_about_tools(db, bedrock, runtime, limits, stop):  # noqa: F811
+    store_list(db)
+    agent(db, "Bo")
+    thought = {"reasoningContent": {"reasoningText": {"text": "Hm."}}}
+    for _ in range(2):
+        runtime.stub.add_response("converse", answer(thought, stop=stop), ping_request())
+    assert models.check(SONNET, bedrock, runtime, NOW) == {"status": "busy", "code": "no-answer"}
+    runtime.stub.add_response("converse", PONG, ping_request())
+    models.check(SONNET, bedrock, runtime, NOW)
+    expect_list(bedrock)
+    for _ in range(2):
+        runtime.stub.add_response("converse", answer(thought, stop=stop), ping_request())
+    models.daily(bedrock, runtime, NOW + DAY)
+    assert models.state(SONNET, NOW + DAY) == {"status": "ready", "code": "", "checkedAt": NOW}
 
 
 def test_the_second_try_can_still_be_good(db, bedrock, runtime, limits):  # noqa: F811

@@ -90,9 +90,9 @@ def _list(deps: dict[str, Any]) -> dict[str, Any]:
     store, now, stored = deps["store"], deps["now_ms"](), _models().stored()
     rows = {row["sk"]: row for row in store.list("MODEL")}
     used = {agent.get("model") for agent in store.list("AGENT")}
-    # One that AWS is retiring is shown only to those who still use it.
+    # One that AWS is retiring, or a route that is not the nearest any more, is shown only to those who still use it.
     shown = [_public(line, rows.get(line["id"]), deps) for line in stored["models"]
-             if _offered(line) and (not line.get("legacy") or line["id"] in used)]
+             if _offered(line) and (not (line.get("legacy") or line.get("other")) or line["id"] in used)]
     shown.sort(key=lambda m: (not m["suggested"], m["company"].lower(), m["name"].lower()))
     names = sorted({m["company"] for m in shown}, key=str.lower)
     problem = stored.get("problem") or ""
@@ -155,7 +155,7 @@ def chosen(data: dict[str, Any], agent: dict[str, Any], user: str, deps: dict[st
     if not enabled():
         raise _refuse("off")
     line = _models().find(model)
-    if not _offered(line):
+    if not _offered(line) or line.get("other"):
         raise _refuse("unknown")
     if line.get("legacy"):
         raise _refuse("legacy")
