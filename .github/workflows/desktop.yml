@@ -216,7 +216,19 @@ jobs:
           done
           kill $pid; wait $pid; echo "exit $?"
           X
-          xvfb-run -a -s "-screen 0 1400x1000x24" bash /tmp/look.sh /usr/bin/crew-room deb
+          cat > /tmp/time.sh <<'X'
+          openbox & sleep 1; s=$(date +%s%N); "$@" & pid=$!
+          timeout 60 xdotool search --sync --onlyvisible --name '^Crew Room$' >/dev/null; echo "WINDOW after $(( ($(date +%s%N)-s)/1000000 )) ms: $*"; kill $pid; pkill crew-room; sleep 1
+          X
+          v() { xvfb-run -a -s "-screen 0 1400x1000x24" "$@" 2>&1 | grep -v dbind; }
+          echo "bus: $DBUS_SESSION_BUS_ADDRESS"; chmod +x desktop/out/Crew-Room.AppImage
+          v bash /tmp/time.sh /usr/bin/crew-room
+          v dbus-run-session -- bash /tmp/time.sh /usr/bin/crew-room
+          DBUS_SESSION_BUS_ADDRESS=disabled: v bash /tmp/time.sh /usr/bin/crew-room
+          v bash /tmp/time.sh env GTK_USE_PORTAL=0 GDK_DEBUG=no-portals /usr/bin/crew-room
+          v dbus-run-session -- bash /tmp/time.sh desktop/out/Crew-Room.AppImage
+          v dbus-run-session -- bash /tmp/look.sh "$PWD/desktop/out/Crew-Room.AppImage" appimage
+          journalctl --user --no-pager -n 30 || true
           tail -30 /tmp/dev.log; cat ~/.config/app.crewroom.desktop/address.txt
       - uses: actions/upload-artifact@v7
         if: always()
