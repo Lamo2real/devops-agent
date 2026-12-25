@@ -45,3 +45,16 @@ def test_an_opening_that_is_no_longer_wanted_changes_nothing():
     opening = rust("open_room")
     begin, checked, asked, forgets = (opening.index(part) for part in (".begin()", "check::check(", ".is_newest(", "forget("))
     assert begin < checked < asked < forgets
+
+
+def test_a_room_that_fails_late_leaves_a_newer_one_and_the_start_page_alone():
+    back = rust("back_to_start")
+    # Only its own window goes, and only if it is still there.
+    assert "get_webview_window(label) else { return }" in back and "rooms(app)" not in back
+    # Change address opened the start page already: showing it again would lose what is typed there.
+    assert back.index("get_webview_window(START).is_none()") < back.index("show_start(") < back.index("destroy()")
+
+
+def test_reload_on_the_start_page_stops_the_opening_that_still_runs():
+    reload = rust("reload")
+    assert reload.index(".begin()") < reload.index("start.reload()")

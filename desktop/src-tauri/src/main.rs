@@ -381,9 +381,10 @@ fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
     let (app, room) = (app.clone(), room.clone());
     thread::spawn(move || {
         thread::sleep(Duration::from_secs(30));
-        if !loaded.load(Ordering::Relaxed) && app.get_webview_window(&label).is_some() {
+        if !loaded.load(Ordering::Relaxed) {
             back_to_start(
                 &app,
+                &label,
                 &room,
                 "Your Crew Room did not open. Check your internet connection, then try again.".into(),
             );
@@ -392,16 +393,21 @@ fn show_room(app: &AppHandle, room: &Url, agent: &str) -> tauri::Result<()> {
     Ok(())
 }
 
-fn back_to_start(app: &AppHandle, room: &Url, problem: String) {
-    let old = rooms(app);
-    show_start(app, View { address: room.to_string(), open: false, problem });
-    old.iter().for_each(|window| drop(window.destroy()));
+/// The window `label` failed. This is known only seconds later: another Crew Room may be open by then,
+/// or the person is already typing another address on the start page, which then stays as it is.
+fn back_to_start(app: &AppHandle, label: &str, room: &Url, problem: String) {
+    let Some(old) = app.get_webview_window(label) else { return };
+    if app.get_webview_window(START).is_none() {
+        show_start(app, View { address: room.to_string(), open: false, problem });
+    }
+    drop(old.destroy());
 }
 
 /// Asks first whether the Crew Room answers: a page that can't be reached would leave a blank window.
 async fn reload(app: AppHandle) {
     let Some(window) = rooms(&app).pop() else {
         if let Some(start) = app.get_webview_window(START) {
+            app.state::<Shell>().begin(); // the page starts again, and so does its opening
             drop(start.reload());
         }
         return;
@@ -409,7 +415,7 @@ async fn reload(app: AppHandle) {
     let Some(room) = app.state::<Shell>().room.lock().unwrap().clone() else { return };
     match check::check(&room, &app.package_info().version.to_string()).await {
         Ok(()) => drop(window.reload()),
-        Err(problem) => drop(thread::spawn(move || back_to_start(&app, &room, problem))),
+        Err(problem) => drop(thread::spawn(move || back_to_start(&app, window.label(), &room, problem))),
     }
 }
 
