@@ -129,6 +129,15 @@ def test_destroy_stops_when_it_cannot_list_slack_channels_and_the_crew_room_is_o
         run = destroy.run("destroy.sh", AUTO_APPROVE="1")
         assert run.returncode != 0 and "Slack channels would be left behind" in run.stderr
     assert not destroy.commands("terraform", " apply ")
+def test_destroy_names_the_accounts_that_stay_connected(destroy):
+    prefix = destroy.config("NAME_PREFIX")
+    destroy.respond([("dynamodb query", "210987654321\t333333333333\n", 0)])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0, run.stderr
+    assert f"deletes the CloudFormation stack {prefix}-crew-account there: 210987654321 333333333333" in run.stderr
+    destroy.respond([("dynamodb query", "", 254)])
+    run = destroy.run("destroy.sh", AUTO_APPROVE="1")
+    assert run.returncode == 0 and "cannot see which other AWS accounts are connected" in run.stderr
 
 
 def test_destroy_goes_on_without_the_list_when_the_crew_room_is_off(tmp_path, stub_bin):

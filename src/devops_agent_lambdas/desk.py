@@ -34,7 +34,7 @@ from typing import Any
 
 from botocore.exceptions import ClientError
 
-from . import alarm_trigger, alarms, cases, notify, projects, slack
+from . import accounts, alarm_trigger, alarms, cases, notify, projects, slack
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
@@ -250,7 +250,8 @@ def _start(job: dict[str, Any], case: dict[str, Any]) -> None:
     agent, todo = decision.agent, []
     if not agent:
         todo = _how_to_place(case, decision)
-        if not alarm or not alarm_trigger.symptom(alarm["name"], _prefixes()):
+        # The main agent cannot read another account, so a person is asked about an alarm from there.
+        if not alarm or not alarms.here(alarm["arn"]) or not alarm_trigger.symptom(alarm["name"], _prefixes()):
             return _unplaced(case, decision, todo)
         if decision.code == "lookup-failed":
             routing_failed(alarm["name"])
@@ -272,15 +273,17 @@ def _start(job: dict[str, Any], case: dict[str, Any]) -> None:
     # Stored before the task is made: a run after a crash looks for the task in this Agent Space.
     # Without an agent of its own the project stays on the case, for its channel. The main agent has no id,
     # and that keeps it away from the project's code (cases.incident_op).
+    unread = accounts.cannot_read(agent["id"], alarm["arn"]) if alarm else ""
+    todo = [f"{unread} Finish the link in the crew room (Setup, More AWS accounts)."] if unread else todo
     cases.update(cid, {
         "agentId": agent["id"], "agentName": agent["name"], "agentSpaceId": agent["agentSpaceId"],
         "associationId": agent["associationId"], "todo": todo,
         "links": {"investigation": agent.get("appUrl") or ""},
         # Not taken back in this attempt: the task may exist since an earlier run of this job.
-        "outside": projects.reads_outside(agent["id"]) or (job["attempts"] > 1 and bool(case.get("outside"))),
-    }, attempt=attempt)
+        "outside": accounts.outside(agent["id"], alarm["arn"] if alarm else "") or (job["attempts"] > 1 and bool(case.get("outside"))),
+    }, line=unread, attempt=attempt)
     try:
-        task = alarm_trigger.client().create_backlog_task(**_task(case, ticket, decision, agent))["task"]
+        task = alarm_trigger.client().create_backlog_task(**_task(case, ticket, decision, agent, unread))["task"]
     except ClientError as exc:
         if exc.response["Error"]["Code"] not in REFUSED:
             raise
@@ -427,11 +430,13 @@ def _joined(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any]) -
     return cases.join(case["sk"], max(found, key=lambda c: (c["state"] in cases.OPEN, c["sk"]))["sk"])
 
 
-def _task(case: dict[str, Any], ticket: dict[str, Any], decision: Any, agent: dict[str, Any]) -> dict[str, Any]:
+def _task(case: dict[str, Any], ticket: dict[str, Any], decision: Any, agent: dict[str, Any],
+          unread: str = "") -> dict[str, Any]:
     ref = cases.ref_of(case)
     if not ticket:
         settings = {"agent_space_id": agent["agentSpaceId"], "association_id": agent["associationId"],
-                    "priority": os.environ.get("INVESTIGATION_PRIORITY") or "HIGH"}
+                    "priority": os.environ.get("INVESTIGATION_PRIORITY") or "HIGH",
+                    **({"note": f"{unread} Work from this alarm and the code, and say what you could not check."} if unread else {})}
         project = {"repo": decision.repo, "how": decision.how, "agent": agent} if decision.agent else None
         return alarm_trigger.build_task(case["alarm"], settings, project, ref=ref)
     title, description, priority = _servicenow().task_text(ticket, decision, ref)
@@ -500,6 +505,8 @@ def _how_to_place(case: dict[str, Any], decision: Any) -> list[str]:
         return [f"Add {repo or 'the project'} in the crew room, or correct the tag {tag}, {again}"]
     if decision.candidates:
         return [f"Add the tag {tag}={NAME_HERE} to the alarm itself, with one of {', '.join(decision.candidates)}, {again}"]
+    if not alarms.here(case["alarm"]["arn"]):
+        return [f"Choose its project in the crew room (Alarms), {again}"]
     where = "the alarm or to what it watches" if projects.can_tell_what_it_watches(case["alarm"]) else "the alarm"
     return [f"Add the tag {tag}={NAME_HERE} to {where}, or choose its project in the crew room, {again}"]
 

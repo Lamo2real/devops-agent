@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -822,6 +823,8 @@ def test_scripts_run_from_a_real_bundle_fetched_by_the_starter(tmp_path):
     dest = root / ".release"
     rel.fetch_release(root, dest, gh)
     assert not (dest / "src" / "devops_agent_lambdas").exists()
+    # The template for another AWS account is read by the crew room's Lambda.
+    assert "devops_agent_lambdas/crew/account.yaml" in zipfile.ZipFile(dest / "lambda.zip").namelist()
 
     def run(*command: str) -> subprocess.CompletedProcess:
         return subprocess.run(command, cwd=dest, capture_output=True, text=True)

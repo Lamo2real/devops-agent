@@ -8,7 +8,7 @@ from botocore.exceptions import ClientError
 from test_crew import call, d, recruit  # noqa: F401
 
 import crew_dev
-from devops_agent_lambdas import cases, projects
+from devops_agent_lambdas import accounts, cases
 
 GAME = "devops-agent-demo-app"
 URL = "https://docs.example.com/mcp/team-a-3f9c"
@@ -267,7 +267,7 @@ def test_a_tool_that_does_not_link_never_fails_the_start(d):  # noqa: F811
     d["devops"].associate_service = refuse
     status, body, _ = call("PUT", f"/api/agents/{agent['id']}", {"repos": [GAME], "tools": [service]})
     assert status == 200 and body["status"] == "ready" and body["webhook"] and body["tools"][0]["state"] == "problem"
-    assert projects.reads_outside(agent["id"])
+    assert accounts.outside(agent["id"], "")
     d["devops"].associate_service = real
     assert call("PUT", f"/api/agents/{agent['id']}", {})[1]["tools"][0]["state"] == "ok"  # Try again
 
@@ -305,7 +305,7 @@ def test_removing_takes_it_off_every_agent_and_out_of_aws(d):  # noqa: F811
     assert not now[agent["id"]]["tools"] and not now[draft["id"]]["tools"] and now[agent["id"]]["revision"] > agent["revision"]
     names = d["devops"].names()
     assert len(names) - names[::-1].index("disassociate_service") < names.index("deregister_service") + 1
-    assert not projects.reads_outside(agent["id"])
+    assert not accounts.outside(agent["id"], "")
     assert call("DELETE", f"/api/tools/{service}")[0] == 404
 
 
@@ -318,7 +318,7 @@ def test_a_removal_that_stops_half_way_can_be_tried_again(d, fails, words):  # n
     assert status == 502 and words in body["error"]
     (shown,) = get("/api/tools")["tools"]
     assert shown["state"] == "problem" and "Try again" in shown["problem"]
-    assert projects.reads_outside(agent["id"]) == (fails == "disassociate_service")  # as long as AWS has the link
+    assert accounts.outside(agent["id"], "") == (fails == "disassociate_service")  # as long as AWS has the link
     d["devops"].fail_on = None
     assert call("DELETE", f"/api/tools/{service}")[0] == 200 and not links(d) and not d["devops"].tool_servers
 
@@ -340,12 +340,12 @@ def test_the_project_says_that_its_fixes_wait(d, monkeypatch):  # noqa: F811
 
 def test_when_we_cannot_tell_fixes_wait(d, monkeypatch):  # noqa: F811
     agent = ready()
-    assert not projects.reads_outside(agent["id"]) and not projects.reads_outside("") and projects.reads_outside("gone")
+    assert not accounts.outside(agent["id"], "") and not accounts.outside("", "") and accounts.outside("gone", "")
 
     def broken():
         raise error("GetItem", "InternalServerError")
-    monkeypatch.setattr(projects.cases, "db", broken)
-    assert projects.reads_outside(agent["id"])
+    monkeypatch.setattr(accounts, "db", broken)
+    assert accounts.outside(agent["id"], "")
 
 
 # --- Setup ----------------------------------------------------------------------------------------

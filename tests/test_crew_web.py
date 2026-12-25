@@ -609,6 +609,33 @@ assert.deepEqual(said("not json", "{broken"), [["", "not json", "{broken"]]);  /
 
 
 @needs_node
+def test_another_aws_account_is_checked_worded_and_announced_once(tmp_path):
+    run_js(tmp_path, """
+import * as r from "./rules.mjs";
+const main = "123456789012";
+assert.equal(r.accountProblem({ id: "2109 8765-4321", name: "Production" }, main), null);
+assert.deepEqual([["12", "x"], ["1234 5678 9012", "x"], ["210987654321", " "]].map(([id, name]) => r.accountProblem({ id, name }, main).field), ["account", "account", "name"]);
+const pixel = (state, more = {}) => ({ id: "a1", name: "Pixel", state, problem: "", started: true, ...more });
+const account = (agents, more = {}) => ({ id: "210987654321", name: "Production", state: "connected", seenAt: 5, agents, ...more });
+const says = (a) => Object.values(r.accountLine(a));
+assert.deepEqual(says(account([pixel("linked")])), ["Alarms reach us", "ok"]);
+assert.deepEqual(says(account([])), ["Alarms reach us", "ok"]);
+assert.deepEqual(says(account([pixel("waiting-admin")])), ["Waiting for your AWS admin", "wait"]);
+assert.deepEqual(says(account([pixel("waiting-admin", { started: false })])), ["Alarms reach us", "ok"]);
+assert.deepEqual(says(account([pixel("waiting-admin")], { state: "new", seenAt: 0 })), ["Waits for the first signal", "wait"]);
+assert.deepEqual(says(account([pixel("failed")])), ["An agent cannot read it", "warn"]);
+assert.deepEqual(says(account([pixel("failed")], { state: "removing" })), ["Not fully removed", "warn"]);
+assert.equal(r.accountsDone([]), false);
+assert.equal(r.accountsDone([account([])]), false);
+assert.equal(r.accountsDone([account([pixel("linked")])]), true);
+const before = { accounts: [account([pixel("waiting-admin")])] }, now = { accounts: [account([pixel("linked")])] };
+assert.deepEqual(r.newLinks(before, now), ["Pixel is linked to Production."]);
+assert.deepEqual(r.newLinks(now, now), []);
+assert.deepEqual(r.newLinks(null, now), []);
+""")
+
+
+@needs_node
 def test_findings_never_become_links(tmp_path):
     """They can quote a ticket that anybody wrote."""
     (tmp_path / "dom.js").write_text("export const h = (tag, attrs, ...kids) => ({ tag, attrs, kids: kids.flat(9) });")

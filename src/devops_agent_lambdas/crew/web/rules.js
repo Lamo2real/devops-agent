@@ -649,3 +649,36 @@ export function historyChanges(line) {
   return [...new Set([...Object.keys(old || {}), ...Object.keys(now || {})])].filter((k) => !HIDDEN.includes(k))
     .map((k) => [FIELDS[k] || k, sayValue(k, old?.[k]), sayValue(k, now?.[k])]).filter(([, a, b]) => a !== b);
 }
+
+// ------------------------------------------------------------------- more AWS accounts
+
+export const accountNumber = (typed) => String(typed).replace(/[\s-]/g, "");
+
+// What is wrong with the form, and where: null when it can be sent.
+export function accountProblem({ id, name }, main = "") {
+  if (!/^[0-9]{12}$/.test(accountNumber(id))) return { field: "account", text: "An account number has 12 digits." };
+  if (accountNumber(id) === main) return { field: "account", text: "This is your main account. It is connected already." };
+  return name.trim() ? null : { field: "name", text: "Give the account a name, for example Production." };
+}
+
+export const linkWords = (account, agent) => (agent.started === false ? "Starts reading it when the agent is started"
+  : account.seenAt ? "Waiting for your AWS admin" : "Waits for the first signal");
+
+// One line about an account, and how it looks: ok, wait, or warn when a person has to do something.
+export function accountLine(a) {
+  if (a.state === "removing") return { text: "Not fully removed", tone: "warn" };
+  if (a.agents.some((x) => x.state === "failed")) return { text: "An agent cannot read it", tone: "warn" };
+  if (!a.seenAt) return { text: "Waits for the first signal", tone: "wait" };
+  if (a.agents.some((x) => x.state !== "linked" && x.started !== false)) return { text: "Waiting for your AWS admin", tone: "wait" };
+  return { text: "Alarms reach us", tone: "ok" };
+}
+
+export const accountsDone = (accounts) => accounts.some((a) => a.seenAt) && accounts.every((a) => accountLine(a).tone === "ok") && accounts.some((a) => a.agents.some((x) => x.state === "linked"));
+
+// "Pixel is linked to Production." for every link that is new since the last answer.
+export function newLinks(before, now) {
+  if (!before) return [];
+  const linked = (data) => data.accounts.flatMap((a) => a.agents.filter((x) => x.state === "linked").map((x) => [`${x.id} ${a.id}`, `${x.name} is linked to ${a.name}.`]));
+  const had = new Set(linked(before).map(([key]) => key));
+  return linked(now).filter(([key]) => !had.has(key)).map(([, text]) => text);
+}

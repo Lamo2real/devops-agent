@@ -687,6 +687,21 @@ def route_of(arn: str) -> dict[str, Any]:
     return db().get("ROUTE", arn) or {}
 
 
+def note_state(arn: str, state: str, at: Any, name: str = "") -> bool:
+    """What an event said about an alarm of another account, which we cannot ask about later (alarms.state).
+    An older event changes nothing. False then."""
+    now, since = _now(None), int(epoch(at) * 1000)
+    for turn in range(TRIES):
+        route = db().get("ROUTE", arn)
+        if route and since <= int(route.get("stateAt") or 0):
+            return False
+        fields = {"state": state, "stateAt": since, "name": (route or {}).get("name") or name or arn.split(":", 6)[-1]}
+        if db().transact([_route_op(route, arn, now, **fields)]):
+            return True
+        _pause_between(turn)
+    raise Busy("the state of the alarm could not be stored")
+
+
 def routes(hours: int = 0, now: float | None = None) -> list[dict[str, Any]]:
     """Every alarm we have a row for, or only those that went off in the last hours. Not the made-up ones of Setup."""
     return [row for row in db().query("ROUTE", where=[("seenAt", ">=", _now(now) - hours * 3600)] if hours else ()) if not row.get("test")]
@@ -1292,7 +1307,7 @@ def restart(case_id: str, by: str, now: float | None = None) -> str:
                                 "links": {k: v for k, v in case["links"].items() if k in ("pr", "investigation") and v}}
         case.update(attempt=case["attempt"] + 1, restartedAt=at, joinedTo="", taskId="", executionId="", found="", did="", todo=[], closedFrom="",
                     takenBy="", takenAt=0, delivery="", ticketDelivery="", okAt=0, mergedAt=0, holdUntil=0, againAt=0, flapping=False, autoMerge=False,
-                    disk={}, links={k: v for k, v in case["links"].items() if k not in ("pr", "investigation")})
+                    outside=False, disk={}, links={k: v for k, v in case["links"].items() if k not in ("pr", "investigation")})
         _enter(case, NEW, at)
         return "restarted", [_job(case, "start", "start", "desk", at), log_op(by, f"investigate again: {case['title']}", "", "", at),
                              *_followers(case, at), *more]

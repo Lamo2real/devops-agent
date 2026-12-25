@@ -352,6 +352,12 @@ data "aws_iam_policy_document" "crew" {
     actions   = ["lambda:InvokeFunction"]
     resources = [local.desk_arn]
   }
+  # Alarms of other accounts come in at POST /hooks/alarms; the Lambdas for the alarms of this account handle them.
+  statement {
+    sid       = "HandOnAlarms"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [for name in [local.alarm_trigger_name, local.fixer_name] : "arn:${local.partition}:lambda:${var.aws_region}:${local.account_id}:function:${name}"]
+  }
   # "Check my alarms": every alarm, its state, and the project it belongs to.
   statement {
     sid       = "CheckAlarms"
@@ -436,6 +442,9 @@ resource "aws_lambda_function" "crew" {
       APP_REPOSITORY    = var.crew_app_repository # "Get the app" looks there for the desktop app
       SLACK_TEAM_ID     = var.slack_team_id
       SLACK_ROLE_ARN    = aws_iam_role.slack[0].arn
+      # An alarm of another account goes to the first of these, its OK to the second.
+      TRIGGER_FUNCTION_NAME = local.alarm_trigger_name
+      FIXER_FUNCTION_NAME   = local.fixer_name
       # What the Setup tab may promise: suggested changes become pull requests, disks grow.
       CODE_FIXES          = tostring(var.code_fixes_enabled)
       CODE_FIX_AUTO_MERGE = tostring(var.code_fix_auto_merge)

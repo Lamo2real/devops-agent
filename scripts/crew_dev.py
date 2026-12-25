@@ -18,6 +18,9 @@ It starts with sample projects, and cases in every state (scripts/crew_samples.p
                                 a test alarm or ticket that goes through its life in seconds;
                                 without "ends", each press shows the next ending
     POST /api/dev/github {"owner"?} the GitHub owner presses Install (another owner: the wrong account)
+    POST /api/dev/account {"id", "step": "paste" | "link" | "alarm" | "ok"}
+                                what happens in AWS after a text was pasted: the other account sends its test
+                                signal, or an alarm; the admin links every agent that waits
     GET  /api/dev/messages      what Slack, Teams, e-mail and the tickets got, newest first
 
 For "Other tools" in Setup, https://docs.example.com/mcp and https://metrics.example.com/mcp are pretend
@@ -581,7 +584,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     os.environ.update(DEV_ENV)
     from crew_samples import decide_alarm, sample_alarms
     from devops_agent_lambdas import cases, mcp
-    from devops_agent_lambdas.crew import app, desk_routes
+    from devops_agent_lambdas.crew import account_routes, app, desk_routes
     from devops_agent_lambdas.crew.agents import Crew
     from devops_agent_lambdas.crew.skills import available_skills
     from fake_tools import ToolServers
@@ -590,6 +593,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
     db = MemoryDb()
     cases.use(db)
     desk_routes.forget_numbers()
+    account_routes.forget()
     teams, servicenow, tool_servers = FakeTeams(), FakeServiceNowModule(), ToolServers()
     store = FakeStore(db)
     devops = FakeDevOpsAgent(delay=delay)
@@ -609,6 +613,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
             {"Name": "email", "Value": "operator@example.com"}, {"Name": "email_verified", "Value": "true"}]},
         "check_signature": lambda *args: True,  # the dev token is unsigned
         "invoke": lambda payload: app.handler(payload),
+        "hand_on": hand_on,
         "github_call": fake_github,
         "latest_release": fake_release,
         "slack_setup": devops.set_up_slack,
@@ -667,6 +672,47 @@ def pretend_servicenow(deps: dict[str, Any], signed_in: bool = True) -> None:
     cases.save("SETTING", "servicenow", {"instanceUrl": snow.secret["instanceUrl"]}, "operator@example.com", "the ServiceNow sign-in")
 
 
+def hand_on(function: str, event: dict[str, Any]) -> None:
+    """The Lambda that gets an alarm of another account, run at once."""
+    from unittest import mock
+
+    from devops_agent_lambdas import alarm_trigger, fixer
+    its_own = {"CREW_TABLE_NAME": DEV_ENV["TABLE_NAME"], "AGENT_SPACE_ID": "space-main", "ASSOCIATION_ID": "assoc-main"}
+    with mock.patch.dict(os.environ, its_own):
+        (alarm_trigger if function == "TRIGGER_FUNCTION_NAME" else fixer).handler(event)
+
+
+def other_account(account: str, step: str) -> tuple[int, Any]:
+    """Plays the part of an admin and of EventBridge in the other account. The key is not known here (only its
+    hash is stored), so the simulation puts one of its own in the place of it."""
+    from devops_agent_lambdas import accounts
+    from devops_agent_lambdas.crew import account_routes, app
+    from devops_agent_lambdas.table import db
+
+    if step == "link":
+        rows = {r["sk"]: r for r in app._DEPS["store"].list("ACCOUNT")}
+        for agent in app._DEPS["store"].list("AGENT"):
+            space = (agent.get("applied") or {}).get("agentSpaceId")
+            for one in accounts.wanted(agent):
+                if space and rows[one]["state"] == accounts.CONNECTED and accounts.link_state(agent, one) == accounts.WAITING:
+                    app._DEPS["devops"].associate_service(agentSpaceId=space, serviceId="aws", configuration={"sourceAws": {
+                        "accountId": one, "accountType": "source", "assumableRoleArn": rows[one]["roleArn"]}})
+        account_routes.forget()
+        return 200, {"ok": True}
+    key = "dev" + "0" * 40
+    db().transact([{"update": ("ACCOUNT", account), "set": {"keyHash": hashlib.sha256(key.encode()).hexdigest()}, "if": [("pk", "exists")]}])
+    account_routes.forget()
+    event: dict[str, Any] = {"account": account, "region": DEV_ENV["AWS_REGION"], "source": "crew-room.check", "detail-type": "Crew room check", "detail": {}}
+    if step in ("alarm", "ok"):
+        name, at = "checkout-errors", datetime.datetime.now(datetime.timezone.utc).isoformat()
+        event.update({"source": "aws.cloudwatch", "detail-type": "CloudWatch Alarm State Change", "time": at,
+                      "resources": [f"arn:aws:cloudwatch:{DEV_ENV['AWS_REGION']}:{account}:alarm:{name}"],
+                      "detail": {"alarmName": name, "state": {"value": "ALARM" if step == "alarm" else "OK", "timestamp": at,
+                                                              "reason": "Threshold Crossed: 12 errors in 5 minutes."}}})
+    result = account_routes.alarm_hook({"headers": {"x-crew-key": key}, "body": json.dumps(event)}, app._DEPS)
+    return 200, {"answer": result["statusCode"]}
+
+
 def dev_route(desk: Any, method: str, path: str, body: str) -> tuple[int, Any]:
     """The calls that exist only here."""
     if (method, path) == ("GET", "/api/dev/messages"):
@@ -674,6 +720,9 @@ def dev_route(desk: Any, method: str, path: str, body: str) -> tuple[int, Any]:
     if (method, path) == ("POST", "/api/dev/github"):
         desk.deps["devops"].github_owners.append((json.loads(body or "{}").get("owner") or DEV_ENV["GITHUB_OWNER"], {}))
         return 202, {}
+    if (method, path) == ("POST", "/api/dev/account"):
+        asked = json.loads(body or "{}")
+        return other_account(str(asked.get("id", "")), str(asked.get("step", "")))
     if method == "POST" and path in ("/api/dev/alarm", "/api/dev/ticket"):
         try:
             ends = json.loads(body or "{}").get("ends", "")

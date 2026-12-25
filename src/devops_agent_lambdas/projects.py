@@ -6,7 +6,8 @@ included. decide_alarm() asks, in this order, and stops at the first answer:
 
 1. is it an alarm nobody needs to look at: it watches the agent itself, AWS made
    it for scaling, or a person said to ignore it;
-2. is it from this account and Region;
+2. is it from this account and Region; one from a connected account (accounts.py) is decided by
+   what a person said about it, the tags in its event, and that account's project, in this order;
 3. what did a person decide in the crew room;
 4. the tags of the alarm: devops-agent-ignore=true, then devops-agent-repo;
 5. the tags of what it watches (from its metric dimensions: instance, Auto
@@ -35,7 +36,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import alarms, cases, channels
+from . import accounts, alarms, cases, channels
 
 LOG = logging.getLogger(__name__)
 
@@ -293,7 +294,7 @@ def _repos_of(alarm: dict[str, Any], tags: dict[str, str], seen: set[str], unrea
     if alarm.get("alarmRule"):
         for children in (lambda: alarm.get("triggeringAlarms") or [],
                          lambda: [a["arn"] for a in alarms.every(children_of=alarm["name"])]):
-            for child in alarms.read([a for a in children() if a not in seen]):
+            for child in alarms.read([a for a in children() if a not in seen and alarms.here(a)]):
                 repos |= _repos_of(child, alarms.tags(child, (tag_key(),)), seen, unread)[0]
             if repos:
                 return repos, "tag of an alarm it combines"
@@ -305,10 +306,10 @@ def _repos_of(alarm: dict[str, Any], tags: dict[str, str], seen: set[str], unrea
 def ignore_code(alarm: dict[str, Any], decision: dict[str, Any] | None) -> str:
     """Why nobody needs to look at this alarm (a cases.REASONS key), or "". decision: a person's, from
     cases.route_of(arn). Asks AWS nothing. An alarm that watches the agent itself already sends an
-    e-mail, and investigating it could go round in circles."""
+    e-mail, and investigating it could go round in circles. In another account our names mean nothing."""
     own = os.environ.get("NAME_PREFIX", "")
     prefixes = ["", *os.environ.get("ALARM_NAME_PREFIXES", "").split(",")]
-    if own and alarm["name"].startswith(tuple(f"{p}{own}-" for p in prefixes)):
+    if own and alarms.here(alarm["arn"]) and alarm["name"].startswith(tuple(f"{p}{own}-" for p in prefixes)):
         return "internal"
     if alarm["name"].startswith(MANAGED_ALARM_PREFIXES) or "DO NOT EDIT OR DELETE" in alarm["description"]:
         return "aws-managed"
@@ -338,7 +339,7 @@ def decide_alarm(alarm: dict[str, Any]) -> Decision:
     if code:
         return Decision("ignored", code=code)
     if not alarms.here(alarm["arn"]):
-        return Decision("unknown", code="other-account", detail=f"It is from account {alarm['account']}, Region {alarm['region']}.")
+        return _elsewhere(alarm, decision)
     if decision.get("repo"):
         return _found({decision["repo"]}, "operator")
     tags = alarms.tags(alarm, (IGNORE_TAG, tag_key()))
@@ -357,6 +358,23 @@ def decide_alarm(alarm: dict[str, Any]) -> Decision:
     else:
         detail = f"Neither the alarm nor what it watches has the tag {tag_key()}."
     return Decision("unknown", code="no-project", detail=detail)
+
+
+def _elsewhere(alarm: dict[str, Any], decision: dict[str, Any]) -> Decision:
+    """An alarm of another account. Nothing is asked from AWS: we may not read that account."""
+    account = accounts.of(alarm["arn"])
+    if not account:
+        return Decision("unknown", code="other-account", detail=f"It is from account {alarm['account']}, Region {alarm['region']}.")
+    if decision.get("repo"):
+        return _found({decision["repo"]}, "operator")
+    tags = alarm.get("tags") or {}
+    if _value(tags, IGNORE_TAG).lower() == "true":
+        return Decision("ignored", how="alarm tag", code="tag-ignore")
+    if _value(tags, tag_key()):
+        return _found({_value(tags, tag_key())}, "alarm tag")
+    if account.get("repo"):
+        return _found({account["repo"]}, "its AWS account")
+    return Decision("unknown", code="no-project", detail=f"This alarm is in {account['name']}. Which project is it?")
 
 
 TICKET_STEPS = (("group", "groupId", "assignment group"), ("service", "serviceId", "service"), ("ci", "ciId", "configuration item"))
@@ -395,24 +413,6 @@ def _named_in(text: str) -> set[str]:
 def repo_item(repo: str) -> dict[str, Any] | None:
     """The project on the crew room's board, or None."""
     return cases.db().get("REPO", repo)
-
-
-def uses_tools(agent: dict[str, Any]) -> bool:
-    """Does this agent read other tools, or is one still linked to it?"""
-    return bool(agent.get("tools") or (agent.get("applied") or {}).get("tools"))
-
-
-def reads_outside(agent_id: str) -> bool:
-    """May what this agent finds come from outside this AWS account? Then its fixes wait for a person.
-    When we cannot tell, they wait too. The main agent has no id, no tools and no code to change."""
-    if not agent_id:
-        return False
-    try:
-        agent = cases.db().get("AGENT", agent_id)
-    except Exception:  # noqa: BLE001 - whatever it is, the careful answer is the same
-        LOG.warning("could not read what agent %s uses, so its fixes wait for a person", agent_id, exc_info=True)
-        return True
-    return not agent or uses_tools(agent)
 
 
 def agent_for(repo: str) -> dict[str, Any] | None:

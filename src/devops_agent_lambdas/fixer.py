@@ -35,7 +35,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import alarms, cases, github_app, incidents, notify, projects, slack
+from . import accounts, alarms, cases, github_app, incidents, notify, projects, slack
 from .chat import Answer, ChatFailed
 
 LOG = logging.getLogger(__name__)
@@ -628,7 +628,7 @@ def read_outside(incident: dict[str, Any]) -> bool:
     """Did the agent read something from outside this AWS account, or can it now? A tool that was added
     during the investigation counts as well."""
     case = cases.get(incident["caseId"]) if incident.get("caseId") else None
-    return bool((case or {}).get("outside")) or projects.reads_outside(incident.get("agentId") or "")
+    return bool((case or {}).get("outside")) or accounts.outside(incident.get("agentId") or "", incident.get("alarmArn") or "")
 
 
 def policy_of(incident: dict[str, Any], source: str) -> str:
@@ -1095,6 +1095,8 @@ def on_alarm_ok(event: dict[str, Any]) -> dict[str, Any]:
         return {"status": "ignored"}
     fix_seen(arn, cases.HANDED_OVER)  # merged since the last sweep: then the cause is not "still there"
     since = ((event.get("detail") or {}).get("state") or {}).get("timestamp") or event.get("time") or time.time()
+    if event.get("crewAccount") and not alarms.here(arn):
+        cases.note_state(arn, alarms.OK, since)
     answer = cases.alarm_ok(arn, since)
     if answer == "noted":  # its fix may have been merged since the last sweep
         answer = fix_seen(arn, cases.PR_OPEN) or answer

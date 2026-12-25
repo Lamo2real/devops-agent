@@ -10,6 +10,7 @@ import * as guide from "./guide.js";
 import * as connected from "./connected.js";
 import * as servicenow from "./servicenow.js";
 import * as tools from "./tools.js";
+import * as accounts from "./accounts.js";
 import { api, box, busyButton, clear, drawerBack, focusOn, go, load, put, report, say, shell, show, toast, when } from "./ui.js";
 
 const look = box(); // {readyAt, current, steps, notify}
@@ -34,9 +35,10 @@ const openId = () => (inGuide() ? "messages" : s.opened || (look.data?.readyAt ?
 const showsCards = () => Boolean(look.data?.readyAt) && !s.again && !openId();
 
 // Steps with a page of their own: #setup/<step id>.
-const PAGES = { servicenow, tools };
+const PAGES = { servicenow, tools, accounts };
 
 export function open(sub) {
+  if (s.sub !== sub) PAGES[s.sub]?.leave?.();
   s.sub = Object.hasOwn(PAGES, sub) ? sub : "";
   s.opened = s.sub ? "" : path.isStep(sub) ? sub : "";
   Object.assign(s, { was: null, again: false });
@@ -44,7 +46,7 @@ export function open(sub) {
   if (s.sub) PAGES[s.sub].open();
   else check({ quiet: Boolean(look.data) });
 }
-export function leave() { Object.assign(s, { again: false, ready: false, until: 0, opened: "", was: null }); guide.reset(); clearTimeout(timer); }
+export function leave() { PAGES[s.sub]?.leave?.(); Object.assign(s, { again: false, ready: false, until: 0, opened: "", was: null }); guide.reset(); clearTimeout(timer); }
 export const refresh = () => (s.sub ? PAGES[s.sub].refresh() : check());
 export const title = () => (s.sub ? path.titleOf(s.sub) : "Setup");
 export function reset() { clearTimeout(timer); Object.assign(s, NEW); guide.reset(); clear(look); for (const page of Object.values(PAGES)) page.reset(); }

@@ -68,7 +68,7 @@ def denied(*args, **kwargs):
 # --- every route -----------------------------------------------------------------------------
 
 CASE = "20261030T120000Z-a-0123456789ab"
-CALLS = [(method, re.sub(r"\(\[A-Za.*?\)", GAME, pattern.replace(f"({cases.CASE_ID.pattern})", CASE)))
+CALLS = [(method, re.sub(r"\(\[A-Za.*?\)", GAME, pattern.replace(f"({cases.CASE_ID.pattern})", CASE).replace("([0-9]{12})", "210987654321")))
          for pattern, methods in desk_routes.ROUTES for method in methods]
 
 

@@ -35,9 +35,9 @@ from typing import Any, Callable
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from .. import alarms, cases, channels, notify, projects, slack
+from .. import accounts, alarms, cases, channels, notify, projects, slack
 from ..table import db
-from . import app, channel_routes, setup_path, tools, vault
+from . import account_routes, app, channel_routes, setup_path, tools, vault
 from .agents import CREW_TAG
 
 LOG = logging.getLogger(__name__)
@@ -313,14 +313,18 @@ def list_alarms(req: Request) -> dict[str, Any]:
                           "caseId": route["caseId"], "firedCount": route["firedCount"]})
         elif code:
             ignored.append({**seen, "why": cases.REASONS[code], "byPerson": False})
+    named = {r["sk"]: {"id": r["sk"], "name": r["name"]} for r in req.deps["store"].list("ACCOUNT")}
+    for row in (*needs, *ignored, *decided):
+        if accounts.account_of(row["arn"]) in named:
+            row["account"] = named[accounts.account_of(row["arn"])]
     return app.respond(200, {"needsProject": needs, "ignored": ignored, "decided": decided, "lastCheck": check})
 
 
 def decide(req: Request) -> dict[str, Any]:
     data = req.body()
     arn, name, repo = _text(data, "arn", 600), _text(data, "name", 255), _text(data, "repo", 100)
-    if not alarms.here(arn):
-        raise refuse(400, "arn: an alarm of this AWS account and Region")
+    if not alarms.here(arn) and not accounts.of(arn):
+        raise refuse(400, "arn: an alarm of a connected AWS account, in our Region")
     choice = [bool(repo), data.get("ignore") is True, data.get("undo") is True]
     if choice.count(True) != 1:
         raise refuse(400, "give one of repo, ignore and undo")
@@ -331,7 +335,7 @@ def decide(req: Request) -> dict[str, Any]:
     cases.decide(arn, req.user, repo=repo, ignore=choice[1], undo=choice[2], name=name)
     if ignored:
         _ours_again(req, arn)
-    if choice[2] and before:
+    if choice[2] and before and alarms.here(arn):  # the check looks at the main account only
         _unplace_again(req, arn, before)
     forget_numbers()
     return app.respond(200, alarm_row(cases.route_of(arn)))
@@ -444,12 +448,11 @@ def policy_ceiling() -> str:
 
 
 def public_repo(repo: dict[str, Any], connected: dict[str, dict[str, Any]] | None = None, agents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """connected: channels.known(), and agents: all of them, when the caller has them. waitsForPerson: its
-    fixes never merge by themselves now."""
-    if agents is None:
-        waits = projects.reads_outside(repo.get("agent") or "")
-    else:
-        waits = any(projects.uses_tools(a) for a in agents if a["id"] == repo.get("agent"))
+    """connected: channels.known(), and agents: all of them, when the caller has them. waitsForPerson: its fixes
+    would go live by themselves, but its agent uses other tools, so they wait (cases.effective_policy)."""
+    mine = repo.get("agent") or ""
+    agent = (db().get("AGENT", mine) if agents is None else next((a for a in agents if a["id"] == mine), None)) if mine else None
+    waits = bool(agent and accounts.uses_tools(agent)) and cases.effective_policy(repo, *_allowed(), "alarm") == "auto"
     return {**{k: v for k, v in app._clean(repo).items() if k not in channels.OLD_FIELDS}, "policy": repo.get("policy", ""),
             **channel_routes.of_repo(repo, connected), "waitsForPerson": waits}
 
@@ -703,6 +706,7 @@ ROUTES: list[tuple[str, dict[str, Callable[..., dict[str, Any]]]]] = [
     (r"/api/servicenow/check", {"POST": check_servicenow}),
     *setup_path.ROUTES,
     *tools.ROUTES,
+    *account_routes.ROUTES,
 ]
 
 
