@@ -1934,10 +1934,20 @@ def test_auto_merge_that_took_too_long_can_still_be_paused(world, monkeypatch):
     github = AutoMerge(world, monkeypatch)
     ending(world)
     fixer.sweep(now=time.time() + fixer.AUTO_MERGE_SECONDS + 60)
-    assert keys(world) == ["pr-auto", "not-live"] and github.on
+    assert keys(world) == ["pr-auto", "not-live"] and not github.on
     cases.set_pause(True, "a person")
     fixer.sweep()
     assert not github.on and keys(world) == ["pr-auto", "not-live"]
+
+
+def test_nobody_is_told_that_a_late_fix_waits_while_github_still_merges_it(world, monkeypatch):
+    github = AutoMerge(world, monkeypatch)
+    ending(world)
+    late = time.time() + fixer.AUTO_MERGE_SECONDS + 60
+    github.lost.add("refused")
+    assert fixer.sweep(now=late)["failed"] == 1 and github.on and keys(world) == ["pr-auto"]
+    github.lost.clear()
+    assert fixer.sweep(now=late + 900)["failed"] == 0 and not github.on and keys(world) == ["pr-auto", "not-live"]
 
 
 def test_auto_merge_a_person_turned_on_is_left_alone(world, monkeypatch):
@@ -2505,7 +2515,6 @@ def test_a_lowered_choice_also_stops_a_fix_whose_case_moved_on(world, monkeypatc
 def test_a_lowered_choice_also_stops_a_fix_that_nobody_follows(world, monkeypatch):
     github = AutoMerge(world, monkeypatch)
     ending(world)
-    fixer.sweep(now=time.time() + fixer.AUTO_MERGE_SECONDS + 60)  # people were told; GitHub still merges it
     fixer.left_behind(world["store"].get(TASK))
     incidents.update(TASK, {"state": incidents.NO_FIX})
     world["db"].items[("REPO", "orders-service")] = {"pk": "REPO", "sk": "orders-service", "policy": "look"}
@@ -2513,9 +2522,9 @@ def test_a_lowered_choice_also_stops_a_fix_that_nobody_follows(world, monkeypatc
 
 
 def test_github_is_not_asked_every_minute_about_what_a_person_turned_on(world, monkeypatch):
-    github = AutoMerge(world, monkeypatch)
+    github = AutoMerge(world, monkeypatch, lost=["enable", "pull"])  # asked for, but we never heard that it is on
     ending(world)
-    fixer.sweep(now=time.time() + fixer.AUTO_MERGE_SECONDS + 60)
+    github.lost.clear()
     github.on = "a-person"
     cases.set_pause(True, "a person")
     assert [fixer.handler(MINUTELY)["handled"] for _ in range(2)] == [1, 0] and github.on == "a-person"

@@ -1391,11 +1391,12 @@ def follow_up(incident: dict[str, Any], now: float | None = None) -> str:
                    if read_outside(incident) else
                    "This project no longer lets fixes merge by themselves, so a person needs to check it and press Merge."
                    if policy_of(incident, incident.get("source") or "alarm") != "auto" else "")
-    if stopped and by_us and not stop_auto_merge(repo, incident, pull):
+    # A check failed or a review is missing: from now on it waits for a person.
+    late = bool(incident.get("autoMerge")) and incident.get("updatedAt", now) < now - AUTO_MERGE_SECONDS
+    if (stopped or late) and by_us and not stop_auto_merge(repo, incident, pull):
         raise RuntimeError(f"auto-merge of {pull.get('html_url')} is still on, but it may not merge by itself any more")  # the next sweep tries again
     # Else people were told already that it waits for them.
-    if incident.get("autoMerge") and (stopped or incident.get("updatedAt", now) < now - AUTO_MERGE_SECONDS):
-        # Paused, not allowed any more, or a check failed or a review is missing: from now on it waits for a person.
+    if incident.get("autoMerge") and (stopped or late):
         case = cases.get(cid) or {}
         cases.say(cid, notify.note("not-live", notify.PR_READY, stopped or "The fix has not gone live by itself.", found=case.get("found", ""),
                                    did=case.get("did", ""), todo=LOOK_AT_CHECKS),
