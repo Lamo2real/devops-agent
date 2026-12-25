@@ -2075,10 +2075,10 @@
   "companiesAbout": "the key is the beginning of providerName in small letters with only a-z and 0-9; the longest wins; anything else is other",
   "steps": {
    "0": "no outfit: a model we do not know",
-   "1": "school jersey",
+   "1": "school child: only a propeller on the head",
    "2": "suit",
-   "3": "long coat",
-   "4": "evening dress"
+   "3": "scientist: white coat, glasses, flask",
+   "4": "investigator: trench coat, hat, magnifying glass"
   },
   "stepsAbout": "The outfit follows the family and the size its maker gives the model, inside one company. The page never explains it as better or worse and shows no step name.",
   "outfits": {

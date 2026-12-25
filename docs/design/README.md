@@ -26,7 +26,10 @@ The drawings open from disk in any browser; the film needs JavaScript.
 
 Everything lives at the top of `styles.css`; components below it use only these tokens. The look is a warm
 light theme for everyday people: soft shapes, gentle depth, plain words. The orange block creature (pixel
-art, crisp edges) is the one pixel thing left, with the logo.
+art, crisp edges) is the one pixel thing left.
+
+**Logo:** `web/icons/logo.svg`. A cream C (the room) with one orange square (the agent) on dark brown. Flat, and only
+colours of the app: `--night`, `--agent`, `--bone`.
 
 | Group | Tokens | Rule |
 | --- | --- | --- |

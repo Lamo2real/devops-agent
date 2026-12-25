@@ -349,8 +349,8 @@ def test_every_figure_can_be_seen_at_every_size(page):
         const px = c.getImageData(0, 0, 32, 40).data;
         let seen = 0, all = 0;
         for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 200) { all++; if (0.93 / (lum(px[i], px[i + 1], px[i + 2]) + 0.05) >= 2) seen++; }
-        // Without an outfit the lemon and the aqua body are light by design; their eyes and dark edge show them.
-        if (all < 250 || seen / all < (outfit ? 0.35 : 0.2)) bad.push(`${place}: ${seen} of ${all} can be seen`);
+        // Without clothes (0, and 1 with only a propeller) the lemon and the aqua body are light by design; their eyes and dark edge show them.
+        if (all < 250 || seen / all < (outfit > 1 ? 0.35 : 0.2)) bad.push(`${place}: ${seen} of ${all} can be seen`);
         if (px.slice(38 * 32 * 4).some((v) => v)) bad.push(`${place}: below the ground`);
       }
       box.remove();

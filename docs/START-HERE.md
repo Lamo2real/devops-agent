@@ -752,10 +752,17 @@ and a picture that a phone's camera opens.
 
 | Device | The shortest way |
 | --- | --- |
-| **iPhone** | In Safari: the page menu (three lines, at the bottom of the page), **Share**, **Add to Home Screen**. Leave **Open as Web App** on, tap **Add**. Three dots instead of three lines? Tap those. **Share** already there? Tap it |
+| **iPhone** | In Safari, tap the sign at the bottom of the screen (three lines or three dots), then **Share**, then **Add to Home Screen**. Leave **Open as Web App** on, tap **Add**. **Share** already there? Tap it |
 | **iPad** | In Safari: **Share**, **View More** (three dots on an older iPad), **Add to Home Screen**. Leave **Open as Web App** on, tap **Add** |
 | **Android** | Press **Install**. No such button? In Chrome: the three dots, **Install and create shortcut**, **Install** |
 | **Mac, Windows, Linux** | Download the app and open the file. Or install it from your browser: nothing to download, and no extra questions |
+
+On a phone every step has a picture of what to tap. If you opened the crew room from Slack, Teams or
+a mail on an iPhone, it first sends you to Safari.
+
+**Get the app goes away** once the app is on the phone. An iPhone does not tell us, so press **Yes, it
+is there** under the steps. Removed the app, or pressed it by mistake? Press **Not there any more?** at
+the end of **Setup**.
 
 An app from the home screen or from your browser forgets your sign-in when you close it. You sign
 in again the next time.

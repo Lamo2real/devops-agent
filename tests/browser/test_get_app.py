@@ -12,6 +12,7 @@ PHONE, TABLET, COMPUTER = (390, 844), (820, 1180), (1280, 720)
 DEVICES = {
     "iphone": (f"Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) {SAFARI} Mobile/15E148 Safari/604.1", PHONE),
     "iphone-chrome": ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/148.0.0.0 Mobile/15E148 Safari/604.1", PHONE),
+    "iphone-in-an-app": ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", PHONE),
     "ipad": (f"{MAC} {SAFARI} Safari/605.1.15", TABLET),
     "android": (f"Mozilla/5.0 (Linux; Android 10; K) {BLINK} Mobile Safari/537.36", PHONE),
     "mac": (f"{MAC} {SAFARI} Safari/605.1.15", COMPUTER),
@@ -133,7 +134,7 @@ def test_without_a_download_the_browser_comes_first_and_no_link_is_dead(visit, d
 
 
 @pytest.mark.parametrize("device, words", [
-    ("iphone", ["tap the page menu", "three dots", "Add to Home Screen", "Open as Web App"]),
+    ("iphone", ["Look at the bottom of the screen", "Tap Share", "Add to Home Screen", "Open as Web App", "Go to your Home Screen"]),
     ("iphone-chrome", ["to the right of the address", "Add to Home Screen"]),
     ("ipad", ["at the top right", "View More", "Add to Home Screen", "Open as Web App"]),
     ("android", ["Install and create shortcut"]),
@@ -310,6 +311,38 @@ def test_a_browser_in_full_screen_keeps_the_button(visit):
     page.evaluate("showAs('browser')")  # moved back to a tab
     page.evaluate("showAs('fullscreen')")
     expect(entry(page)).to_be_visible()
+
+
+@pytest.mark.parametrize("device, count", [("iphone", 5), ("iphone-chrome", 4), ("ipad", 5), ("android", 4)])
+def test_every_step_on_a_phone_has_a_picture_of_what_to_tap(visit, device, count):
+    lines = open_it(visit(device)).locator(".app-steps > li")
+    expect(lines).to_have_count(count)
+    expect(lines.locator(".app-pic")).to_have_count(count)
+
+
+@pytest.mark.parametrize("device", ["iphone", "ipad", "android"])
+def test_once_it_is_on_the_phone_the_button_is_gone(visit, device):
+    page = visit(device)
+    box = open_it(page)
+    box.get_by_role("button", name="Yes, it is there").click()
+    expect(box).to_have_count(0)
+    expect(entry(page)).to_have_count(0)
+    page.reload()
+    expect(page.get_by_role("navigation", name="Screens")).to_be_visible(timeout=15000)
+    expect(entry(page)).to_have_count(0)
+    page.get_by_role("link", name="Setup", exact=True).click()
+    page.get_by_role("button", name="Not there any more?").click()  # a mistake, or the app was removed
+    expect(dialog(page)).to_be_visible()
+    dialog(page).get_by_role("button", name="Close").click()
+    expect(entry(page)).to_be_visible()
+    expect(page.get_by_role("button", name="Not there any more?")).to_have_count(0)
+
+
+def test_inside_another_app_an_iphone_is_sent_to_safari_first(visit):
+    box = open_it(visit("iphone-in-an-app"))
+    expect(box).to_contain_text("Open Safari, paste the address")
+    expect(box.get_by_role("button", name="Copy the address of your crew room")).to_be_visible()
+    expect(box.get_by_role("button", name="Yes, it is there")).to_have_count(0)
 
 
 @pytest.mark.parametrize("device", ["android", "mac"])
