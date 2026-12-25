@@ -1626,6 +1626,9 @@ model for each agent, like Claude Sonnet 5.5. It runs on Amazon Bedrock, in your
 | Write a fix, with [code fixes](ONBOARDING.md#code-fixes) on | AWS's agent | The model. A person always merges it, also where fixes merge by themselves |
 | Check pull requests and failed GitHub Actions runs | AWS's agent | AWS's agent |
 
+**More than one AWS account?** A model you choose looks only in the main account, and it says so when you ask about
+another one. AWS's agent still looks into the [connected accounts](#124-more-aws-accounts-preview) when it investigates.
+
 We have not tested these models for finding causes, so none of them investigates. A model can only
 read. Fixes follow the same fixed rules, whoever writes them.
 
