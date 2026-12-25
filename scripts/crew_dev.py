@@ -728,7 +728,7 @@ def other_account(account: str, step: str) -> tuple[int, Any]:
         account_routes.forget()
         return 200, {"ok": True}
     key = "dev" + "0" * 40
-    db().transact([{"update": ("ACCOUNT", account), "set": {"keyHash": hashlib.sha256(key.encode()).hexdigest()}, "if": [("pk", "exists")]}])
+    db().transact([{"update": ("ACCOUNT", account), "set": {"keyHash": hashlib.sha256(key.encode()).hexdigest(), **({"nextKeys": []} if step == "paste" else {})}, "if": [("pk", "exists")]}])
     account_routes.forget()
     event: dict[str, Any] = {"account": account, "region": DEV_ENV["AWS_REGION"], "source": "crew-room.check", "detail-type": "Crew room check", "detail": {}}
     if step in ("alarm", "ok"):

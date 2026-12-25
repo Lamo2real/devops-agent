@@ -744,6 +744,7 @@ export const linkWords = (account, agent) => (agent.started === false ? "Starts 
 // One line about an account, and how it looks: ok, wait, or warn when a person has to do something.
 export function accountLine(a) {
   if (a.state === "removing") return { text: "Not fully removed", tone: "warn" };
+  if (a.agents.some((x) => x.chosen === false)) return { text: "An agent can still read it", tone: "warn" };
   if (a.agents.some((x) => x.state === "failed")) return { text: "An agent cannot read it", tone: "warn" };
   if (!a.seenAt) return { text: "Waits for the first signal", tone: "wait" };
   if (a.agents.some((x) => x.state !== "linked" && x.started !== false)) return { text: "Waiting for your AWS admin", tone: "wait" };

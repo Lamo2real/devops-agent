@@ -1546,7 +1546,9 @@ for them** under *Waiting for your AWS admin*. When they are done, press **Look 
   agent? You can also tick the account on the agent itself, under **What it can see and who hears
   it**. Then your AWS administrator pastes the text for the main account again.
 - **New key** makes a new text for that account, for when the old one got into the wrong hands. The old key
-  works until the new text has been run.
+  works until the new text has been run. Until then the account says *A new key waits*, and the window says
+  *The new key is not in use yet*. Go on when it says **The new key is in use**. Did you press **New key** more
+  than once? Run the newest text: it ends all older keys.
 - You can connect up to 20 accounts, and one agent can read up to 10.
 
 **To take an account away:** press **Remove**, then **Remove the account**. Your agents lose their access at
@@ -2059,6 +2061,7 @@ Find the message you see, then do what the right column says.
 | *Waiting for your AWS admin* under **More AWS accounts** | An agent may not read that account yet | Press **Copy the text for them**. Your AWS administrator pastes it in CloudShell, in the main account (Part 12.4) |
 | *The agent cannot read … yet* on a case | The alarm is from another AWS account, and the agent has no access there. It said what it could without looking | Finish the link (Part 12.4), then press **Investigate again** |
 | *This alarm is in …. Which project is it?* | The alarm is from another AWS account that has no project | Open **Alarms** and choose the project. To choose one for the whole account: **Setup**, press the account, **Change** |
+| *An agent can still read it* | You took the tick off, but AWS did not take the access away yet | Open the agent and press **Save changes** to try again |
 | *Not fully removed* | AWS did not take the access of an agent away | Press **Try again** next to that account |
 | *The Jira ticket of this case could not be made or updated* | Jira refused it or did not answer. The last lines of the case say why | Open **Setup**, then **Jira**, and press **Check it** (Part 12.2) |
 | *We could not tell whether the Jira ticket was made* on a case | Jira did not answer twice | Look in Jira for a ticket with the title of the case |

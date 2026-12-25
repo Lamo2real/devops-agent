@@ -12,7 +12,7 @@ from botocore.exceptions import ClientError
 
 import crew_dev
 from devops_agent_lambdas import accounts, alarm_trigger, alarms, cases, desk, disk_remediation, fixer, projects
-from devops_agent_lambdas.crew import account_routes, account_texts, app
+from devops_agent_lambdas.crew import account_routes, account_texts, agents, app
 from test_crew import call, d  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -108,8 +108,8 @@ def test_a_new_account_waits_for_its_first_signal(d):  # noqa: F811
     agent = agent_on()
     body = connect(id_spaces := OTHER, repo=APP, agents=[agent["id"]])
     assert body["account"] | {"addedAt": 0} == {
-        "id": id_spaces, "name": "Production", "repo": APP, "state": "new", "seenAt": 0, "lastAlarmAt": 0, "addedAt": 0,
-        "agents": [{"id": agent["id"], "name": "Pixel", "started": True, "state": "waiting-admin", "problem": ""}]}
+        "id": id_spaces, "name": "Production", "repo": APP, "state": "new", "seenAt": 0, "lastAlarmAt": 0, "addedAt": 0, "keyWaits": False,
+        "agents": [{"id": agent["id"], "name": "Pixel", "started": True, "state": "waiting-admin", "problem": "", "chosen": True}]}
     assert body["adminPaste"] == ""  # its role may not be there yet
     key = key_in(body["paste"])
     stored = row()
@@ -155,7 +155,7 @@ def test_rename_and_choose_the_project(d):  # noqa: F811
     connect()
     assert call("PUT", f"/api/accounts/{OTHER}", {"name": "Live", "repo": APP})[1]["account"]["name"] == "Live"
     assert call("PUT", f"/api/accounts/{OTHER}", {"repo": ""})[1]["account"] | {"addedAt": 0} == {
-        "id": OTHER, "name": "Live", "repo": "", "state": "new", "seenAt": 0, "lastAlarmAt": 0, "addedAt": 0, "agents": []}
+        "id": OTHER, "name": "Live", "repo": "", "state": "new", "seenAt": 0, "lastAlarmAt": 0, "addedAt": 0, "keyWaits": False, "agents": []}
     assert call("PUT", f"/api/accounts/{THIRD}", {"name": "x"})[0] == 404
     assert call("PUT", f"/api/accounts/{OTHER}", {"repo": "gone"})[0] == 400
 
@@ -215,7 +215,68 @@ def test_the_old_key_works_until_the_new_one_is_used(connected):
     assert status == 200 and headers["Cache-Control"] == "no-store" and new != old
     assert hook(old, check()) == 200 and hook(new, check()) == 200
     assert hook(old, check()) == 401 and hook(new, check()) == 200
-    assert row()["keyHash"] == hashlib.sha256(new.encode()).hexdigest() and row()["nextKeyHash"] == ""
+    assert row()["keyHash"] == hashlib.sha256(new.encode()).hexdigest() and row()["nextKeys"] == []
+
+
+def new_key():
+    status, body, _ = call("POST", f"/api/accounts/{OTHER}/paste", {}, headers=HOST)
+    assert status == 200
+    return key_in(body["paste"])
+
+
+def key_waits():
+    return call("GET", "/api/accounts")[1]["accounts"][0]["keyWaits"]
+
+
+def test_every_text_that_was_sent_works_until_a_newer_one_is_used(connected):
+    _, _, old = connected
+    first, second = new_key(), new_key()
+    assert hook(old, check()) == 200
+    assert hook(first, check()) == 200 and hook(old, check()) == 401
+    assert hook(second, check()) == 200 and hook(first, check()) == 401 and hook(second, check()) == 200
+
+
+def test_the_newest_text_ends_all_older_ones(connected):
+    _, _, old = connected
+    first, second = new_key(), new_key()
+    assert hook(second, check()) == 200
+    assert [hook(k, check()) for k in (old, first)] == [401, 401]
+
+
+def test_only_the_last_five_new_keys_wait(connected):
+    keys = [new_key() for _ in range(6)]
+    assert len(row()["nextKeys"]) == 5
+    assert hook(keys[0], check()) == 401 and hook(keys[1], check()) == 200
+
+
+def test_a_new_key_made_while_another_is_first_used_is_kept(connected):
+    first = new_key()
+    made = []
+    cases.db().before_write.append(lambda: made.append(new_key()))
+    assert hook(first, check()) == 200
+    assert hook(made[0], check()) == 200 and hook(first, check()) == 401
+
+
+def test_a_new_key_from_before_the_list_still_works(connected):
+    d, _, old = connected  # noqa: F811
+    stored = row()
+    del stored["nextKeys"]
+    before = "B" * 43
+    d["store"].put("ACCOUNT", OTHER, {**stored, "nextKeyHash": hashlib.sha256(before.encode()).hexdigest()})
+    account_routes.forget()
+    assert key_waits()
+    after = new_key()
+    assert hook(before, check()) == 200 and hook(old, check()) == 401
+    assert hook(after, check()) == 200 and hook(before, check()) == 401 and not key_waits()
+
+
+def test_the_page_hears_that_a_new_key_waits(connected):
+    _, _, old = connected
+    assert key_waits() is False
+    new = new_key()
+    assert key_waits() is True
+    assert hook(old, check()) == 200 and key_waits() is True
+    assert hook(new, check()) == 200 and key_waits() is False
 
 
 def test_an_event_goes_to_the_lambda_that_handles_it_and_says_whose_it_is(connected):
@@ -237,6 +298,65 @@ def test_an_alarm_that_cannot_be_handed_on_is_sent_again(connected):
         raise ClientError({"Error": {"Code": "TooManyRequestsException", "Message": ""}}, "Invoke")
     d["hand_on"] = busy
     assert hook(key, fired()) == 503
+
+
+# --- an alarm there that has no data, or whose account is gone -------------------------------
+
+NO_DATA = "INSUFFICIENT_DATA"
+LATER, EARLIER = "2026-12-20T11:00:00.000+0000", "2026-12-20T09:00:00.000+0000"
+
+
+def merged_case(key):
+    """The alarm went off, and its fix was merged just now."""
+    assert hook(key, fired()) == 200
+    case = the_case()
+    now = cases._now(None)
+    assert cases.move(case["sk"], ("NEW",), cases.MERGED, {"mergedAt": now}) == "moved"
+    return case["sk"], now
+
+
+def ends_unproven(cid, merged):
+    fixer.deadline(cases.get(cid), merged + cases.MERGED_LIMIT + 100)
+    assert cases.get(cid)["state"] == "MERGED"  # we do not know that the fix did not help
+    fixer.deadline(cases.get(cid), merged + cases.UNPROVEN_LIMIT + 100)
+    assert (cases.get(cid)["state"], cases.get(cid)["reason"]) == ("HANDED_OVER", "merged-unproven")
+
+
+def test_a_merged_fix_is_not_called_useless_when_its_alarm_has_no_data(connected):
+    _, _, key = connected
+    cid, merged = merged_case(key)
+    assert hook(key, fired(state=NO_DATA, at=LATER)) == 200
+    assert alarms.state(arn()) == NO_DATA
+    ends_unproven(cid, merged)
+
+
+def test_a_merged_fix_is_not_called_useless_when_its_account_was_removed(connected):
+    _, _, key = connected
+    cid, merged = merged_case(key)
+    assert call("DELETE", f"/api/accounts/{OTHER}")[0] == 200
+    assert alarms.state(arn()) == "UNKNOWN"
+    ends_unproven(cid, merged)
+
+
+def test_no_data_changes_nothing_that_is_newer_or_never_went_off(connected):
+    _, _, key = connected
+    assert hook(key, fired(state=NO_DATA)) == 200 and not cases.route_of(arn())
+    assert hook(key, fired()) == 200
+    assert hook(key, fired(state=NO_DATA, at=EARLIER)) == 200 and alarms.state(arn()) == "ALARM"
+    odd = fired(state=NO_DATA, at=LATER)
+    odd["detail"]["state"]["timestamp"], odd["time"] = {"x": 1}, 7
+    assert hook(key, odd) == 200 and alarms.state(arn()) == "ALARM"
+
+
+@pytest.mark.parametrize("error", [cases.Busy("busy"), ClientError({"Error": {"Code": "Throttling", "Message": ""}}, "TransactWriteItems")])
+def test_no_data_that_cannot_be_stored_is_sent_again(connected, monkeypatch, error):
+    _, _, key = connected
+    hook(key, fired())
+
+    def broken(*args, **more):
+        raise error
+    monkeypatch.setattr(cases, "note_state", broken)
+    assert hook(key, fired(state=NO_DATA, at=LATER)) == 503
 
 
 # --- what an alarm from there becomes --------------------------------------------------------
@@ -546,7 +666,86 @@ def test_when_aws_does_not_answer_the_list_still_comes(connected):
     assert body["problem"] == "We could not look just now. Try again." and body["accounts"][0]["agents"][0]["state"] == "waiting-admin"
 
 
+def test_an_agent_that_could_not_be_unlinked_is_shown_as_not_chosen(connected):
+    d, agent, _ = connected  # noqa: F811
+    link(d, agent)
+    assert look()["accounts"][0]["agents"][0]["chosen"] is True
+    d["devops"].fail_on = "disassociate_service"
+    status, body, _ = call("PUT", f"/api/accounts/{OTHER}", {"agents": []})
+    shown, = body["account"]["agents"]
+    assert status == 200 and shown["chosen"] is False and "can still read" in shown["problem"]
+    step = next(s for s in call("GET", "/api/setup")[1]["steps"] if s["id"] == "accounts")
+    assert step["state"] == "problem" and "can still read" in step["help"]
+
+
+def test_an_unticked_agent_that_never_had_a_link_is_not_said_to_read_the_account(connected):
+    d, agent, _ = connected  # noqa: F811
+    applied = {**get_agent(agent)["applied"], "accounts": {OTHER: {"associationId": "", "state": "failed", "problem": agents.REPLACED}}}
+    d["store"].set_fields("AGENT", agent["id"], {"applied": applied})
+    d["devops"].fail_on = "list_associations"  # so what we stored stays as it is
+    assert call("PUT", f"/api/accounts/{OTHER}", {"agents": []})[1]["account"]["agents"] == []
+
+
+def test_a_save_changes_only_the_ticks_that_were_changed(connected):
+    _, pixel, _ = connected
+    bolt = agent_on(ORDERS, "Bolt")
+    path = f"/api/accounts/{OTHER}"
+    readers = lambda: {a["name"] for a in (pixel, bolt) if OTHER in accounts.wanted(get_agent(a))}  # noqa: E731
+    call("PUT", f"/api/agents/{bolt['id']}", {"accounts": [OTHER]})  # a colleague, while the form was open
+    assert call("PUT", path, {"name": "Live", "was": [pixel["id"]], "agents": [pixel["id"]]})[0] == 200 and readers() == {"Pixel", "Bolt"}
+    assert call("PUT", path, {"was": [pixel["id"]], "agents": []})[0] == 200 and readers() == {"Bolt"}
+    assert call("PUT", path, {"was": [pixel["id"], bolt["id"]], "agents": [bolt["id"], pixel["id"]]})[0] == 200 and readers() == {"Bolt"}
+    assert call("PUT", path, {"was": [], "agents": [pixel["id"]]})[0] == 200 and readers() == {"Pixel", "Bolt"}
+    assert call("PUT", path, {"agents": [pixel["id"]]})[0] == 200 and readers() == {"Pixel"}  # without was: exactly these
+    for wrong in ("all", [7], None):
+        assert call("PUT", path, {"was": wrong, "agents": []})[0] == 400
+    assert readers() == {"Pixel"}
+
+
 # --- removal ---------------------------------------------------------------------------------
+
+def lose_workspace(d, agent, monkeypatch, code="ResourceNotFoundException", gone=True):  # noqa: F811
+    """Somebody deleted the Agent Space of this agent in the AWS console."""
+    space, listed = get_agent(agent)["applied"]["agentSpaceId"], d["devops"].list_associations
+
+    def list_associations(**kw):
+        if kw["agentSpaceId"] == space:
+            raise ClientError({"Error": {"Code": code, "Message": ""}}, "ListAssociations")
+        return listed(**kw)
+    monkeypatch.setattr(d["devops"], "list_associations", list_associations)
+    if gone:
+        del d["devops"].spaces[space]
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_an_agent_whose_workspace_is_gone_does_not_stop_a_removal(connected, monkeypatch, ticked):
+    d, agent, _ = connected  # noqa: F811
+    if not ticked:
+        without_accounts(d, agent)
+    lose_workspace(d, agent, monkeypatch)
+    status, body, _ = call("DELETE", f"/api/accounts/{OTHER}")
+    assert status == 200 and "delete-stack" in body["paste"] and row() is None
+
+
+def test_an_agent_whose_workspace_is_gone_says_so(connected, monkeypatch):
+    d, agent, _ = connected  # noqa: F811
+    link(d, agent)
+    look()
+    lose_workspace(d, agent, monkeypatch)
+    body = look()
+    shown, = body["accounts"][0]["agents"]
+    assert body["problem"] == "" and shown["state"] == "failed" and shown["problem"] == agents.SPACE_GONE and body["adminPaste"] == ""
+    assert get_agent(agent)["applied"]["outsideUntil"] > 0
+    monkeypatch.setattr(d["store"], "set_fields", lambda *a, **k: pytest.fail("nothing changed, so nothing is written"))
+    assert look()["accounts"][0]["agents"] == [shown]
+
+
+def test_a_refusal_while_the_workspace_is_there_still_stops_a_removal(connected, monkeypatch):
+    d, agent, _ = connected  # noqa: F811
+    lose_workspace(d, agent, monkeypatch, code="AccessDeniedException", gone=False)
+    status, body, _ = call("DELETE", f"/api/accounts/{OTHER}")
+    assert status == 502 and "Pixel can still read it" in body["error"] and look()["problem"]
+
 
 def test_a_removed_account_loses_its_links_first_then_its_key(connected):
     d, agent, key = connected  # noqa: F811

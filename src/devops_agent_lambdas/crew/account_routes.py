@@ -2,7 +2,8 @@
 
     GET    /api/accounts                {main, accounts, adminPaste, problem, removed: [{id, name, paste}]}
     POST   /api/accounts                {id, name, repo, agents: [id], revisions?: {id: n}} -> {account, paste, adminPaste}
-    PUT    /api/accounts/<id>           {name?, repo?, agents?: [id], revisions?} -> {account}
+    PUT    /api/accounts/<id>           {name?, repo?, agents?: [id], was?: [id], revisions?} -> {account}; was: what
+                                        was ticked when the form was opened, so only the difference is stored
     POST   /api/accounts/<id>/paste     a new key -> {paste}; the old one works until the new one is first used
     DELETE /api/accounts/<id>           -> {ok, paste}
     DELETE /api/accounts/<id>/removed   its admin ran the last text: do not show it any more
@@ -36,6 +37,7 @@ LOG = logging.getLogger(__name__)
 
 HOOK_PATH = "/hooks/alarms"
 MAX_ACCOUNTS, PER_AGENT, MAX_NAME = 20, 10, 40
+MAX_WAITING_KEYS = 5
 KEEP_GONE = 30 * cases.DAY           # the text that cleans up a removed account is shown this long
 MAX_EVENT = 256_000
 KEY = re.compile(account_texts.SHAPES["key"], re.ASCII)
@@ -67,15 +69,15 @@ def of_agent(agent: dict[str, Any]) -> list[dict[str, Any]]:
     """What an agent may read next to the main account. Also a link nobody wants that could not be taken away."""
     links = accounts.links(agent)
     return [{"id": a, "state": accounts.link_state(agent, a), "problem": (links.get(a) or {}).get("problem", ""), "chosen": a in accounts.wanted(agent)}
-            for a in dict.fromkeys([*accounts.wanted(agent), *links])]
+            for a in dict.fromkeys([*accounts.wanted(agent), *(a for a, link in links.items() if link.get("associationId"))])]
 
 
 def _public(row: dict[str, Any], agents: list[dict[str, Any]]) -> dict[str, Any]:
     account = row["sk"]
-    mine = [{"id": a["id"], "name": a["name"], "started": _started(a), **{k: x[k] for k in ("state", "problem")}}
+    mine = [{"id": a["id"], "name": a["name"], "started": _started(a), **{k: x[k] for k in ("state", "problem", "chosen")}}
             for a in agents for x in of_agent(a) if x["id"] == account]
     return {"id": account, **{k: row.get(k, "") for k in ("name", "repo", "state")},
-            **{k: row.get(k, 0) for k in ("seenAt", "lastAlarmAt", "addedAt")}, "agents": mine}
+            **{k: row.get(k, 0) for k in ("seenAt", "lastAlarmAt", "addedAt")}, "keyWaits": bool(_next_keys(row)), "agents": mine}
 
 
 def _agents(d: dict[str, Any]) -> list[dict[str, Any]]:
@@ -153,6 +155,8 @@ def setup_step(req: Any, row: dict[str, Any]) -> dict[str, Any]:
                             "adminText": [{"who": "aws-admin", "text": text}] if text else []}
     if any(r["state"] == accounts.REMOVING for r in shown):
         return {**step, "state": "problem", "help": "An account is not fully removed. Try again."}
+    if any(x["state"] == accounts.FAILED and not x["chosen"] for x in links):
+        return {**step, "state": "problem", "help": "An agent can still read an account you took it off. Open the list to see why."}
     if any(x["state"] == accounts.FAILED for x in links):
         return {**step, "state": "problem", "help": "An agent cannot read one of your accounts. Open the list to see why."}
     if any(r["state"] == accounts.CONNECTED and any(x["state"] == accounts.LINKED for x in r["agents"]) for r in shown):
@@ -226,7 +230,7 @@ def add(req: Any) -> dict[str, Any]:
     key, digest = _new_key()
     paste = _connect_text(req, account, key)
     row = {"pk": "ACCOUNT", "sk": account, "name": name, "repo": repo, "roleArn": account_texts.role_arn(_partition(), account, prefix),
-           "keyHash": digest, "nextKeyHash": "", "nextKeyAt": 0, "seenAt": 0, "lastAlarmAt": 0, "state": accounts.NEW, "addedAt": req.now, "by": req.user}
+           "keyHash": digest, "nextKeys": [], "seenAt": 0, "lastAlarmAt": 0, "state": accounts.NEW, "addedAt": req.now, "by": req.user}
     line = cases.log_op(req.user, f"AWS account {name}", "", {"id": account, "repo": repo})
     if not db().transact([{"put": row, "if": [("pk", "missing")]}, {"delete": ("ACCOUNT-GONE", account)}, line]):
         raise desk_routes.refuse(409, "This account is in the list already.")
@@ -243,6 +247,12 @@ def _chosen_agents(req: Any, data: dict[str, Any], account: str) -> list[str]:
     ticked = data.get("agents", [])
     if not isinstance(ticked, list) or not all(isinstance(a, str) and a in known for a in ticked):
         raise desk_routes.refuse(400, "One of these agents is not there any more. Reload the page.")
+    if "was" in data:
+        was = data["was"]
+        if not isinstance(was, list) or not all(isinstance(a, str) for a in was):
+            raise desk_routes.refuse(400, "was must be a list of names")
+        have = {a["id"] for a in known.values() if account in accounts.wanted(a)}
+        ticked = sorted(have - (set(was) - set(ticked)) | (set(ticked) - set(was)))
     revisions = data.get("revisions") if isinstance(data.get("revisions"), dict) else {}
     for agent in known.values():
         have = accounts.wanted(agent)
@@ -278,13 +288,13 @@ def change(req: Any, account: str) -> dict[str, Any]:
     # A project that was here before is only looked at again when somebody chooses it.
     repo = row["repo"] if data.get("repo", row["repo"]) == row["repo"] else _project(req, data)
     fields = {"name": _account_name({"name": row["name"], **data}), "repo": repo}
+    before = {a["id"] for a in _agents(req.deps) if account in accounts.wanted(a)}
     ticked = _chosen_agents(req, data, account) if "agents" in data else None
     if ticked is not None and row["state"] == accounts.REMOVING:
         raise desk_routes.refuse(409, "This account is being removed.")
     if fields != {k: row[k] for k in fields} and not cases.save("ACCOUNT", account, fields, req.user, f"AWS account {row['name']}", must_exist=True):
         _row(account)
     if ticked is not None:  # an agent that was never started stays so: only what it may read is stored
-        before = {a["id"] for a in _agents(req.deps) if account in accounts.wanted(a)}
         for agent_id in sorted(before ^ set(ticked)):
             _tick(req.user, agent_id, account, agent_id in ticked)
         _unlink(req.deps, account, [a for a in _agents(req.deps) if a["id"] in before - set(ticked)])  # one that is busy: the next look does it
@@ -299,16 +309,29 @@ def project_removed(name: str, by: str) -> None:
 
 
 def new_paste(req: Any, account: str) -> dict[str, Any]:
-    row = _row(account)
-    if row["state"] == accounts.REMOVING:
-        raise desk_routes.refuse(409, "This account is being removed.")
     key, digest = _new_key()
     paste = _connect_text(req, account, key)
-    if not db().transact([{"update": ("ACCOUNT", account), "set": {"nextKeyHash": digest, "nextKeyAt": req.now}, "if": [("pk", "exists")]},
+    for turn in range(cases.TRIES):
+        row = _row(account)
+        if row["state"] == accounts.REMOVING:
+            raise desk_routes.refuse(409, "This account is being removed.")
+        if db().transact([_keys_op(row, {}, [*_next_keys(row), digest][-MAX_WAITING_KEYS:]),
                           cases.log_op(req.user, f"a new text for AWS account {row['name']}", "", "")]):
-        _row(account)
-    _ROWS.pop(account, None)
-    return app.respond(200, {"paste": paste})
+            _ROWS.pop(account, None)
+            return app.respond(200, {"paste": paste})
+        cases._pause_between(turn)
+    raise cases.Busy("the new key could not be stored")
+
+
+def _next_keys(row: dict[str, Any]) -> list[str]:
+    """The hashes of new keys nobody used yet, oldest first. nextKeyHash: rows from before there was a list."""
+    return [*filter(None, [row.get("nextKeyHash")]), *(row.get("nextKeys") or [])]
+
+
+def _keys_op(row: dict[str, Any], fields: dict[str, Any], waiting: list[str]) -> dict[str, Any]:
+    """Store which new keys wait, unless they changed since the row was read."""
+    return {"update": ("ACCOUNT", row["sk"]), "set": {**fields, "nextKeys": waiting}, "remove": ["nextKeyHash", "nextKeyAt"],
+            "if": [("pk", "exists"), *((k, "missing") if row.get(k) is None else (k, "=", row[k]) for k in ("nextKeyHash", "nextKeys"))]}
 
 
 def remove(req: Any, account: str) -> dict[str, Any]:
@@ -409,16 +432,24 @@ def _known(account: str, now: int) -> dict[str, Any] | None:
 
 
 def _key_fits(row: dict[str, Any], key: str) -> bool:
-    """The key in use, or the next one, which takes its place the first time it is used."""
+    """The key in use, or a new one, which takes its place the first time it is used. Newer ones go on waiting:
+    their text may have been sent already."""
     digest, account = hashlib.sha256(key.encode()).hexdigest(), row["sk"]
-    if hmac.compare_digest(digest, row["keyHash"]):
-        return True
-    if not hmac.compare_digest(digest, row.get("nextKeyHash") or "-"):
-        return False
-    db().transact([{"update": ("ACCOUNT", account), "set": {"keyHash": digest, "nextKeyHash": "", "nextKeyAt": 0},
-                    "if": [("nextKeyHash", "=", digest)]}])
-    _ROWS.pop(account, None)
-    return True
+    for turn in range(cases.TRIES):
+        if hmac.compare_digest(digest, row["keyHash"]):
+            return True
+        waiting = _next_keys(row)
+        at = next((n for n, one in enumerate(waiting) if hmac.compare_digest(digest, one)), None)
+        if at is None:
+            return False
+        _ROWS.pop(account, None)
+        if db().transact([_keys_op(row, {"keyHash": digest}, waiting[at + 1:])]):
+            return True
+        cases._pause_between(turn)
+        row = db().get("ACCOUNT", account)
+        if not row or row["state"] == accounts.REMOVING:
+            return False
+    return True  # it is one of ours: a later call puts it in its place
 
 
 def _seen(row: dict[str, Any], now: int, alarm: bool) -> None:
@@ -427,6 +458,20 @@ def _seen(row: dict[str, Any], now: int, alarm: bool) -> None:
     db().transact([{"update": ("ACCOUNT", row["sk"]), "set": fields, "if": [("state", "in", [accounts.NEW, accounts.CONNECTED])]}])
     if row["state"] == accounts.NEW:
         _ROWS.pop(row["sk"], None)
+
+
+def _note_no_data(arn: str, found: dict[str, Any], detail: dict[str, Any]) -> bool:
+    """An alarm that went off before has no data now: nothing to do but to know it (alarms.state). False: try again."""
+    at = detail["state"].get("timestamp") or found.get("time")
+    if not isinstance(at, str):
+        return True
+    try:
+        if cases.route_of(arn):
+            cases.note_state(arn, alarms.INSUFFICIENT_DATA, at)
+    except (ClientError, BotoCoreError, cases.Busy):
+        LOG.exception("the state of an alarm of another account could not be stored")
+        return False
+    return True
 
 
 def alarm_hook(event: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
@@ -458,6 +503,8 @@ def alarm_hook(event: dict[str, Any], d: dict[str, Any]) -> dict[str, Any]:
         except (ClientError, BotoCoreError):
             LOG.exception("an alarm of another account could not be handed on")
             return _answer(503)  # EventBridge sends it again
+    elif (kind, state) == (alarms.STATE_CHANGE, alarms.INSUFFICIENT_DATA) and not _note_no_data(arn, found, detail):
+        return _answer(503)
     _seen(row, now, alarm=True)
     return _answer(200)
 
