@@ -62,8 +62,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import alarms, cases, channels, mcp, projects, slack
-from . import account_routes, auth, desk_routes, github, installers, relay, tools, vault
-from . import channel_routes  # after desk_routes, which needs it whole
+from . import account_routes, auth, channel_routes, desk_routes, github, installers, relay, tools, vault
 from ..chat import ChatFailed
 from .agents import CREW_TAG, ApplyError, Crew, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name

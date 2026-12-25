@@ -1,6 +1,6 @@
 // Setup: one numbered path until everything works, then what is connected. The server says what is
 // done; path.js draws the path, guide.js the way to a channel, connected.js the cards. The switch that
-// pauses the agent is here, too.
+// pauses the agent is here, too. The channels come from channels.js, the same list for every screen.
 
 import { h } from "./dom.js";
 import { session } from "./auth.js";
@@ -12,20 +12,20 @@ import * as servicenow from "./servicenow.js";
 import * as jira from "./jira.js";
 import * as tools from "./tools.js";
 import * as accounts from "./accounts.js";
+import * as channels from "./channels.js";
 import { api, box, busyButton, clear, drawerBack, focusOn, go, load, put, report, say, shell, show, toast, when } from "./ui.js";
 
-const look = box(); // {readyAt, current, steps, notify}
+const look = box(); // {readyAt, current, steps}
 // opened: a step a person opened, instead of the one that is next. was: the step on screen after the last
 // look, and its state. again: "Go through the steps again", for this visit. until: how long to keep looking.
 const NEW = { sub: "", opened: "", was: null, again: false, ready: false, until: 0, asking: false, busy: false };
 const s = { ...NEW };
 
 const get = (fresh) => async () => {
-  const [setup, notify] = await Promise.all([
-    api("GET", `/api/setup${fresh ? "?fresh=1" : ""}`),
-    api("GET", "/api/settings/notify").catch((e) => { if (e.signedOut) throw e; return null; }),
-  ]);
-  return { ...setup, notify };
+  // Only the list of accounts asks AWS whether an admin has linked one meanwhile.
+  if (fresh && step("accounts")?.state === "waiting") await accounts.refresh();
+  const [setup] = await Promise.all([api("GET", `/api/setup${fresh ? "?fresh=1" : ""}`), channels.refresh()]);
+  return setup;
 };
 
 const step = (id) => look.data?.steps.find((x) => x.id === id);
@@ -105,7 +105,7 @@ document.addEventListener("visibilitychange", cameBack);
 const room = {
   look: (fresh = false) => check({ fresh }),
   keepLooking: () => { s.until = Date.now() + LOOK_FOR; watch(); },
-  take: (setup) => { put(look, { ...setup, notify: look.data?.notify ?? null }); shell.render(); settle(); },
+  take: (setup) => { put(look, setup); shell.render(); settle(); },
   open: (id) => {
     s.opened = id === s.opened && !look.data.readyAt ? "" : id;
     s.was = null;

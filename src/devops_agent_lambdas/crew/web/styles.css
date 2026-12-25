@@ -1061,7 +1061,7 @@ button.thing:hover { text-decoration-color: var(--agent); }
 .island .owner-line + .owner-line { margin-top: var(--sp-1); }
 .island .owner-line .btn { min-width: 76px; }
 
-/* Channels: tiles, the guide that connects one, and the cards */
+/* tiles with a tick, and the sheet of a channel */
 .tiles { border: 0; margin: 0; padding: 0; min-width: 0; }
 .tiles legend { padding: 0; margin-bottom: var(--sp-2); font-weight: 600; }
 .tiles .cartridges { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
@@ -1069,25 +1069,19 @@ button.thing:hover { text-decoration-color: var(--agent); }
 .tile .link-btn { justify-self: start; }
 .tile-text { display: flex; gap: var(--sp-3); align-items: flex-start; min-width: 0; }
 .tile-text > span { min-width: 0; }
-.tile-text svg, .channel-head svg, .pick-card svg { flex: none; }
-.channel-row { display: grid; gap: var(--sp-2); }
-.connect, .connect-form, .channel-cards, .channel-sheet, .connect-again { display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); justify-items: start; }
-.connect > *, .channel-cards > *, .connect-again > *, .channel-sheet > *, .connect-form > * { width: 100%; }
-.connect-top { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); }
-.connect h3:focus { outline: none; }
-.connect-form { max-width: 520px; }
-.pick-cards { display: grid; gap: var(--sp-3); grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
-.pick-card { display: grid; gap: var(--sp-3); justify-items: center; padding: var(--sp-5) var(--sp-3); font: inherit; color: inherit; background: var(--night); border: 1px solid var(--stone); border-radius: var(--r-md); }
-.pick-card:hover { border-color: var(--stone-hi); background: var(--night-3); }
-.pick-card svg { width: 56px; height: 56px; }
-.channel-cards ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-3); }
-.channel-card { display: grid; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--stone); border-radius: var(--r-md); background: var(--night); }
-.channel-head { display: flex; gap: var(--sp-3); align-items: flex-start; width: 100%; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
-.channel-head > span { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-.channel-card.bad .hint, .cartridge.bad .about { color: var(--bone); }
+.tile-text svg { flex: none; }
+.channel-row, .sees { display: grid; gap: var(--sp-3); grid-template-columns: minmax(0, 1fr); }
+.cartridge.bad .about { color: var(--warn-ink); }
+.cartridge:has(input:disabled) { background: var(--night-3); }
+.sees > .link-btn { justify-self: start; }
+.channel-top { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: var(--sp-4); align-items: start; }
+.channel-top > div { display: grid; gap: var(--sp-1); overflow-wrap: anywhere; }
+.tags-of { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
+.tags-of li { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+.tags-of .ask { flex: 1 1 100%; }
 /* more AWS accounts */
 .acc-page, .acc-list, .acc-links, .acc-form { display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); }
-.acc-list, .acc-links, .acc-how { list-style: none; margin: 0; padding: 0; }
+.acc-list, .acc-links { list-style: none; margin: 0; padding: 0; }
 .acc-links { gap: var(--sp-2); }
 .acc-guide, .acc-row, .acc-first { padding: var(--sp-5); display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); }
 .acc-guide { max-width: 760px; }
@@ -1098,15 +1092,6 @@ button.thing:hover { text-decoration-color: var(--agent); }
 .acc-row > header { display: flex; justify-content: space-between; align-items: start; gap: var(--sp-3); flex-wrap: wrap; }
 .acc-row h3, .acc-links p { overflow-wrap: anywhere; }
 .acc-form { max-width: 560px; }
-.acc-agents { border: 0; margin: 0; padding: 0; min-width: 0; }
-.acc-agents legend { font-weight: 600; padding: 0; margin-bottom: var(--sp-2); }
-.acc-tiles { display: grid; gap: var(--sp-2); grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
-.acc-tile { display: flex; align-items: center; gap: var(--sp-3); min-height: 56px; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--stone); border-radius: var(--r-md); }
-.acc-tile.on { background: var(--agent-wash); border-color: var(--agent); }
-.acc-tile input { accent-color: var(--agent); width: 18px; height: 18px; margin: 0; flex: none; }
-.acc-tile > span { display: grid; min-width: 0; overflow-wrap: anywhere; }
-.acc-how { display: grid; gap: var(--sp-4); grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.acc-how li { display: grid; gap: var(--sp-2); align-content: start; font-size: var(--t-sm); }
 .acc-text { margin: 0; max-height: 140px; overflow: auto; white-space: pre; }
 .acc-live { display: grid; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); background: var(--night-3); border-radius: var(--r-md); }
 .checks .waits .step-dot { background: var(--stone); color: var(--ink); }
@@ -1173,8 +1158,7 @@ button.thing:hover { text-decoration-color: var(--agent); }
 /* other tools */
 .tools-step { display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); max-width: 760px; }
 .tool-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-3); grid-template-columns: minmax(0, 1fr); }
-.tool-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: var(--sp-3) var(--sp-4); align-items: center; padding: var(--sp-4); color: inherit; text-decoration: none; }
-.tool-icon { width: 40px; height: 40px; display: grid; place-items: center; border-radius: var(--r-md); background: var(--agent-wash); color: var(--agent-text); }
+.tool-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: var(--sp-3) var(--sp-4); align-items: center; padding: var(--sp-4); color: inherit; text-decoration: none; }
 .tool-about { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .tool-state { font-size: var(--t-sm); color: var(--dim); }
 .tool-state.ok { color: var(--go-ink); }
@@ -1185,15 +1169,12 @@ button.thing:hover { text-decoration-color: var(--agent); }
 .tool-wizard > header { display: flex; justify-content: space-between; align-items: baseline; gap: var(--sp-3); }
 .tool-wizard h3 { overflow-wrap: anywhere; min-width: 0; }
 .tool-wizard header .label { flex: none; }
-.tool-wizard .choice, .tool-tiles .cartridge { min-height: var(--control-h); }
-.tool-tiles .cartridge { align-items: center; }
-.tool-tiles .cartridge strong { margin-bottom: 0; }
+.tool-wizard .choice { min-height: var(--control-h); }
 
 @media (max-width: 860px) {
   .conns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .tool-row { grid-template-columns: 40px minmax(0, 1fr); }
+  .tool-row { grid-template-columns: 48px minmax(0, 1fr); }
   .tool-row > .button-row { grid-column: 1 / -1; }
-  .tool-card > .tool-state { grid-column: 2; }
   .tool-wizard { padding: var(--sp-4); }
   .page { padding: var(--sp-5) var(--sp-4) var(--sp-7); gap: var(--sp-4); }
   .bar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
@@ -1216,8 +1197,6 @@ button.thing:hover { text-decoration-color: var(--agent); }
   .case-head .agent-sprite { width: 48px; height: auto; }
   .case-body { grid-template-columns: minmax(0, 1fr); }
   .case-main, .case-side, .sn-block, .acc-guide, .acc-row, .acc-first { padding: var(--sp-4); }
-  .acc-how { grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
-  .acc-how li { grid-template-columns: 60px minmax(0, 1fr); align-items: center; }
   .story li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .card { padding: var(--sp-4); }
   .card-head { display: grid; gap: var(--sp-1); }
@@ -1270,7 +1249,7 @@ button.thing:hover { text-decoration-color: var(--agent); }
 
 /* Jira (jira.js) */
 .jira-step { max-width: 720px; }
-.jira-step > h3, .jira-picture { margin: 0; }
+.jira-step > h3 { margin: 0; }
 .jira-where { display: flex; align-items: center; gap: var(--sp-3); min-height: var(--control-h); }
 .jira-message summary { min-height: var(--control-h); padding-block: 10px; font-weight: 600; }
 .jira-message p { white-space: pre-line; overflow-wrap: anywhere; font-size: var(--t-sm); background: var(--night-3); padding: var(--sp-3); border-radius: var(--r-sm); }

@@ -701,23 +701,21 @@ ROUTES: list[tuple[str, dict[str, Callable[..., dict[str, Any]]]]] = [
     (r"/api/alarms/decide", {"POST": decide}),
     (r"/api/alarms/check", {"POST": check_alarms}),
     (rf"/api/repos/{_NAME}/policy", {"PUT": set_policy}),
-    *channel_routes.ROUTES,
     (r"/api/pause", {"GET": get_pause, "PUT": set_pause}),
     (r"/api/history", {"GET": history}),
     (r"/api/servicenow", {"GET": get_servicenow, "PUT": set_servicenow, "DELETE": remove_servicenow}),
     (r"/api/servicenow/groups", {"GET": servicenow_groups}),
     (r"/api/servicenow/choices", {"GET": servicenow_choices}),
     (r"/api/servicenow/check", {"POST": check_servicenow}),
-    *setup_path.ROUTES,
-    *tools.ROUTES,
-    *jira_routes.ROUTES,
-    *account_routes.ROUTES,
 ]
+
+# Looked up when a call comes in: these modules and this one import each other.
+PARTS = (channel_routes, setup_path, jira_routes, tools, account_routes)
 
 
 def route(method: str, path: str, event: dict[str, Any], user: str, deps: dict[str, Any]) -> dict[str, Any] | None:
     """The answer, or None when this path is not one of these."""
-    for pattern, methods in ROUTES:
+    for pattern, methods in (*ROUTES, *(line for part in PARTS for line in part.ROUTES)):
         match = re.fullmatch(pattern, path)
         if not match:
             continue

@@ -1,19 +1,18 @@
-// More AWS accounts: a guide of four short steps, and the accounts that are connected.
+// More AWS accounts, at #setup/accounts: a guide of four short steps, and the accounts that are connected.
+// They are ticked on an agent, too (sees.js):
 //
-// What the path and the cards of Setup use:
-//   step                   {id, place, title, picture, open(), done()}: open() starts the guide
-//   card()                 {title, picture, things: [{id, name, note, tone}], problem, button, open()}, null before the first load
-//   tiles(ids, on, pick)   "Which agents may read it?", also for a picker elsewhere
-//   adminPaste()           the text for the admin of the main account, "" when no link waits
-//   open(sub), refresh(), leave(), reset(), title(), render()    the screen at #setup/accounts
+//   all(), find(id)   the accounts of the last answer; refresh() reads again
+//   adminPaste()      the text for the admin of the main account, "" when no link waits
 
 import { h, svg, ICON } from "./dom.js";
 import * as rules from "./rules.js";
 import { agentSprite } from "./sprite.js";
-import { api, banner, box, busyButton, clear, copy, focusOn, go, keepFocus, load, put, report, shell, show, toast, when } from "./ui.js";
+import { TEXT_FOR_THEM, pictures, titleOf } from "./path.js";
+import { tiles } from "./picker.js";
+import { picture } from "./icons.js";
+import { api, banner, box, busyButton, clear, copy, focusOn, keepFocus, load, put, report, shell, show, toast, when } from "./ui.js";
 
 const LOOK = 5000, LOOK_FOR = 600000; // the guide looks every 5 s, for 10 minutes
-const TITLE = "More AWS accounts";
 const PLACE = "setup.accounts";
 const list = box();
 const EMPTY = { id: "", name: "", repo: "", agents: null }; // agents: null until a person ticks, then theirs
@@ -21,8 +20,8 @@ const FRESH = () => ({ guide: null, form: { ...EMPTY }, edit: null, leaving: "",
 const s = FRESH(); // guide: {at: 1 to 4, id, paste}. A text with a key lives here only, and goes when its step is left.
 
 const board = () => shell.state.board;
-const accounts = () => list.data?.accounts || [];
-const find = (id) => accounts().find((a) => a.id === id);
+export const all = () => list.data?.accounts || [];
+export const find = (id) => all().find((a) => a.id === id);
 export const adminPaste = () => list.data?.adminPaste || "";
 
 // ------------------------------------------------------------------- loading
@@ -37,7 +36,6 @@ const look = (quiet = true) => load(list, get, { quiet });
 
 export function open() { look(Boolean(list.data)); }
 export const refresh = () => look();
-export const title = () => TITLE;
 export function leave() { stopWaiting(); Object.assign(s, FRESH()); }
 export function reset() { leave(); clear(list); }
 
@@ -67,7 +65,7 @@ async function run(busy, fn, fail = null) {
   return ok;
 }
 
-export function start() {
+function start() {
   Object.assign(s, { guide: { at: 1, id: "", paste: "" }, form: { ...EMPTY }, edit: null, leaving: "", gone: null, error: "", copied: "" });
   shell.render();
   focusOn("[name=account]");
@@ -101,7 +99,7 @@ async function connect(event) {
   const ok = await run("connect", async () => {
     const made = await api("POST", "/api/accounts", { id: s.form.id, name: s.form.name.trim(), repo: s.form.repo, agents, revisions });
     s.guide = { at: 2, id: made.account.id, paste: made.paste };
-    if (list.data) put(list, { ...list.data, accounts: [...accounts(), made.account] });
+    if (list.data) put(list, { ...list.data, accounts: [...all(), made.account] });
   }, (text) => { s.error = text; });
   if (!ok) return;
   afterChange();
@@ -157,19 +155,6 @@ async function copyText(name, text) {
   shell.render();
 }
 
-// ------------------------------------------------------------------- pictures
-
-const P = { k: "#2a2622", o: "#ec7a47", w: "#ffffff", s: "#cdc2b0", g: "#2f9e4f" };
-const picture = (...parts) => svg(`<svg width="60" height="60" viewBox="0 0 12 12" shape-rendering="crispEdges" aria-hidden="true">${
-  parts.map(([c, d]) => `<path fill="${P[c]}" d="${d}"/>`).join("")}</svg>`);
-const SCREEN = [["k", "M0 1h12v10H0z"], ["w", "M1 3h10v7H1z"], ["s", "M1 2h10v1H1z"]];
-const PICTURES = {
-  account: () => picture(...SCREEN, ["o", "M7 4h3v2H7z"], ["s", "M2 5h3v1H2zM2 7h8v1H2z"]),
-  shell: () => picture(["k", "M0 1h12v10H0z"], ["w", "M2 3h1v1H2zM3 4h1v1H3zM4 5h1v1H4zM3 6h1v1H3zM2 7h1v1H2z"], ["o", "M6 8h4v1H6z"]),
-  paste: () => picture(["k", "M1 1h10v11H1z"], ["w", "M2 3h8v8H2z"], ["o", "M4 0h4v2H4z"], ["s", "M3 4h6v1H3zM3 6h4v1H3zM3 8h5v1H3z"]),
-  clouds: () => picture(["s", "M6 1h3v1H6zM5 2h5v1H5zM4 3h8v3H4z"], ["k", "M3 4h3v1H3zM2 5h1v1H2zM6 5h1v1H6zM0 7h1v3H0zM1 6h1v1H1zM7 6h2v1H7zM9 7h1v3H9zM1 10h8v1H1z"], ["w", "M3 5h3v1H3zM2 6h5v1H2zM1 7h8v3H1z"]),
-};
-
 // ------------------------------------------------------------------- the guide
 
 const projects = () => board().repos.map((r) => r.name);
@@ -182,15 +167,9 @@ function projectField(value, onpick) {
       h("option", { value: "", selected: !value }, "Ask me each time"), names.map((name) => h("option", { value: name, selected: name === value }, name))));
 }
 
-export function tiles(ids, onpick, keep = "acc") {
-  const agents = board().agents;
-  return h("fieldset", { class: "acc-agents" }, h("legend", null, "Which agents may read it?"),
-    agents.length ? h("div", { class: "acc-tiles" }, agents.map((a) => {
-      const on = ids.includes(a.id);
-      return h("label", { class: `acc-tile ${on ? "on" : ""}` }, h("input", { type: "checkbox", checked: on, "data-keep": `${keep}-tick-${a.id}`, onchange: () => onpick(a.id) }),
-        agentSprite({ size: 32, seed: a.id, motion: "" }), h("span", null, h("b", null, a.name), h("span", { class: "hint" }, a.repos[0] || "No project yet")));
-    })) : h("p", { class: "hint" }, "You have no agents yet. You can choose them here later."));
-}
+const whoReads = (ids, toggle) => (board().agents.length
+  ? tiles({ label: "Which agents may read it?", toggle, items: board().agents.map((a) => ({ id: a.id, title: a.name, note: a.repos[0] || "No project yet", on: ids.includes(a.id), picture: agentSprite({ size: 32, seed: a.id, motion: "" }) })) })
+  : h("p", { class: "hint" }, "You have no agents yet. You can choose them here later."));
 
 function form() {
   const f = s.form;
@@ -200,7 +179,7 @@ function form() {
     field("account", "Account number", "12 digits. AWS shows it at the top right, under your name.", { class: "input mono", value: f.id, inputmode: "numeric", maxlength: 20, placeholder: "1234 5678 9012" }, (e) => { f.id = e.target.value; }),
     field("name", "What do you call it?", "For example Production.", { value: f.name, maxlength: 40 }, (e) => { f.name = e.target.value; }),
     projectField(f.repo, (repo) => { f.repo = repo; shell.render(); }),
-    tiles(ticked(), (id) => { f.agents = toggle(ticked(), id); shell.render(); }),
+    whoReads(ticked(), (id) => { f.agents = toggle(ticked(), id); shell.render(); }),
     s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,
     h("div", { class: "button-row" }, busyButton({ busy: s.busy === "connect", type: "submit", kind: "go", label: "Next", busyLabel: "Making the text…", "data-keep": "acc-next" }),
       h("button", { class: "btn ghost", type: "button", "data-keep": "acc-cancel", onclick: close }, "Cancel")));
@@ -210,8 +189,7 @@ function form() {
 function pasteBox({ name, text, where, main = true }) {
   const done = s.copied === name;
   return [
-    h("ol", { class: "acc-how" }, [["account", where], ["shell", "Press the CloudShell icon at the top of the page. It looks like this: >_"], ["paste", "Paste the text and press Enter. Let the window stay open until it says Done."]]
-      .map(([p, words]) => h("li", null, PICTURES[p](), h("span", null, words)))),
+    pictures([["cloud", where], ["shell", "Press the CloudShell icon at the top of the page. It looks like this: >_"], ["paste", "Paste the text and press Enter. Let the window stay open until it says Done."]]),
     h("pre", { class: "command acc-text", tabindex: "0", role: "region", "aria-label": "The text to paste" }, text),
     h("div", { class: "button-row" }, h("button", { class: `btn ${main && !done ? "go" : ""}`, type: "button", "data-keep": `acc-copy-${name}`, onclick: () => copyText(name, text) }, done ? "Copy again" : "Copy")),
   ];
@@ -288,7 +266,7 @@ function editForm(a) {
   return h("form", { class: "acc-form", onsubmit: save, novalidate: true },
     h("label", { class: "field" }, h("strong", null, "What do you call it?"), h("input", { class: "input", name: "acc-name", value: e.name, maxlength: 40, autocomplete: "off", "data-keep": "acc-name-edit", oninput: (x) => { e.name = x.target.value; } })),
     projectField(e.repo, (repo) => { e.repo = repo; shell.render(); }),
-    tiles(e.agents, (id) => { e.agents = toggle(e.agents, id); shell.render(); }),
+    whoReads(e.agents, (id) => { e.agents = toggle(e.agents, id); shell.render(); }),
     s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,
     h("div", { class: "button-row" }, busyButton({ busy: s.busy === "save", type: "submit", kind: "go", label: "Save changes", busyLabel: "Saving…", "data-keep": "acc-save" }),
       h("button", { class: "btn ghost", type: "button", "data-keep": "acc-cancel", onclick: () => { Object.assign(s, { edit: null, error: "" }); shell.render(); focusOn(`[data-keep="acc-change-${a.id}"]`); } }, "Cancel")));
@@ -315,7 +293,7 @@ function adminCard() {
   return h("section", { class: "acc-guide frame acc-waits", "aria-labelledby": "acc-admin" },
     h("h3", { id: "acc-admin" }, "Waiting for your AWS admin"),
     h("p", null, "Agents read a new account when an admin has run one text in your main account."),
-    h("div", { class: "button-row" }, h("button", { class: "btn", type: "button", "data-keep": "acc-copy-admin", onclick: () => copyText("admin", adminPaste()) }, "Copy the text for them"), lookAgain()));
+    h("div", { class: "button-row" }, h("button", { class: "btn", type: "button", "data-keep": "acc-copy-admin", onclick: () => copyText("admin", adminPaste()) }, TEXT_FOR_THEM), lookAgain()));
 }
 
 function draw(data) {
@@ -325,7 +303,7 @@ function draw(data) {
     data.problem ? h("p", { class: "error-text", role: "status" }, data.problem) : null,
     s.gone ? gonePaste() : null,
     adminCard(),
-    first ? h("section", { class: "acc-first frame" }, PICTURES.clouds(), h("div", null, h("h3", null, "Do you use more than one AWS account?"),
+    first ? h("section", { class: "acc-first frame" }, picture("clouds", 72), h("div", null, h("h3", null, "Do you use more than one AWS account?"),
       h("p", null, "Connect it once. Its alarms become cases here, and the agents you choose can look there. They cannot change anything in it."),
       h("p", { class: "hint" }, "About 5 minutes. An AWS admin runs one or two texts."))) : h("ul", { class: "acc-list" }, data.accounts.map(drawAccount)),
     h("div", { class: "button-row" }, h("button", { class: `btn ${s.gone || s.edit ? "" : "go"}`, type: "button", "data-keep": "acc-add", onclick: start }, first ? "Connect an account" : "Add another")),
@@ -336,18 +314,7 @@ function draw(data) {
 export function render() {
   return [
     h("a", { class: "back", href: "#setup", "data-keep": "back" }, "Setup"),
-    h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, TITLE), h("p", null, "Your agents can look at other AWS accounts, and take their alarms."))),
+    h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, titleOf("accounts")), h("p", null, "Your agents can look at other AWS accounts, and take their alarms."))),
     h("div", { class: "acc-page", "data-place": PLACE }, show(list, () => look(false), draw, { rows: 3 })),
   ];
-}
-
-// ------------------------------------------------------------------- for the path and the cards of Setup
-
-export const step = { id: "accounts", place: PLACE, title: TITLE, picture: PICTURES.clouds, open: () => { start(); go("setup/accounts"); }, done: () => rules.accountsDone(accounts()) };
-
-export function card() {
-  if (!list.data) return null;
-  const things = accounts().map((a) => ({ id: a.id, name: a.name, note: rules.accountLine(a).text, tone: rules.accountLine(a).tone }));
-  return { title: "AWS accounts", picture: PICTURES.clouds, things: [{ id: list.data.main.id, name: "Main", note: "", tone: "ok" }, ...things],
-    problem: things.find((x) => x.tone === "warn")?.note || "", button: "Add another", open: () => go("setup/accounts"), add: step.open };
 }

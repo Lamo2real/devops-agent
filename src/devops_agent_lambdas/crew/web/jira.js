@@ -1,14 +1,9 @@
-// Jira: get a ticket when a person has to act. Four parts, one at a time: a message for the Atlassian
-// admin, sign in, choose where the tickets go, try it.
-//
-// For the setup path and its card (and today for setup.js, at #setup/jira):
-//   open(), refresh(), reset(), title()   as every screen has them
-//   render()                              the whole screen, with its heading and the way back
-//   guide()                               only the parts, to show inside another screen
-//   done(data)                            true when tickets have a place to go; data: GET /api/jira
-//   finish(fn)                            what the last button does; without it, it opens Setup
+// Jira, at #setup/jira: get a ticket when a person has to act. Four parts, one at a time: a message for the
+// Atlassian admin, sign in, choose where the tickets go, try it.
 
 import { h, svg, ICON } from "./dom.js";
+import { titleOf } from "./path.js";
+import { picture } from "./icons.js";
 import { api, banner, box, busyButton, clear, copy, focusOn, go, load, put, report, shell, show, toast } from "./ui.js";
 
 const info = box();
@@ -18,17 +13,13 @@ const START = () => ({ at: "", form: { ...EMPTY }, editing: false, leaving: fals
 let s = START();
 let seq = 0; // of the lists asked for: an old answer never replaces a newer one
 let timer = null;
-let finished = () => go("setup");
 
 const get = () => api("GET", "/api/jira");
 export const open = () => load(info, get, { quiet: Boolean(info.data) });
 export const refresh = () => load(info, get, { quiet: true });
-export const title = () => "Jira";
-export const finish = (fn) => { finished = fn; };
 export function reset() { clearTimeout(timer); seq++; s = START(); clear(info); }
 
 const chosen = (d) => d.routes.filter((r) => r.projectKey);
-export const done = (d) => Boolean(d?.connected && !d.problem && chosen(d).length);
 
 // ------------------------------------------------------------------- moving
 
@@ -248,7 +239,7 @@ function tryIt(d) {
     s.made ? h("p", { class: "notice", role: "status" }, h("span", null, "The test ticket is there: ", h("a", { href: s.made.url, target: "_blank", rel: "noopener noreferrer" }, s.made.key), ". You can close it in Jira.")) : null,
     green ? h("p", null, "It works. A case that needs a person gets a ticket about 10 minutes after we asked. A person closes it. The agent only adds comments.") : who("You, 1 minute."),
     h("div", { class: "button-row jira-main" },
-      green ? h("button", { class: "btn go", type: "button", "data-keep": "jira-finish", onclick: () => finished() }, "Finish") : null,
+      green ? h("button", { class: "btn go", type: "button", "data-keep": "jira-finish", onclick: () => go("setup") }, "Finish") : null,
       busyButton({ busy: s.busy === "check", label: s.steps ? "Check again" : "Check it", busyLabel: "Checking…", kind: green ? "" : "go", "data-keep": "jira-check", onclick: () => check(r.repo) }),
       green ? busyButton({ busy: s.busy === "test", label: "Make one test ticket", busyLabel: "Making it…", kind: "ghost", "data-keep": "jira-test", onclick: () => makeOne(r.repo) }) : null),
     green && !s.made ? h("p", { class: "hint" }, "The test ticket is a real ticket in your Jira.") : null,
@@ -259,13 +250,12 @@ function tryIt(d) {
 
 const who = (text) => h("p", { class: "hint jira-who" }, text);
 
-const PICTURE = '<svg class="jira-picture" width="96" height="72" viewBox="0 0 32 24" shape-rendering="crispEdges" aria-hidden="true"><path fill="#fff1e8" d="M0 0h32v24H0z"/><path fill="#ec7a47" d="M3 8h9v8H3zM5 6h5v2H5z"/><path fill="#111" d="M5 10h1v2H5zM9 10h1v2H9z"/><path fill="#6b6356" d="M14 11h1v1h-1zM16 11h1v1h-1zM18 11h1v1h-1z"/><path fill="#fff" d="M20 4h10v16H20z"/><path fill="#111" d="M20 3h10v1H20zM20 20h10v1H20zM19 4h1v16h-1zM30 4h1v16h-1z"/><path fill="#cdc2b0" d="M22 11h6v1h-6zM22 14h6v1h-6zM22 17h4v1h-4z"/><path fill="#2f9e4f" d="M22 6h3v3h-3z"/></svg>';
 const HEADS = { ask: ["Ask your Atlassian admin", askAdmin], "sign-in": ["Sign in to Jira", signIn], where: ["Which Jira project?", where], try: ["Try it", tryIt] };
 
 function draw(d) {
   const part = here(d), n = PARTS.indexOf(part), [heading, body] = HEADS[part];
   return h("section", { class: "sn-block frame jira-step", "aria-labelledby": "jira-part", "data-place": "setup.jira" },
-    svg(PICTURE),
+    picture("board", 72),
     h("div", { class: "jira-where" },
       n ? h("button", { class: "btn ghost", type: "button", "data-keep": "jira-back", "aria-disabled": s.busy ? "true" : null, onclick: () => { if (!s.busy) to(PARTS[n - 1]); } }, "Back") : null,
       h("span", { class: "hint" }, `${n + 1} of ${PARTS.length}`)),
@@ -274,11 +264,9 @@ function draw(d) {
     body(d));
 }
 
-export const guide = () => show(info, () => load(info, get), draw, { rows: 3 });
-
 export const render = () => [
   h("a", { class: "back", href: "#setup", "data-keep": "back" }, "Setup"),
-  h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, "Jira"),
+  h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, titleOf("jira")),
     h("p", null, "Get a Jira ticket when a person has to act. You can also do this later."))),
-  guide(),
+  show(info, () => load(info, get), draw, { rows: 3 }),
 ];

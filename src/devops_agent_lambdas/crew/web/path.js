@@ -48,6 +48,18 @@ const STEPS = {
     pic: "ticket", line: "ServiceNow tickets", title: () => "Let an agent look at your tickets", time: minutes(15),
     text: () => "New tickets of the groups you choose are looked into, like alarms.",
   },
+  jira: {
+    pic: "board", line: "Jira tickets", title: () => "Get a Jira ticket when a person has to act", time: minutes(10),
+    text: () => "The crew room makes the ticket and adds the news to it. A person closes it.",
+  },
+  tools: {
+    pic: "plug", line: "Other tools", title: () => "Let agents read more places", time: minutes(5),
+    text: () => "Like your docs or your monitoring. You need a key that can only read.",
+  },
+  accounts: {
+    pic: "clouds", line: "More AWS accounts", title: () => "Do you use more than one AWS account?", time: minutes(5),
+    text: () => "Connect it once. Its alarms become cases here, and the agents you choose can look there.",
+  },
   "code-fixes": {
     pic: "wrench", line: "Fixes as pull requests", title: () => "Let agents suggest fixes", time: minutes(10),
     text: () => "An agent writes the change as a pull request. A person checks it and merges it.",
@@ -60,7 +72,8 @@ export const pictureOf = (id, size) => (STEPS[id].pic === "robot" ? agentSprite(
 // The person went to another place to do this step, so the page keeps looking.
 export const away = (id) => Boolean(id) && s.away === id;
 
-const WHO = { "github-owner": "an owner of your GitHub account", "aws-admin": "an AWS admin", "slack-admin": "a Slack admin", "servicenow-admin": "your ServiceNow admin", admin: "the admin of this crew room" };
+const WHO = { "github-owner": "an owner of your GitHub account", "aws-admin": "an AWS admin", "slack-admin": "a Slack admin", "servicenow-admin": "your ServiceNow admin",
+  "atlassian-admin": "your Atlassian admin", "account-admin": "an admin of that account", admin: "the admin of this crew room" };
 function whoLine(step) {
   const others = step.who.filter((w) => WHO[w]).map((w) => WHO[w]);
   if (step.who.includes("admin")) return "This is for the admin of this crew room. Send them the message.";
@@ -83,7 +96,7 @@ export const mainButton = (label, onclick, more = {}) => busyButton({ label, kin
 export const quietButton = (label, onclick, keep, more = {}) => h("button", { class: "btn ghost", type: "button", "data-keep": keep, onclick, ...more }, label);
 
 // The message somebody else gets. It can be read before it is sent.
-export function forThem(texts, { main = false, room = null, key = "setup" } = {}) {
+export function forThem(texts, { main = false, room = null, key = "setup", label = "Copy a message for them" } = {}) {
   const t = texts[0];
   if (!t) return null;
   const copyIt = async () => {
@@ -91,7 +104,7 @@ export function forThem(texts, { main = false, room = null, key = "setup" } = {}
     if (!(await copy(t.text))) document.querySelector(`[data-keep="${key}-message"]`)?.setAttribute("open", ""); // to copy it by hand
   };
   return [
-    main ? mainButton("Copy a message for them", copyIt) : quietButton("Copy a message for them", copyIt, `${key}-copy`),
+    main ? mainButton(label, copyIt) : quietButton(label, copyIt, `${key}-copy`),
     h("details", { class: "more message", "data-keep": `${key}-message` }, h("summary", null, "Read the message"), h("p", { class: "message-text", tabindex: 0 }, t.text)),
   ];
 }
@@ -140,7 +153,7 @@ const BODY = {
     return actions(mainButton("Choose its name", () => run("agent", () => shell.addAgent(repo, id)), { busy: s.busy === "agent", busyLabel: "One moment…" }));
   },
 
-  messages: (step, data, room) => guide.render(step, data, room),
+  messages: (step, data, room) => guide.render(step, room),
 
   alarms: (step, data, room) => {
     const check = () => run("alarms", async () => { await api("POST", "/api/alarms/check"); await room.look(); room.keepLooking(); });
@@ -173,17 +186,24 @@ const BODY = {
       : mainButton("Pick a project first", () => room.open("project")), repair, openCase)];
   },
 
-  servicenow: (step, data, room) => {
-    if (step.who.includes("admin") && step.state !== "done") return forAdminOnly(step, room);
-    return [
-      step.details.length ? checks(step) : null,
-      actions(step.state === "done" ? quietButton("Open ServiceNow", () => go("setup/servicenow"), "setup-more")
-        : mainButton(step.details.length ? "Open ServiceNow" : "Connect ServiceNow", () => go("setup/servicenow")), forThem(step.adminText)),
-    ];
-  },
+  servicenow: (step, data, room) => (step.who.includes("admin") && step.state !== "done" ? forAdminOnly(step, room)
+    : onItsPage(step, step.details.length ? "Open ServiceNow" : "Connect ServiceNow", "Open ServiceNow")),
+  jira: (step) => onItsPage(step, step.data.site ? "Open Jira" : "Connect Jira", "Open Jira"),
+  tools: (step) => onItsPage(step, step.data.names.length ? "Open other tools" : "Connect a tool", "Add another"),
+  accounts: (step, data, room) => (step.state === "waiting"
+    ? [working(step.help), actions(forThem(step.adminText, { main: true, room: { ...room, id: "accounts" }, label: TEXT_FOR_THEM }), quietButton("Open AWS accounts", () => go("setup/accounts"), "setup-more"), lookAgain(step, room))]
+    : onItsPage(step, step.data.accounts.length ? "Open AWS accounts" : "Connect an account", "Add another")),
 
   "code-fixes": (step, data, room) => (step.state === "done" ? actions(lookAgain(step, room)) : forAdminOnly(step, room)),
 };
+
+export const TEXT_FOR_THEM = "Copy the text for them"; // one to run, not to read
+
+// A step with a page of its own: what is there already, and the way to it.
+const onItsPage = (step, label, again) => [
+  step.details.length && step.state !== "done" ? checks(step) : null,
+  actions(step.state === "done" ? quietButton(again, () => go(`setup/${step.id}`), "setup-more") : mainButton(label, () => go(`setup/${step.id}`)), forThem(step.adminText)),
+];
 
 const forAdminOnly = (step, room) => actions(forThem(step.adminText, { main: true, room: { ...room, id: step.id } }), lookAgain(step, room));
 

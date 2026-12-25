@@ -86,28 +86,52 @@ export function changes(agent, draft) {
     name: draft.name.trim() !== agent.name,
     addTools: (draft.tools || []).filter((t) => !toolsOf(agent).includes(t)),
     dropTools: toolsOf(agent).filter((t) => !(draft.tools || []).includes(t)),
+    addAccounts: (draft.accounts || []).filter((a) => !accountsOf(agent).includes(a)),
+    dropAccounts: accountsOf(agent).filter((a) => !(draft.accounts || []).includes(a)),
+    againAccounts: (agent.accounts || []).some((a) => a.state === "failed"),
+    hears: Boolean(draft.channels || draft.mentions),
     againTools: (agent.tools || []).some((t) => t.state === "problem" || t.state === "leaving"),
   };
   c.any = agent.status !== "ready" || Boolean(c.addRepos.length || c.dropRepos.length || c.addSkills.length
     || c.dropSkills.length || c.updateSkills.length || c.orders || c.review || c.name
-    || c.addTools.length || c.dropTools.length || c.againTools);
+    || c.addTools.length || c.dropTools.length || c.againTools
+    || c.addAccounts.length || c.dropAccounts.length || c.againAccounts || c.hears);
   return c;
 }
 
 // ------------------------------------------------------------------ editing together
 
 // What an operator can change about an agent, and what each is called in a sentence.
-const LOADOUT = { name: "name", skills: "playbooks", orders: "special instructions", codeReview: "“Check every change”", repos: "project", tools: "other tools" };
+// channels and mentions belong to the project: null here means "as the project has them".
+const LOADOUT = { name: "name", skills: "playbooks", orders: "special instructions", codeReview: "“Check every change”", repos: "project", tools: "other tools",
+  accounts: "AWS accounts", channels: "channels", mentions: "people to tag" };
 
 const plainValue = (v) => JSON.stringify(Array.isArray(v) ? [...v].sort() : typeof v === "string" ? v.trim() : v);
 const same = (a, b) => plainValue(a) === plainValue(b);
 
 // The tool servers chosen for an agent. One that is being taken off is not chosen any more.
+export const accountsOf = (agent) => (agent.accounts || []).filter((a) => a.chosen !== false).map((a) => a.id);
 export const toolsOf = (agent) => (agent.tools || []).filter((t) => t.state !== "leaving").map((t) => t.id);
 
 // A playbook deleted elsewhere has no row to untick, so it is left out.
 const loadoutOf = (agent, known) => ({ name: agent.name, skills: agent.skills.filter((s) => known.has(s)), orders: agent.orders,
-  codeReview: agent.codeReview, repos: [...agent.repos], tools: toolsOf(agent) });
+  codeReview: agent.codeReview, repos: [...agent.repos], tools: toolsOf(agent), accounts: accountsOf(agent), channels: null, mentions: null });
+
+const projectOf = (draft, repos) => repos.find((r) => r.name === draft.repos[0]);
+
+// Who hears about the project of an open edit: what was ticked here, or what the project has.
+export function hearsOf(draft, repos) {
+  const now = hears(projectOf(draft, repos));
+  return { channels: draft.channels || now.channels, mentions: draft.mentions || now.mentions };
+}
+
+// Stores a choice in an open edit. The same as the project has is no change, and so is null.
+export function hear(draft, repos, choice = null) {
+  const now = hears(projectOf(draft, repos));
+  const people = (who) => JSON.stringify(Object.entries(who).sort());
+  const kept = !choice || (same(choice.channels, now.channels) && people(choice.mentions) === people(now.mentions));
+  Object.assign(draft, kept ? { channels: null, mentions: null } : { channels: choice.channels, mentions: choice.mentions });
+}
 
 const namesOf = (skills) => new Set(skills.map((s) => s.name));
 
@@ -167,7 +191,7 @@ export function editNews(edit, name) {
   const kept = Object.keys(edit.theirs).filter((f) => !same(edit.draft[f], edit.theirs[f]));
   const took = edit.took.filter((f) => !kept.includes(f));
   const list = (fields) => fields.map((f) => LOADOUT[f]).join(", ");
-  const shown = (f) => (f === "codeReview" ? (edit.theirs[f] ? "on" : "off") : f === "repos" ? edit.theirs[f].join(", ") : f === "tools" ? edit.theirs[f].length && `${edit.theirs[f].length} chosen` : edit.theirs[f]) || "none";
+  const shown = (f) => (f === "codeReview" ? (edit.theirs[f] ? "on" : "off") : f === "repos" ? edit.theirs[f].join(", ") : ["tools", "accounts"].includes(f) ? edit.theirs[f].length && `${edit.theirs[f].length} chosen` : edit.theirs[f]) || "none";
   const text = [
     took.length ? `Someone else changed ${name} while you were editing. Updated here: ${list(took)}.` : "",
     kept.length ? `You and someone else both changed: ${list(kept)}. Your version is kept here and replaces theirs when you save.` : "",
@@ -258,45 +282,34 @@ export function playbookBody(p) {
 }
 
 // The toast after saving who hears about a project. `agentSlack` is the server's word for
-// what the agent itself now does there; only that is promised.
-export function ownerNews(repo, channel, agentSlack, agentName) {
-  const saved = channel
-    ? `Saved. Updates about ${repo} will go to your Slack channel.`
-    : `Saved. Updates about ${repo} no longer go to Slack.`;
-  const agentNews = channel
-    ? { linked: `${agentName} posts there too.`,
-        waiting: `${agentName} posts there too once somebody presses Authorize on the message from AWS in that channel.`,
-        later: `${agentName} starts posting there after you next press Save changes on ${agentName}.`,
-        failed: `${agentName} couldn't be moved to that channel just now. Press Save again to try once more.`,
-        unavailable: `${agentName} can't post there itself until your admin finishes setting up Slack for agents.` }
-    : { later: `${agentName} stops posting there after you next press Save changes on ${agentName}.`,
-        failed: `${agentName} couldn't be taken off its channel just now. Press Save again to try once more.` };
+// what the agent itself now does there; only that is promised. chosen: how many channels it has now.
+export function ownerNews(repo, chosen, agentSlack, agentName) {
+  const saved = chosen ? `Saved. Updates about ${repo} go to ${chosen === 1 ? "this channel" : "these channels"}.`
+    : `Saved. Updates about ${repo} go to the channels for every project.`;
+  const agentNews = {
+    waiting: `${agentName} posts there too once somebody presses Authorize on the message from AWS in the channel.`,
+    later: `${agentName} follows after you next press Save changes on ${agentName}.`,
+    failed: `${agentName} couldn't be moved in Slack just now. Press Save again to try once more.`,
+    "one-only": `AWS lets an agent post in one Slack channel only: ${agentName} posts in the first one.`,
+  };
   return [saved, agentNews[agentSlack]].filter(Boolean).join(" ");
 }
 
-// The started agent's own Slack link does not match its project's channel, or AWS says it does not
-// work: saving once more makes it follow.
-export function slackMoves(repo, agent) {
-  return Boolean(repo && agent?.agentSpaceId)
-    && ((agent.slackLinked || "") !== (repo.slackChannel || "") || agent.slackStatus === "invalid");
+// The Slack links the agent itself has, against the channels of its project: those left to make, and to take away.
+function slackLinks(repo, agent) {
+  const links = agent.slackLinks || [], linked = links.map((l) => l.channel);
+  const wanted = (repo.channels || []).filter((c) => c.kind === "slack").map((c) => c.id.replace(/^slack-/, ""));
+  const missing = wanted.filter((c) => !linked.includes(c));
+  return { extra: linked.filter((c) => !wanted.includes(c)), invalid: links.some((l) => l.status === "invalid"),
+    missing: agent.slackOne && missing.length < wanted.length ? [] : missing }; // AWS keeps only one
 }
 
 // What Save changes would still do about Slack, or "". Without Slack for agents it would do nothing.
 export function slackLeft(repo, agent) {
-  if (!slackMoves(repo, agent)) return "";
-  if (!repo.slackChannel) return "It is still linked to the Slack channel you removed.";
-  return agent.slackOff ? "" : "The Slack channel of its project isn't linked yet.";
-}
-
-// The started agent on a project that does not post in the project's channel yet.
-export function slackGap(repo, agent) {
-  const moves = slackMoves(repo, agent);
-  if (!repo.slackChannel) return moves ? `${agent.name} is still linked to the channel you removed. Press Save to try again.` : "";
-  if (!agent?.agentSpaceId || agent.slackChannel === repo.slackChannel) return "";
-  const start = `${agent.name} doesn't post in this channel yet. Messages from the Crew Room still arrive. `;
-  if (!moves) return `${start}Press Authorize on the message from AWS in that channel.`;
-  if (agent.slackOff) return `${start}Ask your admin to finish setting up Slack for agents, then press Save here.`;
-  return `${start}Press Save to try again; if it still doesn't post, ask your admin to finish setting up Slack for agents.`;
+  if (!repo || !agent?.agentSpaceId) return "";
+  const { extra, missing, invalid } = slackLinks(repo, agent);
+  if (extra.length) return "It is still linked to a Slack channel you took off.";
+  return (missing.length || invalid) && !agent.slackOff ? "A Slack channel of its project isn't linked yet." : "";
 }
 
 // The quiet line on a project card: where its failed GitHub Actions runs go, or "".
@@ -498,11 +511,11 @@ export const policyNow = (policy, ceiling) => (policy && policyAllowed(policy, c
 
 export const KINDS = { slack: "Slack", teams: "Microsoft Teams", email: "e-mail" };
 
-export const channelsOf = (row) => row.channels || (row.slackChannel ? [{ kind: "slack", label: row.slackChannel, confirmedAt: 0 }] : []);
-export const channelOf = (row, kind) => channelsOf(row).find((c) => c.kind === kind) || null;
+// "a, b and c"
+export const listed = (names) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] || "");
 
 export function channelLine(repo) {
-  const have = channelsOf(repo);
+  const have = repo.channels || [];
   if (!have.length) return { missing: true, text: "No channel chosen" };
   const untested = have.some((c) => !c.confirmedAt);
   const names = [...new Set(have.map(shortName))];
@@ -541,40 +554,19 @@ export function defaultsLine(all, defaults) {
   return names.length ? `Messages go to the channels for every project: ${names.join(", ")}.` : "Messages go to the alert e-mail.";
 }
 
+// What a project of the board has chosen, as withChannel() and the server take it.
+export const hears = (repo) => ({ channels: (repo?.channels || []).map((c) => c.id), mentions: repo?.mentions || {} });
+
+export const emailState = (email) => (!email.set ? "No address yet" : email.problem ? "Needs a look" : email.confirmedAt ? "Works" : "Not confirmed yet");
+
 // The people to tag of one place: a project, or "" for every project. The server takes them all at once.
 export const mentionsOf = (all, place) => Object.fromEntries(all.filter((c) => c.mentions?.[place]).map((c) => [c.id, c.mentions[place]]));
-
-// A pasted Slack link or channel ID: { channel, team } or { problem }. slack.py parse_address() reads the same.
-export function slackAddress(text) {
-  const t = String(text || "").trim();
-  const client = /^https:\/\/app\.slack\.com\/client\/([TE][A-Z0-9]{8,12})\/([CGD][A-Z0-9]{8,12})(?:[/?#]\S*)?$/.exec(t);
-  const archive = /^https:\/\/[a-z0-9-]+(?:\.enterprise)?\.slack\.com\/archives\/([CGD][A-Z0-9]{8,12})(?:[/?#]\S*)?$/.exec(t);
-  const channel = client?.[2] || archive?.[1] || (/^[CGD][A-Z0-9]{8,12}$/i.test(t) ? t.toUpperCase() : "");
-  if (channel.startsWith("D")) return { problem: "This is a direct message. Open a channel." };
-  if (!channel) return { problem: "This is not a Slack channel. Copy the channel's link in Slack and paste it here." };
-  return { channel, team: client?.[1].startsWith("T") ? client[1] : "" };
-}
-
-// Only what was changed is sent; an emptied Slack channel takes its person along. `slack` and `teams`: the
-// names the channels have now.
-export function channelEdits(saved, typed) {
-  const out = {};
-  const channel = typed.slackChannel.trim(), mention = typed.slackMention.trim(), label = (typed.slackLabel || "").trim();
-  const moved = channel !== saved.slackChannel;
-  if (moved) out.slackChannel = channel;
-  if (channel && label !== (saved.slackLabel || "")) Object.assign(out, { slackChannel: channel, slackLabel: label });
-  if (!channel && saved.slackMention) out.slackMention = "";
-  else if (channel && mention !== saved.slackMention) out.slackMention = mention;
-  if (channel && typed.slackTeamId?.trim()) Object.assign(out, { slackChannel: channel, slackTeamId: typed.slackTeamId.trim() }); // also to correct only the workspace
-  const teams = (typed.teamsLabel || "").trim();
-  if (typed.teamsUrl.trim()) Object.assign(out, { teamsUrl: typed.teamsUrl.trim(), ...(teams ? { teamsLabel: teams } : {}) });
-  else if (teams && teams !== (saved.teamsLabel || "")) out.teamsLabel = teams;
-  return out;
-}
 
 // What a person pasted as "the channel": every link Slack gives, or the bare ID. The server reads it the
 // same way (slack.py parse_address), and the tests give both the same texts.
 export const slackTeam = (text) => /^T[A-Z0-9]{8,12}$/i.test(String(text || "").trim());
+
+export const slackMember = (text) => /^[UW][A-Z0-9]{8,12}$/i.test(String(text || "").trim());
 
 export function slackAddress(text) {
   const given = String(text || "").trim();
@@ -626,10 +618,10 @@ export const routeFor = (routes, kind, sysId) => routes.find((r) => r.kind === k
 
 // ------------------------------------------------------------------ history
 
-const FIELDS = { slackChannel: "Slack channel", slackMention: "Person to tag", teamsLabel: "Teams channel", policy: "What the agent may do",
+const FIELDS = { name: "Name", host: "Address", tools: "Tools", teamId: "Slack workspace", id: "Account", slackChannel: "Slack channel", slackMention: "Person to tag", teamsLabel: "Teams channel", policy: "What the agent may do",
   alwaysEmail: "Always e-mail", repo: "Project", minPriority: "Lowest priority", groups: "Ticket groups", routes: "Which project",
   instanceUrl: "Address", channelsConfirmedAt: "Messages arrive", emailConfirmedAt: "E-mail arrives", ignore: "Not ours", site: "Address", jira: "Jira tickets" };
-const HIDDEN = ["by", "at", "on", "state", "enabledAt", "doneAt", "connectedAt", "problem", "problemAt"]; // said by the line itself, or only for our code
+const HIDDEN = ["by", "at", "on", "state", "enabledAt", "doneAt", "connectedAt", "problem", "problemAt", "addedAt", "addedBy", "leftOut"]; // said by the line itself, or only for our code
 
 function sayValue(field, v) {
   if (v === null || v === undefined || v === "" || v === 0) return "nothing";
@@ -637,7 +629,7 @@ function sayValue(field, v) {
   if (field === "policy") return policyTitle(v);
   if (field === "jira") return v.projectKey ? `${v.projectName}, ${v.typeName}` : "nothing";
   if (/At$/.test(field)) return typeof v === "object" ? Object.entries(v).filter(([, at]) => at).map(([kind]) => KINDS[kind] || kind).join(", ") || "nothing" : "yes";
-  if (Array.isArray(v)) return v.map((x) => (x?.repo ? `${x.name} to ${x.repo}` : x?.name || String(x))).join(", ") || "nothing";
+  if (Array.isArray(v)) return v.map((x) => (x?.repo ? `${x.name} to ${x.repo}` : x?.title || x?.name || String(x))).join(", ") || "nothing";
   return typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 
@@ -673,8 +665,6 @@ export function accountLine(a) {
   if (a.agents.some((x) => x.state !== "linked" && x.started !== false)) return { text: "Waiting for your AWS admin", tone: "wait" };
   return { text: "Alarms reach us", tone: "ok" };
 }
-
-export const accountsDone = (accounts) => accounts.some((a) => a.seenAt) && accounts.every((a) => accountLine(a).tone === "ok") && accounts.some((a) => a.agents.some((x) => x.state === "linked"));
 
 // "Pixel is linked to Production." for every link that is new since the last answer.
 export function newLinks(before, now) {

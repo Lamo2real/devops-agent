@@ -261,7 +261,7 @@ def targets(case: dict[str, Any], note: dict[str, Any]) -> list[str]:
     found = found or [NOBODY]
     if case.get("ticket") and os.environ.get("SERVICENOW_MODE") == "notes":
         found.append(SERVICENOW)
-    if _wants_jira(case, note, repo):
+    if _wants_jira(case, note, row):
         found.append(JIRA)
     return found
 

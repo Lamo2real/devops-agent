@@ -62,7 +62,7 @@ def _started(agent: dict[str, Any]) -> bool:
 def of_agent(agent: dict[str, Any]) -> list[dict[str, Any]]:
     """What an agent may read next to the main account. Also a link nobody wants that could not be taken away."""
     links = accounts.links(agent)
-    return [{"id": a, "state": accounts.link_state(agent, a), "problem": (links.get(a) or {}).get("problem", "")}
+    return [{"id": a, "state": accounts.link_state(agent, a), "problem": (links.get(a) or {}).get("problem", ""), "chosen": a in accounts.wanted(agent)}
             for a in dict.fromkeys([*accounts.wanted(agent), *links])]
 
 

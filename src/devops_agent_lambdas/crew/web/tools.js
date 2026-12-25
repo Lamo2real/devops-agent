@@ -1,26 +1,13 @@
-// Other tools: servers that take a key and let agents read more places, like docs or monitoring.
-//
-// For Setup (setup.js) this is the step "tools", and a page of its own at #setup/tools:
-//   step      what the path says about it: id, title, about, who, icon
-//   open()    loads it; refresh() again without a flicker; reset() forgets everything
-//   render()  the page; body() the same without the heading, for inside the path
-//   card()    the card for "What is connected"
-// For an agent's sheet (app.js):
-//   pick(agent, draft, changed)   the tiles with a tick; writes draft.tools and calls changed()
-//   nameOf(id)                    what a server is called
+// Other tools, at #setup/tools: servers that take a key and let agents read more places, like docs or
+// monitoring. They are ticked on an agent (sees.js).
 
 import { h, svg, ICON } from "./dom.js";
+import { titleOf } from "./path.js";
+import { tiles } from "./picker.js";
+import { picture } from "./icons.js";
+import { TOOLS_WAIT } from "./sees.js";
 import { api, banner, box, busyButton, clear, focusOn, keepFocus, load, report, shell, show, toast } from "./ui.js";
 
-export const step = {
-  id: "tools",
-  title: "Other tools",
-  about: "Let agents read more places, like your docs or your monitoring.",
-  who: "You, with a key that can only read.",
-  icon: ICON.plug,
-};
-
-const WAITS = "While an agent uses other tools, its fixes always wait for a person.";
 const list = box();
 const NEW = { kind: "bearer", token: "", header: "", value: "" };
 const s = { reset() { Object.assign(this, { form: "", at: 1, name: "", url: "", auth: { ...NEW }, found: null, picked: new Set(), busy: "", error: "", removing: "" }); } };
@@ -31,8 +18,6 @@ export const open = () => load(list, get, { quiet: Boolean(list.data) });
 export const refresh = () => load(list, get, { quiet: true });
 export function reset() { s.reset(); clear(list); }
 
-const onBoard = () => shell.state.board?.tools || [];
-export const nameOf = (id) => onBoard().find((t) => t.id === id)?.name || "a removed one";
 const users = (tool) => tool.agents.map((id) => shell.state.board.agents.find((a) => a.id === id)?.name).filter(Boolean);
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -150,13 +135,9 @@ async function remove(tool) {
 export function render() {
   return [
     h("a", { class: "back", href: "#setup", "data-keep": "back" }, "Setup"),
-    h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, step.title), h("p", null, step.about))),
-    body(),
+    h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, titleOf("tools")), h("p", null, "Let agents read more places, like your docs or your monitoring."))),
+    h("div", { class: "tools-step", "data-place": "setup.tools" }, show(list, () => load(list, get), draw, { rows: 2 })),
   ];
-}
-
-export function body() {
-  return h("div", { class: "tools-step", "data-place": "setup.tools" }, show(list, () => load(list, get), draw, { rows: 2 }));
 }
 
 function draw({ tools, problem }) {
@@ -170,7 +151,7 @@ function draw({ tools, problem }) {
     tools.length && !form ? h("div", { class: "button-row" },
       used || !tools.some((t) => t.state === "ok") ? null : h("a", { class: "btn go", href: "#agents", "data-keep": "tools-agents" }, "Choose who uses it"),
       h("button", { class: "btn", type: "button", "data-keep": "tools-add", onclick: () => start("new") }, svg(ICON.plus), "Add another")) : null,
-    tools.length && !form ? h("p", { class: "hint" }, WAITS) : null,
+    tools.length && !form ? h("p", { class: "hint" }, TOOLS_WAIT) : null,
   ];
 }
 
@@ -180,7 +161,7 @@ function row(t) {
   const names = users(t);
   const [word, tone] = STATE[t.state] || STATE.ok;
   return h("li", { class: "frame tool-row", dataset: { tool: t.id } },
-    h("span", { class: "tool-icon", "aria-hidden": "true" }, svg(ICON.plug)),
+    picture("plug", 48),
     h("div", { class: "tool-about" },
       h("strong", null, t.name), h("span", { class: "hint" }, t.host),
       h("span", { class: `tool-state ${tone}` }, word, t.state === "ok" ? `. ${count(t.tools.length, "tool")}, ${names.length ? `used by ${names.join(", ")}` : "no agent uses it yet"}.` : "."),
@@ -254,38 +235,8 @@ function found() {
   }
   return [
     h("p", { tabindex: "-1", "data-keep": "tools-found" }, h("strong", null, "This server says these tools only read."), " Untick what your agents do not need."),
-    h("div", { class: "cartridges tool-tiles" }, tools.map((t) => tile(t.name, s.picked.has(t.name), t.title, null, (on) => { if (on) s.picked.add(t.name); else s.picked.delete(t.name); }))),
+    tiles({ label: "Tools", items: tools.map((t) => ({ id: t.name, title: t.title, on: s.picked.has(t.name) })), toggle: (id, on) => { if (on) s.picked.add(id); else s.picked.delete(id); } }),
     others ? h("p", { class: "hint" }, others) : null,
-    h("p", { class: "hint" }, WAITS),
+    h("p", { class: "hint" }, TOOLS_WAIT),
   ];
-}
-
-const tile = (id, on, title, about, set) => h("label", { class: "cartridge" },
-  h("input", { class: "sr", type: "checkbox", checked: on, "data-keep": `tool-${id}`, onchange: (e) => set(e.target.checked) }),
-  h("span", { class: "slot", "aria-hidden": "true" }, svg(ICON.check)), h("span", null, h("strong", null, title), about));
-
-// ------------------------------------------------------------------- elsewhere
-
-// Reads the board only, so it can stand on a page that did not load the list.
-export function card() {
-  const have = onBoard();
-  return h("a", { class: "frame tool-row tool-card", href: "#setup/tools", "data-keep": "card-tools" },
-    h("span", { class: "tool-icon", "aria-hidden": "true" }, svg(ICON.plug)),
-    h("span", { class: "tool-about" }, h("strong", null, step.title), h("span", { class: "hint" }, have.length ? have.map((t) => t.name).join(", ") : step.about)),
-    h("span", { class: "tool-state" }, have.length ? "Add another" : "Set up"));
-}
-
-export function pick(agent, draft, changed) {
-  const have = onBoard();
-  if (!have.length) return null;
-  draft.tools ||= [];
-  const now = Object.fromEntries((agent.tools || []).map((t) => [t.id, t]));
-  return h("section", { class: "section", "aria-labelledby": "agent-tools" },
-    h("header", null, h("h3", { id: "agent-tools" }, step.title)),
-    h("div", { class: "cartridges tool-tiles" }, have.map((t) => tile(t.id, draft.tools.includes(t.id), t.name, [
-      h("span", { class: "about" }, `${count(t.count, "tool")} from ${t.host}`),
-      now[t.id]?.problem ? h("span", { class: "error-text" }, now[t.id].problem) : null,
-    ], (on) => { draft.tools = on ? [...draft.tools, t.id].sort() : draft.tools.filter((x) => x !== t.id); changed(); }))),
-    h("p", { class: "hint" }, WAITS),
-    h("a", { class: "link-btn", href: "#setup/tools" }, "Connect more in Setup"));
 }
