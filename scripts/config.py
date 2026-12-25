@@ -294,6 +294,9 @@ def load(env: dict[str, str]) -> Config:
             errors.append("GITHUB_REPOS: contains duplicates")
     if values["GITHUB_MODE"] == "token" and values["GITHUB_CODE_REVIEW"] and "GITHUB_CODE_REVIEW" in env:
         warnings.append("GITHUB_CODE_REVIEW needs the GitHub App (GITHUB_MODE=app); it is ignored in token mode")
+    if values["GITHUB_MODE"] == "app" and values["CREW_ENABLED"] and not values["GITHUB_CODE_REVIEW"]:
+        warnings.append("GITHUB_CODE_REVIEW=false does not reach the agents made in the crew room. To turn off their reviews "
+                        "too, turn off 'Check every change' on the Setup tab of each agent")
     if values["GITHUB_MODE"] != "app" and values["GITHUB_SERVICE_ID"]:
         warnings.append("GITHUB_SERVICE_ID is ignored unless GITHUB_MODE=app")
     if values["CREW_ENABLED"] and not values["CREW_ADMIN_EMAILS"]:
@@ -369,9 +372,32 @@ def load(env: dict[str, str]) -> Config:
     return Config(values=values, warnings=warnings)
 
 
+# Values of project.env.example that nobody can keep.
+EXAMPLE_VALUES = {
+    "AWS_ACCOUNT_ID": "123456789012",
+    "DEPLOY_GITHUB_REPOSITORY": "acme-ab/devops-agent",
+    "GITHUB_OWNER": "acme-ab",
+    "GITHUB_REPOS": ["orders-service", "platform-infra"],
+}
+
+
+def unfinished(cfg: Config) -> list[str]:
+    """What is allowed, but will stop the bootstrap or the deploy later."""
+    found = [
+        f"{key} still has the value of the example. Write your own"
+        for key, example in EXAMPLE_VALUES.items()
+        if cfg[key] == example and (cfg["GITHUB_MODE"] != "off" or key not in ("GITHUB_OWNER", "GITHUB_REPOS"))
+    ]
+    if not cfg["DEPLOY_GITHUB_REPOSITORY"]:
+        found.append("DEPLOY_GITHUB_REPOSITORY is empty: make bootstrap and make github-setup need it (owner/repo)")
+    return found
+
+
 def read_file(path: Path) -> str:
     if not path.exists():
-        raise ConfigError([f"{path.name} not found. Run: cp project.env.example project.env"])
+        # A customer repository runs a release, which has release.json, and makes the file with make.
+        how = "make project.env" if (ROOT / "release.json").exists() else "cp project.env.example project.env"
+        raise ConfigError([f"{path.name} not found. If it is on another branch, switch to that branch. To make a new one: {how}"])
     return path.read_text(encoding="utf-8-sig")
 
 
@@ -645,6 +671,8 @@ def main(argv: list[str] | None = None) -> int:
         for warning in cfg.warnings:
             print(f"warning: {warning}", file=sys.stderr)
         if args.command == "validate":
+            for warning in unfinished(cfg):
+                print(f"warning: {warning}", file=sys.stderr)
             print(f"{Path(args.env_file).name} is valid ({cfg.name_prefix}, {cfg['AWS_REGION']})", file=sys.stderr)
         elif args.command == "get":
             if args.key == "STATE_BUCKET":

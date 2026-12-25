@@ -25,8 +25,10 @@ mkdir -p "$BUILD"
 "${CONFIG[@]}" tfvars  --out "$BUILD/terraform.tfvars.json"
 
 bucket="$(cfg STATE_BUCKET)"
-aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1 \
-  || die "state bucket $bucket not found. Run: make bootstrap"
+if ! head="$(aws s3api head-bucket --bucket "$bucket" 2>&1)"; then
+  [[ "$head" != *"(404)"* ]] || die "state bucket $bucket not found. Run: make bootstrap"
+  die "cannot check the state bucket $bucket: $head"
+fi
 
 TF=(terraform -chdir="$ROOT/terraform/main")
 # A pull request's plan only reads, so it takes no lock: it would make a deploy that

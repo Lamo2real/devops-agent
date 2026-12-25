@@ -72,7 +72,7 @@ by every workflow run and checked against the checksum pinned in `VERSION`:
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `ci.yml` | Pull requests | Downloads and verifies the pinned release (`Verify release`, the required check), validates `project.env`, read-only plan |
+| `ci.yml` | Pull requests | Downloads and verifies the pinned release, validates `project.env`, read-only plan. `Verify release`, the required check, passes only when all of that did. Without a plan role, or with `GITHUB_MODE=token`, there is no plan: then it passes only for a pull request that a person merges |
 | `deploy.yml` | Merge to `main` | Deploys the pinned release |
 | `upgrade.yml` | Weekday mornings | Opens a pull request that bumps `VERSION` and updates the starter files when a newer release exists ([upgrades](#upgrades)) |
 
@@ -137,7 +137,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 
    | Feature | Settings in `project.env` | Also needed |
    | --- | --- | --- |
-   | Repositories and pull request reviews | `GITHUB_MODE=app`, `GITHUB_OWNER`, `GITHUB_REPOS`, `GITHUB_CODE_REVIEW=true` | GitHub App registered in the AWS console with **Read and write**, installed on the chosen repositories ([README](../README.md#github-access)) |
+   | Repositories and pull request reviews | `GITHUB_MODE=app`, `GITHUB_OWNER`, `GITHUB_REPOS`, `GITHUB_CODE_REVIEW=true` (for the main agent; each crew room agent has its own switch, *Check every change*). For a personal account also `GITHUB_OWNER_TYPE=user` | GitHub App registered in the AWS console with **Read and write**, installed on the chosen repositories ([README](../README.md#github-access)) |
    | Crew room (web app): cases, channels, alarms of every project | `CREW_ENABLED=true`, `CREW_ADMIN_EMAILS`, `ALERT_EMAILS` | Operators accept the invitation e-mail and set up an authenticator app |
    | Full-disk fix | `DISK_REMEDIATION_ENABLED=true`, `FIRST_CONTACT_EMAILS`, optional `OWNER_CONTACTS` | CloudWatch agent `disk_used_percent` alarms named `symptom-…`; tag volumes that may grow `devops-agent-disk-auto-grow=true` and servers `devops-agent-owner=<owner>`; contacts confirm the SNS e-mail |
    | Messages in Slack | `SLACK_TEAM_ID` (does nothing unless `CREW_ENABLED=true`) | The steps under [Slack](#slack) |
@@ -169,7 +169,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 | `ALARM_NAME_PREFIXES` | `symptom-` | Alarms with such a name and no project are also looked into, by the main agent |
 | `SERVICENOW_MODE` | `off` | `read` never writes to ServiceNow. `notes` also adds work notes |
 | `CODE_FIXES_ENABLED` | `false` | The most the agent may do is suggest a fix. Off: it only looks and tells |
-| `CODE_FIX_AUTO_MERGE` | `false` | A project may choose that a fix merges by itself |
+| `CODE_FIX_AUTO_MERGE` | `false` | On: a fix merges by itself on every project where nobody chose less |
 | `DISK_REMEDIATION_ENABLED` | `false` | Disks tagged `devops-agent-disk-auto-grow=true` are made bigger, after a snapshot |
 | `CREW_RESERVED_CONCURRENCY` | `0` | How many copies of the crew room may run at once. `0` is no limit: a flood of visits to its public address can then slow down the other Lambdas of the account in that Region. Set `20` when the account's limit is 120 or more |
 
@@ -181,7 +181,7 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | What | Limit |
 | --- | --- |
 | Agents | 12, one for each project |
-| Investigations | `MAX_INVESTIGATIONS_PER_DAY` in a day (UTC). Tickets use at most half. Failed GitHub Actions runs count too. An investigation that AWS did not start is not counted. At 80 % the default channel is told. Above it nothing is investigated: a person gets the alarm or ticket, in the same channel as always |
+| Investigations | `MAX_INVESTIGATIONS_PER_DAY` in a day (UTC). Tickets use at most half. Failed GitHub Actions runs count too. An investigation that AWS did not start is not counted. At 80 % the default channel is told. Above the limit nothing is investigated: a person gets the alarm or ticket, in the same channel as always |
 | Cost at that limit | 20 a day of 8 minutes, every day, is about USD 2,400 a month; 5 a day about USD 600. Longer ones cost more. Chats and pull request reviews are extra and are not limited here |
 | Start | If an investigation cannot start, people hear it after about 10 minutes, and a person gets the case after about 30 |
 | Length | After 45 minutes people hear that the agent is still looking. After 2 hours a person gets the case; findings that come later are sent as an update |
@@ -191,8 +191,9 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | A fix that waits | A reminder after a day. After a week a person gets the case |
 | A fix that was closed without merging | A person gets the case. Opened again within a week: the case waits for it as before |
 | A merged fix | The alarm goes off again, or is still on after 2 hours: a person gets the case. When it goes off after that, a new case goes on from there |
+| The same alarm again | Within `DEDUP_WINDOW_MINUTES` it stays in its case. After that it gets a new one. When nobody had looked into the old case, that one is closed |
 | GitHub does not answer | Three tries, about half an hour apart. Then a person gets the case |
-| Messages | Tried 8 times. After three failures in a project's channel, the default channel gets it too. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a default channel or the alert e-mail failed |
+| Messages | Tried 8 times. After three failures in a project's channel, the default channel gets it too; after three in a default channel, `ALERT_EMAILS` does, unless another default channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a default channel or the alert e-mail failed |
 | ServiceNow | At most 50 groups. New tickets are read every minute |
 
 Not covered: other AWS accounts and Regions, scaling alarms that AWS makes itself, and the
@@ -335,9 +336,8 @@ Messages of one case are grouped in one thread when the channel allows it; if th
 type `@Amazon Q preferences` in the channel and allow updates in a thread. No Slack token is
 stored anywhere: AWS posts the messages.
 
-**Name a person to tag.** Slack tells nobody about an answer in a thread, so without a person
-there, nobody gets an alert on their phone when someone has to act. (The alert e-mail is still
-sent.)
+**Name a person to tag.** Without one, a message that asks somebody to act is posted in the channel
+itself instead of the thread, but Slack alerts nobody personally. (The alert e-mail is still sent.)
 
 The Slack workspace admin does this once:
 
@@ -477,7 +477,11 @@ and tell only** no fix is made there.
    A closed fix that is opened again within a week is followed again. A fix that should merge itself and has not
    after two hours (a failed check, for example) waits for a person from then on. So does one
    whose project no longer lets fixes merge by themselves, or that is open while the agent is
-   paused.
+   paused. That is checked every minute.
+
+Before you turn code fixes off, merge or close the fixes that are open: the GitHub key is deleted
+at once, so the crew room can no longer stop a fix that merges by itself. People get a message
+about each one.
 
 When there is no code fix (a one-off spike, a problem elsewhere, a decision only a
 person can make), your team hears that, with the steps to take. After the disk fix made
@@ -546,6 +550,8 @@ auto-merge waits for it).
    ```
    The key never goes through Terraform, CI or this repository. A fine-grained token
    with the same two permissions also works: `{"token": "github_pat_..."}`.
+   Turning `CODE_FIXES_ENABLED` off later deletes this secret at once, so merge or close open
+   fixes first, and keep the key if you want to turn it on again.
 5. To let fixes merge by themselves, protect the default branch with required checks
    and allow auto-merge in each repository, then set `CODE_FIX_AUTO_MERGE=true`.
 
@@ -570,8 +576,8 @@ alone stays as it is:
 
 | Release | Label | What happens |
 | --- | --- | --- |
-| Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes; the merge deploys it |
-| Minor or major, it replaces a starter file edited in this repository, or it could not include workflow files (no `UPGRADE_PR_TOKEN`) | `needs-review` | The team lead reviews the notes (carries over the edit, or makes the workflow changes the pull request lists at the top) and merges |
+| Patch (`v1.2.3` → `v1.2.4`) | `auto-merge` | Merges itself once `Verify release` passes, which needs a successful plan; the merge deploys it. With `GITHUB_MODE=token` pull requests have no plan, so `Verify release` stays red here: read what changes, press **Disable auto-merge**, remove the `auto-merge` label, wait for the check again and merge |
+| Minor or major, it replaces a starter file edited in this repository, there is no `UPGRADE_PR_TOKEN`, or auto-merge could not be turned on (`Verify release` is not a required check on `main`: run `make github-setup`) | `needs-review` | The team lead reviews the notes (carries over the edit, or makes the workflow changes the pull request lists at the top) and merges |
 | Changes the bootstrap stack (any level) | `needs-bootstrap` | **Never auto-merges.** The pull request says so at the top, and `Verify release` fails until the AWS administrator has run the bootstrap and removed the label |
 
 A newer release closes the older upgrade pull request. Closing one unmerged skips that
@@ -614,7 +620,7 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | GitHub Actions failures | Crew room on (the webhook secrets the app keeps in Secrets Manager, `<prefix>-crew-*`) | v1.1.0 |
 | Tighter permissions | Everyone, once: CI and the agent roles can do less than before | v1.2.0 |
 | Switches the bootstrap knows | Changing `DISK_REMEDIATION_ENABLED` or `CREW_CDN_ENABLED`, before that change is merged | v1.2.0 |
-| GitHub token mode | Changing `GITHUB_MODE` to or from `token`. To `token`: run the bootstrap **before** that change is merged, so pull requests cannot read the token in the Terraform state. Away from `token`: merge and deploy first, **then** run the bootstrap, and revoke the old token on GitHub. Until then the plan on pull requests fails with AccessDenied | v1.0.0 |
+| GitHub token mode | Changing `GITHUB_MODE` to or from `token`. To `token`: run the bootstrap **before** that change is merged, so pull requests cannot read the token in the Terraform state. Away from `token`: revoke the old token on GitHub first, then run the bootstrap on the branch of that change, re-run its checks and merge. (Without the bootstrap its plan fails with AccessDenied, and `Verify release` with it. Between the two the main agent cannot read GitHub) | v1.0.0 |
 | Alarms on Auto Scaling groups | Reading the project tag of an Auto Scaling group. Until the bootstrap is run, such an alarm finds no project unless the alarm itself has the tag; the message says so | v1.2.0 |
 
 Cases, channels in Slack and Teams, ServiceNow, the daily limit and the pause need nothing new

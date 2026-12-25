@@ -338,7 +338,9 @@ into `.release/`, checks its sha256 and runs the same target there with the cust
 `upgrade.yml` runs on weekday mornings and opens a pull request that bumps `VERSION` and
 updates the starter files that changed (`Makefile`, `scripts/release.py`, the workflows),
 with the release notes. Patch releases are labelled `auto-merge` and merge themselves when
-the required `Verify release` check passes; minor and major releases, and upgrades that
+the required `Verify release` check passes, which needs a successful plan. They wait for
+a person when nothing can be planned (`GITHUB_MODE=token`), when that check is not required on
+`main`, or without `UPGRADE_PR_TOKEN`. Minor and major releases, and upgrades that
 would replace a starter file edited in the customer repository, wait for review. When the
 bootstrap digest differs between the pinned and the new release, the pull request is
 labelled `needs-bootstrap`, says at the top that the AWS administrator must run
@@ -433,7 +435,7 @@ checked, whatever its name. The first of these that gives an answer decides:
 
 1. What a person chose on the **Alarms** page.
 2. The tag `devops-agent-repo=<repository name>` on the alarm. (`devops-agent-ignore=true` there
-   means: leave it alone.)
+   means: leave it alone, also when its disk is full.)
 3. The same tag on what the alarm watches, and after that on its cluster or load balancer.
 4. For a composite alarm, the same steps for the alarms it combines.
 
@@ -503,7 +505,8 @@ Close investigations when the incident is solved, so that a new incident gets it
 Cost: about USD 0.0083 per second of active agent work (about USD 30 per agent hour), no
 fixed fee. The serverless parts cost cents per month. **Pull request reviews are free until
 1 February 2027 and billed after that**; AWS does not report them in the usage these alarms
-read, so set an AWS Budgets alert too, or turn them off with `GITHUB_CODE_REVIEW=false`.
+read, so set an AWS Budgets alert too, or turn them off: `GITHUB_CODE_REVIEW=false` for the main
+agent, and *Check every change* on the Setup tab of each agent in the crew room.
 
 ## Remove
 

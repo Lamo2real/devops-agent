@@ -98,12 +98,18 @@ def asked(repo: str, number: int) -> bool:
     return bool((cases.db().get(*_pull_key(repo, number)) or {}).get("on"))
 
 
+def asked_in(repo: str) -> bool:
+    """Did we ask that for any pull request of this repository? For one whose number we never learned."""
+    return any(row["sk"].startswith(f"{repo.lower()}#") for row in cases.db().query("ASKED", where=[("on", "=", True)]))
+
+
 def leave_fix(incident: dict[str, Any], branch: str) -> None:
     """This record stops following its fix, or ends before we know if there is one."""
-    told = bool(incident.get("prNumber")) or bool((cases.db().get("LEFT", branch) or {}).get("told"))
+    number = incident.get("prNumber")
+    told = bool(number) or bool((cases.db().get("LEFT", branch) or {}).get("told"))
     cases.db().transact([{"update": ("LEFT", branch), "set": {
         "open": True, "told": told, "repo": incident["repo"], "caseId": incident["caseId"], "did": incident.get("did") or "",
-        "autoMerge": bool(incident.get("autoMerge")), "leftAt": _now(None), "expires_at": _now(None) + KEEP_SECONDS}}])
+        "autoMerge": bool(incident.get("autoMerge") or (number and asked(incident["repo"], number))), "leftAt": _now(None), "expires_at": _now(None) + KEEP_SECONDS}}])
 
 
 def left_fixes() -> list[dict[str, Any]]:
