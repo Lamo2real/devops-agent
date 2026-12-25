@@ -203,6 +203,21 @@ def test_an_unknown_price_is_asked_once(page, room):
     assert room.sent[-1][1]["model"] == SONNET and room.sent[-1][1]["priceUnknownOk"] is True
 
 
+@pytest.mark.parametrize("press, chosen", [("Save changes", "Nova Pro"), ("Discard your changes to Scout", "AWS chooses")])
+def test_an_open_price_question_ends_with_save_and_discard(page, room, press, chosen):
+    start_agent(page)
+    ask = section(page).get_by_role("group", name=SAYS["priceAsk"])
+    radio(page, "Nova Pro").check()
+    radio(page, "Claude Sonnet 5.5").check()
+    expect(ask).to_be_visible()
+    button(page, press).click()
+    expect(page.locator("#sheet-foot")).to_contain_text("Nothing to do")
+    expect(radio(page, chosen)).to_be_checked()
+    expect(ask).to_have_count(0)
+    saved = [body["model"] for what, body in room.sent if what == "agent" and "model" in body]
+    assert saved == (["eu.amazon.nova-pro-v1:0"] if press == "Save changes" else [])
+
+
 def test_a_change_can_be_discarded_and_a_refusal_keeps_it(page, room):
     start_agent(page)
     radio(page, "Nova Pro").check()

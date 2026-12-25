@@ -1137,6 +1137,7 @@ function discardEdit(agentId) {
   const edit = state.drafts[agentId];
   const typed = structuredClone(edit.draft);
   rules.discard(edit);
+  models.forget(agentId);
   renderRoom();
   document.querySelector('[data-keep="save"]')?.focus();
   toast("Your changes were discarded.", "", { label: "Undo", run: () => {
@@ -1438,6 +1439,7 @@ Object.assign(shell, { addProject: (then) => openImport({ then }), addAgent: fir
 async function deploy(agentId) {
   const agent = agentById(agentId);
   if (!agent || isDeploying(agent)) return;
+  models.forget(agentId);
   const edit = state.drafts[agentId];
   edit.sent = rules.edits(edit);
   // The revision lets the server refuse an edit that started from an older version.

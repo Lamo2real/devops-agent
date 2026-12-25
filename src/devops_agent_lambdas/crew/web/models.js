@@ -110,6 +110,9 @@ function answerPrice(agent, draft, ok, onChange) {
   focusOn(`[data-keep="model-${CSS.escape(ok ? id : draft.model || "aws")}"]`, { preventScroll: true });
 }
 
+// Save and Discard end the question: the card shows what is really chosen.
+export const forget = (agentId) => { if (s.asking?.agentId === agentId) s.asking = null; };
+
 function priceQuestion(agent, draft, onChange) {
   return h("div", { class: "model-ask", role: "group", "aria-label": SAYS.priceAsk },
     h("p", { role: "status" }, SAYS.priceAsk),
