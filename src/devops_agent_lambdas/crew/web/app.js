@@ -188,6 +188,13 @@ function signInSteps() {
     h("p", { class: "hint" }, "Lost your phone or got a new one? Ask your admin to reset your sign-in code."));
 }
 
+// Only the button is drawn again: the form keeps what is typed in it.
+function redrawSound() {
+  const corner = $app.querySelector(".start-corner");
+  corner.replaceChildren(soundToggle(redrawSound));
+  corner.firstChild.focus();
+}
+
 function renderStart() {
   const s = signin;
   const body = signInSteps();
@@ -199,7 +206,7 @@ function renderStart() {
   const hero = agentSprite({ size: 112, eyes: s.step === "start" ? "square" : "happy", motion: s.step === "start" ? "idle wave" : "idle", seed: "hero" });
   $app.replaceChildren(h("main", { class: "start", id: "content", tabindex: "-1" },
     h("div", { class: "start-card frame" },
-      h("div", { class: "start-corner" }, soundToggle(renderStart)),
+      h("div", { class: "start-corner" }, soundToggle(redrawSound)),
       h("div", { class: "start-hero" }, hero, h("h1", null, "Crew Room"), h("p", null, "Your team of agents")),
       body,
       s.step === "start" ? null : h("button", { class: "link-btn trouble", type: "button", onclick: () => help.openSignIn() }, "Trouble signing in?"),

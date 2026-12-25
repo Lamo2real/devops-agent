@@ -58,6 +58,19 @@ def test_sound_off_is_remembered(room):
     assert heard(room) == TAP  # on again: you hear that it is
 
 
+def test_the_sound_button_leaves_the_sign_in_form_alone(room):
+    room.evaluate("""() => { crewDev.signin.step = "signin"; crewDev.renderStart(); }""")
+    room.get_by_label("Email").fill("ann@example.com")
+    room.get_by_label("Password", exact=True).fill("made-up-for-this-test")
+    toggle = room.locator(".start-corner .sound-toggle")
+    for pressed in ("false", "true"):
+        toggle.click()
+        expect(toggle).to_have_attribute("aria-pressed", pressed)
+        expect(room.get_by_label("Email")).to_have_value("ann@example.com")
+        expect(room.get_by_label("Password", exact=True)).to_have_value("made-up-for-this-test")
+        expect(toggle).to_be_focused()
+
+
 def test_a_refused_request_buzzes_once(room):
     room.expected.append("503")
     room.route("**/api/agents", lambda route: route.fulfill(status=503, json={"error": "Try again in a minute."}))
