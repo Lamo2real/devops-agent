@@ -56,7 +56,7 @@ def names_of_buttons_that_do_not_fit(page) -> list[str]:
 # --- cases --------------------------------------------------------------------------------
 
 def test_every_case_is_one_line_with_its_state_and_reason(page, desk):
-    page.get_by_role("link", name="Cases 5 waiting for you").click()
+    page.get_by_role("link", name="Cases 4 waiting for you").click()
     expect(rows(page)).to_have_count(8)
     expect(rows(page).nth(0)).to_contain_text("Waiting for you")
     expect(rows(page).nth(0)).to_contain_text("The agent may only look and tell here, so it did not change the code.")
@@ -336,6 +336,23 @@ def test_every_alarm_has_its_place(page, desk):
     expect(page.get_by_text("Every alarm we know has its place")).to_be_visible()
 
 
+def test_alarms_without_an_agent_at_work_are_named(page, desk):
+    desk.needs, desk.ignored, desk.decided = [], [], []
+    desk.check.update(total=41, placed=41, unplaced=[], ignored=2, noAgent=[{"name": "web-storefront", "count": 4}])
+    visit(page, "alarms")
+    expect(page.get_by_text("41 of 41 alarms have a project. 2 more are left alone.")).to_be_visible()
+    expect(page.get_by_text("4 alarms belong to a project without an agent at work: web-storefront. Start one on Agents.")).to_be_visible()
+    expect(page.get_by_text("Every alarm we know has its place")).to_have_count(0)
+
+
+def test_todays_investigations_are_on_agents_and_on_cases(page, desk):
+    said = page.get_by_text("3 of 20 investigations used today").locator("visible=true")
+    expect(said).to_have_count(1)
+    visit(page, "cases")
+    expect(rows(page).first).to_be_visible()
+    expect(said).to_have_count(1)
+
+
 def test_no_good_news_before_every_alarm_was_looked_at(page, desk):
     desk.needs, desk.ignored, desk.decided, desk.check = [], [], [], {}
     visit(page, "alarms")
@@ -580,6 +597,12 @@ def test_the_check_names_the_step_that_fails(page, desk):
     expect(checks.nth(2)).to_contain_text("(does not work)")
     expect(checks.nth(2)).to_contain_text("sn_incident_write")
     assert desk.sent[-1][2] == {"ticket": "INC0010001", "writeTest": True}
+
+
+def test_servicenow_that_is_not_read_says_so(page, desk):
+    desk.sn["late"] = True
+    visit(page, "setup/servicenow")
+    expect(page.get_by_role("alert")).to_contain_text("No tickets were read in the last 15 minutes. Press Check connection below. The last good read was")
 
 
 def test_servicenow_problems_and_leaving(page, desk):

@@ -95,15 +95,16 @@ class FakeDesk:
         self.ignored = [{"arn": ARN + "TargetTracking-orders", "name": "TargetTracking-orders", "why": "AWS made this alarm for scaling.", "byPerson": False, "lastFiredAt": ""},
                         {"arn": ARN + "old-lab", "name": "old-lab", "why": "A person said this alarm is not ours.", "byPerson": True, "lastFiredAt": ""}]
         self.decided = [{"arn": ARN + "edge-errors", "name": "edge-errors", "repo": "web-storefront", "by": COLLEAGUE, "at": NOW - 2 * DAY}]
-        self.check = {"state": "done", "at": NOW - 3 * HOUR, "total": 41, "placed": 38, "unplaced": [
+        self.check = {"state": "done", "at": NOW - 3 * HOUR, "total": 41, "placed": 38, "ignored": 0, "noAgent": [], "unplaced": [
             {"arn": ARN + "mail-bounces", "name": "mail-bounces", "code": "no-project", "detail": "", "candidates": [],
              "why": "We do not know which project this belongs to.", "tag": "devops-agent-repo=NAME-OF-YOUR-PROJECT"}]}
         self.owner: dict[str, dict] = {}
         self.policy: dict[str, str] = {}
         self.ceiling = "suggest"
+        self.today = {"used": 3, "limit": 20}
         self.pause = {"on": False, "by": "", "at": 0}
         self.notify = {"slackChannel": "", "slackMention": "", "channels": [], "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True, "emailProblem": ""}
-        self.sn = {"mode": "notes", "connected": True, "instanceUrl": "https://example.service-now.com", "minPriority": 3, "lastGoodPoll": NOW - 40, "lastError": "",
+        self.sn = {"mode": "notes", "connected": True, "instanceUrl": "https://example.service-now.com", "minPriority": 3, "lastGoodPoll": NOW - 40, "lastError": "", "late": False,
                    "groups": [{"sysId": "g1", "name": "E-commerce operations"}, {"sysId": "g2", "name": "Platform"}],
                    "routes": [{"kind": "group", "sysId": "g2", "name": "Platform", "repo": "platform-infra"}, {"kind": "service", "sysId": "s1", "name": "Checkout", "repo": "web-storefront"}]}
         self.checks = [{"step": "sign-in", "ok": True, "plain": "ServiceNow accepts our sign-in."}, {"step": "group", "ok": True, "plain": "We can read tickets of Platform."},
@@ -162,7 +163,8 @@ class FakeDesk:
 
     def board(self, board: dict) -> dict:
         repos = [self.repo(r["name"], r) for r in board["repos"]]
-        return {**board, "repos": repos, "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "waiting": sum(c["shown"] == "Waiting for you" for c in self.cases)}
+        return {**board, "repos": repos, "setupReadyAt": self.ready_at, "paused": self.pause, "policyCeiling": self.ceiling, "today": self.today,
+                "waiting": sum(c["state"] in ("HANDED_OVER", "PR_OPEN") for c in self.cases)}
 
     def repo(self, name: str, base: dict | None = None) -> dict:
         own = self.owner.get(name, {})
@@ -177,7 +179,7 @@ class FakeDesk:
             return 200, self.summary
         if path == "/api/cases":
             states = {"waiting": ["Waiting for you"], "working": ["Working on it"], "done": ["Fixed", "Closed"]}.get(query["show"])
-            rows = [c for c in self.cases if (not states or c["shown"] in states) and (not query.get("before") or c["id"] < query["before"])]
+            rows = [c for c in self.cases if (not states or c["shown"] in states) and (query["show"] != "waiting" or c["state"] != "JOINED") and (not query.get("before") or c["id"] < query["before"])]
             if self.blank_page and not query.get("before"):
                 return 200, {"cases": [], "next": "~"}
             page = rows[:self.page_size]
@@ -280,7 +282,7 @@ class FakeDesk:
         if body.get("repo"):
             self.decided.append({**full, "repo": body["repo"], **who})
             for c in self.cases:
-                if c["id"] == full["caseId"] and c["state"] == "HANDED_OVER" and c["reason"] in ("no-project", "conflict", "not-on-board"):
+                if c["id"] == full["caseId"] and c["state"] == "HANDED_OVER" and c["reason"] in ("no-project", "conflict", "not-on-board", "lookup-failed"):
                     c["decidedRepo"] = body["repo"]
         elif body.get("ignore"):
             self.ignored.append({**full, "why": "A person said this alarm is not ours.", "byPerson": True})

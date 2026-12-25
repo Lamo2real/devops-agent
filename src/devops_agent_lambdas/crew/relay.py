@@ -29,7 +29,11 @@ HttpPost = Callable[[str, bytes, dict[str, str]], None]
 
 
 class RelayError(Exception):
-    pass
+    """refused: AWS answered that it did not take the event, so surely nothing was started."""
+
+    def __init__(self, message: str, refused: bool = False):
+        super().__init__(message)
+        self.refused = refused
 
 
 def github_signature_shaped(header: str | None) -> bool:
@@ -110,6 +114,6 @@ def http_post(url: str, body: bytes, headers: dict[str, str]) -> None:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS):  # noqa: S310 (the webhook URL AWS gave)
             pass
     except urllib.error.HTTPError as exc:
-        raise RelayError(f"AWS DevOps Agent answered {exc.code}") from exc
+        raise RelayError(f"AWS DevOps Agent answered {exc.code}", refused=400 <= exc.code < 500) from exc
     except (OSError, http.client.HTTPException) as exc:  # URLError, time-outs, dropped connections
         raise RelayError("AWS DevOps Agent could not be reached") from exc

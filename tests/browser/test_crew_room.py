@@ -368,6 +368,40 @@ def test_the_chat_shows_what_someone_else_asks(page):
     expect(page.get_by_text("Want me to open an issue", exact=False)).to_be_visible(timeout=20000)
 
 
+def test_a_second_picture_to_scan_says_that_the_first_is_over(page):
+    page.wait_for_function("window.crewDev")
+    page.evaluate("Object.assign(crewDev.signin, { step: 'mfasetup', secret: 'JBSWY3DPEHPK3PXP', email: 'operator@example.com' }); crewDev.renderStart()")
+    expect(page.get_by_text("Scanned a picture here before? Delete that Crew Room entry in your app first. Only the newest picture works.")).to_be_visible()
+    assert fits(page)
+
+
+def test_a_cut_off_answer_stays_with_a_note(page):
+    start_agent(page)
+    now = 1766480000000
+    lines = [{"key": f"{now}-0", "role": "operator", "text": "Is the queue stuck?", "done": True, "at": now},
+             {"key": f"{now}-1", "role": "agent", "text": "It has 40 messages.", "done": True, "at": now, "note": "This reply was cut off. Please ask again."}]
+    page.route("**/api/agents/*/messages", lambda route: route.fulfill(json={"messages": lines, "busy": False, "older": True}))
+    page.get_by_role("tab", name="Chat").click()
+    expect(page.get_by_text("It has 40 messages.")).to_be_visible()
+    expect(page.get_by_text("This reply was cut off. Please ask again.")).to_be_visible()
+    expect(page.get_by_text("Older messages are not shown.")).to_be_visible()
+    assert fits(page)
+
+
+def test_a_broken_change_says_that_the_agent_still_watches(page):
+    start_agent(page)
+
+    def broken(route):
+        board = route.fetch().json()
+        board["agents"][0].update(status="error", error="Scout could not be deployed: AccessDeniedException: no", staleOrders=True)
+        route.fulfill(json=board)
+    page.route("**/api/board", broken)
+    page.reload()
+    button(page, "Scout, ", exact=False).first.click()
+    expect(page.get_by_text(f"Scout still looks into the alarms of {PROJECT}. Only your last change is missing.")).to_be_visible()
+    expect(page.get_by_text("the new standing instructions", exact=False)).to_be_visible()
+
+
 def test_reading_back_while_an_answer_grows(page):
     start_agent(page)
     page.get_by_role("tab", name="Chat").click()

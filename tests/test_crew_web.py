@@ -89,6 +89,9 @@ assert.deepEqual([moved.addRepos, moved.dropRepos, moved.dropSkills], [["blog"],
 assert.equal(moved.any, true);
 assert.equal(rules.changes({ ...running, status: "error" }, same).any, true);  // Try again is always possible
 assert.equal(rules.changes(running, { ...same, name: " ANN " }).name, false);
+// new standing instructions, for every agent: Save changes brings them too
+assert.deepEqual([rules.changes({ ...running, staleOrders: true }, same).updateOrders, rules.changes({ ...running, staleOrders: true }, same).any], [true, true]);
+assert.equal(rules.changes(running, same).updateOrders, false);
 // a playbook whose text changed since it was saved: Save changes uploads the new version
 const behind = { ...running, staleSkills: ["disk-space"] };
 assert.deepEqual(rules.changes(behind, same).updateSkills, ["disk-space"]);
@@ -328,7 +331,7 @@ assert.deepEqual(can({ state: "JOINED", outcome: "HANDED_OVER" }), [false, false
 assert.match(caseActions({ state: "FIXED" }, true).againBlocked, /paused/);
 
 const lost = { source: "alarm", state: "HANDED_OVER", reason: "no-project" };
-assert.ok(wantsProject(lost));
+assert.ok(wantsProject(lost) && wantsProject({ ...lost, reason: "lookup-failed" }) && !wantsProject({ ...lost, reason: "other-account" }));
 assert.ok(!wantsProject({ ...lost, source: "ticket" }) && !wantsProject({ ...lost, state: "SETTLED" }) && !wantsProject({ ...lost, reason: "needs-human" }));
 assert.equal(placeToChoose(lost), "#alarms");
 assert.equal(placeToChoose({ ...lost, source: "ticket" }), "#setup/servicenow");
@@ -415,7 +418,7 @@ assert.deepEqual([0.2, 14, 60, 125, 24 * 60, 3 * 24 * 60].map(howLong), ["under 
 @needs_node
 def test_alarms_of_the_check_join_the_list_once(tmp_path):
     run_js(tmp_path, """
-import { checkWords, needsProject, projectChoices } from "./rules.mjs";
+import { checkWords, noAgentWords, needsProject, projectChoices } from "./rules.mjs";
 const data = { needsProject: [{ arn: "a", why: "Said by the server." }], ignored: [{ arn: "b" }], decided: [{ arn: "c" }],
   lastCheck: { state: "running", unplaced: [{ arn: "a" }, { arn: "b" }, { arn: "c" }, { arn: "d", why: "We do not know." }, { arn: "e", why: "More than one.", candidates: ["x", "y"] }] } };
 const found = needsProject(data);   // also while the next check runs, so nothing jumps away
@@ -428,6 +431,13 @@ assert.match(checkWords(null).text, /not been checked/);
 assert.equal(checkWords({ state: "failed" }).tone, "bad");
 assert.match(checkWords({ state: "done", total: 0, placed: 0 }).text, /no alarms/);
 assert.equal(checkWords({ state: "done", total: 1, placed: 1 }).text, "1 of 1 alarm has a project.");
+assert.equal(checkWords({ state: "done", total: 41, placed: 41, ignored: 3 }).text, "41 of 41 alarms have a project. 3 more are left alone.");
+assert.equal(checkWords({ state: "done", total: 0, placed: 0, ignored: 2 }).text, "No alarm here needs a project. 2 are left alone.");
+const noAgent = [{ name: "shop", count: 2 }, { name: "blog", count: 1 }];
+assert.equal(noAgentWords({ state: "done", noAgent }), "3 alarms belong to a project without an agent at work: shop, blog. Start one on Agents.");
+assert.equal(noAgentWords({ state: "done", noAgent: noAgent.slice(1) }), "1 alarm belongs to a project without an agent at work: blog. Start one on Agents.");
+assert.equal(checkWords({ state: "done", total: 3, placed: 3, noAgent }).tone, "quiet");  // not all is well
+assert.ok(!noAgentWords(null) && !noAgentWords({ state: "done", noAgent: [] }) && !noAgentWords({ state: "done" }));
 assert.deepEqual(projectChoices(["x", "y"], ["y", "gone"]), { likely: ["y"], others: ["x"] });
 """)
 
@@ -588,6 +598,7 @@ assert.doesNotMatch(addByNameHint(null), /private/i);  // the list is still comi
 assert.equal(addByNameHint(false), "Private projects are not listed. Type the name.");
 assert.match(noProjectsText(false), /public projects/);
 assert.doesNotMatch(noProjectsText(true), /public/);
+for (const words of [addByNameHint(false, true), noProjectsText(false, true)]) assert.match(words, /GitHub refused the key for code fixes.*put in a new key/);
 """)
 
 
@@ -680,7 +691,7 @@ def test_plain_keeps_names_and_hides_aws_codes(tmp_path):
     run_js(tmp_path, """
 import { plain } from "./copy.mjs";
 assert.equal(plain("Ann could not be deployed: ValidationException: bad"),
-  "Ann couldn't get started. Please try again. If it keeps happening, ask your admin.");
+  "Ann couldn't be started or changed. Please try again. If it keeps happening, ask your admin.");
 for (const said of ["GitHub repository 'shop' (ID: 1) is not accessible to this GitHub App installation",
   "Ann could not be deployed: ValidationException: GitHub repository 'shop' (ID: 1) is not accessible to this GitHub App installation"]) {
   assert.match(plain(said), /^AWS can't see this project on GitHub yet.*Repository access.*press Try again\\.$/);
@@ -689,6 +700,9 @@ assert.equal(plain("ValidationException: CreateAgentSpace refused"), "Something 
 assert.equal(plain("deploy failed; see the logs"), "Something went wrong on our side. Please try again in a moment.");
 assert.equal(plain("at most 60 repositories"), "You can have up to 60 projects. Remove one to add another.");
 assert.equal(plain("Projects can't be linked until your admin connects GitHub."), "Projects can't be linked until your admin connects GitHub.");
+assert.equal(plain("Ann could not be deployed: The workspace of this agent was deleted in AWS. Remove this agent here, then add a new one."),
+  "The workspace of this agent was deleted in AWS. Remove this agent here, then add a new one.");
+assert.match(plain("Ann could not be dismissed: AccessDeniedException: no"), /^Ann couldn't be removed just now\\. .*ask your admin to look in the log/);
 assert.equal(plain(""), "");
 """)
 
@@ -865,3 +879,19 @@ def test_the_guide_names_every_main_button_of_setup():
                   "Copy a message for them", "Skip for now", "Add another", "Add a project", "Fix this", "Go through the steps again"):
         assert f"**{label}**" in guide, label
         assert any(f'"{label}' in (WEB / name).read_text() for name in ("path.js", "guide.js", "connected.js", "setup.js", "app.js")), label
+
+
+@needs_node
+def test_names_limits_and_agents_that_still_watch(tmp_path):
+    run_js(tmp_path, BOARD + """
+const named = (...names) => names.map((name) => ({ name }));
+assert.equal(rules.freeName("Pixel", []), "Pixel");
+assert.equal(rules.freeName("Pixel", named("PIXEL", "Bolt")), "Pixel 2");
+assert.equal(rules.freeName("Pixel", named("Pixel", "Pixel 2", "Pixel 4")), "Pixel 3");
+assert.equal(rules.usedToday({ used: 3, limit: 20 }), "3 of 20 investigations used today");
+assert.equal(rules.usedToday(undefined), "");
+const broken = { ...agent("ann", ["shop", "blog"], ["blog"]), error: "Ann could not be deployed: AccessDenied" };
+assert.equal(rules.stillWatches(broken), "blog");
+assert.equal(rules.stillWatches({ ...broken, deployedRepos: [] }), "");
+assert.equal(rules.stillWatches({ ...broken, error: "The workspace of this agent was deleted in AWS. Remove it." }), "");
+""")

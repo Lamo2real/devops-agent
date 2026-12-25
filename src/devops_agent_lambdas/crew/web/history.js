@@ -40,7 +40,7 @@ async function more() {
 
 export const render = () => [
   h("header", { class: "page-head" }, h("div", null, h("h2", { tabindex: "-1" }, "History"),
-    h("p", null, "Who changed a setting, took a case or paused the agent. Kept for 400 days."))),
+    h("p", null, "Who changed a setting, an agent, a project or a playbook, took a case or paused the agent. Kept for 400 days."))),
   show(lines, open, draw, { rows: 6 }),
 ];
 

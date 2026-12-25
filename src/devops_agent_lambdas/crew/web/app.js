@@ -165,6 +165,7 @@ function signInSteps() {
     return h("form", { onsubmit: submit(onVerifyTotp) },
       h("p", null, "For your safety, we ask for a second step when you sign in: a short code from an app on your phone. Open an authenticator app (like Microsoft Authenticator or Google Authenticator), choose “add account”, then scan this picture."),
       h("div", { class: "qr" }, qrSvg(uri, { label: "Picture to scan with your authenticator app" })),
+      h("p", { class: "hint" }, "Scanned a picture here before? Delete that Crew Room entry in your app first. Only the newest picture works."),
       h("details", { class: "manual-key" },
         h("summary", null, "Can't scan? Type a code instead"),
         h("div", { class: "secret", "aria-label": "Code to type into your authenticator app" }, s.secret.replace(/(.{4})/g, "$1 ").trim()),
@@ -558,6 +559,8 @@ function setStale(why) {
 
 function renderHud() {
   const shown = rules.meters(state.board.usage);
+  const today = rules.usedToday(state.board.today);
+  const used = today ? h("p", { class: "meters-note" }, today) : null;
   const meter = (m) => h("div", { class: `meter ${m.level}`, title: `${m.about}. ${m.exact}.` },
     h("div", { class: "row" }, h("span", { class: "label" }, m.label), h("span", { class: "num" }, m.amount)),
     h("div", { class: `bar ${m.unlimited ? "open" : ""}`, role: m.unlimited ? null : "meter", "aria-valuemin": 0, "aria-valuemax": 100,
@@ -568,8 +571,8 @@ function renderHud() {
     ? h("section", { class: "allowance", "aria-labelledby": "allowance-title" },
       h("div", { class: "allowance-head" }, h("h2", { id: "allowance-title" }, "Agent hours this month"),
         h("span", null, rules.resetWords(state.board.usage.periodEnd))),
-      h("div", { class: "meters" }, shown.map(meter)))
-    : h("p", { class: "meters-note" }, "Agent hours aren't available right now");
+      h("div", { class: "meters" }, shown.map(meter)), used)
+    : h("div", { class: "allowance" }, h("p", { class: "meters-note" }, "Agent hours aren't available right now"), used);
 
   return h("header", { class: "hud" },
     h("div", { class: "brand" }, h("img", { class: "mark", src: "/icons/logo.svg", alt: "", width: 32, height: 32 }),
@@ -1048,6 +1051,7 @@ function diffLine(c) {
   if (c.addSkills.length) parts.push(["will learn ", join(c.addSkills.map(titleOf))]);
   if (c.dropSkills.length) parts.push(["will stop ", join(c.dropSkills.map(titleOf))]);
   if (c.updateSkills.length) parts.push(["will follow the new version of ", join(c.updateSkills.map(titleOf))]);
+  if (c.updateOrders && !c.orders) parts.push(["will follow ", "the new standing instructions"]);
   if (c.orders) parts.push(["", "new instructions"]);
   if (c.review) parts.push(["checking every change: ", state.draft.codeReview ? "on" : "off"]);
   if (c.name) parts.push(["new name: ", state.draft.name.trim()]);
@@ -1344,7 +1348,7 @@ const FIRST_NAME = "Pixel";
 async function firstAgent(repo, id) {
   let agent = agentById(id);
   if (!agent) {
-    agent = await api("POST", "/api/agents", { name: FIRST_NAME });
+    agent = await api("POST", "/api/agents", { name: rules.freeName(FIRST_NAME, state.board.agents) });
     shell.changes++;
     state.board.agents.push(agent);
   }
@@ -1529,11 +1533,11 @@ function keepRepo(name) {
 // `privateVisible`: GitHub shows private projects too, null until the list has come (see rules.addByNameHint).
 // `askNumber`: GitHub couldn't find the typed name, so the form asks for its number.
 // `then`: Setup waits for one project; the dialog closes once it is added. `added`: something was.
-const importState = { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false, then: null, added: false };
+const importState = { loading: false, repos: null, privateVisible: null, keyRefused: false, error: "", filter: "", name: "", number: "", askNumber: false, then: null, added: false };
 
 function openImport({ then = null } = {}) {
   // Ask GitHub again each time: the list may have changed, or the last try failed.
-  Object.assign(importState, { loading: false, repos: null, privateVisible: null, error: "", filter: "", name: "", number: "", askNumber: false, then, added: false });
+  Object.assign(importState, { loading: false, repos: null, privateVisible: null, keyRefused: false, error: "", filter: "", name: "", number: "", askNumber: false, then, added: false });
   state.importOpen = true;
   renderRoom();
   document.querySelector(".drawer button")?.focus();
@@ -1676,7 +1680,7 @@ function importRows() {
     found.map((r) => h("div", { class: "repo-row" },
       h("div", null, h("strong", null, r.name), h("span", null, r.description || r.language || "No description yet")),
       importAction(r))),
-    importState.repos && !all.length ? h("p", { class: "hint" }, rules.noProjectsText(importState.privateVisible)) : null,
+    importState.repos && !all.length ? h("p", { class: "hint" }, rules.noProjectsText(importState.privateVisible, importState.keyRefused)) : null,
     all.length && !found.length ? h("p", { class: "hint", role: "status" }, `No project matches “${importState.filter.trim()}”.`) : null);
 }
 
@@ -1726,7 +1730,7 @@ function renderAddByName(owner, first) {
       h("h3", null, first ? "Type its name" : "Not in the list?"),
       h("p", { class: "hint", id: "add-by-name-hint" }, ask
         ? "GitHub can't show this project to us. Add its number, the ID GitHub gives every project, and press Add again."
-        : rules.addByNameHint(importState.privateVisible))),
+        : rules.addByNameHint(importState.privateVisible, importState.keyRefused))),
     h("form", { class: `manual ${ask ? "with-number" : ""}`, onsubmit: addByName },
       h("input", { class: "input", name: "name", placeholder: "Project name", required: true, "aria-label": "Project name",
         "aria-describedby": "add-by-name-hint", autocomplete: "off", spellcheck: "false", value: importState.name, "data-keep": "import-name",
@@ -1761,7 +1765,7 @@ async function loadImportable() {
   importState.loading = true;
   try {
     const found = await api("GET", "/api/github/repos");
-    Object.assign(importState, { repos: found.repos, privateVisible: found.privateVisible, error: "" });
+    Object.assign(importState, { repos: found.repos, privateVisible: found.privateVisible, keyRefused: Boolean(found.keyRefused), error: "" });
   } catch (e) { importState.error = e.message; }
   importState.loading = false;
   if (state.importOpen) renderRoom();
@@ -1805,7 +1809,9 @@ const chatOf = (agentId) => state.chat[agentId]
 function errorBanner(agent) {
   const said = plain(agent.error);
   const detail = agent.errorDetail || (said !== agent.error ? agent.error : "");
+  const watches = rules.stillWatches(agent);
   return h("div", { class: "banner bad", role: "alert" }, h("p", null, said),
+    watches ? h("p", null, `${agent.name} still looks into the alarms of ${watches}. Only your last change is missing.`) : null,
     detail ? h("details", { class: "why", "data-keep": `why-${agent.id}` }, h("summary", null, "Details"), h("code", null, detail)) : null);
 }
 
@@ -1819,6 +1825,7 @@ function renderTalk(agent) {
 
   const runs = lines.map((line, i) => ({ first: lines[i - 1]?.role !== line.role, last: lines[i + 1]?.role !== line.role }));
   const dialog = h("div", { class: "dialog", id: "dialog" },
+    chat.older && lines.length ? h("p", { class: "hint older" }, "Older messages are not shown.") : null,
     lines.length ? lines.map((line, i) => renderLine(agent, line, chat, runs[i])) : h("div", { class: "empty-talk" },
       agentSprite({ size: 72, eyes: deployed ? "square" : "hollow", seed: agent.id }),
       h("p", null, deployed ? `${agent.name} is ready to chat. Ask anything: how things are going, what went wrong, what to do next.` : `Start ${agent.name} first (under What it does), then you can chat.`)));
@@ -1871,7 +1878,7 @@ function renderLine(agent, line, chat, run) {
   const bubble = line.text
     ? h("div", { class: `bubble ${working ? "typing" : ""}` }, h("span", { class: "sr" }, `${agent.name}: `), renderMarkdownLite(line.text))
     : h("div", { class: "bubble dots", role: "status" }, h("span", { class: "sr" }, `${agent.name} is working on it`), h("i"), h("i"), h("i"));
-  return h("div", base, face, h("div", { class: "col" }, run.first ? h("div", { class: "who-tag", "aria-hidden": "true" }, agent.name) : null, bubble, time));
+  return h("div", base, face, h("div", { class: "col" }, run.first ? h("div", { class: "who-tag", "aria-hidden": "true" }, agent.name) : null, bubble, line.note ? h("p", { class: "notice-line", role: "note" }, line.note) : null, time));
 }
 
 let chatTimer = null;
@@ -1884,8 +1891,9 @@ async function loadChat(agentId) {
     if (chat.clearing) return; // these are the lines being cleared
     const lines = new Map(data.messages.map((m) => [m.key, m]));
     let changed = lines.size !== chat.lines.size
-      || data.messages.some((m) => { const old = chat.lines.get(m.key); return !old || old.text !== m.text || old.done !== m.done || old.role !== m.role; });
+      || data.messages.some((m) => { const old = chat.lines.get(m.key); return !old || old.text !== m.text || old.done !== m.done || old.role !== m.role || old.note !== m.note; });
     chat.lines = lines;
+    chat.older = Boolean(data.older);
     const agent = agentById(agentId);
     if (agent && agent.busy !== data.busy) { agent.busy = data.busy; changed = true; }
     if (changed && state.selected === agentId && state.tab === "talk") renderRoom();

@@ -256,7 +256,8 @@ def test_validate_names_values_of_the_example_and_a_missing_repository(tmp_path,
 
 def test_reviews_off_says_that_crew_room_agents_have_their_own_switch():
     crew = {"CREW_ENABLED": "true", "CREW_ADMIN_EMAILS": "ops@example.com", "GITHUB_MODE": "app"}
-    assert "Check every change" in "\n".join(c.load(env(**crew, GITHUB_CODE_REVIEW="false")).warnings)
+    said = "\n".join(c.load(env(**crew, GITHUB_CODE_REVIEW="false")).warnings)
+    assert "holds for new agents" in said and "Check every change" in said
     assert "Check every change" not in "\n".join(c.load(env(**crew)).warnings)
 
 

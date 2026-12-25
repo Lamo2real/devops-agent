@@ -17,6 +17,7 @@ const RULES = [
   // Already plain; the project's name in it may look like jargon ("infra-terraform").
   [/^[A-Za-z0-9_.-]+ wasn't found on GitHub\. /, (m) => m],
   [/AWS cannot see [A-Za-z0-9_.-]+ on GitHub\. .*$/, (m) => m.match(/AWS cannot see .*$/)[0]],
+  [/The workspace of this agent was deleted in AWS\. .*$/, (m) => m.match(/The workspace of this agent.*$/)[0]],
   [/^GitHub is connected with a token\. |^GitHub is connected, but to /, (m) => m],
   [/rate limit/i, "GitHub is busy right now. Please try again in a few minutes."],
   [/^not found on GitHub/i, "GitHub couldn't find your account. Please ask your admin to check its name."],
@@ -43,8 +44,8 @@ const RULES = [
   [/the crew is full/i, "Your team is full (12 agents). Remove one to add another."],
   [/already works on|another agent just took/i, "That project already has an agent, and each project has one."],
   [/not accessible to this GitHub App/i, "AWS can't see this project on GitHub yet. Ask your GitHub owner to add it to the AWS DevOps Agent app (GitHub settings, Installed GitHub Apps, Configure, Repository access). Then press Try again."],
-  [/could not be deployed/i, (m) => `${m.split(" could not")[0]} couldn't get started. Please try again. If it keeps happening, ask your admin.`],
-  [/could not be dismissed/i, (m) => `${m.split(" could not")[0]} couldn't be removed just now. Please try again.`],
+  [/could not be deployed/i, (m) => `${m.split(" could not")[0]} couldn't be started or changed. Please try again. If it keeps happening, ask your admin.`],
+  [/could not be dismissed/i, (m) => `${m.split(" could not")[0]} couldn't be removed just now. Please try again. If it keeps happening, ask your admin to look in the log of the crew room.`],
   [/is already being deployed|is being deployed/i, "That agent is still starting up. Give it a moment."],
   [/is still answering/i, "This agent is still working on your last message."],
   [/secret could not be saved/i, "The secret couldn't be made just now. Please try again. If it keeps happening, ask your admin."],

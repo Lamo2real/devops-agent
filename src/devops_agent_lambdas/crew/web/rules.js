@@ -27,15 +27,19 @@ export const GITHUB_FIRST = "Projects can't be linked until your admin connects 
 // Adding a project by name. `privateVisible`: the server reads GitHub with the key for
 // code fixes, so private projects are listed and found by name too. Without it GitHub
 // shows public projects only, and a private one is added with its number. Null until
-// the list has come.
-export function addByNameHint(privateVisible) {
+// the list has come. `keyRefused`: there is a key, but GitHub does not take it.
+const KEY_REFUSED = "GitHub refused the key for code fixes, so private projects are not listed. Ask your admin to put in a new key.";
+
+export function addByNameHint(privateVisible, keyRefused = false) {
+  if (keyRefused) return KEY_REFUSED;
   if (privateVisible == null) return "Type the project's name and press Add.";
   return privateVisible
     ? "Private projects are listed too. Type a project's name and press Add."
     : "Private projects are not listed. Type the name.";
 }
 
-export function noProjectsText(privateVisible) {
+export function noProjectsText(privateVisible, keyRefused = false) {
+  if (keyRefused) return `We didn't find any public projects. ${KEY_REFUSED}`;
   return privateVisible
     ? "We didn't find any projects. Type a project's name below and press Add."
     : "We didn't find any public projects. Private ones are not listed: type the name and press Add.";
@@ -81,14 +85,30 @@ export function changes(agent, draft) {
     addSkills: draft.skills.filter((s) => !deployedSkills.has(s)),
     dropSkills: agent.deployedSkills.filter((s) => !draft.skills.includes(s)),
     updateSkills: agent.staleSkills.filter((s) => draft.skills.includes(s)),
+    updateOrders: Boolean(agent.staleOrders),
     orders: draft.orders !== agent.orders,
     review: draft.codeReview !== agent.codeReview,
     name: draft.name.trim() !== agent.name,
   };
   c.any = agent.status !== "ready" || Boolean(c.addRepos.length || c.dropRepos.length || c.addSkills.length
-    || c.dropSkills.length || c.updateSkills.length || c.orders || c.review || c.name);
+    || c.dropSkills.length || c.updateSkills.length || c.updateOrders || c.orders || c.review || c.name);
   return c;
 }
+
+// The project whose alarms still go to an agent that shows a problem, "" for none.
+export const stillWatches = (agent) => (/workspace of this agent was deleted/.test(agent.error) ? "" : agent.repos.find((r) => agent.deployedRepos.includes(r)) || "");
+
+// The first free name for an agent: "Pixel", "Pixel 2", "Pixel 3". The server takes a name once.
+export function freeName(name, agents) {
+  const taken = new Set(agents.map((a) => a.name.toLowerCase()));
+  for (let n = 1; ; n++) {
+    const next = n === 1 ? name : `${name} ${n}`;
+    if (!taken.has(next.toLowerCase())) return next;
+  }
+}
+
+// How much of the daily limit is gone; "" when the server does not say.
+export const usedToday = (today) => (today ? `${today.used} of ${today.limit} investigations used today` : "");
 
 // ------------------------------------------------------------------ editing together
 
@@ -434,7 +454,7 @@ export const whyOf = (c) => (placedSince(c) ? `It belongs to ${placedSince(c)} n
 
 // The case misses a project, which is chosen on the Alarms screen.
 export const wantsProject = (c) => c.source === "alarm" && c.state === "HANDED_OVER" && !c.decidedRepo
-  && ["no-project", "conflict", "not-on-board"].includes(c.reason);
+  && ["no-project", "conflict", "not-on-board", "lookup-failed"].includes(c.reason);
 
 // Where the missing project of a case is chosen. "" = it has one, or it has to be added first.
 export const placeToChoose = (c) => (wantsProject(c) ? "#alarms"
@@ -464,8 +484,18 @@ export function checkWords(check) {
   if (!check?.state) return { tone: "quiet", text: "Your alarms have not been checked yet." };
   if (check.state === "running") return { tone: "busy", text: "Checking your alarms. This can take a few minutes." };
   if (check.state === "failed") return { tone: "bad", text: "The last check did not finish. Try again." };
+  const alone = check.ignored || 0;
+  if (!check.total && alone) return { tone: "quiet", text: `No alarm here needs a project. ${alone} ${alone === 1 ? "is" : "are"} left alone.` };
   if (!check.total) return { tone: "quiet", text: "There are no alarms in this account and Region yet." };
-  return { tone: check.placed === check.total ? "good" : "quiet", text: `${check.placed} of ${plural(check.total, "alarm")} ${check.total === 1 ? "has" : "have"} a project.` };
+  return { tone: check.placed === check.total && !check.noAgent?.length ? "good" : "quiet",
+    text: `${check.placed} of ${plural(check.total, "alarm")} ${check.total === 1 ? "has" : "have"} a project.${alone ? ` ${alone} more ${alone === 1 ? "is" : "are"} left alone.` : ""}` };
+}
+
+// Alarms with a project nobody would look at: it has no started agent. "" when there are none.
+export function noAgentWords(check) {
+  const without = check?.state === "done" ? check.noAgent || [] : [];
+  const n = without.reduce((sum, x) => sum + x.count, 0);
+  return n ? `${n} ${n === 1 ? "alarm belongs" : "alarms belong"} to a project without an agent at work: ${without.map((x) => x.name).join(", ")}. Start one on Agents.` : "";
 }
 
 // The projects to choose from, the likely ones first.
@@ -572,7 +602,7 @@ export const routeFor = (routes, kind, sysId) => routes.find((r) => r.kind === k
 
 // ------------------------------------------------------------------ history
 
-const FIELDS = { slackChannel: "Slack channel", slackMention: "Person to tag", teamsLabel: "Teams channel", policy: "What the agent may do",
+const FIELDS = { name: "Name", skills: "Playbooks", repos: "Project", codeReview: "Check every change", orders: "Special instructions", slackChannel: "Slack channel", slackMention: "Person to tag", teamsLabel: "Teams channel", policy: "What the agent may do",
   alwaysEmail: "Always e-mail", repo: "Project", minPriority: "Lowest priority", groups: "Ticket groups", routes: "Which project",
   instanceUrl: "Address", channelsConfirmedAt: "Messages arrive", emailConfirmedAt: "E-mail arrives", ignore: "Not ours" };
 const HIDDEN = ["by", "at", "on", "state", "enabledAt", "doneAt"]; // said by the line itself, or only for our code

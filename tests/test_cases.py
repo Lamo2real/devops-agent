@@ -993,6 +993,25 @@ def test_waking_the_desk_never_fails_the_change(db, monkeypatch):  # noqa: F811
 
 # --- settings, pause, history --------------------------------------------------------------------------------
 
+def test_long_lists_in_the_history_can_still_be_read(db):  # noqa: F811
+    groups = [{"sysId": f"{n:032x}", "name": f"Operations of department number {n}"} for n in range(50)]
+    routes = [{"kind": "ci", "sysId": f"{n:032x}", "name": f"Server group {n}", "repo": "orders-service"} for n in range(40)]
+    cases.save("SETTING", "servicenow", {"groups": groups, "routes": routes, "minPriority": 2}, "operator", "ticket rules", now=NOW)
+    cases.save("SETTING", "servicenow", {"routes": routes[:-1]}, "operator", "ticket rules", now=NOW + 1)
+    last, first = cases.history(limit=2)
+    assert json.loads(first["new"])["groups"][-1] == {"name": "Operations of department number 49"}
+    assert json.loads(last["old"])["routes"][-1] == {"name": "Server group 39", "repo": "orders-service"}
+    assert json.loads(last["new"])["routes"][-1]["name"] == "Server group 38" and json.loads(first["new"])["minPriority"] == 2
+
+
+def test_a_huge_list_in_the_history_ends_with_how_many_more(db):  # noqa: F811
+    rules = [{"name": f"{n} " + "x" * 200, "repo": "orders-service"} for n in range(500)]
+    line = cases.log_op("operator", "ticket rules", {"routes": rules[:1]}, {"routes": rules, "note": "password=hunter2hunter2"})["put"]
+    kept = json.loads(line["new"])
+    assert len(line["new"]) <= 20_000 and "hunter2" not in line["new"] and kept["note"]
+    assert kept["routes"][-1] == {"name": f"and {500 - (len(kept['routes']) - 1)} more"} and kept["routes"][0] == rules[0]
+
+
 def test_pause_and_settings_are_logged_with_old_and_new(db, monkeypatch, caplog):  # noqa: F811
     cases.set_pause(True, "operator", now=NOW)
     assert cases.paused()["by"] == "operator"
@@ -2384,6 +2403,12 @@ def test_failed_runs_and_a_full_day_send_the_warning_too(db):  # noqa: F811
     assert not cases.count_run(4, now=NOW) and len(says(db, "limit-80")) == 1
     db.items[("COUNT", "2026-12-12#investigations")] = {"pk": "COUNT", "sk": "2026-12-12#investigations", "n": 4}
     assert not cases.reserve(opened(at=NOW + DAY), 4, now=NOW + DAY) and len(says(db, "limit-80")) == 2
+
+
+def test_a_run_that_did_not_start_gives_its_place_back(db):  # noqa: F811
+    assert cases.count_run(2, now=NOW) and cases.count_run(2, now=NOW)
+    cases.uncount_run(NOW)
+    assert cases.investigations_today(NOW) == 1 and cases.count_run(2, now=NOW)
 
 
 def test_a_warning_that_cannot_be_stored_does_not_count_a_run_twice(db, monkeypatch):  # noqa: F811
