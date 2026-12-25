@@ -7,7 +7,7 @@ import { agentSprite } from "./sprite.js";
 import { renderMarkdownLite } from "./markdown.js";
 import { config, session } from "./auth.js";
 import * as rules from "./rules.js";
-import { api, banner, box, busyButton, clear, exactly, focusOn, go, keepFocus, load, put, report, shell, show, stateCard, toast, when } from "./ui.js";
+import { api, askAbout, banner, box, busyButton, clear, exactly, focusOn, go, keepFocus, load, put, report, shell, show, stateCard, toast, when } from "./ui.js";
 
 const summary = box(), list = box(), one = box();
 // more: the request for older cases that is on its way. older: from where the next refresh reads one older page.
@@ -115,7 +115,7 @@ function renderList() {
       config.dev ? h("div", { class: "page-actions" }, testButton("alarm"), testButton("ticket")) : null),
     renderSummary(),
     shell.state.board.today ? h("p", { class: "hint used-today" }, rules.usedToday(shell.state.board.today)) : null,
-    h("section", { class: "case-list", "aria-label": "Cases" },
+    h("section", { class: "case-list", "aria-label": "Cases", dataset: { place: "cases.list" } },
       h("div", { class: "filters", role: "group", "aria-label": "Show" }, rules.CASE_FILTERS.map(([id, label]) =>
         h("button", { class: "filter", type: "button", "aria-pressed": String(s.show === id), "data-keep": `filter-${id}`, onclick: () => choose(id) },
           label, id === "waiting" && shell.state.board.waiting ? h("span", { class: "count num" }, String(shell.state.board.waiting)) : null))),
@@ -234,12 +234,12 @@ function renderActions(c) {
   const buttons = [
     fix ? h("a", { class: "btn go", href: fix[1], target: "_blank", rel: "noopener noreferrer", "data-keep": "act-fix" }, back && c.reason === "fix-closed" ? "Open the fix" : "Review the fix") : null,
     place ? h("a", { class: "btn go", href: place, "data-keep": "act-project" }, "Choose its project") : null,
-    placed ? button("investigate", "Investigate again", "Starting…", "go", { blocked: can.againBlocked }) : null,
-    can.take ? button("take", "I've got it", "One moment…", lead ? "" : "go") : null,
-    can.over ? button("take", "Take it over", "One moment…", "", { run: () => act("take", { from: c.takenBy }) }) : null,
+    placed ? button("investigate", "Investigate again", "Starting…", "go", { blocked: can.againBlocked, "data-place": "cases.investigate" }) : null,
+    can.take ? button("take", "I've got it", "One moment…", lead ? "" : "go", { "data-place": "cases.take" }) : null,
+    can.over ? button("take", "Take it over", "One moment…", "", { run: () => act("take", { from: c.takenBy }), "data-place": "cases.take" }) : null,
     can.done ? button("done", "Done", "Closing…", c.takenBy && !can.over && !lead ? "go" : "",
       can.over ? { run: () => { s.asking = true; shell.render(); focusOn('[data-keep="act-leave"]'); } } : {}) : null,
-    can.again && !placed ? button("investigate", "Investigate again", "Starting…", "ghost", { blocked: can.againBlocked }) : null,
+    can.again && !placed ? button("investigate", "Investigate again", "Starting…", "ghost", { blocked: can.againBlocked, "data-place": "cases.investigate" }) : null,
   ].filter(Boolean);
   if (!buttons.length) return null;
   return h("div", { class: "case-actions" }, h("div", { class: "button-row" }, buttons),
@@ -260,10 +260,11 @@ function drawCase(c) {
         h("h2", { id: "case-title", tabindex: "-1", "data-keep": "case-title" }, named(c.title)),
         h("p", { dir: "auto" }, rules.whyOf(c)),
         c.state === "HANDED_OVER" && c.takenBy ? h("p", { class: "case-owner" }, c.takenBy === session.email ? "You have it, taken " : `${c.takenBy} has it, taken `, when(c.takenAt), ".") : null,
-        parent ? h("p", null, h("a", { href: `#cases/${encodeURIComponent(parent)}`, "data-keep": "parent" }, "Open the case it is handled with")) : null),
+        parent ? h("p", null, h("a", { href: `#cases/${encodeURIComponent(parent)}`, "data-keep": "parent" }, "Open the case it is handled with")) : null,
+        c.shown === "Waiting for you" ? askAbout({ item: c.id, question: "What should I do with this case?" }) : null),
       renderActions(c)),
     c.delivery === "failed" ? banner("bad", h("p", null, h("strong", null, "Nobody was reached. "), "No message about this case could be sent. ",
-      h("a", { href: "#setup" }, "Check who hears about it"), ".")) : null,
+      h("a", { href: "#setup" }, "Check who hears about it"), "."), askAbout({ error: "Nobody was reached.", item: c.id })) : null,
     c.ticketDelivery === "failed" ? banner("bad", h("p", null, "The note on the ServiceNow ticket could not be sent. ", h("a", { href: "#setup/servicenow" }, "Check the connection"), ".")) : null,
     c.jiraDelivery === "failed" ? banner("", h("p", null, "The Jira ticket of this case could not be made or updated. ", h("a", { href: "#setup/jira" }, "Check the connection"), ".")) : null,
     h("div", { class: "case-body" },

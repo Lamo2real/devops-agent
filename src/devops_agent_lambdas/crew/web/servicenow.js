@@ -2,7 +2,7 @@
 
 import { h, svg, ICON } from "./dom.js";
 import * as rules from "./rules.js";
-import { api, banner, box, busyButton, clear, focusOn, keepFocus, load, report, shell, show, toast, when } from "./ui.js";
+import { api, askAbout, banner, box, busyButton, clear, focusOn, keepFocus, load, report, shell, show, toast, when } from "./ui.js";
 
 const info = box();
 const EMPTY = { instanceUrl: "", clientId: "", clientSecret: "" };
@@ -169,7 +169,7 @@ function draw(d) {
   }
   return [
     d.connected ? health(d) : null,
-    block(1, "Sign in", signIn(d)),
+    h("div", { dataset: { place: "setup.servicenow" } }, block(1, "Sign in", signIn(d))),
     d.connected ? [
       block(2, "Whose tickets?", groups(d)),
       block(3, "Which project?", routes(d)),
@@ -179,7 +179,8 @@ function draw(d) {
 }
 
 function health(d) {
-  if (d.lastError) return banner("bad", h("p", null, h("strong", null, "The last read did not work. "), d.lastError, d.lastGoodPoll ? [" The last good one was ", when(d.lastGoodPoll), "."] : null));
+  if (d.lastError) return banner("bad", h("p", null, h("strong", null, "The last read did not work. "), d.lastError, d.lastGoodPoll ? [" The last good one was ", when(d.lastGoodPoll), "."] : null),
+    askAbout({ error: d.lastError, place: "setup.servicenow" }));
   if (!d.groups.length) return null;
   if (d.late) return banner("bad", h("p", null, h("strong", null, "No tickets were read in the last 15 minutes. "), "Press Check connection below.", d.lastGoodPoll ? [" The last good read was ", when(d.lastGoodPoll), "."] : null));
   return h("p", { class: d.lastGoodPoll ? "notice" : "hint", role: "status" }, h("span", null,
@@ -213,7 +214,7 @@ function signIn(d) {
       h("input", { class: "input", name, value: s.form[name], "data-keep": `sn-${name}`, autocomplete: "off", spellcheck: "false", maxlength: 500, ...attrs, oninput: (e) => { s.form[name] = e.target.value; } }))),
     d.instanceUrl && (d.groups.length || d.routes.length)
       ? h("p", { class: "hint" }, `Your groups and project rules belong to ${d.instanceUrl}. When you save another address, they are removed, and you choose them again.`) : null,
-    s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null,
+    s.error ? [h("p", { class: "error-text", role: "alert" }, s.error), askAbout({ error: s.error, place: "setup.servicenow" })] : null,
     h("div", { class: "button-row" },
       busyButton({ busy: s.busy === "connect", type: "submit", kind: "go", label: "Save", busyLabel: "Saving…", "data-keep": "sn-save" }),
       s.editing ? h("button", { class: "btn ghost", type: "button", onclick: () => { Object.assign(s, { editing: false, error: "", form: { ...EMPTY } }); shell.render(); focusOn('[data-keep="sn-edit"]'); } }, "Cancel") : null));
@@ -286,7 +287,7 @@ function tryIt(d) {
       busyButton({ busy: s.busy === "check", type: "submit", kind: "go", label: "Check connection", busyLabel: "Checking…", "data-keep": "sn-check" })),
     d.mode === "notes" ? h("label", { class: "tick" }, h("input", { type: "checkbox", checked: s.writeTest, "data-keep": "sn-write", onchange: (e) => { s.writeTest = e.target.checked; } }),
       h("span", null, "Also write a test work note on this ticket")) : null,
-    s.checkError ? h("p", { class: "error-text", role: "alert" }, s.checkError) : null,
+    s.checkError ? [h("p", { class: "error-text", role: "alert" }, s.checkError), askAbout({ error: s.checkError, place: "setup.servicenow" })] : null,
     s.steps ? h("ul", { class: "checks", role: "status" }, s.steps.map((x) => h("li", { class: x.ok ? "ok" : "bad" },
       h("span", { class: "step-dot", "aria-hidden": "true" }, x.ok ? svg(ICON.check) : svg(ICON.x)),
       h("div", null, h("strong", null, CHECKS[x.step] || x.step, h("span", { class: "sr" }, x.ok ? " (works)" : " (does not work)")), x.plain ? h("p", { class: "hint" }, x.plain) : null)))) : null,

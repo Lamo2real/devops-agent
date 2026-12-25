@@ -87,7 +87,7 @@ _SECRETS = [
     (re.compile(r"(<[\w.:-]{0,60}?(?:" + _PASSWORD + "|" + _TOKEN + r")(?:\s[^<>]{0,200})?>)[^<]{1,2000}(?=</)", re.IGNORECASE), r"\1" + REMOVED),
     # | DB_PASSWORD | ... | in a Markdown table, but not the heading of the table
     (re.compile(r"((?:^|\|)[ \t]*[*`_]{0,3}[\w.-]{0,60}?(?:" + _PASSWORD + "|" + _TOKEN + r")[*`_]{0,3}[ \t]*\|[ \t]*)"
-                r"(?![^\n]*\n[ \t]*\|?[ \t]*:?--)(?=[^|\s])[^|\n]*[^|\s]", re.IGNORECASE | re.MULTILINE), r"\1" + REMOVED),
+                r"(?![^\n]{0,500}\n[ \t]*\|?[ \t]*:?--)(?=[^|\s])[^|\n]*[^|\s]", re.IGNORECASE | re.MULTILINE), r"\1" + REMOVED),
     # --password ... and --master-user-password ...
     (re.compile(r"((?<![\w-])--(?:\w{1,30}-){0,4}(?:" + _PASSWORD + r"|secret|token)\s+)(?!-)" + _VALUE, re.IGNORECASE), r"\1" + REMOVED),
     # password=..., "db_password": "...", **Password:** ..., AccountKey=..., token=..., client_token: ...

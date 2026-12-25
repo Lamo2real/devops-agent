@@ -61,6 +61,7 @@ class Request:
     event: dict[str, Any]
     user: str
     deps: dict[str, Any]
+    reads_only: bool = False  # Help looks with it: nothing is stored on the way
 
     @property
     def now(self) -> int:

@@ -45,6 +45,7 @@ is never deleted from under an agent.
 from __future__ import annotations
 
 import base64
+import contextvars
 import importlib
 import json
 import logging
@@ -63,7 +64,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import alarms, cases, channels, mcp, projects, slack
-from . import account_routes, auth, channel_routes, desk_routes, github, installers, relay, tools, vault
+from . import account_routes, assistant, auth, channel_routes, desk_routes, github, guides, installers, relay, tools, vault
 from ..chat import ChatFailed
 from .agents import CREW_TAG, ApplyError, Crew, orders_digest, skill_digest
 from .skills import AUTOMATIONS, TEAM_ACTS, available_skills, catalog, team_name
@@ -106,21 +107,28 @@ CHAT_REFUSED = {
 
 def security_headers() -> dict[str, str]:
     region = os.environ.get("AWS_REGION", "eu-north-1")
+    ears = assistant.ears()  # where the browser may send sound: '' unless Help has a voice
     return {
         "Content-Security-Policy": (
             "default-src 'self'; script-src 'self'; style-src 'self'; "
             "font-src 'self'; img-src 'self' data:; "
-            f"connect-src 'self' https://cognito-idp.{region}.amazonaws.com; "
+            f"connect-src 'self' https://cognito-idp.{region}.amazonaws.com{f' {ears}' if ears else ''}; "
             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         ),
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
         "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
-        "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+        "Permissions-Policy": f"camera=(), microphone=({'self' if ears else ''}), geolocation=()",
     }
 
 
 _DEPS: dict[str, Any] = {}
+_REFERENCE: contextvars.ContextVar[str] = contextvars.ContextVar("reference", default="")
+
+
+def reference() -> str:
+    """The number of this request in AWS, with which an admin finds it in the log."""
+    return _REFERENCE.get()
 
 
 # --- wiring (tests replace these) ---------------------------------------------------
@@ -162,6 +170,7 @@ def deps() -> dict[str, Any]:
             "servicenow": lambda: importlib.import_module("devops_agent_lambdas.servicenow"),
             "jira": lambda: importlib.import_module("devops_agent_lambdas.jira"),
             "now_ms": lambda: int(time.time() * 1000),
+            **assistant.aws(),
         })
     return _DEPS
 
@@ -186,14 +195,15 @@ def respond(status: int, body: Any, headers: dict[str, str] | None = None) -> di
 def static(path: str) -> dict[str, Any]:
     # Looked up, never opened by the visitor's path: a strange one can't fail or escape.
     name = path.lstrip("/")
-    if name not in WEB_FILES:
+    if name not in WEB_FILES and name != guides.SIGN_IN_HELP:
         name = "index.html"  # single page app
     kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
     if name.endswith(".js"):
         kind = "text/javascript"
     elif name.endswith(".webmanifest"):
         kind = "application/manifest+json"
-    data = WEB_FILES[name].read_bytes()
+    # The build makes the sign-in help a file; from the source tree it is cut from the guide here.
+    data = WEB_FILES[name].read_bytes() if name in WEB_FILES else guides.sign_in_help().encode()
     return {
         "statusCode": 200,
         "headers": {"Content-Type": f"{kind}; charset=utf-8" if kind.startswith("text") else kind,
@@ -459,6 +469,7 @@ def board(fresh: bool = False) -> dict[str, Any]:
         "channels": channel_routes.for_every(connected),
         "setupReadyAt": cases.setting("setup").get("readyAt") or 0,
         "usage": usage(),
+        "help": assistant.available(),
     }
 
 
@@ -708,7 +719,7 @@ def route(method: str, path: str, event: dict[str, Any], user: str) -> dict[str,
     d = deps()
     store = d["store"]
 
-    answer = desk_routes.route(method, path, event, user, d)
+    answer = assistant.route(method, path, event, user, d) or desk_routes.route(method, path, event, user, d)
     if answer:
         return answer
 
@@ -1200,11 +1211,16 @@ def chat_task(event: dict[str, Any]) -> None:
 # --- entry point ------------------------------------------------------------------------------
 
 def handler(event: dict[str, Any], context: Any = None) -> dict[str, Any] | None:
+    _REFERENCE.set(str(getattr(context, "aws_request_id", "") or ""))
     if "crew_task" in event:
         if event["crew_task"] == "chat":
             chat_task(event)
         elif event["crew_task"] == "alarm-check":
             desk_routes.alarm_check_task(deps())
+        elif event["crew_task"] == "assistant":
+            assistant.task(deps(), event)
+        elif event["crew_task"] == "assistant-check":
+            return assistant.check(deps(), event.get("case", "text"))
         return None
 
     http = event.get("requestContext", {}).get("http", {})
@@ -1250,4 +1266,4 @@ def answered(method: str, path: str, run: Callable[[], dict[str, Any]]) -> dict[
         return respond(exc.status, {"error": exc.message, **({"code": exc.code} if exc.code else {})})
     except Exception:
         LOG.exception("unhandled error on %s %s", method, path[:200])
-        return respond(500, {"error": "something broke on our side; it has been logged"})
+        return respond(500, {"error": "something broke on our side; it has been logged", "ref": reference()})

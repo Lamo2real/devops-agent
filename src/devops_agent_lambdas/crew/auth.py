@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import time
 import urllib.request
@@ -97,6 +98,15 @@ def jwks_signature_check(fetch: Callable[[str], dict[str, Any]] = fetch_jwks) ->
         key = _public_key(issuer, header["kid"], fetch, now)
         return bool(key) and rsa_sha256_verify(key[0], key[1], signed, signature)
     return check
+
+
+def subject(authorization: str | None) -> str:
+    """The `sub` of a token that verify() accepted: the person for good, also when the address changes."""
+    claims = _segments((authorization or "").removeprefix("Bearer ").strip())[1]
+    who = claims.get("sub")
+    if not isinstance(who, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", who):
+        raise Unauthorized("no subject")
+    return who
 
 
 def verify(

@@ -15,6 +15,9 @@ export const shell = {
   refreshBoard() {},   // asks for the board now instead of at the next tick
   changes: 0,          // goes up when an answer changed the board, so an older board is dropped
   signedOut() {},      // back to sign in, with the error that caused it
+  where: () => ({ screen: "start", item: "", tab: "", dialog: "", label: "" }), // what is open, for Help
+  closeDialogs() {},   // closes every dialog; `drop`: also what was typed in it
+  help: { on: false, open: false, ask() {}, follow() {} }, // help.js fills this in while Help is on
   addProject() {},     // opens "Add a project"; (then) runs once one was added and the dialog closed
   addAgent() {},       // a new agent for a project, everything filled in: (repo, id of one that waits)
   startAgent() {},     // tries again to start this agent
@@ -25,28 +28,53 @@ export const go = (path) => { location.hash = path; };
 
 // ------------------------------------------------------------------- API
 
-export async function api(method, path, body) {
+// The last failed requests, newest last: kept only in memory, for a question about an error.
+export const failures = [];
+
+export async function api(method, path, body, more) {
   try {
-    return await callApi(method, path, body);
+    return await callApi(method, path, body, more);
   } catch (e) {
     if (e.signedOut) shell.signedOut(e);
+    const server = e.status ? e.message : "";
     if (e.status) e.message = plain(e.message);
+    if (!e.signedOut && !e.slow && !path.startsWith("/api/assistant")) {
+      failures.push({ at: Date.now(), shown: e.message, server, method, path: path.split("?")[0], status: e.status || 0, ref: e.ref || "" });
+      failures.splice(0, failures.length - 10);
+    }
     throw e;
   }
 }
+
+// "Ask about this", next to something that went wrong or is still to do. Nothing while Help is off.
+// about: {error: the sentence on the screen, question, place, item, label}. It opens Help; the person presses Send.
+export function askAbout(about) {
+  if (!shell.help.on) return null;
+  const key = ["ask", about.item, about.place, about.error || about.question].filter(Boolean).join("-").slice(0, 120);
+  return h("button", { class: "link-btn ask-help", type: "button", "data-keep": key, "aria-haspopup": "dialog",
+    onclick: (e) => { e.preventDefault(); shell.help.ask(about, `[data-keep="${CSS.escape(key)}"]`); } }, "Ask about this");
+}
+
+// The page behind an open dialog cannot be used, but Help can: then the dialog is not the only thing there.
+export const modal = () => (shell.help.open ? null : "true");
 
 // ----------------------------------------------------------------- notices
 
 const $toasts = document.getElementById("toasts");
 
-export function toast(text, kind = "", action = null, time = 0) {
+// `about`: what to ask Help. A notice with that link stays until it is closed or newer ones push it out.
+export function toast(text, kind = "", action = null, time = 0, about = null) {
+  const ask = about && askAbout(about);
   const face = agentSprite({ size: 28, eyes: kind === "bad" ? "dizzy" : kind === "good" ? "happy" : "square", motion: kind === "good" ? "cheer" : "" });
   const el = h("div", { class: `toast ${kind}`, role: kind === "bad" ? "alert" : null }, face, h("span", null, text),
-    action ? h("button", { class: "btn small", type: "button", onclick: () => { action.run(); el.remove(); } }, action.label) : null);
+    ask,
+    action ? h("button", { class: "btn small", type: "button", onclick: () => { action.run(); el.remove(); } }, action.label) : null,
+    ask ? h("button", { class: "btn ghost small", type: "button", onclick: () => el.remove() }, "Close") : null);
+  if (ask) { el.classList.add("asks"); ask.addEventListener("click", () => el.remove()); }
   $toasts.append(el);
   // At most three at once; routine news makes room first, so an error stays readable.
   while ($toasts.children.length > 3) ([...$toasts.children].find((t) => !t.classList.contains("bad") && !t.querySelector("button")) || $toasts.firstElementChild).remove();
-  setTimeout(() => {
+  if (!ask) setTimeout(() => {
     if (!el.isConnected) return;
     if (fx.still()) { el.remove(); return; }
     el.classList.add("out");
@@ -58,7 +86,7 @@ export function toast(text, kind = "", action = null, time = 0) {
 
 // Tells the person what went wrong with something they did, unless signing in again already does.
 export function report(e, prefix = "") {
-  if (!e.signedOut) toast(prefix + e.message, e.slow ? "" : "bad");
+  if (!e.signedOut) toast(prefix + e.message, e.slow ? "" : "bad", null, 0, e.slow ? null : { error: e.message });
 }
 
 // One shape for every empty or failed state: a faded agent, one sentence, one action.
@@ -174,8 +202,8 @@ export function show(b, retry, draw, { rows = 4 } = {}) {
   if (!b.data) {
     return b.error
       ? stateCard({ wide: true, tone: "bad", eyes: "dizzy", title: "We couldn't load this", text: b.error,
-          action: h("button", { class: "btn go", type: "button", "data-keep": "retry",
-            onclick: async () => { await retry(); keepFocus('[data-keep="retry"]', ".drawer header button", "#content h2"); } }, "Try again") })
+          action: [h("button", { class: "btn go", type: "button", "data-keep": "retry",
+            onclick: async () => { await retry(); keepFocus('[data-keep="retry"]', ".drawer header button", "#content h2"); } }, "Try again"), askAbout({ error: b.error })] })
       : bones(rows);
   }
   return [b.error ? h("p", { class: "error-text", role: "status" }, `This may be out of date. ${b.error}`) : null, draw(b.data)];

@@ -543,8 +543,8 @@ def emails_set() -> bool:
     return os.environ.get("ALERT_EMAILS_SET") == "true"
 
 
-def notify_view() -> dict[str, Any]:
-    rows = channels.adopt()
+def notify_view(*, reads_only: bool = False) -> dict[str, Any]:
+    rows = channels.known() if reads_only else channels.adopt()
     row, failed = cases.setting("notify"), cases.setting("channel-failures").get(notify.EMAIL) or {}
     there, confirmed = channels.of(row, "", rows), row.get("emailConfirmedAt", 0)
     problem = channels.problem_of({"problem": failed.get("error"), "problemAt": failed.get("at", 0), "confirmedAt": confirmed})

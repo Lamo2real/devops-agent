@@ -1,6 +1,6 @@
 // Setup: one numbered path until everything works, then what is connected. The server says what is
-// done; path.js draws the path, guide.js the way to a channel, connected.js the cards. The switch that
-// pauses the agent is here, too. The channels come from channels.js, the same list for every screen.
+// done; path.js draws the path, guide.js the way to a channel, connected.js the cards. The switches for
+// Help and for pausing the agent are here, too.
 
 import { h } from "./dom.js";
 import { session } from "./auth.js";
@@ -13,12 +13,14 @@ import * as jira from "./jira.js";
 import * as tools from "./tools.js";
 import * as accounts from "./accounts.js";
 import * as channels from "./channels.js";
-import { api, box, busyButton, clear, drawerBack, focusOn, go, load, put, report, say, shell, show, toast, when } from "./ui.js";
+import { HELP_NAME, HELP_SAYS } from "./copy.js";
+import * as help from "./help.js";
+import { api, box, busyButton, clear, drawerBack, focusOn, go, load, modal, put, report, say, shell, show, toast, when } from "./ui.js";
 
-const look = box(); // {readyAt, current, steps}
+const look = box(); // {readyAt, current, steps, help}
 // opened: a step a person opened, instead of the one that is next. was: the step on screen after the last
 // look, and its state. again: "Go through the steps again", for this visit. until: how long to keep looking.
-const NEW = { sub: "", opened: "", was: null, again: false, ready: false, until: 0, asking: false, busy: false };
+const NEW = { sub: "", opened: "", was: null, again: false, ready: false, until: 0, asking: false, busy: false, checking: false };
 const s = { ...NEW };
 
 const get = (fresh) => async () => {
@@ -74,8 +76,8 @@ function settle() {
     shell.refreshBoard();
     shell.render();
     say(finished ? "Done. You are ready. The rest is optional." : id ? `Done. Next: ${path.titleOf(id)}.` : "Done.");
-    // Whoever writes in a dialog is left alone.
-    if (!document.querySelector(".drawer")) { focusOn(id ? `#setup-${id} h3` : "#content h2", { preventScroll: true }); path.showStep(id); }
+    // Whoever writes in a dialog or to Help is left alone.
+    if (!document.querySelector(".drawer") && !document.activeElement?.closest("#help")) { focusOn(id ? `#setup-${id} h3` : "#content h2", { preventScroll: true }); path.showStep(id); }
   } else if (was && was.id !== id) shell.render();
   watch();
 }
@@ -137,7 +139,7 @@ export function render() {
   return [
     h("header", { class: "page-head setup-head" }, h("h2", { tabindex: "-1" }, "Setup"), look.data && showsCards() ? connected.status(look.data) : null),
     show(look, () => check({ quiet: false }), draw, { rows: 7 }),
-    look.data ? renderPause() : null,
+    look.data ? [renderHelp(look.data.help), renderPause()] : null,
   ];
 }
 
@@ -155,13 +157,38 @@ function draw(data) {
   return path.render(data, id, room, s.again ? () => { Object.assign(s, { again: false, opened: "" }); shell.render(); focusOn("#content h2"); scrollTo(0, 0); } : null);
 }
 
+// -------------------------------------------------------------------- Help
+
+function renderHelp(now) {
+  if (!now) return null;
+  return h("section", { class: "pause-card help-card frame", "aria-labelledby": "help-card-title", dataset: { place: "setup.help" } },
+    h("div", null, h("h3", { id: "help-card-title" }, HELP_NAME), h("p", { class: "hint" }, now.help || "Answers questions about this app.")),
+    h("div", { class: "button-row" }, help.renderSwitch(),
+      now.state === "warn" || s.checking ? busyButton({ busy: s.checking, label: `Check ${HELP_NAME}`, busyLabel: "Checking…", kind: "small", "data-keep": "check-help", onclick: checkHelp }) : null));
+}
+
+// One very small question to the model, with the app's own rights. It costs next to nothing.
+async function checkHelp() {
+  if (s.checking) return;
+  s.checking = true;
+  shell.render();
+  try {
+    const { ok, code } = await api("POST", "/api/assistant/check", {});
+    toast(ok ? `${HELP_NAME} works.` : HELP_SAYS[code] || HELP_SAYS["model-access"], ok ? "good" : "bad");
+  } catch (e) { report(e); }
+  s.checking = false;
+  await check();
+  shell.render();
+  if (document.activeElement === document.body) focusOn('[data-keep="check-help"], [data-keep="help-switch"]');
+}
+
 // ------------------------------------------------------------------- pause
 
 const paused = () => shell.state.board.paused || {};
 
 function renderPause() {
   const on = paused().on;
-  return h("section", { class: "pause-card frame", "aria-labelledby": "pause-title" },
+  return h("section", { class: "pause-card frame", "aria-labelledby": "pause-title", dataset: { place: "setup.pause" } },
     h("div", null, h("h3", { id: "pause-title" }, on ? "The agent is paused" : "Pause the agent"),
       h("p", { class: "hint" }, on ? "Resume it when you are ready. Alarms that came in meanwhile stay with your team until somebody presses Investigate again."
         : "For planned work, or when something looks wrong. Nothing new is looked into, fixed or written on tickets. Your team still hears about every alarm.")),
@@ -215,7 +242,7 @@ async function setPause(on) {
 export const dialog = {
   isOpen: () => s.asking,
   close: closeAsk,
-  render: () => drawerBack(closeAsk, h("div", { class: "drawer frame confirm-dialog pause-dialog", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "ask-pause", "aria-describedby": "ask-pause-text" },
+  render: () => drawerBack(closeAsk, h("div", { class: "drawer frame confirm-dialog pause-dialog", role: "alertdialog", "aria-modal": modal(), "aria-labelledby": "ask-pause", "aria-describedby": "ask-pause-text" },
     h("div", { class: "drawer-body" },
       h("h2", { id: "ask-pause" }, "Pause the agent for everybody?"),
       h("p", { id: "ask-pause-text" }, "Until somebody resumes it, no new investigation starts, no fix is made or merged, no disk is made bigger and no ticket gets a note. An investigation that already runs is finished. Your team still hears about every alarm and ticket."),

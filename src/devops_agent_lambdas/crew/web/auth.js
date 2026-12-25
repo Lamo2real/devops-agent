@@ -127,23 +127,25 @@ export async function refreshTokens() {
 }
 
 // `signedOut`: the tokens could not be refreshed. `slow`: still running, not a failure.
-// `status`: the server refused, and the message is its own words. `code`: what it needs, for the page to ask.
+// `status`: the server refused, and the message is its own words. `code`: what it needs, for the page to ask. `usd` and `ref`: what else it added.
 export class ApiError extends Error {
-  constructor(message, { slow = false, signedOut = false, status = 0, code = "" } = {}) {
+  constructor(message, { slow = false, signedOut = false, status = 0, code = "", usd = 0, ref = "" } = {}) {
     super(message);
-    Object.assign(this, { slow, signedOut, status, code });
+    Object.assign(this, { slow, signedOut, status, code, usd, ref });
   }
 }
 
-// Calls the Crew Room API. A 401 refreshes the tokens and tries once more.
-export async function callApi(method, path, body, more = {}) {
+// Calls the Crew Room API. A 401 refreshes the tokens and tries once more. A Blob (part of a file) goes as it is.
+// `as`: how to read a good answer, for example "arrayBuffer" for sound.
+export async function callApi(method, path, body, { as = "json", ...more } = {}) {
+  const raw = body instanceof Blob;
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
       res = await fetch(path, {
         method,
-        headers: { Authorization: `Bearer ${session.access}`, ...(body ? { "Content-Type": "application/json" } : {}) },
-        body: body ? JSON.stringify(body) : undefined,
+        headers: { Authorization: `Bearer ${session.access}`, ...(body ? { "Content-Type": raw ? "application/octet-stream" : "application/json" } : {}) },
+        body: body && !raw ? JSON.stringify(body) : body,
         ...more,
       });
     } catch {
@@ -153,8 +155,9 @@ export async function callApi(method, path, body, more = {}) {
     if (res.status === 401) throw new ApiError("Your session ended. Sign in again.", { signedOut: true });
     // The CloudFront address stops waiting after a minute; the work goes on in AWS.
     if (res.status === 504) throw new ApiError("This is taking longer than usual. It keeps going, and the room updates when it's done.", { slow: true });
+    if (res.ok && as !== "json") return res[as]();
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, { status: res.status, code: data.code || "" });
+    if (!res.ok) throw new ApiError(data.error || `Request failed (${res.status})`, { status: res.status, code: data.code, usd: data.usd, ref: data.ref });
     return data;
   }
 }

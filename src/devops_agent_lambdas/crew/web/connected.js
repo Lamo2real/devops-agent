@@ -3,7 +3,7 @@
 
 import * as rules from "./rules.js";
 import { h } from "./dom.js";
-import { focusOn, go, shell } from "./ui.js";
+import { askAbout, focusOn, go, shell } from "./ui.js";
 import * as channels from "./channels.js";
 import { TEXT_FOR_THEM, forThem, pictureOf } from "./path.js";
 
@@ -110,7 +110,7 @@ function draw(card) {
   const showAll = () => { opened.add(card.id); shell.render(); focusOn(`[data-keep="thing-${card.id}-${SHOWN}"]`); };
   return h("li", { class: `conn frame ${card.problem ? "problem" : ""} ${card.off ? "off" : ""}`, id: `setup-${card.id}`, "data-place": `setup.${card.id}` },
     h("div", { class: "conn-head" }, pictureOf(card.id, 48), h("h3", null, NAMES[card.id])),
-    card.problem ? h("p", { class: "conn-problem" }, card.problem) : null,
+    card.problem ? [h("p", { class: "conn-problem" }, card.problem), askAbout({ error: card.problem, place: `setup.${card.id}`, label: NAMES[card.id] })] : null,
     h("ul", { class: "things" }, card.things.slice(0, all ? undefined : SHOWN).map((t, i) => thingLine(card, t, i)),
       more > 0 && !all ? h("li", null, h("button", { class: "thing hint", type: "button", "data-keep": `more-${card.id}`, onclick: showAll }, `and ${more} more`)) : null),
     card.note ? h("p", { class: "hint" }, card.note) : null,
@@ -120,7 +120,7 @@ function draw(card) {
 export function render(data) {
   const cards = cardsOf(data);
   const order = (c) => (c.problem ? 0 : c.off ? 2 : 1);
-  return h("section", { "aria-labelledby": "connected-title" },
+  return h("section", { "aria-labelledby": "connected-title", "data-place": "setup.steps" },
     h("h3", { id: "connected-title", class: "path-more-title" }, "What is connected"),
     h("ul", { class: "conns" }, [...cards].sort((a, b) => order(a) - order(b)).map(draw)));
 }

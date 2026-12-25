@@ -958,3 +958,93 @@ run "code_fixes_turned_off_again" {
     error_message = "The fixer is updated in place, not made again."
   }
 }
+
+run "help_off_by_default" {
+  command = plan
+  variables {
+    crew_enabled      = true
+    crew_admin_emails = ["ops@example.com"]
+  }
+  assert {
+    condition = !anytrue([for st in data.aws_iam_policy_document.crew[0].statement : startswith(st.sid, "Help")]) && !anytrue([
+    for k in keys(aws_lambda_function.crew[0].environment[0].variables) : startswith(k, "ASSISTANT_")])
+    error_message = "Without assistant_enabled the crew room has no right and no setting for Help."
+  }
+}
+
+run "help_needs_the_crew_room" {
+  command = plan
+  variables {
+    assistant_enabled        = true
+    assistant_model_id       = "eu.anthropic.claude-sonnet-5-5"
+    assistant_clean_model_id = "eu.anthropic.claude-haiku-5-5"
+  }
+  expect_failures = [var.assistant_enabled]
+}
+
+run "help_uses_only_its_two_models" {
+  command = plan
+  variables {
+    crew_enabled             = true
+    crew_admin_emails        = ["ops@example.com"]
+    assistant_enabled        = true
+    assistant_model_id       = "eu.anthropic.claude-sonnet-5-5"
+    assistant_clean_model_id = "eu.anthropic.claude-haiku-5-5"
+    assistant_voice_region   = "eu-central-1"
+  }
+  assert {
+    condition = jsonencode({ for st in data.aws_iam_policy_document.crew[0].statement : st.sid => [sort(st.actions), sort(st.resources)] if startswith(st.sid, "Help") }) == jsonencode({
+      HelpModel = [["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"], [
+        "arn:aws:bedrock:eu-north-1:123456789012:inference-profile/eu.anthropic.claude-haiku-5-5",
+        "arn:aws:bedrock:eu-north-1:123456789012:inference-profile/eu.anthropic.claude-sonnet-5-5",
+      ]]
+      HelpModelRegions = [["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"], [
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-5-5",
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-5-5",
+      ]]
+      HelpFiles = [["s3:DeleteObject", "s3:GetObject", "s3:PutObject"], ["arn:aws:s3:::acme-orders-pilot-help-123456789012/*"]]
+      HelpVoice = [["polly:SynthesizeSpeech", "transcribe:StartStreamTranscriptionWebSocket"], ["*"]]
+    })
+    error_message = "Help may call its two models, use its bucket and talk, and nothing more."
+  }
+  assert {
+    condition = jsonencode({ for st in data.aws_iam_policy_document.crew[0].statement : st.sid => [for c in st.condition : [c.test, c.variable, sort(c.values)]] if contains(["HelpModelRegions", "HelpVoice"], st.sid) }) == jsonencode({
+      HelpModelRegions = [["StringLike", "bedrock:InferenceProfileArn", [
+        "arn:aws:bedrock:eu-north-1:123456789012:inference-profile/eu.anthropic.claude-haiku-5-5",
+        "arn:aws:bedrock:eu-north-1:123456789012:inference-profile/eu.anthropic.claude-sonnet-5-5",
+      ]]]
+      HelpVoice = [["StringEquals", "aws:RequestedRegion", ["eu-central-1"]]]
+    })
+    error_message = "Other Regions only through the two profiles, and voice only in its Region."
+  }
+  assert {
+    condition = jsonencode({ for k, v in aws_lambda_function.crew[0].environment[0].variables : k => v if startswith(k, "ASSISTANT_") }) == jsonencode({
+      ASSISTANT_MODEL_ID       = "eu.anthropic.claude-sonnet-5-5"
+      ASSISTANT_CLEAN_MODEL_ID = "eu.anthropic.claude-haiku-5-5"
+      ASSISTANT_DAILY_USD      = "5"
+      ASSISTANT_VOICE_REGION   = "eu-central-1"
+      ASSISTANT_BUCKET         = "acme-orders-pilot-help-123456789012"
+    })
+    error_message = "The crew room gets the settings of Help."
+  }
+}
+
+# London runs the models itself: no profile, no other Region.
+run "help_in_the_region_itself" {
+  command = plan
+  variables {
+    aws_region               = "eu-west-2"
+    crew_enabled             = true
+    crew_admin_emails        = ["ops@example.com"]
+    assistant_enabled        = true
+    assistant_model_id       = "anthropic.claude-sonnet-5-5"
+    assistant_clean_model_id = "anthropic.claude-haiku-5-5"
+  }
+  assert {
+    condition = jsonencode({ for st in data.aws_iam_policy_document.crew[0].statement : st.sid => sort(st.resources) if startswith(st.sid, "Help") }) == jsonencode({
+      HelpModel = ["arn:aws:bedrock:eu-west-2::foundation-model/anthropic.claude-haiku-5-5", "arn:aws:bedrock:eu-west-2::foundation-model/anthropic.claude-sonnet-5-5"]
+      HelpFiles = ["arn:aws:s3:::acme-orders-pilot-help-123456789012/*"]
+    })
+    error_message = "Only the two models in this Region, and no voice without a voice Region."
+  }
+}

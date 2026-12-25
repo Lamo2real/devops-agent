@@ -540,6 +540,7 @@ def test_every_right_of_a_lambda_is_inside_the_permissions_boundary():
         return dict(re.findall(r'(?ms)^data "aws_iam_policy_document" "(\w+)" \{\n(.*?)^\}', text)), text
 
     def actions(text):
+        text = re.sub(r'(?m)^\s*variable\s*=\s*"[^"]*"$', "", text)  # the key of a condition looks like an action
         return set(re.findall(r'"([a-z][a-z-]+:[A-Z*][A-Za-z*]*)"', re.sub(r"(?m)#.*$", "", text)))
 
     boundary = actions(policies("bootstrap")[0]["lambda_boundary"])

@@ -12,7 +12,7 @@ import pytest
 from devops_agent_lambdas.crew import app
 
 WEB = Path(app.__file__).parent / "web"
-PURE = ("rules.js", "copy.js", "auth.js", "device.js")  # no DOM and no imports, so Node runs them as they are
+PURE = ("rules.js", "copy.js", "auth.js", "device.js", "help_rules.js")  # no DOM and no imports, so Node runs them as they are
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
@@ -592,13 +592,16 @@ def test_those_messages_are_what_the_server_says():
 
 
 def test_every_step_of_setup_has_its_words_and_its_place():
-    from devops_agent_lambdas.crew import setup_path
+    from devops_agent_lambdas.crew import assistant_places, setup_path
     js = (WEB / "path.js").read_text()
     for name in (*setup_path.PATH, *setup_path.OPTIONAL):
         assert len(re.findall(rf'^  "?{name}"?: ', js, re.M)) == 2, name  # what it says, and what can be pressed
     for file in ("path.js", "connected.js"):  # Help points at these places
         places = re.findall(r'id: `setup-\$\{(\w+)\.id\}`, "data-place": `setup\.\$\{(\w+)\.id\}`', (WEB / file).read_text())
         assert places and all(a == b for a, b in places), file
+    for name, line in re.findall(r'^  "?([a-z-]+)"?: \{\s*pic: "[^"]+", line: "([^"]+)"', js, re.M):
+        assert assistant_places.PLACES[f"setup.{name}"][0] == f"Setup, {line}" or name == "servicenow", name  # its screen has a shorter name
+    assert {k for k in assistant_places.PLACES if k.startswith("setup.")} == {f"setup.{x}" for x in (*setup_path.PATH, *setup_path.OPTIONAL, "steps", "pause", "help")}
 
 
 @needs_node
@@ -710,6 +713,8 @@ const text = "See https://attacker.example/login and [here](https://attacker.exa
 const tags = (options) => JSON.stringify(renderMarkdownLite(text, options)).match(/"tag":"a"/g);
 assert.ok(tags());
 assert.equal(tags({ links: false }), null);
+assert.equal(tags({ links: () => false }), null);
+assert.equal(tags({ links: (url) => url.endsWith("/login") }).length, 1);
 """)
 
 
@@ -1031,6 +1036,94 @@ globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
 const offline = await failure(() => auth.callApi("GET", "/api/board"));
 assert.match(offline.message, /couldn't reach your Crew Room/);
 assert.equal(offline.status, 0);
+""")
+
+
+HELP = 'import * as rules from "./help_rules.mjs";\nimport { HELP_SAYS } from "./copy.mjs";\n'
+
+
+@needs_node
+def test_the_guide_row_that_fits_an_error_is_found_by_its_fixed_words(tmp_path):
+    run_js(tmp_path, HELP + """
+const rows = [{ see: "*The agent is paused*" }, { see: "*… couldn't get started. Please try again.* on **the agent**" }, { see: "`AccessDenied` in Details" }, { see: "*Try again*" }];
+assert.equal(rules.rowFor(rows, "The agent is paused. Resume it first."), rows[0]);
+assert.equal(rules.rowFor(rows, "Scout couldn’t get started. Please try again."), rows[1]);  // another kind of apostrophe
+assert.equal(rules.rowFor(rows, "AccessDenied: not allowed"), rows[2]);
+assert.equal(rules.rowFor(rows, "Try again"), null);  // too short to mean anything
+assert.equal(rules.rowFor(rows, "Something else"), null);
+""")
+
+
+@needs_node
+def test_an_answer_gives_its_steps_and_the_part_for_the_admin(tmp_path):
+    run_js(tmp_path, HELP + """
+const text = "Your admin has to fix this.\\n\\n**Copy for your admin**\\n\\n1. Set `A=b`.\\n```\\nmake bootstrap\\n```\\n2. Merge.\\n\\nThen you can go on:\\n\\n1. Open **Setup**. [[go:setup.steps]]\\n2. Press\\n   **Resume**.";
+const parts = rules.answerParts(text);
+assert.deepEqual(parts.map((p) => Object.keys(p)[0]), ["text", "admin", "text"]);
+assert.equal(parts[1].admin, "1. Set `A=b`.\\n```\\nmake bootstrap\\n```\\n2. Merge.");
+assert.deepEqual(rules.stepsOf(text), [{ text: "Open Setup.", place: "setup.steps" }, { text: "Press Resume.", place: "" }]);
+assert.equal(rules.withoutHalfMarker("Open it. [[go:set"), "Open it. ");
+assert.equal(rules.withoutHalfMarker("Open it. [[go:setup]"), "Open it. ");
+assert.equal(rules.withoutHalfMarker("Open it. [[go:setup]] now"), "Open it. [[go:setup]] now");
+""")
+
+
+@needs_node
+def test_the_guide_is_drawn_for_a_narrow_panel(tmp_path):
+    run_js(tmp_path, HELP + """
+const blocks = rules.guideBlocks("## Head\\n\\nOne *word* in\\ntwo lines, see [Part 6](#part-6) and [AWS](https://aws.amazon.com).\\n\\n| See | Do |\\n| --- | --- |\\n| *a \\\\| b* | c |\\n\\n> Note.\\n\\n```\\na\\n  b *c*\\n```");
+assert.equal(blocks[0].text.trim(), "## Head\\n\\nOne “word” in two lines, see Part 6 and [AWS](https://aws.amazon.com).");
+assert.deepEqual(blocks[1], { head: ["See", "Do"], rows: [["“a | b”", "c"]] });
+assert.equal(blocks[2].text.trim(), "Note.\\n\\n```\\na\\n  b *c*\\n```");
+""")
+
+
+@needs_node
+def test_money_and_limits_are_said_in_time(tmp_path):
+    run_js(tmp_path, HELP + """
+const budget = (usedUsd) => ({ limitUsd: 5, usedUsd, resetsAt: 1000 });
+assert.equal(rules.moneyLeft(budget(3.9), HELP_SAYS), "");
+assert.equal(rules.moneyLeft(budget(4), HELP_SAYS), "About 1.00 of 5 USD left today.");
+assert.equal(rules.moneyLeft(budget(5), HELP_SAYS), "");
+assert.equal(rules.usedUp(budget(5), 999), true);
+assert.equal(rules.usedUp(budget(5), 1000), false);  // a new day
+assert.equal(rules.usedUp(budget(4.6), 999), false);
+assert.equal(rules.usedUp({ ...budget(4.6), full: true }, 999), true);  // the server knows what a question needs
+const limits = { pictures: 2, documents: 1, documentBytes: 45, totalBytes: 100 };
+const over = (...cards) => rules.overLimits(cards.map(([kind, size]) => ({ kind, size })), limits);
+assert.deepEqual(over(["picture", 10], ["picture", 10], ["picture", 10], ["text", 46], ["document", 45], ["document", 1], ["text", 40]), ["", "", "pictures", "size", "", "documents", "together"]);
+""")
+
+
+@needs_node
+def test_the_kind_of_a_file_comes_from_what_is_in_it(tmp_path):
+    run_js(tmp_path, HELP + """
+const bytes = (...parts) => new Uint8Array(parts.flatMap((p) => (typeof p === "string" ? [...p].map((c) => c.charCodeAt(0)) : p)));
+const kind = (name, ...parts) => { const k = rules.kindOf(name, "", bytes(...parts)); return k.kind || k.problem; };
+const png = bytes(0x89, "PNG"), ole = [0xd0, 0xcf, 0x11, 0xe0];
+assert.equal(rules.kindOf("a.txt", "", png).kind, "picture");
+assert.equal(kind("a.heic", [0, 0, 0, 24], "ftypheic"), "picture");  // tried; a browser that can't read it says so
+assert.equal(kind("a.pdf", "%PDF-1.7"), "document");
+assert.equal(kind("a.pdf", "hello"), "unreadable");
+assert.equal(kind("a.docx", "PK", [3, 4]), "document");
+assert.equal(kind("a.docx", ole), "password");
+assert.equal(kind("a.doc", ole), "document");
+assert.equal(kind("a.csv", "a,b"), "document");
+for (const name of ["app.log", "main.tf", "Makefile", "x.json", "icon.svg"]) assert.equal(kind(name, "text"), "text", name);
+for (const name of ["a.zip", "a.xlsm", "a.exe", "a.7z"]) assert.equal(kind(name, "text"), "program", name);
+assert.equal(kind("a.txt", "PK", [3, 4]), "program");
+assert.equal(kind("run", [0x7f], "ELF"), "program");
+assert.equal(rules.textOf(bytes([0xff, 0xfe], [0x68, 0, 0x69, 0])), "hi");
+assert.equal(rules.textOf(bytes("a", [0], "b")), null);
+assert.equal(rules.textOf(bytes([0xc3, 0x28])), null);
+""")
+
+
+@needs_node
+def test_a_likely_password_is_noticed_and_an_ordinary_log_is_not(tmp_path):
+    run_js(tmp_path, HELP + """
+for (const text of ["password=hunter22", 'api_key: "abcd1234"', "AKIA" + "ABCDEFGHIJKLMNOP", "-----BEGIN RSA PRIVATE KEY-----", "ghp_" + "a".repeat(36), "postgres://app:s3cret@db/x"]) assert.equal(rules.looksSecret(text), true, text);
+for (const text of ["password is wrong", "password=null", "password: ****", "token = var.token_from_vault".replace("var.token_from_vault", "${var.token}"), "GET /api/secrets 200", "https://example.com/a@b"]) assert.equal(rules.looksSecret(text), false, text);
 """)
 
 

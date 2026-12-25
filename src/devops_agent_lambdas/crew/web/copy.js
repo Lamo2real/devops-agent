@@ -10,6 +10,31 @@ export const ACTS = {
 
 export const actsLabel = (s) => (s.acts === "fixes" ? `${ACTS.fixes[0]}: ${s.fix}` : ACTS[s.acts][0]);
 
+// What Help says about the microphone and talking. help_voice.js picks the line by its state.
+export const VOICE_SAYS = {
+  asking: "Allow the microphone in your browser",
+  listening: "Listening",
+  cleaning: "Writing it down",
+  thinking: "Thinking",
+  speaking: "Speaking. Talk to interrupt.",
+  speakingMuted: "Speaking",
+  echo: "Speaking. Tap to interrupt.",
+  muted: "Muted",
+  unread: "Listening. That answer couldn't be read aloud.",
+  refused: "The microphone is blocked. Allow it in your browser's settings for this page, then press again. You can still type.",
+  "no-microphone": "No microphone found. You can still type.",
+  "microphone-busy": "Another app may be using the microphone. Close it and press again. You can still type.",
+  unsupported: "This browser can't listen here. You can still type.",
+  lost: (button) => `The connection was lost. Press ${button} to go on.`,
+  unreachable: "Voice can't connect. This network may block it. Try again in a minute, or type.",
+  busy: "Voice is busy right now. Try again in a minute, or type.",
+  silent: (button) => `Stopped listening. Press ${button} to go on.`,
+  budget: "Help has reached today's limit.",
+  failed: "Voice isn't working right now. You can still type.",
+  notice: (place) => `Your voice is turned into text by AWS in ${place}. This app does not save the recording. AWS may use it to improve its services unless your organization opted out.`,
+  noticePhone: "Your iPhone may ask for the microphone each time you open the app.",
+};
+
 // Server messages that talk about repositories, deploys or settings files become plain
 // sentences. First match wins, so the specific rules come before the general ones.
 const GENERIC = "Something went wrong on our side. Please try again in a moment.";
@@ -37,7 +62,7 @@ const RULES = [
   [/import these repositories first|no such repository/i, "That project was removed, maybe in another window. Reload the page to see the latest."],
   [/^accounts must be a list/i, GENERIC],
   [/no such agent/i, "That agent was removed, maybe in another window. Reload the page to see the latest."],
-  [/^name: 1 to 24/i, "Names can have letters, numbers, spaces, - and _ (up to 24 characters)."],
+  [/^name: 1 to 24/i, "Names can have the letters a to z, numbers, spaces, - and _ (up to 24 characters)."],
   [/^orders: at most/i, "Special instructions can be up to 4000 characters."],
   [/^title: use letters/i, "Give the playbook a name with letters or numbers in it."],
   [/^title: /i, "Give the playbook a name of up to 60 characters."],
@@ -72,3 +97,67 @@ export function plain(message) {
   if (!rule) return m;
   return typeof rule[1] === "function" ? rule[1](m) : rule[1];
 }
+
+// ------------------------------------------------------------------- Help
+
+// What the assistant is called on the screen. Another name is this one line.
+export const HELP_NAME = "Help";
+
+// Every sentence Help says by itself. help.js picks the line by the state or code of the answer.
+export const HELP_SAYS = {
+  who: "Knows this app. Your agents know your projects.",
+  careful: "Don't send passwords or keys. Your questions are answered by Claude, through your company's AWS.",
+  "model-access": `${HELP_NAME} is not turned on yet. Ask your admin.`,
+  permission: `${HELP_NAME} is not turned on yet. Ask your admin.`,
+  starting: "AWS is still turning this on. It can take 15 minutes.",
+  busy: "AWS is busy. Try again in a minute.",
+  offline: "No connection. Your question is kept. Try again when you are online.",
+  refused: "I can't help with that one.",
+  stopped: "Stopped.",
+  failed: "That didn't work. Try again in a moment.",
+  cut: "This answer was cut off.",
+  queue: `${HELP_NAME} is answering others. Your question is sent as soon as it can.`,
+  answering: `${HELP_NAME} is still answering. Send your next question after that.`,
+  budget: (limit, time) => `${HELP_NAME} has used today's ${limit} USD. It works again at ${time}.`,
+  low: (left, limit) => `About ${left} of ${limit} USD left today.`,
+  switchedOff: (kept) => `${HELP_NAME} was switched off for everybody.${kept ? " Your question is kept until you close this page." : ""}`,
+  confirm: (usd, limit) => `This is a long document. Reading it costs about ${usd} of today's ${limit} USD. Send it?`,
+  leave: "This closes the open window. Your text there is lost.",
+  notDrawn: (label) => `Press this when it appears: ${label}`,
+  hidden: `Take the picture with your phone's buttons. Then come back and add it here.`,
+  noScreen: `Hide ${HELP_NAME}, take a screenshot with your phone's buttons, then come back and add it here.`,
+  noPicture: "Asking about an error needs no picture. Press Ask about this next to it.",
+  noGuide: "The guide can't be shown right now. Ask your admin.",
+};
+
+// For the admin, when AWS does not let Help use its model.
+export const helpForAdmin = (model) => [
+  `${HELP_NAME} in the crew room can't use its model yet: ${model || "the Claude model chosen in ASSISTANT_MODEL"}.`,
+  "1. In project.env, check ASSISTANT_ENABLED=true and ASSISTANT_MODEL. To change one, make a branch and a pull request, and don't merge it yet.",
+  "2. As the AWS administrator, run on that branch (or on main, if nothing changed): make bootstrap",
+  "   Answer y when it asks to turn the models on. To run only that step: make bootstrap ONLY=help-models",
+  "3. Merge the pull request, if there is one, and wait for the deploy.",
+  `4. Wait up to 15 minutes, then press Try again in ${HELP_NAME}.`,
+  "Does AWS still refuse after that? AWS gives some accounts access to these models separately. Contact AWS Sales.",
+].join("\n");
+
+// What a file card says. The codes are the server's, and the page uses the same ones for what it finds itself.
+export const FILE_SAYS = {
+  size: "This file is over 4.5 MB. Send a smaller part of it, or a picture of the page.",
+  together: "These files are over 14 MB together. Remove one, or send them in two messages.",
+  pictures: "20 pictures is the most for one message. Remove one, or send them in two messages.",
+  documents: "5 documents is the most for one message. Remove one, or send them in two messages.",
+  password: "This file has a password. Save a copy without it and add that.",
+  heic: "This picture format can't be read. Take a screenshot of it and add that.",
+  folder: "Add the files in it, not the folder.",
+  program: "This kind of file can't be added. Send a picture, a PDF or a text file.",
+  unreadable: "This file can't be read. Open it, save it again and add the new one.",
+  length: `This is more than ${HELP_NAME} can read at once, like a PDF of over 600 pages. Send a smaller part of it.`,
+  waiting: "Too many files are waiting. Remove some you don't need, then try again.",
+  lost: "The connection was lost.",
+  secret: "This looks like it has a password in it. Remove it, or send it anyway?",
+  long: `Long file. ${HELP_NAME} reads the start, the end and the lines around errors.`,
+  limits: "20 pictures. 5 documents, up to 4.5 MB each. 14 MB together.",
+  works: "Works: pictures, PDF, Word, Excel, CSV and text files.",
+  refused: "Doesn't work: zip files, programs, files with macros.",
+};

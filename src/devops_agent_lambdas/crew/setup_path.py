@@ -1,6 +1,6 @@
 """Setup: one numbered path to a crew room that works, and what is connected after that.
 
-    GET  /api/setup                 {readyAt, current, steps}; ?fresh=1 asks AWS again
+    GET  /api/setup                 {readyAt, current, steps, help: {state, help}}; ?fresh=1 asks AWS again
     PUT  /api/setup/skip            {step, skip}: an optional step, for later. Answers like GET
     POST /api/setup/try             {repo}: starts a test case, {caseId}
 
@@ -169,7 +169,7 @@ def _just_removed(notices: dict[str, Any]) -> bool:
 
 
 def _messages(req: Any, row: Step) -> Step:
-    notices, fresh = channel_routes.notify_view(), desk_routes.wants_fresh(req.event)
+    notices, fresh = channel_routes.notify_view(reads_only=req.reads_only), desk_routes.wants_fresh(req.event)
     details = []
     for c in notices["channels"]:
         plain = c["problem"] or ("" if c["confirmedAt"] else "Send a test message and say if it arrived.")
@@ -190,7 +190,9 @@ def _messages(req: Any, row: Step) -> Step:
         details.append(_detail("email", bool(notices["emailConfirmedAt"]) or None, "" if notices["emailConfirmedAt"] else "Send a test e-mail and say if it arrived."))
 
     with ThreadPoolExecutor(10) as pool:
-        agents = list(pool.map(lambda a: app.refresh_slack(a, again=fresh), req.deps["store"].list("AGENT")))
+        agents = req.deps["store"].list("AGENT")
+        if not req.reads_only:
+            agents = list(pool.map(lambda a: app.refresh_slack(a, again=fresh), agents))
     states = [link.get("status", "") for a in agents for link in channels.slack_links(a.get("applied") or {}).values()]
     mine = "off" if not states else next((s for s in ("pending-confirmation", "invalid") if s in states), "ok")
     details.append(_detail("slack-agent", *AGENT_IN_SLACK[mine], state=mine))
@@ -276,7 +278,8 @@ def _try(req: Any, row: Step) -> Step:
     data = {"caseId": case["sk"] if case else "", "seen": bool(case), "looked": bool(case and case.get("taskId")),
             "told": far["told"], "lost": far["lost"], "lastRealAlarmAt": last}
     if not row.get("triedAt") and (far["went"] or _real_case(req.now)):
-        db().transact([{"update": ("SETTING", "setup"), "set": {"triedAt": req.now}, "if": [("triedAt", "missing")]}])
+        if not req.reads_only:
+            db().transact([{"update": ("SETTING", "setup"), "set": {"triedAt": req.now}, "if": [("triedAt", "missing")]}])
         row = {**row, "triedAt": req.now}
     if row.get("triedAt"):
         return _step("done", ["you"], "The test went all the way to your team" if far["went"] else "A case went all the way to your team", data=data)
@@ -389,12 +392,13 @@ def view(req: Any) -> dict[str, Any]:
             step["state"] = "skipped"
         steps.append({"id": name, "optional": name in OPTIONAL, **step})
     ready = row.get("readyAt") or 0
-    if not ready and all(s["state"] == "done" for s in steps if not s["optional"]):
+    if not ready and not req.reads_only and all(s["state"] == "done" for s in steps if not s["optional"]):
         ready = req.now
         if not db().transact([{"update": ("SETTING", "setup"), "set": {"readyAt": ready}, "if": [("readyAt", "missing")]}]):
             ready = cases.setting("setup").get("readyAt") or ready
     current = "" if ready else next((s["id"] for s in steps if s["state"] not in ("done", "skipped")), "")
-    return {"readyAt": ready, "current": current, "steps": steps}
+    state, plain = app.assistant.setup_step()
+    return {"readyAt": ready, "current": current, "steps": steps, "help": {"state": state, "help": plain}}
 
 
 def get_setup(req: Any) -> dict[str, Any]:

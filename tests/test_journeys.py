@@ -880,7 +880,7 @@ def setup(world, monkeypatch):
     monkeypatch.setenv("ALERT_EMAILS_SET", "true")
     world.db.items[("SETTING", "notify")]["channelsConfirmedAt"] = {"slack": NOW - HOUR}
     yield SimpleNamespace(start=lambda: ask(setup_path.try_it, {"repo": REPO})["caseId"], asked=asked,
-                          step=lambda: setup_path._try(SimpleNamespace(now=world.now), cases.setting("setup")))
+                          step=lambda: setup_path._try(desk_routes.Request({}, PERSON, deps), cases.setting("setup")))
     assert not world.github.pulls and not any("ServiceNow" in str(m) for m in world.published)
     assert not [a for a in asked if "setup-test" in str(a)]  # AWS was never asked about an alarm that does not exist
 

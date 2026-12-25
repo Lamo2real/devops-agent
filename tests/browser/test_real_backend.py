@@ -162,3 +162,12 @@ def test_an_address_that_changes_while_the_room_loads_is_opened_once(page):
     expect(page.locator(".summary")).to_be_visible()
     page.wait_for_timeout(300)
     assert len(asked) == 1
+
+
+def test_without_help_there_is_no_trace_of_it(page):
+    visit(page, "setup")
+    step = page.locator('[data-place="setup.help"]')
+    expect(step).to_contain_text("It adds cost and needs an AWS administrator. Part 12.5 of the guide has the steps.")
+    expect(step.locator("button, input")).to_have_count(0)
+    expect(button(page, "Help")).to_be_hidden()
+    expect(page.locator(".ask-help, .help-switch")).to_have_count(0)

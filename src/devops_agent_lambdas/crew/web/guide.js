@@ -4,7 +4,7 @@
 
 import * as rules from "./rules.js";
 import { h } from "./dom.js";
-import { api, busyButton, copyRow, focusOn, go, say, shell, slackLinkHint, toast } from "./ui.js";
+import { api, askAbout, busyButton, copyRow, focusOn, go, say, shell, slackLinkHint, toast } from "./ui.js";
 import * as channels from "./channels.js";
 import { forThem, mainButton, pictures, quietButton, showStep } from "./path.js";
 import { KIND, picture } from "./icons.js";
@@ -179,7 +179,7 @@ function field(name, label, hint, attrs = {}) {
       oninput: (e) => { g[name] = e.target.value; }, ...attrs }));
 }
 
-const errorLine = () => (g.error ? h("p", { class: "error-text", role: "alert" }, g.error) : null);
+const errorLine = () => (g.error ? [h("p", { class: "error-text", role: "alert" }, g.error), askAbout({ error: g.error, place: "setup.messages" })] : null);
 
 function cards() {
   const { email } = channels.now();
@@ -257,7 +257,7 @@ function arrived(step, room) {
   const sending = g.busy === "send";
   return [sending ? "Sending a test" : g.causes ? "This is what usually stops it" : g.failed ? "The test could not be sent" : "Send a test message",
     g.causes ? h("ol", { class: "causes" }, g.causes.map((c) => h("li", null, c))) : null,
-    g.failed ? h("p", { class: "error-text", role: "alert" }, g.failed) : null,
+    g.failed ? [h("p", { class: "error-text", role: "alert" }, g.failed), askAbout({ error: g.failed, place: "setup.messages" })] : null,
     !g.causes && !g.failed && !sending ? h("p", null, `Then we know that ${label()} works.`) : null,
     h("div", { class: "step-actions" }, mainButton(g.causes || g.failed ? "Send again" : "Send a test message", () => send(room), { busy: sending, busyLabel: "Sending…" }),
       mail ? null : quietButton("Paste another link", () => pasteAgain(step.data.slackTeamId), "guide-other"),
@@ -278,7 +278,7 @@ function after(room) {
     const names = rules.listed(g.left.map(rules.channelName));
     return [`Stop using ${names}?`, h("p", { class: "notice" }, "E-mail works."),
       h("p", null, `But everything still goes to ${names}, where nobody has said that a test arrived. E-mail is used only without a channel.`),
-      g.failed ? h("p", { class: "error-text", role: "alert" }, g.failed) : null,
+      g.failed ? [h("p", { class: "error-text", role: "alert" }, g.failed), askAbout({ error: g.failed, place: "setup.messages" })] : null,
       h("div", { class: "step-actions" }, mainButton(`Stop using ${names}`, () => stopUsing(g.left, room), { busy: g.busy === "stop", busyLabel: "One moment…" }),
         quietButton("Keep it and test it again", () => { const [{ kind, id }] = g.left; reset(); Object.assign(g, { kind, id }); to("arrived"); room.look(); }, "guide-keep"))];
   }

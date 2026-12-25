@@ -5,10 +5,22 @@
 # The bootstrap state itself lives in the state bucket under
 # bootstrap/<project>-<environment>.tfstate, so re-running from a fresh clone
 # or another machine is safe, and every environment has its own state.
+#
+# ONLY=help-models runs just the last step: turning on the Claude models of Help.
 source "$(dirname "$0")/lib.sh"
-need terraform
+case "${ONLY:-}" in
+  "" | help-models) ;;
+  *) die "ONLY=$ONLY: the only step that runs by itself is help-models" ;;
+esac
+[[ -n "${ONLY:-}" ]] || need terraform
 "${CONFIG[@]}" validate
+if [[ "${ONLY:-}" == help-models && "$(cfg ASSISTANT_ENABLED)" != true ]]; then
+  die "Help is off: set ASSISTANT_ENABLED=true in project.env first"
+fi
 check_aws_account
+if [[ "${ONLY:-}" == help-models ]]; then
+  exec "$PY" "$ROOT/scripts/help_models.py"
+fi
 
 mkdir -p "$BUILD"
 "${CONFIG[@]}" bootstrap --out "$BUILD/bootstrap.tfvars.json"
@@ -58,11 +70,12 @@ if head="$(aws s3api head-bucket --bucket "$bucket" 2>&1)"; then
   # Read all of it first: `state list | grep -q` stops Terraform halfway, and now and
   # then that looked like "not ours" and planned to delete the bucket.
   state="$("${TF[@]}" state pull)" || die "cannot read the bootstrap state in s3://$bucket/$key"
-  if [[ "$state" == *'"type": "aws_s3_bucket",'* ]]; then
-    manage=true    # this environment created the bucket
-  else
-    manage=false   # another environment of the project owns the bucket
-  fi
+  # true: this environment created the bucket. false: another environment of the project owns it.
+  # By its name in Terraform: the bucket of Help is in the state too. A first run has no state yet.
+  manage="$("$PY" -c 'import json, sys
+print(str(any(r.get("mode") == "managed" and r["type"] == "aws_s3_bucket" and r["name"] == "state"
+              for r in json.loads(sys.stdin.read().strip() or "{}").get("resources") or [])).lower())' <<<"$state" 2>/dev/null)" \
+    || die "cannot understand the bootstrap state in s3://$bucket/$key"
 elif [[ "$head" == *"(404)"* ]]; then
   log "creating state bucket $bucket (first environment of this project)"
   rm -f "$OVERRIDE"
@@ -92,3 +105,10 @@ Bootstrap done.
 Next: connect GitHub Actions in $(cfg DEPLOY_GITHUB_REPOSITORY):
   make github-setup      (uses the gh CLI; or follow README.md by hand)
 MSG
+
+# Last, because it can wait for AWS for some minutes. Without the models everything else works, so the
+# bootstrap is done either way.
+if [[ "$(cfg ASSISTANT_ENABLED)" == true ]]; then
+  "$PY" "$ROOT/scripts/help_models.py" \
+    || warn "Help cannot answer yet. The rest is done. Try again later with: make bootstrap ONLY=help-models"
+fi

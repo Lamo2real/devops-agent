@@ -10,7 +10,7 @@
 
 import { h, svg, ICON } from "./dom.js";
 import * as rules from "./rules.js";
-import { api, banner, box, busyButton, clear, drawerBack, focusOn, keepFocus, load, shell, show, toast, when } from "./ui.js";
+import { api, askAbout, banner, box, busyButton, clear, drawerBack, focusOn, keepFocus, load, modal, shell, show, toast, when } from "./ui.js";
 import { channelRow, closeTag, tagButton } from "./picker.js";
 import { KIND, picture } from "./icons.js";
 
@@ -160,6 +160,7 @@ function drawChoice(data) {
     h("div", null, connectMore(data.channels.length ? "Connect more in Setup" : "Connect a channel in Setup")),
     s.repo ? null : h("section", { class: "channel", "aria-labelledby": "email-title" },
       h("header", null, h("h3", { id: "email-title" }, "E-mail"), h("span", { class: data.email.set && data.email.confirmedAt && !data.email.problem ? "notice" : "hint unproven" }, rules.emailState(data.email))),
+      askAbout({ place: "setup.messages", question: "How do I set the alert e-mail?" }),
       data.email.problem ? h("p", { class: "error-text", role: "status" }, data.email.problem) : null,
       data.email.set ? null : banner("bad", h("p", null, "No alert e-mail is set. Ask your admin to add ALERT_EMAILS in project.env. It is what still reaches people when a channel stops working.")),
       h("label", { class: "switch" },
@@ -260,8 +261,8 @@ export function render() {
   if ((s.repo && !repoOf(s.repo)) || (s.view === "one" && all.data && !c && !s.busy)) { forget(); return null; } // a colleague removed it
   const title = s.view === "one" ? (c ? rules.channelName(c) : "Channel") : s.repo ? `Who should hear about ${s.repo}?` : "For every project without its own channels";
   const body = show(all, () => load(all, () => api("GET", "/api/channels")), (data) => (s.view === "one" ? c && drawOne(c) : drawChoice(data)), { rows: 2 });
-  const parts = [body, s.error ? h("p", { class: "error-text", role: "alert" }, s.error) : null];
-  return drawerBack(close, h("div", { class: "drawer frame owner-dialog channels-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "owner-title", "aria-busy": s.busy ? "true" : null },
+  const parts = [body, s.error ? [h("p", { class: "error-text", role: "alert" }, s.error), askAbout({ error: s.error })] : null];
+  return drawerBack(close, h("div", { class: "drawer frame owner-dialog channels-dialog", role: "dialog", "aria-modal": modal(), "aria-labelledby": "owner-title", "aria-busy": s.busy ? "true" : null },
     h("header", null, h("h2", { id: "owner-title" }, title), h("button", { class: "btn ghost small", type: "button", onclick: close }, "Close")),
     s.view === "one" ? h("div", { class: "drawer-body" }, parts) : h("form", { class: "drawer-body", id: "channels-form", onsubmit: save, novalidate: true }, parts),
     s.view === "one" || !all.data ? null : h("footer", { class: "save-foot" }, h("p", null),

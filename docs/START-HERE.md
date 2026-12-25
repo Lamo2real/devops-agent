@@ -799,8 +799,8 @@ the page **Agents** says *Setup is not finished yet* and leads there.
 | --- | --- | --- |
 | 1. **Your AWS account** | Nothing | You are signed in |
 | 2. **GitHub** | **Open AWS to connect GitHub**, when Part 4 isn't done yet. Then **Look again** | It says *Connected to* and your organization |
-| 3. **Your first project** | **Choose a project**, then **Add** next to it. A project is one of your GitHub repositories. Private projects may not be listed, and archived ones never are: type the name exactly as on GitHub, capital letters too | The project's name is there |
-| 4. **Your first agent** | **Choose its name**. Everything is filled in. Change the name if you like, and press **Start agent**. It takes a minute or two | The agent works on the project |
+| 3. **Your first project** | **Choose a project**, then **Add** next to it. A project is one of your GitHub repositories. Private projects are only listed with [code fixes](ONBOARDING.md#code-fixes) set up, and archived ones never are: type the name exactly as on GitHub, capital letters too | The project's name is there |
+| 4. **Your first agent** | **Choose its name**. Everything is filled in. Change the name if you like (the letters a to z, numbers, spaces, `-` and `_`, up to 24 characters. Letters such as å, ä, ö and é do not work), and press **Start agent**. It takes a minute or two | The agent works on the project |
 | 5. **Where your team hears it** | **Slack**, **Microsoft Teams** or **E-mail** ([Part 11.2](#112-choose-where-your-team-hears-about-alarms-10-minutes)) | Somebody pressed **Yes, it arrived** |
 | 6. **Your alarms** | **Check my alarms** ([Part 11.3](#113-give-every-alarm-a-project-15-minutes)) | The check has finished |
 | 7. **Try it** | **Start a test case** | The agent has answered, and its message, marked *Test*, went where somebody confirmed that a test arrived |
@@ -904,7 +904,7 @@ channels: Slack, Microsoft Teams, or both.
 The first channel is step 5 of **Setup**, **Where your team hears it**. Without any channel,
 everything goes to the alert e-mail.
 
-#### Slack
+#### Connect Slack
 
 Press **Slack** in **Setup**. It takes you through four small steps:
 
@@ -1196,13 +1196,14 @@ Each extra is optional. Do them in any order, at any time later.
 | **Jira tickets** (Preview) | You get a Jira ticket when a person has to act | Part 12.2, below |
 | **Other tools** (Preview) | Agents can also read your docs, your monitoring or your tickets, through a tool server (MCP) that takes a key | Part 12.3, below |
 | **More AWS accounts** (Preview) | Alarms of your other AWS accounts become cases too, and the agents you choose can look there | Part 12.4, below |
+| **Help** | People ask how this app works, or what an error means, and Claude answers from this guide | Part 12.5, below |
 | **Failed GitHub Actions runs** | A failed build or deploy goes to the project's agent, which finds out why | [GitHub Actions failures](ONBOARDING.md#github-actions-failures) |
 | **Code fixes** | The agent opens a pull request that fixes the cause, like a bigger disk, for a person to merge | [Code fixes](ONBOARDING.md#code-fixes) |
 | **Full-disk fix** | A full disk is made bigger on its own, after a snapshot | Set `DISK_REMEDIATION_ENABLED=true` and `FIRST_CONTACT_EMAILS` (see the lines in `project.env`). Tag each volume that may grow `devops-agent-disk-auto-grow=true`. You make the alarm yourself, and its name must start with one of your `ALARM_NAME_PREFIXES`. [Full disks](../README.md#full-disks-fixed-or-escalated) has the alarm, what the server needs, how far a disk may grow, and what to change in Terraform afterwards. Each time a snapshot is kept, which costs money: delete the old ones |
 
 **Before you merge an extra**, look it up in
-[this table](ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again). The full-disk fix
-always needs Part 6 run again first, on the branch with the change. The others need it only
+[this table](ONBOARDING.md#when-the-admin-must-run-the-bootstrap-again). The full-disk fix and
+Help always need Part 6 run again first, on the branch with the change. The others need it only
 when Part 6 was last run with an older version than the table says.
 
 If a button or setting in this guide isn't in your crew room yet, your version is
@@ -1548,6 +1549,57 @@ or until you press **Done**. Cases that are open stay.
 - **The green tick doesn't come:** read what the CloudShell window says. An error with
   `AccessDenied` means the person is not an admin there. The text can be pasted again safely.
 
+### 12.5 Turn on Help
+
+Help answers questions about this app: where a button is, what an error means, what is left to
+set up. It knows this guide and can look at what the crew room shows. It cannot change anything.
+Your agents know your projects; Help knows the app.
+
+**What you agree to.** Help uses Claude models from Anthropic, through Amazon Bedrock in your own
+AWS account. Turning it on **accepts Anthropic's terms** in AWS and **adds cost** to your AWS bill:
+at most about 5 USD a day for the whole team, unless you choose another limit. From an EU region,
+questions, pictures and files are processed in several EU regions of AWS, not only in yours
+([what is sent and kept](ONBOARDING.md#data-what-is-sent-where-and-how-long-it-is-kept)).
+
+**Do this**, in this order:
+
+1. On a new branch, set these lines in `project.env`, as shown at the top of Part 12. Open the
+   pull request, but **don't merge it yet**:
+
+   | Setting | What to write |
+   | --- | --- |
+   | `ASSISTANT_ENABLED` | `true` |
+   | `ASSISTANT_DAILY_USD` | About how many USD Help may cost in a day. `5` is a good start. With `ASSISTANT_MODEL=sonnet`, the default, at least `2`; with `opus` at least `3` |
+   | `ASSISTANT_VOICE_REGION` | Leave it empty for no voice. To let people dictate and talk: `eu-central-1` (Frankfurt), `eu-west-1` (Ireland) or `eu-west-2` (London). AWS turns the speech into text there, and may use the sound to improve its services unless your organization opted out |
+
+2. The **AWS administrator** does Part 6 again, on that pull request's branch. After *Bootstrap
+   done* it asks **Turn the models on now? (y/N)**. Type `y` and press Enter. AWS can need up to
+   15 minutes; the command waits for it. You can leave it running.
+
+   **You should see**, at the end, a line for each model that ends with `on`, like
+   `eu.anthropic.claude-sonnet-5-5: on`.
+
+   **If not:**
+   - *AWS did not start the subscription*: the administrator's sign-in may not buy in AWS
+     Marketplace, or the account has no valid payment method. The message names the rights.
+   - *AWS is still turning it on after 15 minutes*: wait, then run
+     `AWS_PROFILE=customer-admin make bootstrap ONLY=help-models`. It does only this step.
+   - *AWS still refuses the call*: AWS gives some accounts access separately. Ask
+     [AWS Sales](https://aws.amazon.com/contact-us/sales-support/).
+   - You typed `n`: that means *not now*. It does not refuse the terms. Run the same command when
+     you are ready, or set `ASSISTANT_ENABLED=false`.
+
+3. Wait for the green tick on the pull request, and merge.
+4. After the deploy, open **Setup** in the crew room. On the card **Help**, near the bottom, press
+   **Check Help** if the button is there. **You should see** *Help works.*
+
+**Another model later?** Change `ASSISTANT_MODEL` on a branch. Before you merge, the AWS
+administrator runs `AWS_PROFILE=customer-admin make bootstrap ONLY=help-models` on it. AWS turns
+each model on separately.
+
+**To turn Help off:** set `ASSISTANT_ENABLED=false` and merge. After the deploy, the AWS
+administrator runs Part 6 again on `main`. That deletes the files people sent.
+
 ---
 
 ## Part 13. Everyday life
@@ -1621,6 +1673,50 @@ Not in it: chats and sign-ins.
 Changes to `project.env` are in the history of your repository on GitHub.
 You cannot undo a change from this page, and it has no export.
 
+### Ask Help
+
+If your admin turned on **Help**, its button is at the top right of every screen. It knows this app;
+your agents know your projects. It changes nothing.
+
+1. Press **Help**, type your question and press **Send**. Next to an error you can press
+   **Ask about this** instead.
+2. To add a screenshot or a file, press **Add**, drop it on the panel, or paste it. Press **Cut or
+   cover** on a picture to take out what nobody should see.
+3. **Show me** in an answer points at the right button. You press it yourself. On a phone, Help
+   folds to a strip at the bottom; **Back to Help** opens it again.
+
+**With your voice**, if your admin turned it on. Choose your language next to **I speak** first.
+
+- **Dictate** (on a phone, the microphone in the box) writes down what you say. Press **Done**, read
+  it, and press **Send**. Filler words are taken out; **Show what I said** puts them back.
+- **Talk** is a conversation. Ask, and wait a moment: Help answers on the screen and aloud, then
+  listens again. Talk, or press **Interrupt**, to stop an answer. **Mute** turns the microphone off
+  for a while, **Stop talking** ends it. Closing Help ends it too.
+
+| Help says | Do this |
+| --- | --- |
+| *Help has used today's 5 USD* | It works again at the time it says. Your admin can raise `ASSISTANT_DAILY_USD` |
+| *Help is answering others* | Wait. Your question is sent by itself |
+| *This is too long for the limit of 5 USD a day* or *This can need about …* | Send a part of the document, or a picture of the page |
+| *This is more than Help can read at once* | Send a smaller part of the file |
+| *Help was switched off for everybody* | Somebody used the switch on **Setup**. What you typed is there again if it is switched on before you close the page |
+| *AWS is busy* or *That didn't work* | Press **Try again** after a minute |
+| *This answer was cut off* | Press **Go on** |
+| *No connection* | Your question is kept. Press **Try again** when you are online |
+| *AWS is still turning this on* | Wait up to 15 minutes, then press **Try again** |
+| *Help is not turned on yet* | Press **Copy for your admin** and send it to your admin |
+| *The microphone is blocked* | Allow the microphone in your browser's settings for this page, then press again |
+| *No microphone found* | Connect one, or type |
+| *Another app may be using the microphone* | Close that app and press again |
+| *The connection was lost* or *Stopped listening* | Press the button it names. What you said is kept |
+| *Voice can't connect* | Your network may block it. Ask your network team to allow secure connections to `transcribestreaming` in your voice region, on port 8443. Typing still works |
+| *Voice is busy right now* | Try again in a minute, or type |
+
+Don't send passwords or keys. Common forms of them are taken out of text and text files, but never
+out of pictures, PDF, Word or Excel files. **What is kept** in Help says who answers and how long things stay.
+**Setup** has a switch, **Help for everybody**, that turns it off for the whole team. Can't sign in?
+Press **Trouble signing in?** below the form.
+
 ### Updates
 
 Every weekday morning, your repository checks for a new version. When there is one, it
@@ -1689,13 +1785,15 @@ The board, the chats, all cases and their history are deleted. Do it in this ord
      admin of that account, who runs it there. After the crew room is off, nobody can see that text.
    - Remove every agent. While agents are left, the deploy stops and says so: without the
      crew room, nobody could manage them, and they would keep costing money.
-2. In `project.env`, set `SERVICENOW_MODE=off`, `CODE_FIXES_ENABLED=false`,
+2. In `project.env`, set `SERVICENOW_MODE=off`, `CODE_FIXES_ENABLED=false`, `ASSISTANT_ENABLED=false`,
    `CREW_CDN_ENABLED=false` and `CREW_ENABLED=false` in the same change, and merge. The first
-   three need the crew room, so the plan stops when one of them is still on. The plan on the
+   four need the crew room, so the plan stops when one of them is still on. The plan on the
    pull request and the deploy both warn once more, in yellow `warning:` lines, about what is
    deleted and what can stay behind.
    **Is `GITHUB_REPOS=` empty, as in Part 5?** Then also set `GITHUB_MODE=off` in the same change, or
    write the names of the projects the main agent may read after `GITHUB_REPOS=`.
+3. **Was Help on?** After the deploy, the AWS administrator runs Part 6 again on `main`. That
+   deletes the files people sent to Help, and takes back the permission to use the Claude models.
 
 From then on only alarms whose name starts with `symptom-` are looked into, by the main
 agent.
@@ -1747,7 +1845,9 @@ warning names the accounts where an admin still has to delete one CloudFormation
 
 **You should see:** it ends without an `error:` line. The agents, the crew room and the
 alarms setup are gone. The permissions from Part 6 and the state bucket stay, so you
-can install again later. To do that, enable the **upgrade** and **deploy** workflows again,
+can install again later. With Help on, its bucket stays too; the files in it are deleted by
+themselves within about two days. To delete the bucket now, set `ASSISTANT_ENABLED=false` in
+`project.env` and run Part 6 again. To install again, enable the **upgrade** and **deploy** workflows again,
 then open **deploy** in **Actions** and press **Run workflow**.
 
 ---
@@ -1785,7 +1885,7 @@ Find the message you see, then do what the right column says.
 | *Your admin has to change a setting first: …* | What you want is not allowed by `project.env` | Set the line it names in `project.env` and merge (Part 12) |
 | *This needs a quick change by your admin* | Mostly a setting in `project.env` is missing. It can also be a right in AWS | Open **Details** if there is one. It names a setting: fix it and merge (Part 12). It says `AccessDenied` or *not authorized*: the AWS administrator does Part 6 again |
 | *This crew room is not allowed to set up Slack yet* | The setup may not make Slack channels yet | The AWS administrator runs Part 6 again, then re-runs the last deploy |
-| *We also need the workspace ID of your Slack* | The link doesn't name the workspace, and nobody typed it before | Copy the ID that starts with `T` from the page where Slack was connected to AWS ([Part 11.2](#slack)) |
+| *We also need the workspace ID of your Slack* | The link doesn't name the workspace, and nobody typed it before | Copy the ID that starts with `T` from the page where Slack was connected to AWS ([Part 11.2](#connect-slack)) |
 | *This is an old Teams link* or *… is not one of Microsoft Teams* | The link isn't from a Teams workflow | Make a new link (Part 11.2) |
 | *Microsoft Teams refused the message* | The workflow in Teams is most likely turned off or deleted | Turn it on in Teams under **Workflows**, or make a new link (Part 11.2). Then send a test |
 | *The Teams link is missing* | The stored link is gone from AWS | Make a new link in Teams and save it with **Use another link** (Part 11.2) |
@@ -1848,6 +1948,10 @@ Find the message you see, then do what the right column says.
 | *We couldn't check your sign-in just now* | A short network or AWS problem. You stay signed in | Wait a moment and try again |
 | *This project is already here as …* | The project was renamed on GitHub | Take the agent off the old name and save, remove the old name, then add the new one. Choose its channel and what the agent may do again. Change the tag `devops-agent-repo` to the new name, and check its choices on **Alarms** and on the ServiceNow page |
 | *… is still linked to the old …* | The project was deleted and made again on GitHub (or its number was corrected) while an agent works on it | Take the agent off the project and save, add the project again, then put the agent back |
+| *Help is not turned on yet* | AWS has not turned the model on, or the crew room may not use it yet | Press **Copy for your admin** and send it to your admin |
+| *AWS is still turning this on* in **Help** | AWS needs some minutes after the model was turned on | Wait up to 15 minutes, then press **Try again** |
+| *Help has used today's … USD* | The daily limit for the whole team is reached | It works again at the time it shows. **Open the guide** still works. Your admin can raise the limit |
+| *This file has a password*, *This picture format can't be read* or *This kind of file can't be added* in **Help** | Help can't read this file | Save a copy without the password, or send a screenshot. Help reads pictures, PDF, Word, Excel, CSV and text files |
 | *Reload the page to see the latest* | Someone changed it in another window | Reload the page |
 | *Something went wrong on our side* | Something unexpected broke | In the red box of an agent? Press **Details**: it shows what AWS said (see **Needs a hand** above). Anywhere else: reload the page and try again. If it keeps happening, see [Still stuck](#still-stuck) |
 
@@ -1874,7 +1978,7 @@ Find the message you see, then do what the right column says.
 | *Your sign-in timed out* | You took more than 15 minutes. Sign in again. Did you already choose your own password? Use that one. If it is refused, use the temporary password from the e-mail |
 | *That code didn't match* or *That code has expired* | Type the newest code from the app. Still wrong: on your phone, set the date and time to **automatic** |
 | *The sign-in service has a problem just now* | AWS has a fault. Your password and code are not the reason. Try again in a few minutes |
-| *We couldn't reach the sign-in service* | Check your internet connection. On a company network, ask whether `cognito-idp` in your region is blocked |
+| *We couldn't reach the sign-in service* | Check your internet connection. On a company network, ask whether the sign-in service is blocked (below) |
 | *This is a new picture* | You started over. Delete the older Crew Room entry in your authenticator app, then scan the new picture |
 | *Too many tries* | Wait 15 minutes, then try once. After many password resets, wait an hour. Trying again sooner can make it longer |
 | *Your password was reset* | Click **Forgot your password?** and choose a new one |
@@ -1885,7 +1989,9 @@ Find the message you see, then do what the right column says.
 | *This account is turned off* | An AWS administrator turned it off. Ask why first. Then the administrator turns it on again in the AWS console (**Amazon Cognito**, the user pool, **Users**, the person, **Enable user access**) |
 | **I lost the crew room address** | Ask the person who did Part 9. It is also at the top of every green **deploy** run in the repository's **Actions** tab, in the **Deployed** box |
 
-**For the AWS administrator.** Change `acme-ops-prod` to your `PROJECT_NAME` and
+**For the AWS administrator.** If the company network blocks sign-in, check access to `cognito-idp` in your Region.
+
+Change `acme-ops-prod` to your `PROJECT_NAME` and
 `ENVIRONMENT` with a `-` between them, `eu-north-1` to your region, and `ana@acme.com`
 to the person's e-mail. First, find the user pool:
 
@@ -1919,6 +2025,9 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username ana@acme.com
 | `make config` says a line is wrong | Fix that line in `project.env`. The message says what it expects |
 | `project.env not found` | Run `git fetch && git switch settings` (before Part 9) or `git switch main && git pull` (after). In a repository made from v1.0.0, run `gh variable get PROJECT_ENV > project.env` |
 | `SERVICENOW_MODE: read needs CREW_ENABLED=true` | Set `CREW_ENABLED=true`, or `SERVICENOW_MODE=off` |
+| `ASSISTANT_ENABLED: needs CREW_ENABLED=true` | Set `CREW_ENABLED=true`, or `ASSISTANT_ENABLED=false` |
+| `ASSISTANT_GLOBAL: in … the model … runs only through AWS's global routing` | In your region, Help works only when its questions and files may be processed in any AWS region of the world. Set `ASSISTANT_GLOBAL=true` if that is fine. If not, choose another `ASSISTANT_MODEL` when the message offers it, or leave Help off |
+| `Help cannot answer yet. The rest is done` after `make bootstrap` | The models of Help are not on yet. The lines above it say why; see *If not* in Part 12.5 |
 | `CREW_RESERVED_CONCURRENCY` is set, and the deploy fails with `ReservedConcurrentExecutions` | Your AWS account's limit is too low. Set it to `0` (Part 5, **One number to look up**) |
 | An e-mail about an alarm whose name ends in `-desk-errors` | A message about an alarm or ticket could not be sent, or ServiceNow could not be read for 15 minutes. Open **Cases** and look for *Nobody was reached*, *Note on the ticket not sent* or *could not be sent*, then open **Setup**. When only one of several places failed, the cases can look fine |
 | An e-mail about an alarm whose name ends in `-alerts-not-sent` | An alert e-mail could not be sent. Open **Setup** and send a test under **E-mail**, on the card **Channels** |

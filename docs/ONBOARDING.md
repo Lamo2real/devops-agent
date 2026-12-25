@@ -33,7 +33,7 @@ Have these ready before the first call.
       [AWS Ops Agent](https://docs.aws.amazon.com/devopsagent/latest/userguide/about-aws-devops-agent-supported-regions.html)
       (in Europe: `eu-north-1`, `eu-central-1`, `eu-west-1`, `eu-west-2`, `eu-west-3`), and the
       alarms are in it. Alarms of other Regions are not picked up. Other accounts can be
-      connected later ([More AWS accounts](#more-aws-accounts-preview))
+      connected later ([More AWS accounts](#connecting-more-aws-accounts-preview))
 - [ ] A GitHub organization on the Team or Enterprise plan
 - [ ] At least one e-mail address for alerts, best a shared mailbox that somebody reads
 - [ ] A Slack or Teams channel for messages about alarms
@@ -165,7 +165,7 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `CREW_ENABLED` | `false` | Off: only alarms with a name from `ALARM_NAME_PREFIXES` start an investigation, in the main Agent Space, and there are no cases. On: every alarm that goes off in this account and Region becomes a case, and so do those of the [accounts you connect](#more-aws-accounts-preview) |
+| `CREW_ENABLED` | `false` | Off: only alarms with a name from `ALARM_NAME_PREFIXES` start an investigation, in the main Agent Space, and there are no cases. On: every alarm that goes off in this account and Region becomes a case, and so do those of the [accounts you connect](#connecting-more-aws-accounts-preview) |
 | `ALERT_EMAILS` | empty | Gets everything a person has to act on, and trouble in the setup itself. With no working channel it is the only way to reach people. Each address has to confirm a subscription e-mail |
 | `SLACK_TEAM_ID` | empty | Not needed: **Setup** in the crew room asks for the Slack workspace. A value here is used until one is chosen there |
 | `MAX_INVESTIGATIONS_PER_DAY` | `20` | 1 to 500. See [Limits](#limits) |
@@ -175,6 +175,11 @@ with `VERSION` already pinned to that release; its source is [`starter/`](../sta
 | `CODE_FIXES_ENABLED` | `false` | The most the agent may do is suggest a fix. Off: it only looks and tells |
 | `CODE_FIX_AUTO_MERGE` | `false` | On: a fix merges by itself on every project where nobody chose less |
 | `DISK_REMEDIATION_ENABLED` | `false` | Disks tagged `devops-agent-disk-auto-grow=true` are made bigger, after a snapshot |
+| `ASSISTANT_ENABLED` | `false` | Help in the crew room: Claude, through Amazon Bedrock, answers questions about the app. Turning it on accepts Anthropic's terms in AWS and adds cost ([how](START-HERE.md#125-turn-on-help)) |
+| `ASSISTANT_MODEL` | `sonnet` | `opus` costs about twice as much, `haiku` much less. The AWS administrator turns each model on separately |
+| `ASSISTANT_GLOBAL` | `false` | `true` allows AWS's global routing where a model has nothing else: data can then be processed in any Region. Not needed in the EU |
+| `ASSISTANT_DAILY_USD` | `5` | 1 to 1000, for the whole team, a day is UTC. At least 2 with `sonnet` and 3 with `opus`. See [Limits](#limits) |
+| `ASSISTANT_VOICE_REGION` | empty | Where AWS turns speech into text and back: `eu-central-1`, `eu-west-1` or `eu-west-2`. Empty: no voice |
 | `CREW_RESERVED_CONCURRENCY` | `0` | How many copies of the crew room may run at once. `0` is no limit: a flood of visits to its public address can then slow down the other Lambdas of the account in that Region. Set `20` when the account's limit is 120 or more |
 
 People choose the rest in the crew room: channels, whose alarm it is, what the agent may do on
@@ -199,6 +204,7 @@ each project, which tickets it takes, and the pause. **History** keeps who chang
 | The same alarm again | Within `DEDUP_WINDOW_MINUTES` it stays in its case. After that it gets a new one. When nobody had looked into the old case, that one is closed |
 | GitHub does not answer | Three tries, about half an hour apart. Then a person gets the case |
 | Messages | Tried 8 times. Each channel is tried on its own. After three failures in a project's channel, the channels for every project that it does not already use get it too, once; after three in one of those, `ALERT_EMAILS` does, unless another channel got it. When nothing worked, the case shows *Nobody was reached* and `ALERT_EMAILS` gets an alarm. **Setup** shows when a channel or the alert e-mail failed |
+| Cost of Help | `ASSISTANT_DAILY_USD` in a day (UTC). The app estimates each question before it asks, so a day can end slightly above; at the default that is at most about USD 150 a month. A simple question costs about USD 0.03 to 0.14, more with long documents (estimates, not yet measured). A long document can need more than the limit; Help then says so and does not read it. For voice the limit relies on the page: it says when it stopped listening. For a hard stop, make an AWS Budget. Pausing the agent does not stop Help |
 | ServiceNow | At most 50 groups. New tickets are read every minute |
 | Jira | One site. At most 20 new tickets a day for each project (a day ends at midnight UTC). Above that the case says so, and the project's channel is told once a day |
 
@@ -226,6 +232,7 @@ alarms of this setup (those go straight to `ALERT_EMAILS`).
 | Agents (AWS Ops Agent) | Read the AWS account and the one repository they work on; comment on pull requests when reviews are on; read the [other tools](#other-tools) they are given | Change AWS resources (also with `DIRECTED_ACTIONS_ENABLED` on: this template gives the agent no role that may), run commands on servers, read secrets or stored data such as S3 objects and table rows |
 | Fixer | Open a pull request that raises [a setting on the list](#code-fixes), on a branch `devops-agent/fix-…` | Write to the default branch, or change anything else |
 | Disk fix | Take a snapshot of and enlarge disks with the tag | Touch any other disk, or delete or shrink anything |
+| Help | Read what every operator can see in the crew room, the two guides, and what the person sends with a question | Change anything, read the projects' code or your AWS account, or show a stored secret |
 | Desk (the part that sends messages) | Start investigations, send messages, read tickets, and with `notes` add work notes. With Jira: make tickets and add comments | Close or change tickets, or write comments in ServiceNow. Edit, assign, move or close a Jira ticket. Limit it on the ServiceNow side as well: the rights of its user decide |
 
 The AWS roles behind this are in the [README](../README.md#aws-roles-and-permissions).
@@ -246,14 +253,22 @@ from the vendor is the release, from GitHub.
 | **Your main account**, from each account you connect | The CloudWatch event of an alarm that changes: its name, state, reason and what it watches. It goes over HTTPS to the address of the crew room, with a key of that account | With more AWS accounts |
 | **Jira** (Atlassian) | The title of the case, what the agent found, what was done, the next steps, links | When a person has to act, for the projects you chose a Jira project for |
 | **GitHub** | A pull request with the changed setting and why. For a ticket only the change, the ticket number and its link: no text from the ticket and nothing the agent wrote about it | With code fixes on |
+| **Amazon Bedrock** (Claude models) | The question, the pictures and files sent with it, the last questions and answers, and what the crew room shows about it. From an EU Region it is processed in Frankfurt, Stockholm, Milan, Spain, Ireland and Paris; in London, in London only; with `ASSISTANT_GLOBAL=true`, possibly in any Region | With `ASSISTANT_ENABLED=true`, when somebody asks Help |
+| **Amazon Transcribe** and **Amazon Polly**, in `ASSISTANT_VOICE_REGION` | The sound while somebody dictates or talks, and the text that is read aloud. AWS may use it to improve its services unless your organization has an AI services opt-out policy | Only with a voice Region |
 
 Slack, Microsoft, ServiceNow, Atlassian and GitHub keep what they get by their own rules.
+
+Does your organization block AWS Regions? Then it must allow the ones Bedrock uses: Claude is
+refused when one of them is blocked. Did it turn on Amazon Bedrock's logging of model calls? Then
+that log has a copy of every question to Help.
 
 | Kept in your AWS account | How long |
 | --- | --- |
 | Cases: the title, what was found and done, and who took or closed it | 90 days after the last change |
 | History: who changed what (with their e-mail address) | 400 days |
 | Chat lines of the crew room | 30 days |
+| Questions to Help and the answers | 30 days |
+| Pictures and files sent to Help | Usable for 24 hours, then deleted by S3, usually within two days. In a private bucket, `<prefix>-help-<account>` |
 | Logs of the Lambda functions | 90 days |
 | Projects, channels, what the agent may do, whose alarm it is | Until someone removes them, or the crew room is turned off |
 | Connected AWS accounts: number, name, project, and the SHA-256 of the key (never the key) | Until someone removes them (number and name stay for 30 days, for the text that cleans up) |
@@ -449,7 +464,7 @@ Each running copy of the crew room's Lambda function keeps its own answer.
   user to confirm the app once. If your company blocks such apps, use the browser install. Smart App
   Control in Windows allows no exceptions; leave it on.
 
-## More AWS accounts (Preview)
+## Connecting more AWS accounts (Preview)
 
 The steps are in [START-HERE.md, Part 12.4](START-HERE.md#124-more-aws-accounts-preview). This is what they do.
 
@@ -754,6 +769,9 @@ with an existing OIDC provider) and the upgrade pull request carries it. So far:
 | Switches the bootstrap knows | Changing `DISK_REMEDIATION_ENABLED` or `CREW_CDN_ENABLED`, before that change is merged | v1.2.0 |
 | GitHub token mode | Changing `GITHUB_MODE` to or from `token`. To `token`: run the bootstrap **before** that change is merged, so pull requests cannot read the token in the Terraform state. Away from `token`: revoke the old token on GitHub first, then run the bootstrap on the branch of that change, re-run its checks and merge. (Without the bootstrap its plan fails with AccessDenied, and `Verify release` with it. Between the two the main agent cannot read GitHub) | v1.0.0 |
 | Alarms on Auto Scaling groups | Reading the project tag of an Auto Scaling group. Until the bootstrap is run, such an alarm finds no project unless the alarm itself has the tag; the message says so | v1.2.0 |
+| The upgrade to this release | Everyone, once, before the upgrade is merged. The bootstrap learned to set Help up. While `ASSISTANT_ENABLED=false` it changes no permission and creates nothing | next release |
+| Help in the crew room | `ASSISTANT_ENABLED=true` (the Claude models, a private bucket for files people send, voice), before that change is merged. Turning it off: merge and deploy first, **then** run the bootstrap, which deletes the bucket. Choosing a voice Region later needs nothing | next release |
+| Another model for Help | Changing `ASSISTANT_MODEL`, or a release that changes the default model (its notes say so): only `make bootstrap ONLY=help-models` | next release |
 
 Cases, channels in Slack and Teams, ServiceNow, Jira, other tools, more AWS accounts, the
 daily limit and the pause need nothing new from the bootstrap. Upgrading to v1.2.0 needs it once, for the rows marked v1.2.0.
@@ -767,7 +785,7 @@ v1.0.0 to v1.1.0 run the bootstrap again before merging the upgrade (it is label
 new feature, which may then be half created. Run the bootstrap, then re-run the failed
 deploy job in GitHub Actions; it finishes the rest. The full-disk fix is the exception: the
 deploy is green, but no disk is grown (the owner gets "automatic fix failed") until the
-bootstrap is run.
+bootstrap is run. Help is another: the deploy is green, but Help cannot answer until then.
 
 ### Bootstrap without GitHub access
 

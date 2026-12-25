@@ -69,7 +69,7 @@ Every hour ──► Lambda usage-guard ──► alarms about hours and limits 
 
 | Stack | Resources | Purpose |
 | --- | --- | --- |
-| `terraform/bootstrap` (once per environment) | S3 state bucket (shared per project), GitHub OIDC provider (or reuse), two permissions boundaries, `<prefix>-github-deploy` and `<prefix>-github-plan` roles | Terraform state, guard rails and keyless CI deploys |
+| `terraform/bootstrap` (once per environment) | S3 state bucket (shared per project), GitHub OIDC provider (or reuse), two permissions boundaries, `<prefix>-github-deploy` and `<prefix>-github-plan` roles; with `ASSISTANT_ENABLED`, a private bucket for files sent to Help | Terraform state, guard rails and keyless CI deploys |
 | `terraform/main` | Agent Space, monitoring account association, `DevOpsAgentRole-AgentSpace-*` (read only), `DevOpsAgentRole-WebappAdmin-*` (operator web app) | The agent itself |
 | | GitHub registration (token mode) and one association per repository | Code access, only the listed repositories |
 | | EventBridge rule, `alarm-trigger` Lambda, SQS DLQ | Alarms start investigations |
@@ -225,7 +225,7 @@ repositories without a token, write entries as `name:id`
 | `<prefix>-fn-alarm-trigger` | Lambda | Create, list and read investigations in the main Agent Space; with the crew room on, the crew table and calling the desk; its dead-letter queue | main |
 | `<prefix>-fn-desk` | Lambda | Create and list investigations in the main Agent Space and in those tagged `devops-agent-crew=<prefix>`; read alarms and tags; the crew table; publish to the alert e-mail and Slack topics; read the Teams links and, unless `SERVICENOW_MODE=off`, the ServiceNow sign-in, and the Jira sign-in in Secrets Manager | main, `CREW_ENABLED` |
 | `<prefix>-fn-usage-guard` | Lambda | `aidevops:GetAccountUsage`, `cloudwatch:PutMetricData` in its namespace | main |
-| `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; add tool servers (MCP) with the crew tag and remove only those; its DynamoDB table; read alarms and tags; Slack topics and channel configurations; the secrets it makes itself (`<prefix>-crew-*`); call the desk; hand alarms of connected accounts to the alarm trigger and the fixer; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
+| `<prefix>-fn-crew` | Lambda | Create Agent Spaces only with the crew tag, and change, chat with or delete only tagged ones; never the main Agent Space (explicit deny); pass the two agent roles to the service; add tool servers (MCP) with the crew tag and remove only those; its DynamoDB table; read alarms and tags; Slack topics and channel configurations; the secrets it makes itself (`<prefix>-crew-*`); call the desk; hand alarms of connected accounts to the alarm trigger and the fixer; with code fixes on, read the `<prefix>-github-fixer` secret; with `ASSISTANT_ENABLED`, call its two Claude models, use the bucket for files sent to Help, and with a voice Region Transcribe and Polly there | main, `CREW_ENABLED` |
 | `<prefix>-fn-slack` | Amazon Q Developer in chat | None: it only posts notifications | main, `CREW_ENABLED` |
 | `<prefix>-fn-disk-remediation` | Lambda | Describe instances and volumes; snapshot and grow only volumes tagged `devops-agent-disk-auto-grow=true`; run only the project's two SSM documents; publish to the owners topic; with the crew room on, read the tags of alarms and of what they watch, the crew table and calling the desk | main, `DISK_REMEDIATION_ENABLED` |
 | `<prefix>-fn-fixer` | Lambda | Read findings of and chat with crew agents, read findings in the main Agent Space; the crew table; call the desk; describe alarms; with code fixes on, read the `<prefix>-github-fixer` secret | main, `CREW_ENABLED` |
@@ -313,7 +313,7 @@ creates a read-only role that trusts only this Agent Space. Add its output `role
 `SOURCE_ACCOUNT_ROLE_ARNS` in `project.env` and deploy; the Agent Space is then associated
 with that account. This is for the main agent. The agents of the crew room, and the alarms of
 other accounts, are connected in the app without Terraform
-([More AWS accounts](docs/ONBOARDING.md#more-aws-accounts-preview)).
+([More AWS accounts](docs/ONBOARDING.md#connecting-more-aws-accounts-preview)).
 
 ## Releases and the customer starter
 

@@ -53,6 +53,45 @@ SUPPORTED_REGIONS = (
     "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ap-northeast-1", "ap-northeast-2",
 )
 
+# Help in the crew room (ASSISTANT_*): the Claude models on Amazon Bedrock, by the names used in project.env.
+# Checked on 2026-12-24 against the model cards of Sonnet 5.5, Haiku 5.5 and Opus 5.5:
+# https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html
+ASSISTANT_MODELS = {
+    "sonnet": "anthropic.claude-sonnet-5-5",
+    "opus": "anthropic.claude-opus-5-5",
+    "haiku": "anthropic.claude-haiku-5-5",
+}
+# USD a day: with less, a question's highest price would not fit (a test holds it against the size of the guides).
+ASSISTANT_DAILY_LEAST = {"sonnet": 2, "opus": 3, "haiku": 1}
+ASSISTANT_CLEAN_MODEL = "haiku"  # takes the "um" out of dictated text
+# The Regional profile of a Region: the model runs in Regions of that part of the world only.
+ASSISTANT_PROFILES = {
+    **dict.fromkeys(("eu-central-1", "eu-central-2", "eu-north-1", "eu-south-1", "eu-south-2", "eu-west-1", "eu-west-3"), "eu"),
+    **dict.fromkeys(("us-east-1", "us-east-2", "us-west-1", "us-west-2"), "us"),
+    **dict.fromkeys(("ca-central-1", "ca-west-1"), "ca"),
+    **dict.fromkeys(("ap-southeast-2", "ap-southeast-4"), "au"),
+    **dict.fromkeys(("ap-northeast-1", "ap-northeast-3"), "jp"),
+    **dict.fromkeys(("ap-south-1", "ap-south-2"), "in"),
+}
+# Profiles that a model does not have. (In Canada, Opus 5.5 has only the profile that also uses the United States.)
+ASSISTANT_NO_PROFILE = {"sonnet": ("in",), "opus": ("in", "ca"), "haiku": ()}
+# Where a model runs in the Region itself, without a profile.
+ASSISTANT_IN_REGION = {"sonnet": ("eu-west-2",), "opus": ("eu-west-2", "ap-northeast-2"), "haiku": ("eu-west-2",)}
+# Regions with both Amazon Transcribe streaming and the neural voices of Amazon Polly.
+ASSISTANT_VOICE_REGIONS = ("eu-central-1", "eu-west-1", "eu-west-2")
+
+
+def assistant_model_id(model: str, region: str, anywhere: bool) -> str:
+    """What Amazon Bedrock calls the model in this Region: its own id, or a profile's. Empty: this Region has
+    only the global profile, which processes data in any Region, and that is not allowed (ASSISTANT_GLOBAL)."""
+    base = ASSISTANT_MODELS[model]
+    if region in ASSISTANT_IN_REGION[model]:
+        return base
+    profile = ASSISTANT_PROFILES.get(region, "")
+    if profile and profile not in ASSISTANT_NO_PROFILE[model]:
+        return f"{profile}.{base}"
+    return f"global.{base}" if anywhere else ""
+
 
 class ConfigError(Exception):
     """Raised with every problem found, so the user can fix them in one go."""
@@ -179,6 +218,11 @@ SCHEMA: list[Var] = [
     Var("SLACK_TEAM_ID", default="", pattern=r"T[A-Z0-9]{8,12}", help="the workspace ID: T and 8 to 12 capital letters and digits"),
     Var("MAX_INVESTIGATIONS_PER_DAY", kind="int", default="20"),
     Var("SERVICENOW_MODE", default="off", choices=("off", "read", "notes")),
+    Var("ASSISTANT_ENABLED", kind="bool", default="false"),
+    Var("ASSISTANT_MODEL", default="sonnet", choices=tuple(ASSISTANT_MODELS)),
+    Var("ASSISTANT_GLOBAL", kind="bool", default="false"),
+    Var("ASSISTANT_DAILY_USD", kind="int", default="5"),
+    Var("ASSISTANT_VOICE_REGION", default="", choices=ASSISTANT_VOICE_REGIONS),
     Var("CODE_FIXES_ENABLED", kind="bool", default="false"),
     Var("CODE_FIX_AUTO_MERGE", kind="bool", default="false"),
     Var("DISK_REMEDIATION_ENABLED", kind="bool", default="false"),
@@ -206,6 +250,14 @@ class Config:
     @property
     def name_prefix(self) -> str:
         return f"{self['PROJECT_NAME']}-{self['ENVIRONMENT']}"
+
+    @property
+    def assistant_model_ids(self) -> tuple[str, str]:
+        """The model that answers and the one that cleans dictated text. Both empty: Help is off."""
+        if not self["ASSISTANT_ENABLED"]:
+            return "", ""
+        return tuple(assistant_model_id(m, self["AWS_REGION"], self["ASSISTANT_GLOBAL"])
+                     for m in (self["ASSISTANT_MODEL"], ASSISTANT_CLEAN_MODEL))
 
 
 def load(env: dict[str, str]) -> Config:
@@ -314,6 +366,10 @@ def load(env: dict[str, str]) -> Config:
         errors.append("MAX_INVESTIGATIONS_PER_DAY: between 1 and 500")
     if values["SERVICENOW_MODE"] != "off" and not values["CREW_ENABLED"]:
         errors.append(f"SERVICENOW_MODE: {values['SERVICENOW_MODE']} needs CREW_ENABLED=true (tickets are set up in the crew room)")
+    if not 1 <= values["ASSISTANT_DAILY_USD"] <= 1000:
+        errors.append("ASSISTANT_DAILY_USD: between 1 and 1000")
+    if values["ASSISTANT_ENABLED"]:
+        errors += _assistant_errors(values)
     if values["CODE_FIX_AUTO_MERGE"] and not values["CODE_FIXES_ENABLED"]:
         warnings.append("CODE_FIX_AUTO_MERGE is ignored unless CODE_FIXES_ENABLED=true")
     if not 10 <= values["DISK_GROW_PERCENT"] <= 200:
@@ -370,6 +426,28 @@ def load(env: dict[str, str]) -> Config:
     if errors:
         raise ConfigError(errors)
     return Config(values=values, warnings=warnings)
+
+
+def _assistant_errors(values: dict[str, Any]) -> list[str]:
+    """Why Help cannot be turned on with these settings."""
+    errors, region = [], values["AWS_REGION"]
+    if not values["CREW_ENABLED"]:
+        errors.append("ASSISTANT_ENABLED: needs CREW_ENABLED=true (Help is part of the crew room)")
+    if region.startswith("us-gov-"):
+        errors.append("ASSISTANT_ENABLED: Help is not available in AWS GovCloud, where AWS turns models on in another way")
+        return errors
+    least = ASSISTANT_DAILY_LEAST[values["ASSISTANT_MODEL"]]
+    if 1 <= values["ASSISTANT_DAILY_USD"] < least:
+        errors.append(f"ASSISTANT_DAILY_USD: at least {least} with ASSISTANT_MODEL={values['ASSISTANT_MODEL']}. Help books the highest price of a "
+                      "question before it asks, so with less it could not answer")
+    needed = dict.fromkeys((values["ASSISTANT_MODEL"], ASSISTANT_CLEAN_MODEL))
+    missing = [m for m in needed if not assistant_model_id(m, region, values["ASSISTANT_GLOBAL"])]
+    if missing:
+        errors.append(
+            f"ASSISTANT_GLOBAL: in {region} the model {' and '.join(missing)} runs only through AWS's global routing. Set it to "
+            "true if questions, pictures and files may be processed in any AWS Region of the world"
+            + ("" if ASSISTANT_CLEAN_MODEL in missing else ", or choose another ASSISTANT_MODEL"))
+    return errors
 
 
 # Values of project.env.example that nobody can keep.
@@ -529,6 +607,7 @@ def render_bootstrap_tfvars(cfg: Config) -> dict[str, Any]:
         "github_oidc_sub_prefix": cfg["DEPLOY_GITHUB_OIDC_SUB_PREFIX"],
         "crew_cdn_enabled": cfg["CREW_CDN_ENABLED"],
         "disk_remediation_enabled": cfg["DISK_REMEDIATION_ENABLED"],
+        "assistant_enabled": cfg["ASSISTANT_ENABLED"],
         "tags": common_tags(cfg),
     }
 
@@ -604,6 +683,11 @@ def render_tfvars(
         "slack_team_id": cfg["SLACK_TEAM_ID"],
         "max_investigations_per_day": cfg["MAX_INVESTIGATIONS_PER_DAY"],
         "servicenow_mode": cfg["SERVICENOW_MODE"],
+        "assistant_enabled": cfg["ASSISTANT_ENABLED"],
+        "assistant_model_id": cfg.assistant_model_ids[0],
+        "assistant_clean_model_id": cfg.assistant_model_ids[1],
+        "assistant_daily_usd": cfg["ASSISTANT_DAILY_USD"],
+        "assistant_voice_region": cfg["ASSISTANT_VOICE_REGION"],
         "code_fixes_enabled": cfg["CODE_FIXES_ENABLED"],
         "code_fix_auto_merge": cfg["CODE_FIX_AUTO_MERGE"],
         "disk_remediation_enabled": cfg["DISK_REMEDIATION_ENABLED"],
@@ -679,6 +763,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(cfg.state_bucket)
             elif args.key == "NAME_PREFIX":
                 print(cfg.name_prefix)
+            elif args.key == "ASSISTANT_MODELS":
+                print(",".join(dict.fromkeys(m for m in cfg.assistant_model_ids if m)))
             elif args.key in cfg.values:
                 value = cfg[args.key]
                 print(",".join(value) if isinstance(value, list) else str(value).lower() if isinstance(value, bool) else value)

@@ -26,6 +26,14 @@ locals {
   # Secrets the crew app makes itself: webhooks (one per agent and one for GitHub), Teams
   # links and the ServiceNow and Jira sign-ins.
   crew_secret_glob = "arn:${local.partition}:secretsmanager:${var.aws_region}:${local.account_id}:secret:${local.name_prefix}-crew-*"
+  # Help. The bootstrap stack makes the bucket, with this name.
+  help_bucket = "${local.name_prefix}-help-${local.account_id}"
+  help_models = var.assistant_enabled ? distinct([var.assistant_model_id, var.assistant_clean_model_id]) : []
+  # A bare model id runs in this Region. Any other is an inference profile, which passes the call on to a
+  # Region of its own choice, so it needs the model there as well.
+  help_in_region    = [for id in local.help_models : id if startswith(id, "anthropic.")]
+  help_profiles     = [for id in local.help_models : id if !startswith(id, "anthropic.")]
+  help_profile_arns = [for id in local.help_profiles : "arn:${local.partition}:bedrock:${var.aws_region}:${local.account_id}:inference-profile/${id}"]
 }
 
 # --- Board storage ------------------------------------------------------------------
@@ -369,6 +377,50 @@ data "aws_iam_policy_document" "crew" {
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.crew[0].arn}:*"]
   }
+  # Help: the two Claude models in use, the files people send, and voice in one Region.
+  dynamic "statement" {
+    for_each = var.assistant_enabled ? [1] : []
+    content {
+      sid     = "HelpModel"
+      actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+      resources = concat(local.help_profile_arns,
+      [for id in local.help_in_region : "arn:${local.partition}:bedrock:${var.aws_region}::foundation-model/${id}"])
+    }
+  }
+  dynamic "statement" {
+    for_each = length(local.help_profiles) > 0 ? [1] : []
+    content {
+      sid       = "HelpModelRegions"
+      actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+      resources = [for id in local.help_profiles : "arn:${local.partition}:bedrock:*::foundation-model/${regex("anthropic\\..*$", id)}"]
+      condition {
+        test     = "StringLike"
+        variable = "bedrock:InferenceProfileArn"
+        values   = local.help_profile_arns
+      }
+    }
+  }
+  dynamic "statement" {
+    for_each = var.assistant_enabled ? [1] : []
+    content {
+      sid       = "HelpFiles"
+      actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+      resources = ["arn:${local.partition}:s3:::${local.help_bucket}/*"]
+    }
+  }
+  dynamic "statement" {
+    for_each = var.assistant_enabled && var.assistant_voice_region != "" ? [1] : []
+    content {
+      sid       = "HelpVoice"
+      actions   = ["transcribe:StartStreamTranscriptionWebSocket", "polly:SynthesizeSpeech"]
+      resources = ["*"]
+      condition {
+        test     = "StringEquals"
+        variable = "aws:RequestedRegion"
+        values   = [var.assistant_voice_region]
+      }
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "crew" {
@@ -455,7 +507,13 @@ resource "aws_lambda_function" "crew" {
       ALARM_NAME_PREFIXES        = join(",", var.alarm_name_prefixes)
       MAX_INVESTIGATIONS_PER_DAY = tostring(var.max_investigations_per_day)
       LOG_LEVEL                  = "INFO"
-    }, local.case_env)
+      }, local.case_env, var.assistant_enabled ? {
+      ASSISTANT_MODEL_ID       = var.assistant_model_id
+      ASSISTANT_CLEAN_MODEL_ID = var.assistant_clean_model_id
+      ASSISTANT_DAILY_USD      = tostring(var.assistant_daily_usd)
+      ASSISTANT_VOICE_REGION   = var.assistant_voice_region
+      ASSISTANT_BUCKET         = local.help_bucket
+    } : {})
   }
 
   depends_on = [aws_iam_role_policy.crew, aws_cloudwatch_log_group.crew]

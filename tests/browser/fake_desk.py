@@ -117,6 +117,7 @@ class FakeDesk:
                        {"step": "note", "ok": False, "plain": "This user may not write work notes. Ask your ServiceNow admin for the role sn_incident_write."}]
         self.ready_at = NOW - 9 * DAY
         self.steps = setup_steps()
+        self.help = {"state": "off", "help": "Optional. Answers questions about this app."}
         self.lines = [
             {"id": "4", "at": NOW - 20 * MINUTE, "by": ME, "what": "what the agent may do on orders-service", "old": '{"policy": ""}', "new": '{"policy": "look"}'},
             {"id": "3", "at": NOW - DAY, "by": COLLEAGUE, "what": "took: checkout-5xx", "old": "", "new": ""},
@@ -136,7 +137,7 @@ class FakeDesk:
     # --- wiring ---
 
     def attach(self, page) -> None:
-        page.route("**/api/**", self._route)
+        page.route(re.compile(r"/api/(?!assistant|dev/)"), self._route)  # Help is answered by the real backend
 
     def _route(self, route) -> None:
         request, url = route.request, urlsplit(route.request.url)
@@ -283,7 +284,7 @@ class FakeDesk:
         if not self.ready_at and all(s["state"] == "done" for s in self.steps if not s["optional"]):
             self.ready_at = NOW
         current = "" if self.ready_at else next((s["id"] for s in self.steps if s["state"] not in ("done", "skipped")), "")
-        return {"readyAt": self.ready_at, "current": current, "steps": self.steps}
+        return {"readyAt": self.ready_at, "current": current, "steps": self.steps, "help": self.help}
 
     def act(self, found: dict, what: str, who: dict, body: dict):
         if what == "take":

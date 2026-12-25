@@ -1,5 +1,7 @@
 """Setup, the numbered path: what is done, what is next, and the test case at its end (crew/setup_path.py)."""
 
+import copy
+import json
 import os
 import re
 
@@ -9,7 +11,8 @@ import crew_dev
 import crew_samples
 from crew_samples import GAME, SHOP, alarm
 from devops_agent_lambdas import cases, notify, slack
-from devops_agent_lambdas.crew import app, setup_path
+from devops_agent_lambdas.crew import app, assistant_places, desk_routes, setup_path
+from devops_agent_lambdas.table import db
 from devops_agent_lambdas.crew.agents import GITHUB_BY_TOKEN, GITHUB_NOT_CONNECTED, GITHUB_UNKNOWN
 from test_crew import call, d, recruit  # noqa: F401 - d is a fixture
 from test_crew_desk import NOTIFY, OWNER, SIGN_IN, arrived, connect_channel, denied, failing, full, get, hears, lines, now, steps  # noqa: F401 - full is a fixture
@@ -589,6 +592,33 @@ def test_no_link_or_secret_reaches_the_history(new):
 
 def test_slack_messages_keep_going_to_the_same_topic(new):
     assert slack.topic_arn("C0123ABCD9").endswith(":acme-pilot-slack-C0123ABCD9")
+
+
+# --- Help looks at the same path ---------------------------------------------------------------
+
+def test_help_sees_the_path_as_the_screen_does_and_stores_nothing(d):  # noqa: F811
+    d["devops"].slack_status = "pending-confirmation"
+    start_agent()
+    assert hears(OWNER, connect_channel("C0123ABCD9"))["agentSlack"] == "waiting"
+    db().transact([{"update": ("SETTING", "setup"), "set": {"skipped": {"servicenow": now()}}}])
+    before, calls = copy.deepcopy(d["store"].items), len(d["devops"].calls)
+    good, text = assistant_places.look(desk_routes.Request({}, "ops@example.com", d), "setup", "")
+    assert good and d["store"].items == before and len(d["devops"].calls) == calls
+    seen = json.loads(text.split("\n", 1)[1].rsplit("\n", 1)[0])
+    shown = get("/api/setup")
+    assert [(s["id"], s["state"]) for s in seen["steps"]] == [(s["id"], s["state"]) for s in shown["steps"]]
+    assert seen["current"] == shown["current"] and seen["help"] == shown["help"]
+    assert seen["steps"][4]["title"] == "Where your team hears it" and "data" not in seen["steps"][4]
+    d["devops"].slack_status = "valid"  # the screen itself asks AWS, and keeps the answer
+    assert steps()["messages"]["details"][-1]["ok"] is True and d["store"].items != before
+
+
+def test_help_does_not_say_that_setup_was_finished_for_the_screen(d, monkeypatch):  # noqa: F811
+    done = {name: lambda req, row: setup_path._step("done", ["you"]) for name in setup_path.LOOKS}
+    monkeypatch.setattr(setup_path, "LOOKS", done)
+    req = desk_routes.Request({}, "ops@example.com", d, reads_only=True)
+    assert setup_path.view(req)["readyAt"] == 0 and not cases.setting("setup").get("readyAt")
+    assert get("/api/setup")["readyAt"] > 0  # the person sees it, and it is kept
 
 
 def test_every_chosen_group_needs_a_project(full):  # noqa: F811

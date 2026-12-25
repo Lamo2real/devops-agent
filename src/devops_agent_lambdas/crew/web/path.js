@@ -7,7 +7,7 @@ import * as fx from "./fx.js";
 import * as rules from "./rules.js";
 import * as guide from "./guide.js";
 import { picture } from "./icons.js";
-import { api, banner, busyButton, copy, focusOn, go, report, say, shell, toast, when } from "./ui.js";
+import { api, askAbout, banner, busyButton, copy, focusOn, go, report, say, shell, toast, when } from "./ui.js";
 
 const s = { busy: "", showDone: false, showOptional: false, away: "" };
 
@@ -248,6 +248,7 @@ function openedStep(looked, data, room, number) {
       done || step.state === "waiting" || guided ? null : h("p", { class: "step-who" }, whoLine(step)),
       spoken ? (problem ? banner("warn", h("p", null, step.help)) : h("p", { class: "step-help" }, step.help)) : null,
       BODY[step.id](step, data, room),
+      done ? null : askAbout({ place: `setup.${step.id}`, label: about.line, ...(problem ? { error: step.help } : { question: `How do I get “${about.line}” done?` }) }),
       step.optional && !done ? h("div", null, busyButton({ busy: s.busy === "skip", label: "Skip for now", busyLabel: "One moment…", kind: "ghost", "data-keep": "setup-skip", onclick: () => skip(step, true, room) })) : null));
 }
 
@@ -282,7 +283,7 @@ export function render(data, openId, room, back) {
   const showOptional = s.showOptional || optional.some((x) => x.id === openId);
   const row = (step, i) => (step.id === openId ? openedStep(step, data, room, i + 1) : line(step, i + 1, room));
   const hidden = back ? 0 : path.filter((x) => x.state === "done" && x.id !== openId).length; // all of them again: nothing is folded
-  return h("div", { class: "path" },
+  return h("div", { class: "path", "data-place": "setup.steps" },
     h("div", { class: "path-progress" },
       h("span", { id: "path-progress" }, h("strong", null, text)),
       h("div", { class: "bar-track", role: "progressbar", "aria-labelledby": "path-progress", "aria-valuemin": 0, "aria-valuemax": total, "aria-valuenow": done },

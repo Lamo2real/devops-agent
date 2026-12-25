@@ -4,7 +4,7 @@
 import { h, svg } from "./dom.js";
 import { qrSvg } from "./qr.js";
 import { browserOf, desktopApp, deviceOf, megabytes } from "./device.js";
-import { api, busyButton, copyRow, drawerBack, focusOn, keepFocus, shell, toast } from "./ui.js";
+import { api, busyButton, copyRow, drawerBack, focusOn, keepFocus, modal, shell, toast } from "./ui.js";
 
 const DOWNLOAD = '<svg width="14" height="14" viewBox="0 0 7 7" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M3 0h1v3h1v1H4v1H3V4H2V3h1zM0 5h1v1h5V5h1v2H0z"/></svg>';
 // What to look for on the screen, drawn like the real buttons.
@@ -279,7 +279,7 @@ function body() {
 
 export function render() {
   const { device } = s;
-  return drawerBack(close, h("div", { class: "drawer frame app-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "app-title" },
+  return drawerBack(close, h("div", { class: "drawer frame app-dialog", role: "dialog", "aria-modal": modal(), "aria-labelledby": "app-title" },
     h("header", null, h("h2", { id: "app-title" }, "Get the app"), h("button", { class: "btn ghost small", type: "button", onclick: close }, "Close")),
     h("div", { class: "drawer-body" },
       h("p", null, "The crew room with its own icon and window, so it is always one press away."),
