@@ -1369,7 +1369,8 @@ few minutes.
 - Another ticket or an alarm was joined to the case, and that one is still open or on: the case
   stays with a person when the first ticket is closed. Press **Done** when all of it is over.
 - A closed ticket is opened again: a person gets the case.
-- The ticket names an alarm that went off in the last 24 hours: they become one case.
+- The ticket names an alarm that went off in the last 24 hours: they become one case. When no agent
+  looks into that alarm, the agent of the ticket's project looks into the ticket.
 - Tickets use at most half of the investigations of a day. Above that, a person gets the
   ticket.
 - No tickets could be read for 15 minutes: `ALERT_EMAILS` gets an e-mail, and **Setup** shows

@@ -254,7 +254,7 @@ def _start(job: dict[str, Any], case: dict[str, Any]) -> None:
     if decision.verdict == "ignored":
         cases.move(cid, (cases.NEW,), cases.IGNORED, reason=decision.code, detail=decision.detail, attempt=attempt)
         return None
-    if attempt == 1 and _joined(job, case, ticket):
+    if attempt == 1 and _joined(job, case, ticket, decision):
         return None
 
     agent, todo = decision.agent, []
@@ -406,13 +406,17 @@ def _decide(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any]) -
         return projects.Decision(verdict="unknown", code="lookup-failed")
 
 
-def _joined(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any]) -> bool:
+def _joined(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any], decision: Any) -> bool:
     """A ticket that names an alarm of the last 24 hours follows that alarm's case, whichever came first.
-    Both sides write before they read, so when they come together one of them sees the other."""
+    Both sides write before they read, so when they come together one of them sees the other.
+    A ticket with an agent of its own does not follow an alarm that no agent looks into."""
     if not ticket:
         for other in cases.tickets_about(case["alarm"]["arn"]) if _mode() != "off" else ():
             # Not one that has its answer or its person, or that was sent its own way before (attempt 2 and later):
-            # an alarm that AWS skips each time would start its investigation over and over.
+            # an alarm that AWS skips each time would start its investigation over and over. For an alarm without
+            # an agent, one that is being looked into stays there, and one that has not started decides itself.
+            if not decision.agent and other["state"] in (cases.NEW, cases.INVESTIGATING):
+                continue
             if other["attempt"] == 1 and not (other["state"] == cases.HANDED_OVER and (other["found"] or other["takenBy"])):
                 cases.join(other["sk"], case["sk"])
         return False
@@ -435,9 +439,18 @@ def _joined(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any]) -
     # Behind an ignored alarm, or one that waits for the end of a mute, nobody would answer the ticket.
     # If that alarm is still on after the mute, its own start joins the ticket (above).
     found = [c for c in found if c["state"] != cases.IGNORED and not (c["state"] == cases.NEW and c.get("holdUntil"))]
+    if decision.agent:
+        found = [c for c in found if not _nobody_looks(job, c)]
     if not found:
         return False
     return cases.join(case["sk"], max(found, key=lambda c: (c["state"] in cases.OPEN, c["sk"]))["sk"])
+
+
+def _nobody_looks(job: dict[str, Any], case: dict[str, Any]) -> bool:
+    """Did this case end, or go to a person, before anybody looked into it? Or will it, because its alarm has no agent?"""
+    if case["state"] == cases.NEW:
+        return bool(case.get("alarm")) and not _decide(job, case, {}).agent
+    return case["state"] in (cases.HANDED_OVER, cases.SETTLED) and cases.untouched(case)
 
 
 def _task(case: dict[str, Any], ticket: dict[str, Any], decision: Any, agent: dict[str, Any],

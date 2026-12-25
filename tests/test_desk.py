@@ -585,6 +585,50 @@ def test_an_alarm_after_the_ticket_takes_the_ticket_with_it(world, monkeypatch):
     assert cases.get(cid)["joinedTo"] == alarm_case
 
 
+def apart(world, monkeypatch, for_alarm=NO_PROJECT):
+    """The ticket's group has a project with an agent, the alarm has none."""
+    monkeypatch.setenv("SERVICENOW_MODE", "read")
+    monkeypatch.setattr(alarms, "every", lambda children_of="": [alarm(world)])
+    monkeypatch.setattr(desk.projects, "decide_alarm", lambda alarm: for_alarm)
+
+
+@pytest.mark.parametrize("when", ["waits for a person", "over again", "at the same time"])
+def test_a_ticket_with_an_agent_does_not_follow_an_alarm_nobody_looks_into(world, monkeypatch, when):
+    apart(world, monkeypatch)
+    alarm_case = fire(world)
+    if when != "at the same time":
+        world.minutes(1)
+        assert cases.get(alarm_case)["state"] == "HANDED_OVER"
+    if when == "over again":
+        cases.alarm_ok(ARN)
+        assert cases.get(alarm_case)["state"] == "SETTLED"
+    cid = ticket(world, text="The alarm orders-errors is on")
+    if when == "at the same time":
+        desk.run(f"{cid}#1#start#desk")
+    world.minutes(2)
+    assert cases.get(cid)["state"] == "INVESTIGATING" and len(world.tasks) == 1
+
+
+def test_an_alarm_without_an_agent_does_not_take_a_ticket_away_from_its_agent(world, monkeypatch):
+    apart(world, monkeypatch)
+    cid = ticket(world, text="The alarm orders-errors worries me")
+    world.minutes(1)
+    alarm_case = fire(world)
+    world.minutes(2)
+    assert (cases.get(cid)["state"], cases.get(cid)["taskId"]) == ("INVESTIGATING", "task-1")
+    assert cases.get(alarm_case)["reason"] == "no-project"
+
+
+def test_a_ticket_without_an_agent_still_follows_an_alarm_without_one(world, monkeypatch):
+    apart(world, monkeypatch)
+    alarm_case = fire(world)
+    world.minutes(1)
+    world.decision = NO_PROJECT
+    cid = ticket(world, text="The alarm orders-errors is on")
+    world.minutes(1)
+    assert cases.get(cid)["joinedTo"] == alarm_case
+
+
 def test_without_servicenow_no_alarm_looks_for_tickets(world, monkeypatch):
     """That reads every ticket case, and there are none."""
     monkeypatch.setattr(cases, "tickets_about", lambda arn: 1 / 0)

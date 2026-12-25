@@ -597,10 +597,10 @@ def open_alarm(alarm: dict[str, Any], window_minutes: int, now: float | None = N
         if not case or _starts_over(case, window, at, int(alarm.get("holdUntil") or 0) > at + SUPPRESSED, _says_ignore(alarm)):
             # Only the alarm's own case: one it was joined to also speaks for other alarms.
             old: list[Op] = []
-            if last and last["state"] == HANDED_OVER and _untouched(last) and not last.get("followers"):
+            if last and last["state"] == HANDED_OVER and untouched(last) and not last.get("followers"):
                 _enter(_begin(last), SETTLED, at, "replaced")  # nobody has to act on it any more
                 old = [_save(last, at)]
-            elif last and last["state"] == HANDED_OVER and (last["reason"] == "fix-did-not-help" or _untouched(last)):
+            elif last and last["state"] == HANDED_OVER and (last["reason"] == "fix-did-not-help" or untouched(last)):
                 replaced = last["sk"]
             case = _new_alarm_case(alarm, at)
             ops = [{"put": case, "if": [("pk", "missing")]}, _route_op(route, arn, at, **seen, caseId=cid),
@@ -627,7 +627,7 @@ def _pair(own: dict[str, Any], case: dict[str, Any]) -> list[dict[str, Any]]:
     return [_begin(own)] if own["sk"] == case["sk"] else [_begin(case), _begin(own)]
 
 
-def _untouched(case: dict[str, Any]) -> bool:
+def untouched(case: dict[str, Any]) -> bool:
     """Nobody looked into it: no investigation, now or before, and no person. The disk fix left no steps."""
     return not (case.get("takenBy") or case["taskId"] or case["found"] or (case.get("disk") or {}).get("todo"))
 
