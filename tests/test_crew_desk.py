@@ -273,7 +273,7 @@ def test_the_board_counts_what_waits_and_shows_the_rest(full):
     assert board["paused"] == {"on": False, "by": "", "at": 0} and board["policyCeiling"] == "auto"
     repos = {r["name"]: r for r in board["repos"]}
     assert repos[PLATFORM]["policy"] == "look" and repos[GAME]["policy"] == ""
-    assert repos[SHOP]["channels"][0]["label"] == "C0SHOPOPS1" and repos[GAME]["channels"] == []
+    assert repos[SHOP]["channels"][0]["label"] == "#shop-oncall" and repos[GAME]["channels"] == []
 
 
 def test_the_numbers_of_30_days_are_not_counted_on_every_look(d, monkeypatch):
@@ -317,7 +317,12 @@ def test_the_browser_tests_answer_as_the_real_backend_does(full):
     same("/api/pause")
     same("/api/history")
     same("/api/history", lambda x: x["lines"][0])
-    same("/api/setup", lambda x: x["steps"][0])
+    same("/api/setup")
+    ours, theirs = get("/api/setup"), fake.answer("GET", "/api/setup", {}, {})[1]
+    assert [s["id"] for s in ours["steps"]] == [s["id"] for s in theirs["steps"]]
+    for mine, fakes in zip(ours["steps"], theirs["steps"]):
+        assert set(mine) == set(fakes) and set(fakes["data"]) == set(mine["data"]), mine["id"]
+    assert set(fake.answer("PUT", "/api/setup/skip", {}, {"step": "code-fixes", "skip": True})[1]) == set(ours)
     ours, theirs = (x["steps"] for x in same("/api/setup"))
     assert {s["id"] for s in theirs} <= {s["id"] for s in ours}
     same("/api/servicenow")
@@ -453,14 +458,14 @@ def test_an_alarm_of_a_project_that_was_removed_needs_one_again(full):
     before = get("/api/alarms")["lastCheck"]
     for name in ("legacy-ftp-cpu", "shared-load-balancer-errors"):
         call("POST", "/api/alarms/decide", {"arn": arn_of(name), "repo": "orders-service"})
-    assert steps()["alarms"]["state"] == "ok"
+    assert steps()["alarms"]["state"] == "done" and steps()["alarms"]["data"]["unplaced"] == 0
     assert call("DELETE", "/api/repos/orders-service")[0] == 200
     body = get("/api/alarms")
     row = next(a for a in body["needsProject"] if a["name"] == "legacy-ftp-cpu")
     assert row["why"] == "Your team gave it to orders-service, which is not in the crew room any more." and row["caseId"] and row["firedCount"] == 1
     shared = next(a for a in body["needsProject"] if a["name"] == "shared-load-balancer-errors")
     assert shared["candidates"] == [GAME, SHOP]
-    assert body["decided"] == [] and body["lastCheck"] == before and steps()["alarms"]["state"] == "warn"
+    assert body["decided"] == [] and body["lastCheck"] == before and steps()["alarms"]["data"]["unplaced"] > 0
     call("POST", "/api/alarms/decide", {"arn": arn_of("legacy-ftp-cpu"), "repo": GAME})
     assert [a["repo"] for a in get("/api/alarms")["decided"]] == [GAME]
 
@@ -639,13 +644,18 @@ def test_a_default_channel_that_fails_is_not_shown_as_working(d, monkeypatch):
     for kind in ("slack", "teams", "email"):
         arrived(NOTIFY, kind)
     failing(notify.SLACK_DEFAULT, now() - 60)  # before it was confirmed
-    assert steps()["default-channel"]["state"] == steps()["alert-email"]["state"] == "ok"
+    assert steps()["messages"]["state"] == "done"
     words = "The last message could not be sent: the channel does not exist any more. Send a test message."
     failing(notify.TEAMS_DEFAULT, now() + 5)
-    assert steps()["default-channel"] == {"id": "default-channel", "state": "warn", "title": "Default channel", "help": words}
+    step = steps()["messages"]
+    assert (step["state"], step["proof"]) == ("done", "C0123ABCD9 and 1 more")  # on the way one that works is enough
+    assert any(x["ok"] is False and x["plain"] == words for x in step["details"])
+    cases.db().transact([{"update": ("SETTING", "setup"), "set": {"readyAt": now()}}])
+    assert (steps()["messages"]["state"], steps()["messages"]["help"]) == ("problem", words)
+    assert {x["id"]: x["ok"] for x in steps()["messages"]["details"]} == {"slack": True, "teams": False, "email": True, "slack-agent": None}
     assert [c["problem"] for c in get(NOTIFY)["channels"]] == ["", words] and get(NOTIFY)["emailProblem"] == ""
     failing(notify.EMAIL, now() + 5)
-    assert get(NOTIFY)["emailProblem"] == steps()["alert-email"]["help"] == words
+    assert get(NOTIFY)["emailProblem"] == next(x["plain"] for x in steps()["messages"]["details"] if x["id"] == "email") == words
     later = d["now_ms"]() + 60_000
     monkeypatch.setitem(d, "now_ms", lambda: later)
     arrived(NOTIFY, "email")
@@ -693,7 +703,7 @@ def test_a_message_that_did_not_arrive_shows_the_causes(d):
 
 def test_the_default_channel_works_like_a_projects_own(d):
     status, body, _ = call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7"})
-    assert status == 200 and body == {"slackMention": "U0456EFGH7", "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True, "emailProblem": "",
+    assert status == 200 and body == {"slackChannel": "C0123ABCD9", "slackMention": "U0456EFGH7", "alwaysEmail": True, "emailConfirmedAt": 0, "emailsSet": True, "emailProblem": "",
                                       "channels": [{"kind": "slack", "label": "C0123ABCD9", "confirmedAt": 0, "problem": ""}]}
     assert notify.default_targets() == [notify.SLACK_DEFAULT]
     assert call("POST", f"{NOTIFY}/test", {"kind": "slack"})[0] == 200
@@ -702,7 +712,7 @@ def test_the_default_channel_works_like_a_projects_own(d):
 
 
 def test_a_slack_problem_with_the_default_channel_is_explained(d):
-    def refuse(channel):
+    def refuse(channel, team):
         raise slack.SlackSetupError("Slack is not connected to this crew room yet.")
     d["slack_setup"] = refuse
     status, body, _ = call("PUT", NOTIFY, {"slackChannel": "C0123ABCD9"})
@@ -974,71 +984,10 @@ def test_the_connection_check_names_each_step(d):
     assert {"ServiceNow check", "ServiceNow check with a test note"} < set(lines())
 
 
-# --- setup -----------------------------------------------------------------------------------
+# --- setup (more in test_setup_path.py) ------------------------------------------------------
 
 def steps():
     return {s["id"]: s for s in get("/api/setup")["steps"]}
-
-
-def test_setup_of_a_new_crew_room_says_what_to_do_first(d, monkeypatch):
-    monkeypatch.setenv("ALERT_EMAILS_SET", "false")
-    found = get("/api/setup")["steps"]
-    assert found[0]["id"] == "alert-email" and found[0]["state"] == "todo" and "ALERT_EMAILS" in found[0]["help"]
-    states = {s["id"]: s["state"] for s in found}
-    assert states == {"alert-email": "todo", "default-channel": "todo", "github": "ok", "agent": "todo", "alarms": "todo",
-                      "servicenow": "todo", "code-fixes": "off", "slack-agent": "off"}
-    assert all(s["help"] for s in found if s["state"] != "ok")
-
-
-def test_setup_turns_green_step_by_step(full):
-    assert steps()["agent"]["state"] == steps()["default-channel"]["state"] == steps()["alert-email"]["state"] == "ok"
-    call("POST", "/api/alarms/check")
-    assert "9 of 12" in steps()["alarms"]["help"]
-    connect()
-    assert steps()["servicenow"]["state"] == "ok" and steps()["servicenow-groups"]["state"] == "todo"
-    call("PUT", "/api/servicenow", {"groups": [GROUP], "routes": [{"kind": "group", **GROUP, "repo": SHOP}]})
-    assert steps()["servicenow-groups"]["state"] == "ok" and steps()["servicenow-read"]["state"] == "warn"
-    cases.db().transact([{"update": ("SETTING", "poll"), "set": {"lastGoodPoll": now(), "lastError": ""}}])
-    assert steps()["servicenow-read"]["state"] == "ok"
-    cases.db().transact([{"update": ("SETTING", "poll"), "set": {"lastError": "ServiceNow did not answer."}}])
-    assert steps()["servicenow-read"]["help"] == "ServiceNow did not answer."
-
-
-def test_setup_shows_a_key_or_secret_it_cannot_read(d, monkeypatch):
-    monkeypatch.setenv("CODE_FIXES", "true")
-    assert steps()["code-fixes"]["state"] == "todo"
-    d["secrets"].fail = True
-    assert steps()["code-fixes"]["state"] == steps()["servicenow"]["state"] == "warn"
-    monkeypatch.setenv("SERVICENOW_MODE", "off")
-    assert steps()["servicenow"]["state"] == "off"
-
-
-def test_an_agent_posts_in_slack_only_after_somebody_authorized_it(d):
-    agent = recruit()
-    d["devops"].slack_status = "pending-confirmation"
-    call("PUT", f"/api/agents/{agent['id']}", {"repos": [GAME]})
-    assert call("PUT", OWNER, {"slackChannel": "C0123ABCD9"})[1]["agentSlack"] == "waiting"
-    shown = get("/api/board")["agents"][0]
-    assert shown["slackChannel"] == "" and shown["slackStatus"] == "pending-confirmation"
-    assert steps()["slack-agent"]["state"] == "todo" and "Authorize" in steps()["slack-agent"]["help"]
-    d["devops"].slack_status = "valid"
-    assert steps()["slack-agent"]["state"] == "ok"
-    assert get("/api/board")["agents"][0]["slackChannel"] == "C0123ABCD9"
-    calls = len(d["devops"].calls)
-    steps()  # a valid link is not asked about again
-    assert len(d["devops"].calls) == calls
-
-
-def test_setup_works_when_aws_does_not_answer_about_slack(d):
-    agent = recruit()
-    d["devops"].slack_status = "pending-confirmation"
-    call("PUT", OWNER, {"slackChannel": "C0123ABCD9"})
-    call("PUT", f"/api/agents/{agent['id']}", {"repos": [GAME]})
-    d["devops"].fail_on = "get_association"
-    assert steps()["slack-agent"]["state"] == "todo"
-    assert d["store"].get("AGENT", agent["id"])["applying"] == 0
-    d["devops"].fail_on, d["devops"].slack_status = None, "invalid"
-    assert steps()["slack-agent"]["state"] == "warn"
 
 
 # --- make crew-dev ---------------------------------------------------------------------------

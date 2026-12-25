@@ -16,6 +16,8 @@ const GENERIC = "Something went wrong on our side. Please try again in a moment.
 const RULES = [
   // Already plain; the project's name in it may look like jargon ("infra-terraform").
   [/^[A-Za-z0-9_.-]+ wasn't found on GitHub\. /, (m) => m],
+  [/AWS cannot see [A-Za-z0-9_.-]+ on GitHub\. .*$/, (m) => m.match(/AWS cannot see .*$/)[0]],
+  [/^GitHub is connected with a token\. |^GitHub is connected, but to /, (m) => m],
   [/rate limit/i, "GitHub is busy right now. Please try again in a few minutes."],
   [/^not found on GitHub/i, "GitHub couldn't find your account. Please ask your admin to check its name."],
   [/belongs to another owner/i, "That project belongs to another GitHub account, so it can't be added here."],
@@ -45,17 +47,9 @@ const RULES = [
   [/could not be dismissed/i, (m) => `${m.split(" could not")[0]} couldn't be removed just now. Please try again.`],
   [/is already being deployed|is being deployed/i, "That agent is still starting up. Give it a moment."],
   [/is still answering/i, "This agent is still working on your last message."],
-  [/has no Slack owner yet/i, "Choose a Slack channel first, then send a test message."],
-  [/test message could not be sent/i, "The test message couldn't be sent. Check that @Amazon Q is in the channel, or ask your admin."],
-  [/channel ID looks like/i, "That doesn't look like a channel ID. It starts with C, like C0123ABCD."],
-  [/member ID looks like/i, "That doesn't look like a member ID. It starts with U, like U0123ABCD."],
-  [/pick the channel first/i, "Choose the channel first, then the person to tag."],
-  [/may not set up Slack yet/i, "Slack can't be set up from here yet. Please ask your admin to finish the Slack setup."],
-  [/Slack could not be set up for this channel right now/i, "Slack didn't answer just now. Please try again in a minute."],
-  [/Slack could not be set up/i, "We couldn't connect that channel. Check that @Amazon Q is in the channel, or ask your admin."],
   [/secret could not be saved/i, "The secret couldn't be made just now. Please try again. If it keeps happening, ask your admin."],
   [/could not check your sign-in/i, "We couldn't check your sign-in just now. Please try again in a minute."],
-  [/GITHUB_|project\.env|Terraform|Agent Space|\bARN\b|SLACK_TEAM_ID/i, "This needs a quick change by your admin. Please let them know."],
+  [/GITHUB_|project\.env|Terraform|Agent Space|\bARN\b/i, "This needs a quick change by your admin. Please let them know."],
   // What only a broken page or a server problem would send.
   [/something broke|see the logs|\b[A-Z][A-Za-z]+Exception\b|^request too large|^body must be|must be a list of names|works on one repository|^acts: /i, GENERIC],
   [/^Request failed/i, "Something went wrong. Please try again."],

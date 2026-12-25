@@ -25,6 +25,11 @@ def desk(page):
     return fake
 
 
+def default_channel(page):
+    """On Setup: the first thing on the card Channels, which opens what is for everything without a channel of its own."""
+    return page.locator('[data-keep="thing-messages-0"]')
+
+
 def visit(page, address):
     page.evaluate("to => { location.hash = to; }", address)
 
@@ -402,6 +407,8 @@ def test_slack_and_teams_together_with_a_test_of_each(page, desk):
     expect(button(page, "Change who hears about orders-service")).to_be_focused()
     button(page, "Change who hears about orders-service").click()
     button(page, "Stop using Slack here").click()
+    expect(button(page, "Keep it")).to_be_focused()  # asked first
+    button(page, "Stop using Slack").click()
     expect(dialog.get_by_role("region", name="Slack")).to_contain_text("Not used")
     assert desk.sent[-1][2] == {"slackChannel": "", "slackMention": ""}  # Teams is not touched
 
@@ -411,6 +418,9 @@ def test_a_wrong_teams_link_and_a_failed_test_say_why(page, desk):
     button(page, "Choose who hears about orders-service").click()
     dialog = page.get_by_role("dialog")
     dialog.locator("[name=teamsUrl]").fill("https://hooks.example.com/x")
+    button(page, "Save").click()
+    expect(dialog.get_by_role("alert")).to_have_text("Give the Teams channel a name, so your team knows it.")
+    dialog.locator("[name=teamsLabel]").fill("Orders on call")
     button(page, "Save").click()
     expect(dialog.get_by_role("alert")).to_contain_text("hooks.example.com is not one of its addresses")
     expect(dialog.locator("[name=teamsUrl]")).to_have_value("https://hooks.example.com/x")
@@ -423,9 +433,9 @@ def test_a_wrong_teams_link_and_a_failed_test_say_why(page, desk):
 
 def test_the_default_channel_keeps_what_is_typed(page, desk):
     poll_quickly(page)
-    desk.notify["channels"] = [{"kind": "slack", "label": "C0DEFAULT", "confirmedAt": 0}]
+    desk.notify.update(slackChannel="C0DEFAULT", channels=[{"kind": "slack", "label": "C0DEFAULT", "confirmedAt": 0}])
     visit(page, "setup")
-    button(page, "Choose channels: Default channel").click()
+    default_channel(page).click()
     dialog = page.get_by_role("dialog")
     always = dialog.get_by_role("checkbox", name="Always e-mail what needs a person")
     expect(always).to_be_disabled()  # no channel is proven yet
@@ -441,14 +451,14 @@ def test_the_default_channel_keeps_what_is_typed(page, desk):
     expect(page.locator(".paused")).to_have_count(1)
     expect(dialog.locator("[name=teamsLabel]")).to_have_value("Operations")
     page.keyboard.press("Escape")
-    expect(button(page, "Choose channels: Default channel")).to_be_focused()
+    expect(default_channel(page)).to_be_focused()
 
 
 def test_the_default_channel_that_cannot_be_read_can_be_tried_again(page, desk):
     page.expected += ["500"]
     desk.fail["GET /api/settings/notify"] = (500, "something broke")
     visit(page, "setup")
-    button(page, "Choose channels: Default channel").click()
+    default_channel(page).click()
     dialog = page.get_by_role("dialog")
     expect(dialog.get_by_role("alert")).to_be_visible()
     expect(button(page, "Save")).to_have_count(0)  # nothing to save over
@@ -459,33 +469,10 @@ def test_the_default_channel_that_cannot_be_read_can_be_tried_again(page, desk):
 
 # --- setup and pause ----------------------------------------------------------------------
 
-def test_setup_is_one_list_with_the_next_step_marked(page, desk):
-    visit(page, "setup")
-    steps = page.locator(".setup-step")
-    expect(steps).to_have_count(9)
-    expect(page.locator("[aria-current=step]")).to_contain_text("Default channel")
-    expect(page.get_by_text("2 of 9 need you.", exact=False)).to_be_visible()
-    for i in range(9):
-        assert steps.nth(i).get_by_role("button").count() <= 1
-    button(page, "Open Alarms: Alarms").click()
-    expect(heading(page, "Alarms")).to_be_focused()
-
-
-def test_a_missing_alert_email_is_the_first_red_line(page, desk):
-    desk.steps[0].update(state="todo", title="No alert e-mail is set", help="Ask your admin to add ALERT_EMAILS in project.env.")
-    visit(page, "setup")
-    first = page.locator(".setup-step").first
-    expect(first).to_have_attribute("aria-current", "step")
-    expect(first).to_contain_text("ALERT_EMAILS")
-    expect(first.get_by_role("button")).to_have_count(0)  # nothing here can set it
-    assert first.evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(253, 236, 235)"
-
-
 def test_the_alert_email_is_tested_and_confirmed(page, desk):
-    desk.steps[0].update(state="warn", help="Send a test e-mail and say if it arrived.")
     visit(page, "setup")
-    button(page, "Send a test: Alert e-mail").click()
-    expect(button(page, "Send a test e-mail")).to_be_focused()
+    button(page, "E-mail, not confirmed").click()
+    button(page, "Send a test e-mail").focus()
     page.keyboard.press("Enter")
     page.get_by_role("dialog").locator('[data-keep="yes-email"]').click()
     expect(page.get_by_role("region", name="E-mail")).to_contain_text("Works, confirmed")
@@ -934,10 +921,11 @@ def test_text_typed_with_an_input_method_stays_whole(page, desk):
 
 def test_the_focus_stays_in_the_channels_dialog(page, desk):
     page.expected += ["500"]
+    desk.notify["slackChannel"] = "C0DEFAULT"
     desk.notify["channels"] = [{"kind": "slack", "label": "C0DEFAULT", "confirmedAt": 1766480000}, {"kind": "teams", "label": "Operations", "confirmedAt": 1766480000}]
     desk.fail["GET /api/settings/notify"] = (500, "something broke")
     visit(page, "setup")
-    button(page, "Choose channels: Default channel").click()
+    default_channel(page).click()
     dialog = page.get_by_role("dialog")
     again = dialog.get_by_role("button", name="Try again")
     again.focus()
@@ -956,6 +944,8 @@ def test_the_focus_stays_in_the_channels_dialog(page, desk):
     expect(always).to_be_checked()
     for name, region in (("Stop using Slack here", "Slack"), ("Stop using Teams here", "Microsoft Teams")):
         button(page, name).focus()
+        page.keyboard.press("Enter")
+        button(page, name.removesuffix(" here")).focus()
         page.keyboard.press("Enter")
         expect(dialog.get_by_role("region", name=region)).to_contain_text("Not used")
         assert dialog.evaluate("el => el.contains(document.activeElement)"), name
@@ -979,9 +969,9 @@ def test_try_again_keeps_the_focus(page, desk, screen, path):
 
 def test_a_channel_that_failed_says_why_until_a_new_test_arrives(page, desk):
     why = "The last message could not be sent: the channel does not exist any more. Send a test message."
-    desk.notify.update(channels=[{"kind": "slack", "label": "C0DEFAULT", "confirmedAt": 1766480000, "problem": why}], emailConfirmedAt=1766480000, emailProblem="")
+    desk.notify.update(slackChannel="C0DEFAULT", channels=[{"kind": "slack", "label": "C0DEFAULT", "confirmedAt": 1766480000, "problem": why}], emailConfirmedAt=1766480000, emailProblem="")
     visit(page, "setup")
-    button(page, "Choose channels: Default channel").click()
+    default_channel(page).click()
     slack = page.get_by_role("dialog").get_by_role("region", name="Slack")
     expect(slack).to_contain_text(why)
     expect(slack).not_to_contain_text("Works, confirmed")
@@ -993,9 +983,9 @@ def test_a_channel_that_failed_says_why_until_a_new_test_arrives(page, desk):
 
 def test_only_the_channel_that_was_tested_is_confirmed(page, desk):
     slack = {"kind": "slack", "label": "C0DEFAULT", "confirmedAt": 0, "setAt": 111}
-    desk.notify["channels"] = [slack]
+    desk.notify.update(slackChannel="C0DEFAULT", channels=[slack])
     visit(page, "setup")
-    button(page, "Choose channels: Default channel").click()
+    default_channel(page).click()
     button(page, "Send a test to Slack").click()
     expect(button(page, "Yes, it arrived")).to_be_visible()
     slack.update(label="C0OTHER", setAt=222)

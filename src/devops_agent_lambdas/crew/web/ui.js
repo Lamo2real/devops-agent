@@ -15,6 +15,10 @@ export const shell = {
   refreshBoard() {},   // asks for the board now instead of at the next tick
   changes: 0,          // goes up when an answer changed the board, so an older board is dropped
   signedOut() {},      // back to sign in, with the error that caused it
+  addProject() {},     // opens "Add a project"; (then) runs once one was added and the dialog closed
+  addAgent() {},       // a new agent for a project, everything filled in: (repo, id of one that waits)
+  startAgent() {},     // tries again to start this agent
+  openAgent() {},      // the agent's own panel
 };
 
 export const go = (path) => { location.hash = path; };
@@ -65,6 +69,10 @@ export function stateCard({ title, text, action, eyes = "hollow", wide = false, 
 }
 
 export const touchScreen = () => matchMedia("(pointer: coarse)").matches;
+// Where a channel's link is in Slack. A phone has no right click.
+export const slackLinkHint = () => (touchScreen()
+  ? "This is easiest on a computer: in Slack, right-click the channel, then Copy, then Copy link. You can open the crew room there and go on."
+  : "In Slack, right-click the channel, then Copy, then Copy link.");
 
 export const banner = (tone, ...children) => h("div", { class: `banner ${tone}`, role: tone === "bad" ? "alert" : "note" }, children);
 
@@ -80,7 +88,9 @@ export async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
     toast("Copied", "good");
+    return true;
   } catch { toast("That couldn't be copied. Select the text and copy it yourself.", "bad"); }
+  return false;
 }
 
 export function copyRow(text, label, kind = "") {
@@ -92,6 +102,12 @@ export function copyRow(text, label, kind = "") {
 export function busyButton({ busy = false, label, busyLabel = label, kind = "", ...attrs }) {
   return h("button", { type: "button", ...attrs, class: `btn ${kind} ${busy ? "loading" : ""}`, "aria-disabled": busy || attrs["aria-disabled"] ? "true" : null },
     busy ? busyLabel : label);
+}
+
+// Told to a screen reader, not shown. The place is outside the room, which is drawn anew each time.
+export function say(text) {
+  const el = document.getElementById("say");
+  if (el) el.textContent = text;
 }
 
 export const focusOn = (selector, options) => document.querySelector(selector)?.focus(options);

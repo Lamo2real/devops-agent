@@ -331,6 +331,10 @@ run "crew_room" {
     error_message = "The app needs the GitHub registration to connect repositories."
   }
   assert {
+    condition     = aws_lambda_function.crew[0].environment[0].variables.GITHUB_MODE == "app"
+    error_message = "The app has to know whether GitHub is connected with the app or with a token."
+  }
+  assert {
     condition     = aws_lambda_function.crew[0].environment[0].variables.APP_REPOSITORY == "acme-ab/mirror"
     error_message = "Get the app looks for the desktop app where the settings say."
   }
@@ -530,7 +534,7 @@ run "investigations_per_day_have_a_limit" {
 run "crew_room_off_by_default" {
   command = plan
   assert {
-    condition     = length(aws_lambda_function.crew) == 0 && length(aws_cognito_user_pool.crew) == 0 && length(aws_dynamodb_table.crew) == 0
+    condition     = length(aws_lambda_function.crew) == 0 && length(aws_cognito_user_pool.crew) == 0 && length(aws_dynamodb_table.crew) == 0 && length(aws_iam_role.slack) == 0
     error_message = "Nothing of the crew room is created unless CREW_ENABLED=true."
   }
   assert {
@@ -792,15 +796,19 @@ run "code_fixes_need_the_crew_room" {
   expect_failures = [var.code_fixes_enabled]
 }
 
-run "crew_room_without_slack" {
+run "crew_room_without_a_slack_workspace" {
   command = plan
   variables {
     crew_enabled      = true
     crew_admin_emails = ["ops@acme.se"]
   }
   assert {
-    condition     = length(aws_iam_role.slack) == 0 && length([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "SlackTopics"]) == 0
-    error_message = "No Slack resources or rights without SLACK_TEAM_ID."
+    condition     = length(aws_iam_role.slack) == 1 && toset([for st in data.aws_iam_policy_document.crew[0].statement : st.sid if startswith(st.sid, "Slack") || st.sid == "PassSlackRole"]) == toset(["SlackTopics", "SlackChannels", "SlackServiceLinkedRole", "PassSlackRole"])
+    error_message = "The workspace is chosen in the crew room, so what Slack needs is there without SLACK_TEAM_ID."
+  }
+  assert {
+    condition     = aws_lambda_function.crew[0].environment[0].variables.SLACK_TEAM_ID == "" && contains(one([for st in data.aws_iam_policy_document.desk[0].statement : st if st.sid == "SendMessages"]).resources, "arn:aws:sns:eu-north-1:123456789012:acme-orders-pilot-slack-*")
+    error_message = "The desk may send to a channel that is chosen later."
   }
   assert {
     condition     = aws_lambda_function.crew[0].environment[0].variables.GITHUB_SECRET_ARN == "" && length([for st in data.aws_iam_policy_document.crew[0].statement : st if st.sid == "ReadGitHubKey"]) == 0

@@ -11,7 +11,7 @@ a secret: a Teams link and the ServiceNow sign-in are written to Secrets Manager
     POST   /api/alarms/decide {arn, name?, repo | ignore: true | undo: true}
     POST   /api/alarms/check                       looks at every alarm, in the background
     PUT    /api/repos/<name>/policy {policy}       "" | look | suggest | auto
-    PUT    /api/repos/<name>/owner {slackChannel?, slackMention?, teamsUrl?, teamsLabel?}
+    PUT    /api/repos/<name>/owner {slackChannel?, slackLabel?, slackTeamId?, slackMention?, teamsUrl?, teamsLabel?}
     POST   /api/repos/<name>/owner/test {kind?}    and /confirm {kind, arrived, setAt: from the test}
     GET    /api/settings/notify                    the default channels; PUT, /test and /confirm
                                                    as for a project, plus alwaysEmail and "email"
@@ -20,7 +20,10 @@ a secret: a Teams link and the ServiceNow sign-in are written to Secrets Manager
     GET    /api/servicenow                         PUT, DELETE
     GET    /api/servicenow/groups?q=               /choices?kind=service|ci&q=
     POST   /api/servicenow/check {ticket?, writeTest?}
-    GET    /api/setup                              what is connected, and the next step for the rest
+    GET    /api/setup and more                     see setup_path.py
+
+A slackChannel is a link to the channel or its ID. slackTeamId goes with it when the crew room does
+not know the Slack workspace yet: without it the answer is 400 with the code "need-team".
 """
 
 from __future__ import annotations
@@ -40,13 +43,13 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .. import alarms, cases, notify, projects, slack
 from ..table import db
-from . import app, vault
+from . import app, setup_path, vault
 from .agents import CREW_TAG
 
 LOG = logging.getLogger(__name__)
 
 NOT_SHOWN = {"pk", "sk", "rev", "said", "followed", "newsRev", "copyRev", "noteUnsure", "counted", "countedOn", "reached", "asked", "associationId",
-             "followers", "earlier"}
+             "followers", "earlier", "sentTo"}
 NEEDS_PROJECT = cases.UNPLACED | {"conflict"}
 POLICIES = ("", "look", "suggest", "auto")
 CHECK_SECONDS = 15 * 60       # as long as this Lambda may run
@@ -58,8 +61,9 @@ SYS_ID = re.compile(r"[0-9A-Za-z_-]{1,32}")
 INSTANCE = re.compile(r"(?:https://)?([a-z0-9][a-z0-9-]{0,62})\.service-now\.com/?", re.IGNORECASE)
 CAUSES = {
     "slack": ["@Amazon Q is not in the channel. Type /invite @Amazon Q there.",
-              "A Slack admin has not connected your workspace to Amazon Q yet.",
-              "The channel ID belongs to another channel."],
+              "It is the wrong channel. Copy the channel's link again.",
+              "The workspace ID is of another Slack workspace. Copy it again in AWS, from the page where Slack was connected.",
+              "Slack is not connected to AWS yet. An AWS admin and a Slack admin do that once."],
     "teams": ["The workflow in Teams is turned off or was deleted.",
               "The link belongs to another channel. Copy it again from the workflow.",
               "The person who made the workflow left the team. Add a second owner to it."],
@@ -86,14 +90,24 @@ class Request:
         return app._body(self.event)
 
 
-def refuse(status: int, message: str) -> Exception:
-    return app.HttpError(status, message)
+def refuse(status: int, message: str, code: str = "") -> Exception:
+    return app.HttpError(status, message, code)
+
+
+def wants_fresh(event: dict[str, Any]) -> bool:
+    return (event.get("queryStringParameters") or {}).get("fresh") == "1"
+
+
+# Fields as a person knows them, for a text that is too long.
+FIELDS = {"slackChannel": "The Slack channel", "slackMention": "The person to tag", "slackTeamId": "The workspace ID", "slackLabel": "The name of the channel",
+          "teamsUrl": "The link from Teams", "teamsLabel": "The name of the channel", "instanceUrl": "The address",
+          "clientId": "The client ID", "clientSecret": "The client secret", "name": "The name"}
 
 
 def _text(data: dict[str, Any], key: str, most: int) -> str:
     value = data.get(key, "")
     if not isinstance(value, str) or len(value.strip()) > most or re.search(r"[\x00-\x1f\x7f]", value.strip()):
-        raise refuse(400, f"{key}: one line of at most {most} characters")
+        raise refuse(400, f"{FIELDS.get(key, key)} can be one line of up to {most} characters.")
     return value.strip()
 
 
@@ -166,7 +180,7 @@ def summary(req: Request) -> dict[str, Any]:
     if held and held[0] > req.now:
         return app.respond(200, held[1])
     since = datetime.fromtimestamp(req.now - int(days) * cases.DAY, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    found = db().query("CASE", start=since)
+    found = [c for c in db().query("CASE", start=since) if not c.get("test")]
     shown = [cases.shown(c) for c in found]
     minutes = [(at - c["createdAt"]) / 60 for c in found if c["state"] != cases.IGNORED and (at := _answered(c))]
     answer = {
@@ -394,7 +408,9 @@ def _unplace_again(req: Request, arn: str, before: dict[str, Any]) -> None:
 def check_alarms(req: Request) -> dict[str, Any]:
     row = cases.setting("alarm-check")
     if row.get("state") != "running" or row.get("at", 0) <= req.now - CHECK_SECONDS:
-        cases.save("SETTING", "alarm-check", {"state": "running", "at": req.now}, req.user, "check all alarms")
+        # doneAt: Setup stays done while another check runs, or when it fails
+        done = {"doneAt": row["at"]} if row.get("state") == "done" else {}
+        cases.save("SETTING", "alarm-check", {"state": "running", "at": req.now, **done}, req.user, "check all alarms")
         try:
             req.deps["invoke"]({"crew_task": "alarm-check"})
         except Exception:
@@ -495,7 +511,7 @@ def _place(req: Request, name: str = "") -> Place:
 
 def channels_of(row: dict[str, Any]) -> list[dict[str, Any]]:
     confirmed = row.get("channelsConfirmedAt") or {}
-    return [{"kind": kind, "label": row[field], "confirmedAt": confirmed.get(kind) or 0}
+    return [{"kind": kind, "label": (kind == "slack" and row.get("slackLabel")) or row[field], "confirmedAt": confirmed.get(kind) or 0}
             for kind, field in (("slack", "slackChannel"), ("teams", "teamsLabel")) if row.get(field)]
 
 
@@ -517,17 +533,53 @@ def forget_teams_link(d: dict[str, Any], secret: str) -> None:
         LOG.warning("a Teams link that is not used any more was not deleted", exc_info=True)
 
 
+def slack_team() -> str:
+    """The Slack workspace of this crew room, or "" while nobody said which."""
+    team = cases.setting("slack").get("teamId") or os.environ.get("SLACK_TEAM_ID", "")
+    return team if slack.TEAM_ID.match(team) else ""
+
+
+def _slack_address(req: Request, place: Place, row: dict[str, Any], data: dict[str, Any]) -> tuple[str, str]:
+    """(channel, workspace) from what a person pasted. A crew room has one workspace; it can only change
+    while no channel of the old one works."""
+    try:
+        address = slack.parse_address(_text(data, "slackChannel", 500))
+    except slack.NotAnAddress as exc:
+        raise refuse(400, str(exc)) from exc
+    given, stored = _text(data, "slackTeamId", 20).upper(), slack_team()
+    if given and not slack.TEAM_ID.match(given):
+        raise refuse(400, "The workspace ID starts with T, like T0123ABCD. AWS shows it on the page where you connected Slack.", "need-team")
+    team = address["team"] or given or stored
+    if not team:
+        raise refuse(400, "We also need the workspace ID of your Slack. It starts with T.", "need-team")
+    if stored and team != stored and _slack_in_use(req, place, row):
+        raise refuse(409, "This channel is in another Slack workspace. One crew room works with one workspace.")
+    return address["channel"], team
+
+
+def _slack_in_use(req: Request, place: Place, row: dict[str, Any]) -> bool:
+    """A Slack channel is connected, not counting the one that is replaced now and never worked."""
+    if row.get("slackChannel") and (row.get("channelsConfirmedAt") or {}).get("slack"):
+        return True
+    others = [("SETTING", "notify", cases.setting("notify")), *(("REPO", r["name"], r) for r in req.deps["store"].list("REPO"))]
+    return any(r.get("slackChannel") for pk, sk, r in others if (pk, sk) != (place.pk, place.sk))
+
+
 def _save_channels(req: Request, place: Place, data: dict[str, Any], also: dict[str, Any]) -> None:
     """Store what `data` names; a field left out stays. A new or other channel has to be confirmed again."""
     row = place.row()
-    channel = _text(data, "slackChannel", 20).upper() if "slackChannel" in data else row.get("slackChannel", "")
+    channel, team = row.get("slackChannel", ""), ""
+    if "slackChannel" in data:
+        channel, team = _slack_address(req, place, row, data) if data["slackChannel"] else ("", "")
+    if channel and "slackLabel" in data:
+        name = _text(data, "slackLabel", 80)
+    else:
+        name = row.get("slackLabel", "") if channel == row.get("slackChannel", "") else ""
     mention = _text(data, "slackMention", 20).upper() if "slackMention" in data else row.get("slackMention", "") if channel else ""
-    if channel and not slack.CHANNEL_ID.match(channel):
-        raise refuse(400, "the Slack channel ID looks like C0123ABCD (in Slack: channel name > About, at the bottom)")
     if mention and not slack.USER_ID.match(mention):
-        raise refuse(400, "the person's Slack member ID looks like U0123ABCD (in Slack: their profile > ⋮ > Copy member ID)")
+        raise refuse(400, "The person's member ID starts with U, like U0123ABCD. In Slack, open their profile, click ⋮, then Copy member ID.")
     if mention and not channel:
-        raise refuse(400, "pick the channel first, then the person to mention in it")
+        raise refuse(400, "Choose the channel first, then the person to tag.")
 
     url, label = _text(data, "teamsUrl", 2000), _text(data, "teamsLabel", 80)
     if url:
@@ -538,24 +590,27 @@ def _save_channels(req: Request, place: Place, data: dict[str, Any], also: dict[
     elif "teamsUrl" in data or ("teamsLabel" in data and not label):
         label = ""
     elif label and not row.get("teamsLabel"):
-        raise refuse(400, "paste the link from Teams first")
+        raise refuse(400, "Paste the link from Teams first.")
     else:
         label = label or row.get("teamsLabel", "")
 
-    if channel and "slackChannel" in data:
+    moved = bool(team) and team != slack_team()
+    if team:
         try:
-            req.deps["slack_setup"](channel)
+            req.deps["slack_setup"](channel, team)
         except slack.SlackSetupError as exc:
             raise refuse(409, str(exc)) from exc
+        if moved:
+            cases.save("SETTING", "slack", {"teamId": team}, req.user, "the Slack workspace")
     if url:
         _saved_secret(req, place.secret, url)
 
     confirmed, set_at = dict(row.get("channelsConfirmedAt") or {}), dict(row.get("channelsSetAt") or {})
-    for kind, other in (("slack", channel != row.get("slackChannel", "")), ("teams", url or (row.get("teamsLabel") and not label))):
+    for kind, other in (("slack", moved or channel != row.get("slackChannel", "")), ("teams", url or (row.get("teamsLabel") and not label))):
         if other:
             confirmed[kind] = 0
             set_at[kind] = max(req.deps["now_ms"](), set_at.get(kind, 0) + 1)  # an answer to an older test does not count
-    new = {"slackChannel": channel, "slackMention": mention, "teamsLabel": label, "channelsConfirmedAt": confirmed,
+    new = {"slackChannel": channel, **({"slackLabel": name} if name or row.get("slackLabel") else {}), "slackMention": mention, "teamsLabel": label, "channelsConfirmedAt": confirmed,
            "channelsSetAt": set_at, **also}
     _save_place(req, place, new, f"who hears about {place.title}" + (" (new Teams link)" if url else ""), always=bool(url))
     if row.get("teamsLabel") and not label:
@@ -610,7 +665,7 @@ def _test_slack(req: Request, place: Place, row: dict[str, Any]) -> None:
 
 def _test_note(place: Place) -> dict[str, Any]:
     about = f"about {place.title}" if place.pk == "REPO" else "about every alarm and ticket whose project has no channel of its own"
-    return notify.note("test", notify.TEST, "This is a test message from the crew room.",
+    return notify.note("test", notify.TEST, "Test: this is how a message looks. Nothing is wrong.",
                        happened=f"If you can read this, you will hear here {about}.")
 
 
@@ -630,7 +685,7 @@ def _test_email(req: Request) -> dict[str, Any]:
     """The desk sends it: only the desk may write to the alerts topic."""
     if not emails_set():
         raise refuse(409, "No alert e-mail is set. An admin can set ALERT_EMAILS in project.env.")
-    note = notify.note("test", notify.TEST, "This is a test message from the crew room.",
+    note = notify.note("test", notify.TEST, "Test: this is how a message looks. Nothing is wrong.",
                        happened="If you can read this, alert e-mails arrive here.")
     cases.tell(f"test-{req.deps['now_ms']()}", note, to=[notify.EMAIL], also=[cases.log_op(req.user, "test e-mail", "", "")])
     return app.respond(200, {"sent": True, "setAt": {}})
@@ -687,7 +742,7 @@ def notify_view() -> dict[str, Any]:
         c["problem"] = problem({"slack": notify.SLACK_DEFAULT, "teams": notify.TEAMS_DEFAULT}[c["kind"]],
                                max(c["confirmedAt"], (row.get("channelsSetAt") or {}).get(c["kind"], 0) // 1000))
     confirmed = row.get("emailConfirmedAt", 0)
-    return {"slackMention": row.get("slackMention", ""), "channels": channels,
+    return {"slackChannel": row.get("slackChannel", ""), "slackMention": row.get("slackMention", ""), "channels": channels,
             "alwaysEmail": row.get("alwaysEmail") is not False, "emailConfirmedAt": confirmed,
             "emailsSet": emails_set(), "emailProblem": problem(notify.EMAIL, confirmed) if emails_set() else ""}
 
@@ -767,9 +822,12 @@ def _servicenow_secret(req: Request) -> dict[str, str] | None:
 
 def servicenow_view(req: Request) -> dict[str, Any]:
     row, poll = cases.setting("servicenow"), cases.setting("poll")
-    return {"mode": servicenow_mode(), "connected": _servicenow_secret(req) is not None, "instanceUrl": row.get("instanceUrl", ""),
+    connected, error = _servicenow_secret(req) is not None, poll.get("lastError", "")
+    if connected and error == "ServiceNow is not connected.":
+        error = ""  # from the last look before the sign-in was saved
+    return {"mode": servicenow_mode(), "connected": connected, "instanceUrl": row.get("instanceUrl", ""),
             "groups": row.get("groups") or [], "routes": row.get("routes") or [], "minPriority": row.get("minPriority", 3),
-            "lastGoodPoll": poll.get("lastGoodPoll", 0), "lastError": poll.get("lastError", "")}
+            "lastGoodPoll": poll.get("lastGoodPoll", 0), "lastError": error}
 
 
 def get_servicenow(req: Request) -> dict[str, Any]:
@@ -814,6 +872,7 @@ def _connect(req: Request, data: dict[str, Any]) -> None:
         # Groups of another instance would match nothing here, in silence.
         fields.update(groups=[], routes=[], enabledAt=0)
     cases.save("SETTING", "servicenow", fields, req.user, "the ServiceNow sign-in")
+    db().transact([{"update": ("SETTING", "servicenow"), "set": {"connectedAt": req.now}}])  # the first look has not come yet
 
 
 def _ticket_rules(req: Request, data: dict[str, Any]) -> dict[str, Any]:
@@ -905,111 +964,6 @@ def check_servicenow(req: Request) -> dict[str, Any]:
     return app.respond(200, {"steps": steps})
 
 
-# --- setup -----------------------------------------------------------------------------------
-
-def setup(req: Request) -> dict[str, Any]:
-    """One list of everything that has to be connected, most important first. help is the one next step."""
-    steps: list[dict[str, str]] = []
-
-    def step(name: str, title: str, state: str, help: str = "") -> None:
-        steps.append({"id": name, "state": state, "title": title, "help": help})
-
-    board, notices = req.deps["store"], notify_view()
-    problem = next((c["problem"] for c in notices["channels"] if c["problem"]), "")
-    if not notices["emailsSet"]:
-        step("alert-email", "Alert e-mail", "todo", "An admin sets ALERT_EMAILS in project.env. It is the last way to reach you when a channel fails.")
-    elif notices["emailProblem"]:
-        step("alert-email", "Alert e-mail", "warn", notices["emailProblem"])
-    elif not notices["emailConfirmedAt"]:
-        step("alert-email", "Alert e-mail", "warn", "Send a test e-mail and say if it arrived.")
-    else:
-        step("alert-email", "Alert e-mail", "ok")
-
-    channels = notices["channels"]
-    if not channels:
-        step("default-channel", "Default channel", "todo", "Choose a Slack or Teams channel for alarms and tickets without a channel of their own.")
-    elif problem:
-        step("default-channel", "Default channel", "warn", problem)
-    elif not all(c["confirmedAt"] for c in channels):
-        step("default-channel", "Default channel", "warn", "Send a test message and say if it arrived.")
-    else:
-        step("default-channel", "Default channel", "ok")
-
-    if os.environ.get("GITHUB_SERVICE_ID"):
-        step("github", "GitHub", "ok")
-    else:
-        step("github", "GitHub", "todo", "An admin connects GitHub to AWS Ops Agent. The guide has the steps.")
-
-    agents = [app.refresh_slack(a) for a in board.list("AGENT")]
-    if any((a.get("applied") or {}).get("agentSpaceId") for a in agents):
-        step("agent", "First agent", "ok")
-    else:
-        step("agent", "First agent", "todo", "Add a project and an agent, then press Start agent.")
-
-    check = last_check(req.now, {r["sk"]: r for r in cases.routes()}, known_projects(req))
-    if not check:
-        step("alarms", "Alarms", "todo", "Press Check my alarms to see which ones have a project.")
-    elif check["state"] == "running":
-        step("alarms", "Alarms", "warn", "The check is running.")
-    elif check["state"] == "failed":
-        step("alarms", "Alarms", "warn", "The last check did not finish. Press Check my alarms again.")
-    elif check["placed"] < check["total"]:
-        step("alarms", "Alarms", "warn", f"{check['placed']} of {check['total']} alarms have a project. Say whose the others are.")
-    else:
-        step("alarms", "Alarms", "ok")
-
-    _servicenow_steps(req, step)
-    _code_fix_step(step)
-
-    states = [((a.get("applied") or {}).get("slack") or {}).get("status", "") for a in agents if ((a.get("applied") or {}).get("slack"))]
-    if not states:
-        step("slack-agent", "Agent in Slack", "off", "Optional. The agent can also post its own findings in a project's Slack channel.")
-    elif "pending-confirmation" in states:
-        step("slack-agent", "Agent in Slack", "todo", "Press Authorize on the message from AWS in your channel.")
-    elif "invalid" in states:
-        step("slack-agent", "Agent in Slack", "warn", "AWS says the link to Slack does not work. Save the project's channel again.")
-    else:
-        step("slack-agent", "Agent in Slack", "ok")
-    return app.respond(200, {"steps": steps})
-
-
-def _servicenow_steps(req: Request, step: Callable[..., None]) -> None:
-    if servicenow_mode() == "off":
-        return step("servicenow", "ServiceNow", "off", "Optional. An admin can set SERVICENOW_MODE=read in project.env.")
-    try:
-        view = servicenow_view(req)
-    except app.HttpError as exc:
-        return step("servicenow", "ServiceNow sign-in", "warn", exc.message)
-    if not view["connected"]:
-        return step("servicenow", "ServiceNow sign-in", "todo", "Enter the address, the client ID and the client secret.")
-    step("servicenow", "ServiceNow sign-in", "ok")
-    if not view["groups"]:
-        return step("servicenow-groups", "ServiceNow groups", "todo", "Choose the groups whose tickets the agent takes.")
-    if not view["routes"]:
-        step("servicenow-groups", "ServiceNow groups", "todo", "Say which project the tickets of a group belong to.")
-    else:
-        step("servicenow-groups", "ServiceNow groups", "ok")
-    if view["lastError"]:
-        step("servicenow-read", "ServiceNow tickets", "warn", view["lastError"])
-    elif view["lastGoodPoll"] <= req.now - POLL_LATE:
-        step("servicenow-read", "ServiceNow tickets", "warn", "No tickets were read in the last 15 minutes. Press Check connection.")
-    else:
-        step("servicenow-read", "ServiceNow tickets", "ok")
-
-
-def _code_fix_step(step: Callable[..., None]) -> None:
-    if os.environ.get("CODE_FIXES") != "true":
-        return step("code-fixes", "Code fixes", "off", "Optional. An admin can set CODE_FIXES_ENABLED=true in project.env.")
-    try:
-        secret = app.github_secret()
-    except (ClientError, BotoCoreError):
-        LOG.warning("the GitHub key for code fixes could not be read", exc_info=True)
-        return step("code-fixes", "Code fixes", "warn", "The GitHub key could not be read. Ask your admin to check the app's permissions.")
-    if secret:
-        return step("code-fixes", "Code fixes", "ok")
-    step("code-fixes", "Code fixes", "todo", "An admin puts the GitHub key for code fixes in AWS Secrets Manager. The guide has the steps.")
-
-
 # --- routes ----------------------------------------------------------------------------------
 
 _CASE, _NAME = rf"({cases.CASE_ID.pattern})", r"([A-Za-z0-9_.-]{1,100})"
@@ -1036,7 +990,7 @@ ROUTES: list[tuple[str, dict[str, Callable[..., dict[str, Any]]]]] = [
     (r"/api/servicenow/groups", {"GET": servicenow_groups}),
     (r"/api/servicenow/choices", {"GET": servicenow_choices}),
     (r"/api/servicenow/check", {"POST": check_servicenow}),
-    (r"/api/setup", {"GET": setup}),
+    *setup_path.ROUTES,
 ]
 
 

@@ -137,6 +137,15 @@ def note(key: str, kind: str, headline: str, *, happened: str = "", found: str =
     }
 
 
+TEST_WORDS = "Test: "
+
+
+def for_test(note: dict[str, Any]) -> dict[str, Any]:
+    """The note of a test case of Setup: it says so, and it asks nobody to do anything."""
+    headline = note["headline"]
+    return {**note, "kind": TEST, "todo": [], "headline": headline if headline.startswith(TEST_WORDS) else TEST_WORDS + headline}
+
+
 def asks(note: dict[str, Any]) -> bool:
     """Does a person have to act? Then they are mentioned and get an e-mail too. Findings that come after
     the hand-over (cases.hand_over, late) are an UPDATE, but with steps in it they are the real answer."""
@@ -246,7 +255,9 @@ def about(case: dict[str, Any]) -> str:
     """Which project, what (with the number of alarms joined to it), and since when, in one line. '' for a message about no case."""
     title, when, count = one_line(case.get("title")), _when(case), case.get("firedCount") or 1
     more = len({c for c in case.get("followers") or () if "-a-" in c} - set(case.get("earlier") or ()))
-    if case.get("source") == "ticket":
+    if case.get("test"):
+        title, when = title, ""
+    elif case.get("source") == "ticket":
         title, when = f"Ticket {title}", when and f"opened {when}"
     elif title:
         title, when = f"Alarm {title}" + (f" and {more} more" if more else ""), when and (f"went off {count} times since {when}" if count > 1 else f"went off {when}")

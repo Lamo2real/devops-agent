@@ -68,7 +68,7 @@ def test_a_colleagues_case_is_taken_over(page):
 
 def test_the_default_channel_is_tested_and_confirmed(page):
     visit(page, "setup")
-    button(page, "Choose channels: Default channel").click()
+    page.locator('[data-keep="thing-messages-0"]').click()
     dialog = page.get_by_role("dialog")
     dialog.locator("[name=channel]").fill("C0NEWTEAM1")
     button(page, "Save").click()  # sends a test message

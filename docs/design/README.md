@@ -46,7 +46,7 @@ Fonts are served by the Lambda from `web/fonts/` (see its README).
 
 People see agents, projects, "what it can do", playbooks, Start and Save changes, never repositories, skills or
 deploys. Every playbook row says how far it goes with a quiet marker (looks only, suggests changes, fixes
-automatically and what the fix does), and the Setup tab warns in plain words when nothing is picked or when
+automatically and what the fix does), and the agent's panel warns in plain words when nothing is picked or when
 suggestions arrive as text because code fixes are off. The
 top bar shows the month's agent hours as hours left (or hours used where AWS sets no limit) with the reset date; each
 meter's hover says what the hours pay for. `copy.js` translates server messages into plain sentences, and an error
