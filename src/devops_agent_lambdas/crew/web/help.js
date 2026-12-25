@@ -27,7 +27,8 @@ const fresh = () => ({
   draft: "", about: null, plain: false, // about: what the question is about; plain: the person took the chip away
   pending: null,   // the question on its way: {text, files, busy, note, confirm}
   guide: null, part: null, back: "", menu: false, showing: null, leaving: null,
-  opener: "",
+  opener: "", ready: "", // ready: the question the page wrote for "Ask about this"
+  trouble: "", unsent: null, lost: null, // what went wrong, the question that was not sent, and one that may be on the server
 });
 const s = { on: false, me: "", kept: null, saved: null, setting: null, ...fresh() }; // saved: what was typed when Help was switched off
 let seen = 0; // goes up at sign-out, so an answer that comes later is dropped
@@ -316,10 +317,11 @@ async function submit() {
 // Sends one question. It leaves the box only when the server has it, so nothing is lost.
 // `done` and `fail` are for a spoken one: it was sent, or it never will be.
 async function send({ text, spoken = false, language = "", again = null, done = null, fail = null, signal = null }) {
+  if (s.pending) { fail?.(Object.assign(new Error("not sent"), { quiet: true })); return; } // pressed twice
   const mine = seen, before = s.unsent;
   forget();
   const about = aboutNow();
-  const q = s.pending = { text, spoken, language, again, done, fail, signal, about, busy: true, note: "", confirm: null, names: again ? [] : files.along().map((c) => c.name) };
+  const q = s.pending = { text, spoken, language, again, done, fail, signal, about, from: s.about, busy: true, note: "", confirm: null, names: again ? [] : files.along().map((c) => c.name) };
   draw({ down: true });
   const ids = again || (files.any() ? await files.ready() : []);
   if (mine !== seen || s.pending !== q) return;
@@ -334,7 +336,8 @@ async function send({ text, spoken = false, language = "", again = null, done = 
 function arrived(q) {
   forget();
   if (!q.again) { files.letGo(q.ids); if ($box.value.trim() === q.text) setDraft(""); }
-  Object.assign(s, { about: null, plain: false });
+  if (s.about === q.from) Object.assign(s, { about: null, plain: false });
+  else if (s.about && !$box.value.trim()) setDraft(s.ready = s.about.question); // something else was asked about since
 }
 
 // The question is not sent, and nothing is wrong.
@@ -353,7 +356,10 @@ async function post(confirm = false) {
     const { key } = await api("POST", "/api/assistant/messages", { ask: q.ask, text: q.text, files: q.ids, spoken: q.spoken, language: q.language, confirm, about: q.about,
       ...(q.about.error ? { recent: failures.map(({ at, ...failure }) => failure) } : {}) });
     if (mine !== seen) return;
-    if (s.pending !== q) { stop(); return; } // stopped while it was on its way
+    if (s.pending !== q) { // stopped while it was on its way; a newer typed question still waits for its own answer
+      if (s.pending && !s.pending.spoken) stopServer(); else stop();
+      return;
+    }
     s.pending = null;
     q.done?.({ key });
     arrived(q);
@@ -388,6 +394,10 @@ const forget = () => { s.trouble = ""; s.unsent = s.lost = null; };
 async function stop() {
   clearTimeout(retry);
   if (s.pending) { letBe(); focusBox(); if (!busy()) return; }
+  await stopServer();
+}
+
+async function stopServer() {
   try { await api("POST", "/api/assistant/stop", {}); } catch (e) { report(e); }
   await load({ all: false });
 }
@@ -416,10 +426,11 @@ function ask(about, opener) {
   if (error) delete error.at;
   const where = shell.where();
   open({ opener });
-  s.about = { ...where, item: about.item || where.item, place: about.place || "", ...(error ? { error } : {}), label: [where.label, about.label].filter(Boolean).join(", ") };
+  const question = about.question || "What does this mean, and what should I do?";
+  s.about = { ...where, question, item: about.item || where.item, place: about.place || "", ...(error ? { error } : {}), label: [where.label, about.label].filter(Boolean).join(", ") };
   s.plain = false;
   forget();
-  if (!s.draft.trim()) setDraft(s.ready = about.question || "What does this mean, and what should I do?");
+  if (!s.draft.trim()) setDraft(s.ready = question);
   draw();
   focusBox();
 }
@@ -485,10 +496,18 @@ function renderTalk() {
     all.map((line, i) => renderLine(line, i === all.length - 1)),
     s.pending ? h("div", { class: "help-line person" }, h("div", { class: "help-said" }, s.pending.text, renderNames(s.pending.names.map((name) => ({ name }))))) : null,
     s.leaving ? renderLeaving() : null,
-    s.trouble ? blocked(s.trouble, s.unsent ? button("Try again", () => { const q = s.unsent; if (q.again || !q.ids.length) send(q); else submit(); }, { "data-keep": "help-again" }) : null) : null,
+    s.trouble ? blocked(s.trouble, s.unsent ? button("Try again", tryAgain, { "data-keep": "help-again" }) : null) : null,
     s.loadError && !s.trouble ? blocked(s.loadError, button("Try again", () => load(), { "data-keep": "help-retry" })) : null,
     noMoney() ? blocked(budgetWords()) : null,
   ];
+}
+
+// The box may hold other words by now, and other files may be there: what is sent is what the person sees.
+function tryAgain() {
+  const q = s.unsent;
+  if (q.again) { send(q); return; }
+  if (!$box.value.trim()) setDraft(q.text);
+  submit();
 }
 
 const QUESTIONS = {
@@ -523,7 +542,7 @@ function renderLine(line, last) {
   }
   if (line.role === "system") {
     if (line.code === "budget" && last && noMoney()) return null; // said below, with the time
-    const again = last && ["busy", "failed", "starting"].includes(line.code) && !noMoney();
+    const again = last && ["busy", "failed", "starting"].includes(line.code) && !noMoney() && !busy() && !s.pending;
     return h("div", { class: "help-line system" }, blocked(lineWords(line), again ? button("Try again", () => sendLast(), { "data-keep": "help-again" }) : null, last && line.code !== "stopped" && line.code !== "refused"));
   }
   const working = !line.done;
@@ -531,7 +550,7 @@ function renderLine(line, last) {
   return h("div", { class: "help-line help" }, h("span", { class: "sr" }, `${HELP_NAME}: `),
     line.text ? h("div", { class: "help-answer" }, renderAnswer(line)) : null,
     working && state ? h("p", { class: "help-state" }, h("i"), h("i"), h("i"), h("span", null, state)) : null,
-    line.cut ? h("div", { class: "help-cut" }, h("p", null, HELP_SAYS.cut), last && !busy() ? button("Go on", () => send({ text: "Go on.", again: [] }), { "data-keep": "help-go-on" }) : null) : null,
+    line.cut ? h("div", { class: "help-cut" }, h("p", null, HELP_SAYS.cut), last && !busy() && !s.pending ? button("Go on", () => send({ text: "Go on.", again: [] }), { "data-keep": "help-go-on" }) : null) : null,
     line.sources?.length ? h("p", { class: "help-sources" }, "From the guide: ", line.sources.map((source, i) => [i ? ", " : "", link(source.title, () => openPart(source.id), { "data-keep": `${line.key}-${source.id}` })])) : null);
 }
 
@@ -737,18 +756,17 @@ const unsaved = () => {
   return Boolean(dialog && (dialog.querySelector(".copy-secret") || [...dialog.querySelectorAll("textarea, input:not([type=checkbox], [type=radio], [type=search])")].some((el) => el.value.trim())));
 };
 
-function showMe(place, steps, key) {
+function showMe(place, steps, key, at = steps.findIndex((step) => step.place === place.id)) {
   const inDialog = placeOn(place.id)?.closest(".drawer");
-  if (!inDialog && unsaved()) { s.leaving = { place, steps, key }; draw({ down: true }); $body.querySelector('[data-keep="help-leave"]')?.focus(); return; }
+  if (!inDialog && unsaved()) { s.leaving = { place, steps, key, at }; draw({ down: true }); $body.querySelector('[data-keep="help-leave"]')?.focus(); return; }
   s.leaving = null;
-  const at = steps.findIndex((step) => step.place === place.id);
   s.showing = { place, steps, at, key };
   if (!wide()) fold(s.showing); else draw();
   goTo(place, Boolean(inDialog));
 }
 
 const renderLeaving = () => h("div", { class: "help-ask" }, h("p", null, HELP_SAYS.leave), h("div", { class: "button-row" },
-  button("Show me anyway", () => { const { place, steps, key } = s.leaving; shell.closeDialogs({ drop: true }); showMe(place, steps, key); }, { "data-keep": "help-leave" }),
+  button("Show me anyway", () => { const { place, steps, key, at } = s.leaving; shell.closeDialogs({ drop: true }); showMe(place, steps, key, at); }, { "data-keep": "help-leave" }),
   button("Stay here", () => { s.leaving = null; draw(); focusBox(); })));
 
 let looking = 0;
@@ -795,11 +813,13 @@ function drawStrip() {
 function nextStep() {
   const showing = s.showing, at = showing.at + 1;
   const step = showing.steps[at];
-  point("");
   const place = step.place && lines().flatMap((l) => l.places || []).find((p) => p.id === step.place);
+  const inDialog = Boolean(place && placeOn(place.id)?.closest(".drawer"));
+  if (place && !inDialog && unsaved()) { unfold(); showMe(place, showing.steps, showing.key, at); return; } // it asks first
+  point("");
   Object.assign(showing, { at, words: "", place });
   drawStrip();
-  if (place) goTo(place, false);
+  if (place) goTo(place, inDialog);
 }
 
 // ------------------------------------------------------------ paste and drop

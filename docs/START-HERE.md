@@ -1806,7 +1806,8 @@ your agents know your projects. It changes nothing.
 2. To add a screenshot or a file, press **Add**, drop it on the panel, or paste it. Press **Cut or
    cover** on a picture to take out what nobody should see.
 3. **Show me** in an answer points at the right button. You press it yourself. On a phone, Help
-   folds to a strip at the bottom; **Back to Help** opens it again.
+   folds to a strip at the bottom; **Back to Help** opens it again. If a window with your text is open, Help asks
+   before it closes that window.
 
 **With your voice**, if your admin turned it on. Choose your language next to **I speak** first.
 
