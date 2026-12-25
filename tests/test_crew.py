@@ -315,9 +315,9 @@ def test_redeploy_only_changes_what_changed(d):
     fake = d["devops"]
     fake.calls.clear()
 
-    # Same loadout: nothing to do.
+    # Same loadout: nothing to do. It only looks whether AWS still has the link to the project.
     assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
-    assert fake.calls == []
+    assert fake.names() == ["get_association"]
 
     status, out, _ = call("PUT", f"/api/agents/{agent['id']}", {
         "skills": ["repo-maintenance"], "repos": ["orders-service"], "codeReview": False})
@@ -331,8 +331,51 @@ def test_redeploy_only_changes_what_changed(d):
 
     fake.calls.clear()
     call("PUT", f"/api/agents/{agent['id']}", {"codeReview": True})
-    assert fake.names() == ["update_association"]
-    assert fake.calls[0][1]["capabilities"] == {REVIEW: {"enabled": True}}
+    assert fake.names() == ["get_association", "update_association"]
+    assert fake.calls[1][1]["capabilities"] == {REVIEW: {"enabled": True}}
+
+
+def github_links(d):
+    return [a for a in d["devops"].associations if "github" in a["configuration"]]
+
+
+@pytest.mark.parametrize("change", [{}, {"codeReview": False}])
+@pytest.mark.parametrize("still_there", [False, True])
+def test_a_save_links_the_project_again_after_github_was_registered_again(d, monkeypatch, change, still_there):
+    agent = deployed()
+    (old,) = github_links(d)
+    if not still_there:
+        d["devops"].associations.remove(old)
+    monkeypatch.setitem(d["crew"].env, "GITHUB_SERVICE_ID", "svc-github-new")
+    status, out, _ = call("PUT", f"/api/agents/{agent['id']}", change)
+    assert status == 200 and out["status"] == "ready" and out["deployedRepos"] == ["devops-agent-demo-app"]
+    (new,) = github_links(d)
+    assert new["serviceId"] == "svc-github-new" and new["associationId"] != old["associationId"]
+    made = [c for n, c in d["devops"].calls if n == "associate_service" and "github" in c["configuration"]][-1]
+    assert made["capabilities"] == {REVIEW: {"enabled": change.get("codeReview", True)}}
+    d["devops"].calls.clear()
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200 and d["devops"].names() == ["get_association"]
+
+
+def test_a_link_that_cannot_be_made_again_is_not_shown_as_ready(d):
+    agent = deployed()
+    d["devops"].associations.remove(github_links(d)[0])
+    d["devops"].fail_on = "associate_service"
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 502
+    d["devops"].fail_on = None
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200 and len(github_links(d)) == 1
+
+
+def test_a_new_name_of_the_github_owner_reaches_the_link_with_the_next_save(d, monkeypatch):
+    agent = deployed()
+    monkeypatch.setitem(d["crew"].env, "GITHUB_OWNER", "Acme-AB")  # the same name for GitHub
+    d["devops"].calls.clear()
+    assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200 and "update_association" not in d["devops"].names()
+    monkeypatch.setitem(d["crew"].env, "GITHUB_OWNER", "acme-new")
+    for _ in range(2):
+        assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
+    (sent,) = [c for n, c in d["devops"].calls if n == "update_association"]
+    assert sent["configuration"]["github"]["owner"] == "acme-new" == github_links(d)[0]["configuration"]["github"]["owner"]
 
 
 def test_failed_deploy_is_reported_and_resumes_without_duplicates(d):
@@ -1028,7 +1071,7 @@ def test_changed_skill_text_is_uploaded_again(d):
     before = d["devops"].names().count("create_asset")
     assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
     assert d["devops"].names().count("create_asset") == before + 1
-    assert d["devops"].names()[-1] == "delete_asset"
+    assert [n for n in d["devops"].names() if n != "get_association"][-1] == "delete_asset"  # after it only a look at the project's link
 
 
 def test_association_made_before_a_crash_is_reused(d):
@@ -1435,7 +1478,7 @@ def test_start_gives_the_agent_a_webhook_and_keeps_its_secret(d):
 
     d["devops"].calls.clear()
     assert call("PUT", f"/api/agents/{agent['id']}", {})[0] == 200
-    assert d["devops"].calls == []  # made once
+    assert d["devops"].names() == ["get_association"]  # made once; only the link to the project is looked at
 
 
 def test_a_webhook_problem_never_fails_the_start_and_the_next_save_makes_it(d):

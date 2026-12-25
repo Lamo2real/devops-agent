@@ -47,6 +47,11 @@ def orders_digest(orders: str) -> str:
     return hashlib.sha256(standing_orders(orders).encode()).hexdigest()
 
 
+def tools_digest(names: list[str]) -> str:
+    """Changes whenever the list of tools an agent may read on one server does."""
+    return hashlib.sha256("\n".join(sorted(names)).encode()).hexdigest()
+
+
 def space_name(prefix: str, agent: dict[str, Any]) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", agent["name"].lower()).strip("-")[:16] or "agent"
     return f"{prefix}-{slug}-{agent['id'][:6]}"[:64]
@@ -202,6 +207,14 @@ class Crew:
                     "ownerType": self.env.get("GITHUB_OWNER_TYPE", "user"),
                 }}
                 capabilities = {REVIEW: {"enabled": review}}
+                now = self._association(space, link["associationId"]) if link else None
+                if link and (not now or now["serviceId"] != github_service):
+                    # Removed in AWS, or left from an earlier registration of GitHub: it is made again.
+                    if now:
+                        self._disassociate(space, link["associationId"])
+                    applied["repos"].pop(name)
+                    save()
+                    link = None
                 if not link:
                     association = existing(
                         github_service, lambda c: str((c.get("github") or {}).get("repoId")) == repo_id)
@@ -219,7 +232,7 @@ class Crew:
                             raise ApplyError(not_visible(name)) from exc
                     applied["repos"][name] = {"associationId": association, "codeReview": review}
                     save()
-                elif link.get("codeReview") != review:
+                elif link.get("codeReview") != review or self._other_owner(now, config):
                     self.client.update_association(agentSpaceId=space, associationId=link["associationId"],
                                                    configuration=config, capabilities=capabilities)
                     link["codeReview"] = review
@@ -616,7 +629,7 @@ class Crew:
             save()
         for service in wanted:
             names = sorted(t["name"] for t in rows[service]["tools"])
-            digest = hashlib.sha256("\n".join(names).encode()).hexdigest()
+            digest = tools_digest(names)
             have = linked.get(service) or {}
             if have.get("hash") == digest and have.get("state") == "valid":
                 continue
@@ -697,6 +710,21 @@ class Crew:
             if not page.get("nextToken"):
                 return out
             kwargs["nextToken"] = page["nextToken"]
+
+    def _association(self, space: str, association: str) -> dict[str, Any] | None:
+        """This link as AWS has it, or None when it is not there any more."""
+        try:
+            return self.client.get_association(agentSpaceId=space, associationId=association)["association"]
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ResourceNotFoundException":
+                raise
+            return None
+
+    @staticmethod
+    def _other_owner(association: dict[str, Any], config: dict[str, Any]) -> bool:
+        """Does the link still name an earlier owner? AWS does not follow a new name on GitHub by itself."""
+        have, want = association["configuration"].get("github") or {}, config["github"]
+        return (have.get("owner", "").lower(), have.get("ownerType")) != (want["owner"].lower(), want["ownerType"])
 
     def _disassociate(self, space: str, association: str) -> None:
         try:
