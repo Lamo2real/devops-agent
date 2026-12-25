@@ -333,6 +333,11 @@ Archives are reproducible. `scripts/build_lambda.sh` unpacks `lambda.zip` when i
 inside a release, so customers deploy exactly the code that was tested. Run the workflow by
 hand (*Run workflow*) for a dry run: same files, kept as a workflow artifact, nothing published.
 
+The release waits for the desktop apps, so that it has all of them or is not published. Building them
+takes about half an hour and needs a Mac at GitHub, and sometimes none is free (*The job was not
+acquired by Runner*). Nothing is published then and nothing is broken: open the run of the tag and
+press **Re-run failed jobs**. Don't make a new tag.
+
 The starter repository holds `project.env` (committed: it is private and the file holds no
 secrets), `VERSION` (`repository`, `version`, `sha256`) and three workflows: `ci.yml`
 (verify the release, validate, plan), `deploy.yml` (deploy the pinned release on merge to

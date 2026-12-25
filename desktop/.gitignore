@@ -1,0 +1,12 @@
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/permissions/
+# made by prepare.sh
+src-tauri/icons/
+ui/fonts/
+ui/logo.svg
+ui/licences.html
+# made by build.sh and the smoke test
+out/
+shots/
