@@ -26,6 +26,9 @@ def desk(room):
     return fake
 
 
+MAIN = "#app .btn.go, .btn.go:visible"  # orange buttons; those in the closed panel of Help are not on the screen
+
+
 def visit(page, address):
     page.evaluate("to => { location.hash = to; }", address)
 
@@ -36,7 +39,7 @@ def opened(page, step):
     expect(line).to_have_attribute("aria-current", "step", timeout=15000)
     expect(line.locator("h3")).to_be_in_viewport()
     expect(page.locator("[aria-current=step]")).to_have_count(1)
-    assert page.locator(".btn.go").count() <= 1
+    assert page.locator(MAIN).count() <= 1
     assert fits(page)
     return line
 
@@ -248,7 +251,7 @@ def test_a_channel_that_does_not_work_is_put_away_for_e_mail(room, desk):
     button(page, "Yes, it arrived").click()
     expect(page.locator("#guide-title")).to_have_text("Stop using #ops?")
     expect(page.locator("#guide-title")).to_be_focused()
-    assert page.locator(".btn.go").count() == 1 and fits(page)
+    assert page.locator(MAIN).count() == 1 and fits(page)
     desk.step("messages", state="done", proof="E-mail")
     button(page, "Stop using #ops").click()
     next_is(page, "alarms", "Your alarms")
