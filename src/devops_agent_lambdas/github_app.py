@@ -318,7 +318,7 @@ class Repo:
     def auto_merge(self, pull: dict[str, Any]) -> bool | None:
         """Ask GitHub to merge the pull request once the required checks pass. False when
         the repository does not allow it (no branch protection, or auto-merge off), None when we cannot know."""
-        query = ("mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) "
+        query = ("mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: %s}) " % self._merge_method() +
                  "{ clientMutationId } }")
         on = self._mutate(query, pull, "turned on")
         if on is None:
@@ -327,6 +327,17 @@ class Repo:
             except GitHubError:
                 LOG.warning("could not see if %s merges by itself", pull.get("html_url"), exc_info=True)
         return on
+
+    def _merge_method(self) -> str:
+        """A way of merging that the repository allows. Squash when GitHub does not say."""
+        try:
+            allowed = self.api("GET", "")
+        except GitHubError:
+            LOG.warning("could not see how %s merges", self.full_name, exc_info=True)
+            return "SQUASH"
+        if allowed.get("allow_squash_merge", True):
+            return "SQUASH"
+        return "MERGE" if allowed.get("allow_merge_commit") else "REBASE" if allowed.get("allow_rebase_merge") else "SQUASH"
 
     def _mutate(self, query: str, pull: dict[str, Any], what: str) -> bool | None:
         """True: done. False: not done. None: no answer, so it may be done or not. refused: GitHub does not allow it."""

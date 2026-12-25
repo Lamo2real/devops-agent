@@ -2450,7 +2450,7 @@ def test_people_hear_that_github_did_not_let_the_fix_merge_by_itself(world, monk
     AutoMerge(world, monkeypatch, lost=["refused"])
     ending(world)
     told, = [j["note"] for j in world["db"].jobs("say") if j["key"] == "pr"]
-    assert "allow auto-merge" in told["why"]
+    assert "allow auto-merge" in told["why"] and "way of merging" in told["why"]
 
 
 @pytest.mark.parametrize("busy", ["429", "RATE_LIMITED"])

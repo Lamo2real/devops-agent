@@ -131,7 +131,8 @@ LOOK_AT_CHECKS = ["Open the pull request and look at its checks. Is one red? The
 WRONG_FORM = "That was not one JSON object in a ```json block. Answer again with only that block, in the format I gave."
 PAUSED_TODO = "Read what the agent found, or turn the agent on again and press Investigate again."
 NOT_BY_ITSELF = ("It may go live by itself here, but GitHub did not allow that. The repository has to allow auto-merge, and its default "
-                 "branch needs a rule with required checks (onboarding guide, 'Code fixes').")
+                 "branch needs a rule with required checks. That rule has to allow a way of merging that the repository "
+                 "allows too (onboarding guide, 'Code fixes').")
 
 
 def size_rank(match: "re.Match[str]") -> int:
