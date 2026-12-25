@@ -2,7 +2,8 @@
 // them and chat with them. No framework, no build step: the Lambda serves these
 // files as they are. Leaf modules: dom, sprite, copy, rules, markdown, auth, fx, qr; ui is what
 // all screens share. This file holds the room itself (state, rendering, drag and drop, dialogs)
-// and shows the other screens: cases, alarms, setup (with servicenow) and history.
+// and shows the other screens: cases, alarms, setup (with servicenow) and history. getapp is the dialog
+// "Get the app"; what it knows about devices is in device.
 
 import { qrSvg } from "./qr.js";
 import * as fx from "./fx.js";
@@ -19,6 +20,7 @@ import * as setup from "./setup.js";
 import * as history from "./history.js";
 import * as channels from "./channels.js";
 import * as policy from "./policy.js";
+import * as getapp from "./getapp.js";
 
 const $app = document.getElementById("app");
 
@@ -286,7 +288,7 @@ function leaveRoom() {
   cancelDrag();
   Object.assign(state, { board: null, selected: null, draft: null, drafts: {}, deploying: new Set(), recruiting: false, recruitName: "", stale: "", importOpen: false,
     chat: {}, confirm: null, removing: false, skillFilter: "", playbook: null });
-  for (const part of [...Object.values(SCREENS), channels, policy]) part.reset();
+  for (const part of [...Object.values(SCREENS), channels, policy, getapp]) part.reset();
 }
 
 async function signOut() {
@@ -575,7 +577,7 @@ function renderHud() {
     h("div", { class: "who" }, h("span", { class: "email", title: session.email }, session.email),
       soundToggle(renderRoom),
       h("button", { class: "btn ghost small", type: "button", onclick: signOut }, "Sign out")),
-    renderNav(),
+    h("div", { class: "bar" }, renderNav(), getapp.button()),
   );
 }
 
@@ -1534,8 +1536,8 @@ function closeImport() {
 window.addEventListener("keydown", (e) => {
   const dialog = document.querySelector(".drawer");
   if (e.key === "Tab" && dialog) {
-    // Keyboard focus stays inside an open dialog.
-    const items = [...dialog.querySelectorAll("button, input, select, textarea, a[href], summary, [tabindex]:not([tabindex='-1'])")].filter((el) => !el.disabled && el.offsetParent);
+    // Keyboard focus stays inside an open dialog. What a closed fold hides cannot take it.
+    const items = [...dialog.querySelectorAll("button, input, select, textarea, a[href], summary, [tabindex]:not([tabindex='-1'])")].filter((el) => !el.disabled && el.offsetParent && !el.closest("details:not([open]) > :not(summary)"));
     const first = items[0], last = items.at(-1);
     if (!dialog.contains(document.activeElement)) { e.preventDefault(); first?.focus(); }
     else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
@@ -1551,7 +1553,7 @@ window.addEventListener("keydown", (e) => {
 });
 
 // Dialogs of the other modules, drawn over whatever screen is open.
-const DIALOGS = [channels, policy, setup.dialog];
+const DIALOGS = [channels, policy, setup.dialog, getapp];
 
 // ------------------------------------------------ alerts from GitHub Actions
 

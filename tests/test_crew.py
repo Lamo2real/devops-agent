@@ -1831,3 +1831,106 @@ def test_a_full_board_still_refreshes_its_own_projects(d, monkeypatch):
     monkeypatch.setattr(app, "MAX_REPOS", 1)
     assert call("POST", "/api/repos", {"name": first})[0] == 201
     assert others and call("POST", "/api/repos", {"name": others[0]})[0] == 409
+
+
+# --- the desktop app -------------------------------------------------------------------------
+
+NO_APP = {"version": "", "files": []}
+
+
+def clocked(d):
+    clock = [1000.0]
+    d["now_ms"] = lambda: int(clock[0] * 1000)
+    return clock
+
+
+def test_the_newest_release_gives_the_installers_and_nothing_else(d):
+    asked = []
+    d["latest_release"] = lambda repository: asked.append(repository) or crew_dev.fake_release(repository)
+    assert call("GET", "/api/app", token=None)[0] == 401
+    status, data, _ = call("GET", "/api/app")
+    assert status == 200 and data["version"] == "1.3.0" and asked == ["example/crew-room"]
+    assert {f["name"] for f in data["files"]} == set(app.installers.NAMES)  # no bundle, no checksums
+    assert data["files"][0] == {"name": "Crew-Room.dmg", "size": 9_300_000,
+                                "url": "https://github.com/example/crew-room/releases/download/v1.3.0/Crew-Room.dmg"}
+    call("GET", "/api/app")
+    assert len(asked) == 1  # kept
+
+
+@pytest.mark.parametrize("change", [
+    {"browser_download_url": "http://github.com/example/crew-room/releases/download/v1.3.0/Crew-Room.dmg"},
+    {"browser_download_url": "https://github.com.attacker.example/a/b/releases/download/v1.3.0/Crew-Room.dmg"},
+    {"browser_download_url": "https://github.com/a/b/releases/download/v1.3.0/Other.dmg"},
+    {"browser_download_url": "javascript:alert(1)//https://github.com/a/b/releases/download/v1.3.0/Crew-Room.dmg"},
+    {"browser_download_url": None}, {"name": "crew-room.dmg"}, {"state": "starter"}, {"size": 0}, {"size": None},
+])
+def test_an_installer_that_is_not_what_it_should_be_is_left_out(d, change):
+    release = crew_dev.fake_release("example/crew-room")
+    release["assets"] = [{**a, **change} for a in release["assets"] if a["name"] == "Crew-Room.dmg"]
+    d["latest_release"] = lambda repository: release
+    assert call("GET", "/api/app")[:2] == (200, NO_APP)
+
+
+@pytest.mark.parametrize("answer", [None, [], {}, {"tag_name": "v1.3.0"}, {"assets": None, "tag_name": "v1"}, {"assets": ["x"], "tag_name": "v1"}])
+def test_a_strange_answer_from_github_means_no_download(d, answer):
+    d["latest_release"] = lambda repository: answer
+    assert call("GET", "/api/app")[:2] == (200, NO_APP)
+
+
+def test_github_out_of_reach_is_asked_again_soon_and_the_last_answer_holds(d):
+    clock, asked, down = clocked(d), [], [True]
+
+    def read(repository):
+        asked.append(repository)
+        if down[0]:
+            raise github.GitHubError("GitHub could not be reached")
+        return crew_dev.fake_release(repository)
+    d["latest_release"] = read
+    assert call("GET", "/api/app")[:2] == (200, NO_APP)
+    call("GET", "/api/app")
+    assert len(asked) == 1  # a failure is kept too, for a short while
+    down[0] = False
+    clock[0] += app.installers.RETRY + 1
+    assert call("GET", "/api/app")[1]["files"]
+    down[0] = True
+    clock[0] += app.installers.TTL + 1
+    assert call("GET", "/api/app")[1]["files"] and len(asked) == 3
+
+
+def test_a_release_that_was_taken_back_is_not_offered_any_more(d):
+    clock, answers = clocked(d), [crew_dev.fake_release("example/crew-room"), github.GitHubError("GitHub answered 502", 502), github.GitHubError("not found on GitHub", 404)]
+
+    def read(repository):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    d["latest_release"] = read
+    assert call("GET", "/api/app")[1]["files"]
+    clock[0] += app.installers.TTL + 1
+    assert call("GET", "/api/app")[1]["files"]  # GitHub's trouble: the files are still there
+    clock[0] += app.installers.RETRY + 1
+    assert call("GET", "/api/app")[:2] == (200, NO_APP) and not answers
+
+
+def test_a_release_without_installers_is_looked_at_again_soon(d, monkeypatch):
+    clock = clocked(d)
+    monkeypatch.setenv("CREW_DEV_APP", "0")
+    assert call("GET", "/api/app")[:2] == (200, NO_APP)
+    monkeypatch.delenv("CREW_DEV_APP")
+    clock[0] += app.installers.RETRY + 1
+    assert call("GET", "/api/app")[1]["version"] == "1.3.0"
+
+
+@pytest.mark.parametrize("repository", ["", "no-owner", "../x/y", "a/b?c", "https://github.com/a/b"])
+def test_without_a_repository_nobody_is_asked(d, monkeypatch, repository):
+    monkeypatch.setenv("APP_REPOSITORY", repository)
+    d["latest_release"] = lambda name: pytest.fail("asked GitHub")
+    assert call("GET", "/api/app")[:2] == (200, NO_APP)
+
+
+def test_the_release_is_read_quickly_or_not_at_all(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(github, "http", lambda method, url, **kw: seen.update(method=method, url=url, **kw))
+    app.installers.read_latest("acme-ab/mirror")
+    assert seen == {"method": "GET", "url": "https://api.github.com/repos/acme-ab/mirror/releases/latest", "timeout": 3}

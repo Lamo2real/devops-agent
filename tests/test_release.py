@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import config
 import package_release as pkg
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -340,6 +341,7 @@ def test_fetch_unpacks_verifies_and_copies_project_env(tmp_path):
     (root / "project.env").write_text("PROJECT_NAME=customer\n")
     dest = root / ".release"
     assert rel.fetch_release(root, dest, gh) == "v1.0.0"
+    assert config.product_repository(dest) == REPO  # "Get the app" looks where the release came from
     assert (dest / "scripts" / "deploy.sh").stat().st_mode & 0o111
     assert (dest / "lambda.zip").is_file()
     assert (dest / "project.env").read_text() == "PROJECT_NAME=customer\n"

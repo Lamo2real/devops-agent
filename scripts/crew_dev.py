@@ -4,6 +4,7 @@
     make crew-dev                      # http://localhost:8787
     CREW_DEV_EMPTY=1 make crew-dev     # a new crew room: no projects, agents or cases (tests/browser)
     CREW_DEV_PRIVATE=0 make crew-dev   # GitHub shows public projects only
+    CREW_DEV_APP=0 make crew-dev       # the newest release has no desktop app to download
 
 Nothing here touches AWS or needs credentials: the real Lambda handler runs
 against in-memory fakes, and sign-in is skipped. Use it to demo the app, to
@@ -62,6 +63,7 @@ DEV_ENV = {
     "DISK_REMEDIATION": "true",
     "SERVICENOW_MODE": "notes",
     "ALERT_EMAILS_SET": "true",
+    "APP_REPOSITORY": "example/crew-room",  # made up: the downloads lead nowhere
     "DESK_FUNCTION_NAME": "",  # nothing to wake: main() looks for jobs all the time
 }
 
@@ -387,6 +389,18 @@ def fake_github(method: str, url: str, token: str = "", body: Any = None) -> Any
     raise GitHubError("not found on GitHub", 404)
 
 
+def fake_release(repository: str) -> dict[str, Any]:
+    """The newest release of the product, as GitHub describes it."""
+    names = {"devops-agent-v1.3.0.tar.gz": 1_900_000, "release.json": 210}
+    if os.environ.get("CREW_DEV_APP", "1") != "0":
+        for name, size in {"Crew-Room.dmg": 9_300_000, "Crew-Room-Setup.exe": 3_400_000,
+                           "Crew-Room.AppImage": 84_000_000, "Crew-Room.deb": 4_100_000}.items():
+            names.update({name: size, f"{name}.sha256": 80})
+    return {"tag_name": "v1.3.0", "assets": [
+        {"name": name, "size": size, "state": "uploaded",
+         "browser_download_url": f"https://github.com/{repository}/releases/download/v1.3.0/{name}"} for name, size in names.items()]}
+
+
 class FakeTeams:
     """teams.py as the crew room uses it. The links it knows are the ones Teams makes today."""
 
@@ -473,6 +487,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
         secrets.secrets[DEV_ENV["GITHUB_SECRET_ARN"]] = {"value": json.dumps({"token": "dev-github-token"}), "tags": []}
     app._DEPS.clear()
     app._GITHUB.clear()
+    app.installers._CACHE.clear()
     app._DEPS.update({
         "store": store,
         "devops": devops,
@@ -484,6 +499,7 @@ def wire(delay: float = 0.0, private_visible: bool = False) -> dict[str, Any]:
         "check_signature": lambda *args: True,  # the dev token is unsigned
         "invoke": lambda payload: app.handler(payload),
         "github_call": fake_github,
+        "latest_release": fake_release,
         "slack_setup": devops.slack_channels.append,
         "slack_publish": lambda channel, body: devops.slack_messages.append((channel, body)),
         "skills": available_skills,
