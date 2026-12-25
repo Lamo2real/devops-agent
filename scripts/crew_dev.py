@@ -7,6 +7,7 @@
     CREW_DEV_PRIVATE=0 make crew-dev   # GitHub shows public projects only
     CREW_DEV_APP=0 make crew-dev       # the newest release has no desktop app to download
     CREW_DEV_HELP=0 make crew-dev      # without Help
+    CREW_DEV_MODELS=1 make crew-dev    # choose a model for each agent, with a model in every status
 
 Nothing here touches AWS or needs credentials: the real Lambda handler runs
 against in-memory fakes, and sign-in is skipped. Use it to demo the app, to
@@ -21,6 +22,8 @@ It starts with sample projects, and cases in every state (scripts/crew_samples.p
     POST /api/dev/help {"ends"}  how the next question to Help ends (scripts/crew_help.py): busy, broken,
                                 not-ready, starting, refused, cut, failed or limit; "" is well again.
                                 "script", "used" and "full" say it more exactly
+    POST /api/dev/models {"ends"} how the next answers and checks of a chosen model end (scripts/crew_models.py): a code
+                                of models.TEXTS, like busy, needs-admin, day-limit or off; "" is well again
     POST /api/dev/github {"owner"?} the GitHub owner presses Install (another owner: the wrong account)
     GET  /api/dev/messages      what Slack, Teams, e-mail and the tickets got, newest first
 """
@@ -625,6 +628,13 @@ def dev_route(desk: Any, method: str, path: str, body: str) -> tuple[int, Any]:
         except (ValueError, AttributeError, TypeError, KeyError) as exc:
             return 400, {"error": str(exc)}
         return 200, {}
+    if (method, path) == ("POST", "/api/dev/models") and "models_fakes" in desk.deps:
+        from crew_models import dev_models
+        try:
+            dev_models(desk.deps, **json.loads(body or "{}"))
+        except (ValueError, TypeError) as exc:
+            return 400, {"error": str(exc)}
+        return 200, {}
     return 404, {"error": "not found"}
 
 
@@ -647,6 +657,10 @@ def main() -> None:
     if empty not in ("1", "all"):
         os.environ.update(CODE_FIXES="true", CODE_FIX_AUTO_MERGE="true")
         fill(app._DEPS)
+    if os.environ.get("CREW_DEV_MODELS") == "1":
+        import crew_models
+        crew_models.outcomes(crew_models.turn_on(app._DEPS, delay=0.6))
+        crew_models.seed(app._DEPS)
     desk = DevDesk(app._DEPS)
     threading.Thread(target=desk.run, daemon=True).start()
     # A playbook of the team's own, so the Setup tab shows one.
