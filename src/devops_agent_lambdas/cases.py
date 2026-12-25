@@ -23,6 +23,7 @@ Stored (pk, sk):
   TICKET   <instance>#<sys_id>                        a ticket's case; 90 days after the ticket closed
   STORM    <repository>                               the alarms of a project that went off together
   COUNT    <YYYY-MM-DD>#investigations | #no-project  what the daily limits count
+           <name>#<time>#<key>#reached                a message about no case that people got, or that was mailed
   SETTING  pause | notify | servicenow | poll | ...   see setting()
   LOG      <iso time>#<4 hex>                         who changed what, 400 days
 
@@ -1563,9 +1564,10 @@ def tell(name: str, note: dict[str, Any], to: Iterable[str] | None = None, also:
     `also` has to hold what makes it go out once."""
     at = _now(now)
     subject = {"sk": name, "attempt": 1, "state": "", "rev": 0}
-    jobs = [_job(subject, "say", note["key"], t, at, note=note) for t in (notify.default_targets() if to is None else to)]
+    targets = list(notify.default_targets() if to is None else to)
+    jobs = [_job(subject, "say", note["key"], t, at, note=note) for t in targets]
     for job in jobs:
-        job["put"]["caseId"] = ""
+        job["put"].update(caseId="", mailed=notify.EMAIL in targets)
     return _commit([*jobs, *also]) if jobs or also else False
 
 
@@ -1645,7 +1647,13 @@ def sent(job: dict[str, Any], now: float | None = None) -> bool:
                 case["sentTo"] = {**before, job["key"]: sorted({*(before.get(job["key"]) or ()), job["target"]})}
         _line(case, f"Sent to {_place(job)}: {notify.heading(job['note'])}.", at)
         return "sent"
-    return _end_job(job, step, at, lambda case: _went(job, case, at))
+    return _end_job(job, step, at, lambda case: [*_went(job, case, at), *([] if job["caseId"] else [_reached(job, at)])])
+
+
+def _reached(job: dict[str, Any], at: int) -> Op:
+    """A message about no case has no case to say that it got through, so this row does. createdAt: the same
+    message can be needed again another day."""
+    return {"update": ("COUNT", f"{job['sk'].rsplit('#', 1)[0]}#{job['createdAt']}#reached"), "set": {"expires_at": at + 7 * DAY}}
 
 
 def gave_up(job: dict[str, Any], error: str, now: float | None = None, gone: bool = False) -> bool:
@@ -1726,8 +1734,16 @@ def fall_back(job: dict[str, Any], now: float | None = None) -> bool:
     once, whichever of its channels fail. A default channel that failed so often: the alert e-mail gets it, unless
     it did already or another channel reached people. The job itself goes on trying. True when this call queued it."""
     at, own = _now(now), not notify.is_default(job["target"])
-    if not job["caseId"] or notify.kind_of(job["target"]) not in (notify.SLACK, notify.TEAMS):
+    if notify.kind_of(job["target"]) not in (notify.SLACK, notify.TEAMS):
         return False
+
+    def copy_to(target: str) -> Op:
+        return {"put": {**job, "sk": f"{job['sk'].rsplit('#', 1)[0]}#{target}", "target": target, "dueAt": at, "leaseUntil": 0,
+                        "lease": "", "attempts": 0, "lastError": "", "createdAt": at}}
+    if not job["caseId"]:
+        if own or job.get("mailed") or os.environ.get("ALERT_EMAILS_SET") != "true":
+            return False
+        return _commit([copy_to(notify.EMAIL), {**_reached(job, at), "if": [("expires_at", "missing")]}])
 
     def step(case: dict[str, Any]) -> tuple[str, list[Op] | None]:
         # No note can have this key. The attempt of the message: the case may have been started again since.
@@ -1739,8 +1755,7 @@ def fall_back(job: dict[str, Any], now: float | None = None) -> bool:
         mailed = notify.asks(job["note"]) and setting("notify").get("alwaysEmail") is not False
         mail = [notify.EMAIL] if os.environ.get("ALERT_EMAILS_SET") == "true" else []
         targets = [t for t in (notify.default_targets(str(case.get("repo") or "")) if own else mail) if not (t == notify.EMAIL and mailed)]
-        jobs = [{"put": {**job, "sk": f"{job['caseId']}#{job['attempt']}#{job['key']}#{t}", "target": t, "dueAt": at, "leaseUntil": 0,
-                         "lease": "", "attempts": 0, "lastError": "", "createdAt": at}} for t in targets]
+        jobs = [copy_to(t) for t in targets]
         return "queued" if jobs else "nowhere", jobs
     return _change(job["caseId"], step, at) == "queued"
 

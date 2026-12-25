@@ -2519,7 +2519,25 @@ def test_a_failing_default_channel_goes_to_the_alert_email_once(db, monkeypatch)
     cases.hand_over(cid, "needs-human", now=NOW)  # goes to the e-mail anyway
     assert not cases.fall_back(claimed(db, "hand-over", "slack-default"), now=NOW)
     cases.tell("limit-x", note("limit-80", notify.UPDATE), now=NOW)
-    assert not cases.fall_back(claimed(db, "limit-80", "slack-default"), now=NOW)  # about no case
+    job = claimed(db, "limit-80", "slack-default")  # about no case
+    assert cases.fall_back(job, now=NOW) and len(says(db, "limit-80")) == 2
+    assert cases.sent(claimed(db, "limit-80", "email"), now=NOW)
+    assert not cases.fall_back(job, now=NOW) and [j["target"] for j in says(db, "limit-80")] == ["slack-default"]
+
+
+@pytest.mark.parametrize("why", ["two channels fail", "the other one works", "mailed at once", "a project's channel"])
+def test_a_message_about_no_case_is_mailed_at_most_once(db, monkeypatch, why):  # noqa: F811
+    monkeypatch.setenv("ALERT_EMAILS_SET", "true")
+    to = {"mailed at once": ["slack-default", "email"], "a project's channel": ["slack"]}.get(why, ["slack-default", "teams-default"])
+    cases.tell("limit-x", note("limit-80", notify.UPDATE), to=to, now=NOW)
+    first = claimed(db, "limit-80", to[0])
+    if why == "the other one works":
+        assert cases.sent(claimed(db, "limit-80", "teams-default"), now=NOW)
+    assert cases.fall_back(first, now=NOW) is (why == "two channels fail")
+    if why == "two channels fail":
+        assert not cases.fall_back(claimed(db, "limit-80", "teams-default"), now=NOW)
+        cases.tell("limit-x", note("limit-80", notify.UPDATE), to=to[:1], now=NOW + DAY)  # the same trouble another day
+        assert cases.fall_back(claimed(db, "limit-80", to[0], NOW + DAY), now=NOW + DAY)
 
 
 def test_a_message_another_default_channel_delivered_is_not_mailed(db, monkeypatch):  # noqa: F811

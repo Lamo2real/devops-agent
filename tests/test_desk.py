@@ -671,6 +671,14 @@ def told(world, code="no-code-fix"):
     return cid
 
 
+def test_a_message_about_no_case_goes_to_the_alert_email_when_the_default_channel_fails(world, monkeypatch):
+    monkeypatch.setenv("ALERT_EMAILS_SET", "true")
+    world.send_fails["slack-default"] = notify.NotDelivered("Slack did not take it.")
+    cases.tell("limit-x", notify.note("limit-80", notify.UPDATE, "16 of 20 investigations for today are used."))
+    world.minutes(90)
+    assert world.keys("email") == ["limit-80"] and not world.db.jobs()
+
+
 def test_a_failing_channel_is_retried_and_the_default_channel_hears_it_after_three(world):
     cid = told(world)
     world.send_fails["slack"] = notify.NotDelivered("Slack did not take it.")
