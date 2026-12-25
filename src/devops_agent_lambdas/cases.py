@@ -971,8 +971,8 @@ def ticket_closed(case: dict[str, Any]) -> bool:
 
 
 def others_done(case: dict[str, Any]) -> bool:
-    """Every ticket joined to it is closed, and every alarm joined to it is OK."""
-    return all(ticket_closed(child) or child.get("okAt") for child in _joined(case))
+    """Every ticket joined to it is closed, and no alarm joined to it is on. One that a newer case has does not count."""
+    return not still_on(case) and all(ticket_closed(child) for child in _joined(case) if child.get("ticket"))
 
 
 def needs_nobody(case: dict[str, Any]) -> bool:
@@ -1207,10 +1207,9 @@ def join(child_id: str, parent_id: str, why: str = "joined", now: float | None =
     """The child follows the parent (or the case that one was joined to) from now on. why: a REASONS
     code. False when it cannot: one of them is gone, they are the same, or the child has a fix of its
     own or has ended in another way than HANDED_OVER. A ticket gets a line in ServiceNow, and so does the child's
-    own Jira ticket. When the
-    parent has ended already, the child gets its outcome at once, and people hear about it: what was
-    said about the parent was said before. In a storm people hear once that more alarms went off; it is
-    also False when no investigation covers the storm any more."""
+    own Jira ticket. When the parent has ended already, the child gets its outcome at once, and people hear
+    about it: what was said about the parent was said before. In a storm people hear once that more alarms
+    went off; it is also False when no investigation covers the storm any more."""
     at = _now(now)
     for turn in range(TRIES):
         child, parent = get(child_id), get(parent_id)

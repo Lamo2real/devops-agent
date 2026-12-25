@@ -289,8 +289,9 @@ def _start(job: dict[str, Any], case: dict[str, Any]) -> None:
         "agentId": agent["id"], "agentName": agent["name"], "agentSpaceId": agent["agentSpaceId"],
         "associationId": agent["associationId"], "todo": todo,
         "links": {"investigation": agent.get("appUrl") or ""},
-        # Never taken back: the task may exist since an earlier run of this job, or go on from an earlier attempt.
-        "outside": bool(case.get("outside")) or accounts.outside(agent["id"], alarm["arn"] if alarm else ""),
+        # Never taken back: the task may exist since an earlier run of this job, or go on from an earlier attempt, and
+        # a ticket that joined a moment ago can have set it since we read the case.
+        **({"outside": True} if accounts.outside(agent["id"], alarm["arn"] if alarm else "") else {}),
     }, line=unread, attempt=attempt)
     try:
         task = alarm_trigger.client().create_backlog_task(**_task(case, ticket, decision, agent, unread))["task"]
@@ -406,6 +407,9 @@ def _decide(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any]) -
         return projects.Decision(verdict="unknown", code="lookup-failed")
 
 
+NO_AGENT = {"no-project", "conflict", "not-on-board", "no-agent", "lookup-failed"}  # what _decide says about a ticket no agent takes
+
+
 def _joined(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any], decision: Any) -> bool:
     """A ticket that names an alarm of the last 24 hours follows that alarm's case, whichever came first.
     Both sides write before they read, so when they come together one of them sees the other.
@@ -414,8 +418,9 @@ def _joined(job: dict[str, Any], case: dict[str, Any], ticket: dict[str, Any], d
         for other in cases.tickets_about(case["alarm"]["arn"]) if _mode() != "off" else ():
             # Not one that has its answer or its person, or that was sent its own way before (attempt 2 and later):
             # an alarm that AWS skips each time would start its investigation over and over. For an alarm without
-            # an agent, one that is being looked into stays there, and one that has not started decides itself.
-            if not decision.agent and other["state"] in (cases.NEW, cases.INVESTIGATING):
+            # an agent, one that is being looked into stays there, and one that has not started decides itself. One
+            # that had an agent waits for its own person: it would be closed when this alarm is OK again.
+            if not decision.agent and not (other["state"] == cases.HANDED_OVER and other["reason"] in NO_AGENT):
                 continue
             if other["attempt"] == 1 and not (other["state"] == cases.HANDED_OVER and (other["found"] or other["takenBy"])):
                 cases.join(other["sk"], case["sk"])

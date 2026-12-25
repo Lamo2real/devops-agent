@@ -575,6 +575,15 @@ def test_a_ticket_closed_after_the_hand_over_closes_only_what_needs_nobody(db, m
         assert cases.done(cid, "operator", now=NOW + 180) == "closed"
 
 
+def test_a_closed_ticket_does_not_wait_for_a_joined_alarm_that_has_a_newer_case(db):  # noqa: F811
+    cid, joined = cases.open_ticket(ticket(), now=NOW)[0]["sk"], opened()
+    assert cases.join(joined, cid, now=NOW)
+    cases.hand_over(cid, "no-code-fix", found="A slow query.", now=NOW + 60)
+    assert cases.open_alarm(alarm(NOW + 2 * HOUR), 60, now=NOW + 2 * HOUR)[1] == "new"
+    cases.open_ticket(ticket("2026-12-11 13:00:00", active=False), now=NOW + 3 * HOUR)
+    assert state(cid) == "SETTLED"
+
+
 def test_a_ticket_that_was_closed_before_we_saw_it_is_left_alone(db):  # noqa: F811
     assert cases.open_ticket(ticket(active=False), now=NOW) == ({}, "closed") and not db.all("CASE")
 
@@ -2126,6 +2135,22 @@ def test_the_message_names_the_joined_alarm_that_went_off_again(db, followed):  
     cases.open_alarm(alarm(NOW + 600, ARN + "-b"), 60, now=NOW + 600)
     (told,) = [j["note"] for j in says(db) if j["key"].startswith("again-")]
     assert told["headline"] == "The alarm symptom-orders-disk-b went off again."
+    cases.say(first, note("alarm-ok", notify.UPDATE), now=NOW + 700)
+    cases.open_alarm(alarm(NOW + 800, ARN + "-b"), 60, now=NOW + 800)
+    assert [j["note"]["headline"] for j in says(db) if j["key"].startswith("again-")][-1] == "The alarm symptom-orders-disk-b keeps going off and back to normal."
+
+
+def test_the_message_during_a_pause_names_the_joined_alarm(db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cases, "paused", lambda: True)
+    first = opened("INVESTIGATING", ARN + "-a")
+    assert cases.join(opened(arn=ARN + "-b"), first, now=NOW)
+    cases.hand_over(first, "paused", now=NOW)
+    for name in "ba":
+        cases.alarm_ok(f"{ARN}-{name}", stamp(NOW + 60), now=NOW + 60)
+    assert state(first) == "SETTLED"
+    cases.open_alarm(alarm(NOW + 600, ARN + "-b"), 60, now=NOW + 600)
+    (told,) = [j["note"] for j in says(db) if j["key"].startswith("again-")]
+    assert told["headline"] == "The alarm symptom-orders-disk-b went off again. The agent is still paused."
 
 
 def test_a_storm_case_whose_fix_did_not_help_stays_when_one_of_its_other_alarms_goes_off(db):  # noqa: F811

@@ -585,6 +585,19 @@ def test_an_alarm_after_the_ticket_takes_the_ticket_with_it(world, monkeypatch):
     assert cases.get(cid)["joinedTo"] == alarm_case
 
 
+def test_a_ticket_that_joins_while_the_alarm_starts_keeps_the_fix_for_a_person(world, monkeypatch):
+    monkeypatch.setenv("SERVICENOW_MODE", "read")
+    monkeypatch.setattr(alarms, "every", lambda children_of="": [alarm(world)])
+    monkeypatch.setattr(desk.accounts, "outside", lambda *a: False)
+    cid = ticket(world, text="The alarm orders-errors worries me")
+    world.minutes(1)
+    assert cases.get(cid)["taskId"] and not cases.get(cid)["outside"]
+    alarm_case = fire(world)
+    world.minutes(1)
+    assert cases.get(cid)["joinedTo"] == alarm_case and cases.get(alarm_case)["state"] == "INVESTIGATING"
+    assert cases.get(alarm_case)["outside"] is True
+
+
 def apart(world, monkeypatch, for_alarm=NO_PROJECT):
     """The ticket's group has a project with an agent, the alarm has none."""
     monkeypatch.setenv("SERVICENOW_MODE", "read")
@@ -617,6 +630,22 @@ def test_an_alarm_without_an_agent_does_not_take_a_ticket_away_from_its_agent(wo
     world.minutes(2)
     assert (cases.get(cid)["state"], cases.get(cid)["taskId"]) == ("INVESTIGATING", "task-1")
     assert cases.get(alarm_case)["reason"] == "no-project"
+
+
+@pytest.mark.parametrize("why", ["paused", "daily-limit", "no-findings"])
+def test_an_alarm_without_an_agent_does_not_close_a_ticket_that_waits_for_a_person(world, monkeypatch, why):
+    """The ticket has a project of its own. An alarm that nobody looked into says nothing about it when it is OK again."""
+    apart(world, monkeypatch)
+    cid = ticket(world, text="The alarm orders-errors worries me")
+    if why == "no-findings":
+        world.minutes(1)
+    cases.hand_over(cid, why)
+    cases.update(cid, {"mentions": {ARN}})
+    fire(world)
+    world.minutes(2)
+    cases.alarm_ok(ARN)
+    world.minutes(2)
+    assert cases.get(cid)["state"] == "HANDED_OVER" and cases.shown(cases.get(cid)) == "Waiting for you"
 
 
 def test_a_ticket_without_an_agent_still_follows_an_alarm_without_one(world, monkeypatch):

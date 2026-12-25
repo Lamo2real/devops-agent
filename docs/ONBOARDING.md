@@ -513,8 +513,9 @@ administrator, in short:
 A ticket goes to the project of its assignment group, else of its service, else of its
 configuration item. When that gives no project, or two, a person is asked. A ticket that
 names an alarm of the last 24 hours (its full name or ARN) is handled together with that
-alarm, unless the ticket has an agent and the alarm has none. A closed ticket ends its case, unless another ticket joined to the case is still open or
-an alarm joined to it is still on. A ticket that is opened again goes to a person.
+alarm, unless the ticket has an agent and the alarm has none. A closed ticket ends its case,
+unless another ticket joined to the case is still open or an alarm joined to it is still on. A
+ticket that is opened again goes to a person.
 
 While the agent is [paused](START-HERE.md#pause-the-agent), notes wait and are written after it.
 
