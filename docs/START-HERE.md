@@ -1260,7 +1260,8 @@ Who: anyone who can sign in to the crew room.
 1. Open **Setup** and press **Set up** on the card **ServiceNow**. (Still on the seven steps?
    Press **Show** at **Optional, whenever you like**, then **ServiceNow tickets** and **Connect ServiceNow**.)
 2. **Sign in:** fill in **Address**, **Client ID** and **Client secret**, and press **Save**. This
-   only stores them; step 4 tests them. The address has to end in `.service-now.com`.
+   only stores them; step 4 tests them. The page says *Sign-in saved for …* until tickets were read
+   once, and then *Signed in to …*. The address has to end in `.service-now.com`.
 3. **Whose tickets?** Type a part of a group's name and choose the group. Only tickets made
    **after** you chose the group are taken. Older ones are left alone. Under **Which
    priorities?** the normal choice is *Critical, high and moderate*. Tickets below your choice
