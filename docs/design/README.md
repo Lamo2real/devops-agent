@@ -34,7 +34,7 @@ art, crisp edges) is the one pixel thing left, with the logo.
 | Space | `--sp-1` to `--sp-7` (4, 8, 12, 16, 24, 32, 48) | A 4px grid; the drawing's `--s1`, `--s2`, `--s3` stay as the layout edges |
 | Colour | `--night` page, `--night-2` cards, `--night-3` raised, `--stone*` lines, `--bone` / `--dim` / `--cloud` text, `--agent*` orange, `--go*` green, `--warn*`, `--bad*` | Text is at least 4.5:1 on every surface (`--agent-text` for orange text, `--cloud` is 5.9:1 on white) |
 | Shape | `--r-sm` 8, `--r-md` 12, `--r-lg` 20, `--r-pill` 99; `--shadow-1`, `--shadow-2` | Two soft shadow layers, no hard edges |
-| Motion | `--ease`, `--spring`, `--dur-1` 140 ms, `--dur-2` 240 ms, `--dur-3` 420 ms | Transform and opacity only; everything stops under `prefers-reduced-motion`; sound is off until the person turns it on |
+| Motion | `--ease`, `--spring`, `--dur-1` 140 ms, `--dur-2` 240 ms, `--dur-3` 420 ms | Transform and opacity only; everything stops under `prefers-reduced-motion`; sound is on until the person turns it off (`clicks.js`: one tap or buzz per press) |
 
 States every control has: rest, hover (lifts 1px), `:focus-visible` (3px orange outline), active (presses),
 disabled (50%), loading (`.loading`: label kept, a bar slides under it, no layout shift) and error

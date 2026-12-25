@@ -267,7 +267,6 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) rest(
 
 // [start time s, frequency Hz, duration s, wave]
 const TUNES = {
-  buzz: [[0, 196, 0.12, "square"], [0.13, 147, 0.12, "square"]],
   land: [[0, 330, 0.05, "square"], [0.05, 220, 0.07, "triangle"]],
   deploy: [[0, 523, 0.08, "square"], [0.08, 659, 0.08, "square"], [0.16, 784, 0.08, "square"], [0.24, 1047, 0.18, "square"]],
   recruit: [[0, 392, 0.07, "triangle"], [0.07, 523, 0.07, "triangle"], [0.14, 659, 0.12, "triangle"]],
@@ -277,12 +276,28 @@ const TUNES = {
   start: [[0, 262, 0.07, "square"], [0.07, 392, 0.07, "square"], [0.14, 523, 0.07, "square"], [0.21, 784, 0.16, "square"]],
 };
 
-/** A few square-wave notes; only after the operator did something, and only if sound is on. */
-export function sound(name) {
-  if (!soundOn() || !TUNES[name]) return;
+let tunes = 0;
+/** How many tunes were played: a press that plays one needs no click sound (clicks.js). */
+export const played = () => tunes;
+
+/** Runs `make(audio)` when sound is on, then rests the audio. `make` returns how many seconds it plays. */
+export function speak(make) {
+  if (!soundOn()) return;
   try {
     audio = audio || new AudioContext();
-    if (audio.state === "suspended") audio.resume();
+    if (audio.state !== "running") audio.resume().catch(() => {});
+    const until = performance.now() + make(audio) * 1000 + 250;
+    playsUntil = Math.max(playsUntil, until); // a short sound never cuts off a longer one
+    rest(playsUntil - performance.now());
+  } catch { /* no audio: the picture still explains it */ }
+}
+let playsUntil = 0;
+
+/** A few square-wave notes; only after the operator did something, and only if sound is on. */
+export function sound(name) {
+  if (!TUNES[name]) return;
+  tunes += 1;
+  speak((audio) => {
     const t = audio.currentTime + 0.01;
     for (const [at, freq, dur, wave] of TUNES[name]) {
       const osc = audio.createOscillator();
@@ -296,7 +311,6 @@ export function sound(name) {
       osc.start(t + at);
       osc.stop(t + at + dur + 0.02);
     }
-    const length = Math.max(...TUNES[name].map(([at, , dur]) => at + dur));
-    rest(length * 1000 + 250);
-  } catch { /* no audio: the picture still explains it */ }
+    return Math.max(...TUNES[name].map(([at, , dur]) => at + dur));
+  });
 }

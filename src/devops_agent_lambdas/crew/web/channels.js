@@ -8,6 +8,7 @@
 //
 // A channel is connected in the guide of Setup (guide.js) and ticked here or on an agent (sees.js).
 
+import { ClickSounds } from "./clicks.js";
 import { h, svg, ICON } from "./dom.js";
 import * as rules from "./rules.js";
 import { api, askAbout, banner, box, busyButton, clear, drawerBack, focusOn, keepFocus, load, modal, shell, show, toast, when } from "./ui.js";
@@ -142,6 +143,7 @@ async function save(event) {
     Object.assign(s, { draft: null, always: null });
   });
   if (!ok) return;
+  if (failed) ClickSounds.fail();
   toast(news, failed ? "bad" : "good");
   if (!failed) close();
 }

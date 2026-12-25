@@ -2,6 +2,7 @@
 // wait, fail and refresh.
 
 import * as fx from "./fx.js";
+import { ClickSounds } from "./clicks.js";
 import { h } from "./dom.js";
 import { agentSprite } from "./sprite.js";
 import { plain } from "./copy.js";
@@ -31,6 +32,9 @@ export const go = (path) => { location.hash = path; };
 // The last failed requests, newest last: kept only in memory, for a question about an error.
 export const failures = [];
 
+// What Help sends by itself: nobody pressed anything for it.
+const UNASKED = /^\/api\/assistant\/(files|listen|clean|speech)/;
+
 export async function api(method, path, body, more) {
   try {
     return await callApi(method, path, body, more);
@@ -38,6 +42,7 @@ export async function api(method, path, body, more) {
     if (e.signedOut) shell.signedOut(e);
     const server = e.status ? e.message : "";
     if (e.status) e.message = plain(e.message);
+    if (method !== "GET" && !e.signedOut && !UNASKED.test(path)) ClickSounds.fail();
     if (!e.signedOut && !e.slow && !path.startsWith("/api/assistant")) {
       failures.push({ at: Date.now(), shown: e.message, server, method, path: path.split("?")[0], status: e.status || 0, ref: e.ref || "" });
       failures.splice(0, failures.length - 10);
@@ -86,7 +91,9 @@ export function toast(text, kind = "", action = null, time = 0, about = null) {
 
 // Tells the person what went wrong with something they did, unless signing in again already does.
 export function report(e, prefix = "") {
-  if (!e.signedOut) toast(prefix + e.message, e.slow ? "" : "bad", null, 0, e.slow ? null : { error: e.message });
+  if (e.signedOut) return;
+  if (!e.slow) ClickSounds.fail();
+  toast(prefix + e.message, e.slow ? "" : "bad", null, 0, e.slow ? null : { error: e.message });
 }
 
 // One shape for every empty or failed state: a faded agent, one sentence, one action.
@@ -117,7 +124,7 @@ export async function copy(text) {
     await navigator.clipboard.writeText(text);
     toast("Copied", "good");
     return true;
-  } catch { toast("That couldn't be copied. Select the text and copy it yourself.", "bad"); }
+  } catch { ClickSounds.fail(); toast("That couldn't be copied. Select the text and copy it yourself.", "bad"); }
   return false;
 }
 

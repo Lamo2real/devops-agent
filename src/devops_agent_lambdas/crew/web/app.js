@@ -24,13 +24,11 @@ import * as policy from "./policy.js";
 import * as getapp from "./getapp.js";
 import * as help from "./help.js";
 import * as models from "./models.js";
+import { ClickSounds, listen } from "./clicks.js";
 import "./help_talk.js"; // Dictate and Talk in the panel
 
 const $app = document.getElementById("app");
 
-// A short low "nope" buzz, made in the browser (no sound files). Only ever played
-// right after the operator drops an agent, so browsers allow it.
-const buzz = () => fx.sound("buzz");
 const reducedMotion = fx.still;
 
 // Loading shows the room's real geometry, so nothing moves when the board arrives.
@@ -88,7 +86,7 @@ function soundToggle(rerender) {
   const on = fx.soundOn();
   return h("button", { class: "btn ghost small sound-toggle", type: "button", "aria-pressed": String(on), "aria-label": "Sound",
     title: on ? "Sound is on" : "Sound is off",
-    onclick: () => { fx.setSound(!on); if (!on) fx.sound("pick"); rerender(); } }, svg(on ? ICON.sound : ICON.mute));
+    onclick: () => { fx.setSound(!on); rerender(); } }, svg(on ? ICON.sound : ICON.mute));
 }
 
 // Runs one sign-in step: shows it is busy, then the next step or what went wrong.
@@ -97,6 +95,7 @@ async function runStep(fn) {
   if (s.busy) return;
   s.busy = true; s.error = ""; s.notice = ""; renderStart();
   try { await fn(); } catch (e) {
+    ClickSounds.fail();
     Object.assign(s, rules.signInFailure(s.step, e));
     if (s.step === "signin") s.session = "";
   }
@@ -1258,7 +1257,7 @@ function setGhostMood(denied) {
 
 // Dropped where it can't go: buzz, shake "no", then walk back to where it came from.
 function refuseDrop(d, no) {
-  buzz();
+  ClickSounds.fail();
   toast(no.message, "bad");
   const ghost = d.ghost;
   if (!ghost || reducedMotion()) { ghost?.remove(); return; }
@@ -1315,7 +1314,7 @@ function assign(agentId, repo) {
   if (!agent) return; // dismissed in another tab
   const no = refusal(repo, agentId);
   if (no) {
-    buzz();
+    ClickSounds.fail();
     toast(no.message, "bad");
     document.querySelectorAll(`[data-agent="${agentId}"] .agent-sprite, .sheet-head .agent-sprite`).forEach((el) => {
       el.classList.remove("shake-once"); void el.getBoundingClientRect(); el.classList.add("shake-once");
@@ -2151,6 +2150,8 @@ window.addEventListener("focus", async () => {
   const agent = state.view === "agents" && state.board && agentById(state.selected);
   if (agent && session.access && sees.waits(agent)) { await sees.refresh(); refreshBoard(); }
 });
+
+listen(); // the sound of every press
 
 async function boot() {
   try {
